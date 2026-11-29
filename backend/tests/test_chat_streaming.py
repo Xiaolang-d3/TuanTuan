@@ -18,6 +18,7 @@ import app.chat.execution as main_module
 from app.agent.snapshots import load_run_snapshot, save_run_snapshot
 from app.agent.run_store import AgentRunStore
 from app.chat.conversations import create_conversation, ensure_active_task
+from app.config import Settings
 from app.domain import AgentClarification, AgentMessage, AgentRunResult, AgentRunSnapshot, AgentStreamEvent, ClarificationOption, ToolError
 from app.main import app
 from app.search_options import WebSearchOptions
@@ -153,7 +154,7 @@ class ChatStreamingApiTest(unittest.TestCase):
         ]:
             with self.subTest(enabled=enabled, forwarded=forwarded):
                 conversation = self.client.post("/conversations", json={"title": "搜索开关"}).json()
-                settings = SimpleNamespace(web_research_enabled=enabled, resolved_web_search_provider="tavily")
+                settings = Settings(web_research_enabled=enabled, web_search_provider="tavily")
                 with patch.object(main_module, "get_settings", return_value=settings):
                     self.with_runtime(Runtime(), lambda: self.run_ag_ui(
                         conversation["id"], "请联网搜索最新新闻", f"search-{conversation['id']}", forwarded=forwarded,
@@ -178,7 +179,7 @@ class ChatStreamingApiTest(unittest.TestCase):
                 route_kind="web_search", needs_plan=True, allowed_tools=["search_public_web"], web_search_options=original,
                 clarification=AgentClarification(question="继续？", options=[ClarificationOption(label="继续")]),
             ))
-        with patch.object(main_module, "get_settings", return_value=SimpleNamespace(resolved_web_search_provider="tavily")):
+        with patch.object(main_module, "get_settings", return_value=Settings(web_search_provider="tavily")):
             pause()
             self.with_runtime(Runtime(), lambda: self.run_ag_ui(conversation["id"], "继续", "inherited-search"))
             self.assertEqual(captured[-1], original.model_copy(update={"enabled": False}))
@@ -194,8 +195,8 @@ class ChatStreamingApiTest(unittest.TestCase):
         self.assertEqual((captured[-1].topic, captured[-1].source_preference), ("auto", "none"))
         messages = self.client.get(f"/chat/messages?conversation_id={conversation['id']}").json()
         self.assertEqual(messages[-2]["payload"]["web_search_options"], captured[-1].model_dump())
-        with patch.object(main_module, "get_settings", return_value=SimpleNamespace(
-            web_research_enabled=True, resolved_web_search_provider="tavily",
+        with patch.object(main_module, "get_settings", return_value=Settings(
+            web_research_enabled=True, web_search_provider="tavily",
         )):
             pause()
             self.with_runtime(Runtime(), lambda: self.run_ag_ui(
@@ -210,7 +211,7 @@ class ChatStreamingApiTest(unittest.TestCase):
             route_kind="web_search", needs_plan=True, allowed_tools=["search_public_web"],
             web_search_options=WebSearchOptions(enabled=True, topic="news", provider="tavily"),
         ))
-        with patch.object(main_module, "get_settings", return_value=SimpleNamespace(resolved_web_search_provider="agent_search")):
+        with patch.object(main_module, "get_settings", return_value=Settings(web_search_provider="agent_search")):
             response = self.client.post("/ag-ui", json={
                 "threadId": str(conversation["id"]), "runId": "changed-provider", "state": {},
                 "messages": [{"id": "user", "role": "user", "content": "继续"}],
@@ -302,7 +303,7 @@ class ChatStreamingApiTest(unittest.TestCase):
 
     def test_new_retry_expected_provider_cannot_silently_switch_services(self) -> None:
         conversation = self.client.post("/conversations", json={"title": "重试绑定"}).json()
-        with patch.object(main_module, "get_settings", return_value=SimpleNamespace(resolved_web_search_provider="agent_search")):
+        with patch.object(main_module, "get_settings", return_value=Settings(web_search_provider="agent_search")):
             response = self.client.post("/ag-ui", json={
                 "threadId": str(conversation["id"]), "runId": "retry-new-id", "state": {},
                 "messages": [{"id": "user", "role": "user", "content": "原任务"}],
@@ -656,7 +657,7 @@ class ChatStreamingApiTest(unittest.TestCase):
                 events = self.run_ag_ui(cid, "看看这张图", "local-vision", forwarded={
                     "attachmentIds": [attachment_id], "visionAttachmentIds": [attachment_id], "webSearch": False,
                 })
-                get_runtime.assert_called_once_with(None, selection=None, user_content="看看这张图", has_image_input=True, allow_chatgpt_subscription=True)
+                get_runtime.assert_called_once_with(None, selection=None, user_content="", has_image_input=True, allow_chatgpt_subscription=True)
         self.assertIn("RUN_FINISHED", [event["type"] for event in events])
         self.assertEqual(captured, [f"data:image/png;base64,{base64.b64encode(content).decode('ascii')}"])
 

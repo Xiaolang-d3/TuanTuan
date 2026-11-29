@@ -41,6 +41,20 @@ class AgentRunStoreTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
 
+    def test_interrupted_local_run_can_be_claimed_only_once(self) -> None:
+        run_id = "interrupted-image-proposal"
+        self.store.start_run(
+            run_id, conversation_id=self.conversation_id, task_id=self.task_id,
+            user_content="生成一张图", route_kind="image_proposal",
+        )
+        self.assertEqual(self.store.interrupt_active_runs(), 1)
+        self.assertFalse(self.store.claim_interrupted_run(run_id, self.conversation_id + 1))
+        self.assertTrue(self.store.claim_interrupted_run(run_id, self.conversation_id))
+        reopened = AgentRunStore(self.db_path)
+        self.assertFalse(reopened.claim_interrupted_run(run_id, self.conversation_id))
+        self.assertEqual(reopened.get_run(run_id)["route_kind"], "image_proposal")
+        self.assertEqual(reopened.get_run(run_id)["status"], "running")
+
     def test_search_binding_survives_early_crash_checkpoint_and_terminal_replay(self) -> None:
         options = WebSearchOptions(enabled=True, topic="news", provider="tavily")
         run = self.store.start_run("search-binding", conversation_id=self.conversation_id,

@@ -86,16 +86,22 @@ class AgentRunStore:
         model_selection: dict[str, Any] | None = None,
         web_search_options: WebSearchOptions | None = None,
         kernel: str = "tuantuan",
+        route_kind: str = "",
+        connection: sqlite3.Connection | None = None,
     ) -> dict:
-        with connect(self._db_path) as conn:
+        """返回已记录的运行，拒绝把同一编号绑定到其他对话或模型。
+
+        传入 connection 时由调用方负责提交，以便同时保存用户消息。
+        """
+        with (connect(self._db_path) if connection is None else nullcontext(connection)) as conn:
             conn.execute(
                 """
                 INSERT INTO agent_execution_runs
-                    (run_id, conversation_id, task_id, user_content, status, kernel, model_selection_json, checkpoint_json)
-                VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)
+                    (run_id, conversation_id, task_id, user_content, status, kernel, route_kind, model_selection_json, checkpoint_json)
+                VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?)
                 ON CONFLICT(run_id) DO NOTHING
                 """,
-                (run_id, conversation_id, task_id, user_content, kernel, json.dumps(internal_model_selection(model_selection)),
+                (run_id, conversation_id, task_id, user_content, kernel, route_kind, json.dumps(internal_model_selection(model_selection)),
                  json.dumps({"binding_only": True, "web_search_options": web_search_options.model_dump()})
                  if web_search_options is not None else "{}"),
             )
@@ -129,6 +135,19 @@ class AgentRunStore:
                     (run_id,),
                 ).fetchone()
         return self._decode_run_with_search_options(_safe_row_to_dict(row))
+
+    def claim_interrupted_run(self, run_id: str, conversation_id: int) -> bool:
+        """领取同一对话中未取消的中断运行，只有完成状态切换的调用返回 True。"""
+        with connect(self._db_path) as conn:
+            cursor = conn.execute(
+                """
+                UPDATE agent_execution_runs SET status = 'running', updated_at = CURRENT_TIMESTAMP
+                WHERE run_id = ? AND conversation_id = ? AND status = 'interrupted'
+                  AND cancel_requested = 0
+                """,
+                (run_id, conversation_id),
+            )
+            return cursor.rowcount == 1
 
     def get_run(self, run_id: str) -> dict | None:
         with connect(self._db_path) as conn:
@@ -265,6 +284,21 @@ class AgentRunStore:
                             step.status,
                         ),
                     )
+
+    def checkpoint_mixed_text(self, run_id: str, result: AgentRunResult) -> bool:
+        """Persist successful text before a native paid image can start."""
+        with connect(self._db_path) as conn:
+            cursor = conn.execute(
+                """
+                UPDATE agent_execution_runs
+                SET checkpoint_json = json_set('{}', '$.binding_only', json('true'),
+                      '$.web_search_options', json_extract(checkpoint_json, '$.web_search_options'),
+                      '$.mixed_text_result', json(?)), updated_at = CURRENT_TIMESTAMP
+                WHERE run_id = ? AND status = 'running' AND NOT cancel_requested
+                """,
+                (result.model_dump_json(exclude={"snapshot"}), run_id),
+            )
+            return cursor.rowcount == 1
 
     def finish(self, run_id: str, result: AgentRunResult) -> None:
         with connect(self._db_path) as conn:
@@ -553,6 +587,11 @@ class AgentRunStore:
         checkpoint = None if binding_only else cls._decode_model(AgentRunSnapshot, raw_checkpoint)
         result = cls._decode_model(AgentRunResult, raw_result)
         run["checkpoint"] = checkpoint
+        mixed_text = raw_checkpoint.get("mixed_text_result") if binding_only else None
+        run["mixed_text_result"] = cls._decode_model(AgentRunResult, mixed_text)
+        run["mixed_text_result_invalid"] = mixed_text is not None and (
+            run["mixed_text_result"] is None or run["mixed_text_result"].status != "done"
+        )
         run["result"] = result
         run["checkpoint_invalid"] = bool(run.get("checkpoint_invalid")) or (
             not binding_only and isinstance(raw_checkpoint, dict) and bool(raw_checkpoint) and checkpoint is None

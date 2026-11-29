@@ -296,7 +296,7 @@ def test_configured_image_default_wins_unless_user_explicitly_selects_image_mode
     assert bind_image_model(connection, catalog=available, resolve=lambda _: pytest.fail("explicit model wins"), explicit_profile=True) is connection
 
 
-def test_image_intent_binds_image_executor_and_freezes_it_on_restore(catalog, monkeypatch):
+def test_chat_image_intent_does_not_bind_image_executor(catalog, monkeypatch):
     _, profiles = catalog
     image = {**profiles["explicit"], "model_name": "gpt-image-2", "model_protocol": "images", "profile_id": "image-profile"}
     resolve = lambda profile_id=None, **kwargs: image if (kwargs.get("selection") or {}).get("profile_id", profile_id) == "image-profile" else profiles["default"]
@@ -306,8 +306,9 @@ def test_image_intent_binds_image_executor_and_freezes_it_on_restore(catalog, mo
     monkeypatch.setattr(bootstrap, "build_model_provider", lambda **kwargs: SimpleNamespace(name="fake"))
     runtime = bootstrap.get_agent_runtime(user_content="生成一张小猫玩小鱼玩具图")
     bound = runtime.model_selection
-    assert bound["model_name"] == "gpt-image-2" and bound["selection_reason"] == "image_intent"
-    assert bound["stage_selections"]["execute"]["profile_id"] == "image-profile"
+    assert bound["model_name"] == profiles["default"]["model_name"]
+    assert "image_intent" not in bound
+    assert bound["stage_selections"]["execute"]["profile_id"] == profiles["default"]["profile_id"]
     assert bound["stage_selections"]["classify"]["profile_id"] == profiles["default"]["profile_id"]
     # Changing the current catalog cannot reroute an already-bound run.
     monkeypatch.setattr("app.agent.model_catalog.get_model_catalog", lambda: pytest.fail("restore must not inspect current catalog"))

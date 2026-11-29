@@ -3,6 +3,7 @@ import type { AgentCapabilities, Conversation, ModelCatalogEntry, ModelProtocol 
 import type { ResultServices } from "./result-types";
 import type { ComposerModelSettings } from "./ComposerModelParameters";
 import type { AgentPlanRisk } from "./agent-plan-risk.generated";
+import type { ImageStudioApi } from "../product/imageStudioApi";
 
 export type WebSearchTopic = "auto" | "general" | "news" | "finance";
 export type WebSearchSourcePreference = "none" | "technical";
@@ -73,6 +74,13 @@ export type AgentRunResult = {
   } | null;
 };
 
+export type ChatImageProposal = Readonly<{ request_id: string; prompt: string }>;
+export type ChatImageProposalServices = {
+  api: Pick<ImageStudioApi, "task" | "submitChatProposal">;
+  scope: string;
+  onOpenHistory: () => void;
+};
+
 export type ChatMessage = {
   id: number;
   role: "user" | "assistant";
@@ -80,6 +88,7 @@ export type ChatMessage = {
   created_at: string;
   payload?: {
     image_edit_pending?: boolean;
+    image_proposal?: ChatImageProposal;
     agent?: AgentRunResult;
     model_selection?: ModelSelection;
     attachments?: ChatAttachment[];
@@ -178,6 +187,7 @@ export type ServiceModelCatalog = {
 
 export type ChatWorkspaceProps = ResultServices & {
   workspaceActions?: ReactNode;
+  imageProposals?: ChatImageProposalServices;
   documentReviewService?: import("./document-review-service").DocumentReviewService;
   selectedSkillId?: string | null;
   onSelectSkill?: (id: string | null) => void;

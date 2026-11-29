@@ -6,6 +6,8 @@ import type { AgentRunResult, ChatMessage, ChatRetryDraft, ChatAttachment, ChatC
 import type { DocumentReviewService } from "../features/chat/document-review-service";
 import type { DocumentService, SavedDocument } from "../features/chat/document-service";
 import { ExtensionPreviewProvider } from "../features/extensions/ExtensionPreviewContext";
+import { ApiError, type createApiClient } from "../api/client";
+import { createImageStudioApi, type StudioTask } from "../features/product/imageStudioApi";
 
 it("edits a text answer as a document while retaining the composer draft", async () => {
   const mixed = assistantMessage("整体回答");
@@ -104,6 +106,7 @@ function renderChat(messages: ChatMessage[] = [message], extras: {
   retryDraft?: ChatRetryDraft | null;
   modelSelectionFeedback?: ChatWorkspaceProps["modelSelectionFeedback"];
   onDismissModelSelectionFeedback?: () => void;
+  imageProposals?: ChatWorkspaceProps["imageProposals"];
   modelChecking?: boolean;
   modelUnavailable?: string;
   sendError?: string;
@@ -128,6 +131,7 @@ function renderChat(messages: ChatMessage[] = [message], extras: {
     documentService: extras.documentService,
     onEditDocument: extras.onEditDocument,
     documentReviewService: extras.documentReviewService,
+    imageProposals: extras.imageProposals,
     voiceInput: extras.voiceInput,
     onLoadResults: extras.onLoadResults,
     onSaveResult: extras.onSaveResult,
@@ -188,6 +192,328 @@ function renderChat(messages: ChatMessage[] = [message], extras: {
   const view = render(extras.quickPpt ? <ExtensionPreviewProvider apiBase="/api" accessToken="ppt-test-session"><ChatWorkspace {...props} selectedSkillId="ppt-master" /></ExtensionPreviewProvider> : <ChatWorkspace {...props} />);
   return { ...props, view };
 }
+
+describe("ChatWorkspace image proposals", () => {
+  const requestId = "32fe22a6-d99b-4cc0-b8fd-ee16800dece7";
+  const prompt = "  小猫与星空\n<img src=x> **不解析**\n";
+  const answer: ChatMessage = {
+    ...assistantMessage("保留这一段普通回答"),
+    payload: { image_proposal: { request_id: requestId, prompt } },
+  };
+  const receipt: StudioTask = {
+    id: requestId, prompt, size: "auto", profile_id: null, model_name: "Images",
+    status: "done", created_at: "2026-11-29T10:00:00Z", conversation_id: 42, assets: [],
+  };
+  const taskPath = `/image-studio/tasks/${requestId}`;
+  const submitPath = `/image-studio/chat-proposals/${answer.id}/submit`;
+
+  const attemptKey = `tuantuan:chat-image-proposal:${JSON.stringify(["proposal-test", answer.id, requestId])}`;
+  const originalIndexedDB = Object.getOwnPropertyDescriptor(window, "indexedDB");
+  let records: Map<string, unknown>;
+  let rejectWrites: boolean;
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    records = new Map();
+    rejectWrites = false;
+    let queue = Promise.resolve();
+    const database = {
+      close() {},
+      transaction(_store: string, mode: string, options: IDBTransactionOptions) {
+        expect(mode).toBe("readwrite");
+        expect(options.durability).toBe("strict");
+        const read: { result?: unknown; onsuccess?: () => void } = {};
+        const writes = new Map<string, unknown>();
+        let key: string;
+        let aborted = false;
+        const transaction = {
+          durability: "strict",
+          oncomplete: undefined as (() => void) | undefined,
+          onabort: undefined as (() => void) | undefined,
+          abort() { aborted = true; },
+          objectStore: () => ({
+            get(readKey: string) { key = readKey; return read; },
+            put(value: unknown, writeKey: string) { writes.set(writeKey, value); },
+          }),
+        };
+        // The production code must finish the exclusive transaction before POST.
+        queue = queue.then(() => {
+          read.result = records.get(key);
+          read.onsuccess?.();
+          if (aborted || (rejectWrites && writes.size > 0)) {
+            transaction.onabort?.();
+            return;
+          }
+          for (const [writeKey, value] of writes) records.set(writeKey, value);
+          transaction.oncomplete?.();
+        });
+        return transaction;
+      },
+    };
+    Object.defineProperty(window, "indexedDB", {
+      configurable: true,
+      value: {
+        open() {
+          const request: { result: typeof database; onsuccess?: () => void } = { result: database };
+          queueMicrotask(() => request.onsuccess?.());
+          return request;
+        },
+      },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    if (originalIndexedDB) Object.defineProperty(window, "indexedDB", originalIndexedDB);
+    else Reflect.deleteProperty(window, "indexedDB");
+    sessionStorage.clear();
+  });
+
+  it("keeps the answer and exact prompt visible, then submits only on explicit confirmation and remounts read-only", async () => {
+    let accept!: (receipt: { id: string }) => void;
+    const submit = new Promise<{ id: string }>(resolve => { accept = resolve; });
+    let recordAtPost: unknown;
+    const fetchJson = vi.fn(async (_path: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        recordAtPost = records.get(attemptKey);
+        return submit;
+      }
+      throw new ApiError("无此任务", 404);
+    });
+    const onOpenHistory = vi.fn();
+    const imageProposals = {
+      api: createImageStudioApi("/api", "test-token", fetchJson as ReturnType<typeof createApiClient>),
+      scope: "proposal-test", onOpenHistory,
+    };
+    const { view } = renderChat([message, answer], { imageProposals });
+    const confirm = await screen.findByRole("button", { name: "确认生成图片" });
+    const proposal = screen.getByRole("region", { name: "图片生成提案" });
+    const promptElement = proposal.querySelector(".chat-image-proposal-prompt");
+    expect(promptElement?.textContent).toBe(prompt);
+    expect(promptElement?.children).toHaveLength(0);
+    expect(screen.getByText("保留这一段普通回答").closest(".message-dialog")).toBeVisible();
+    expect(fetchJson.mock.calls).toEqual([[taskPath, { signal: expect.any(AbortSignal) }]]);
+
+    act(() => { confirm.click(); confirm.click(); });
+    const posts = () => fetchJson.mock.calls.filter(([, init]) => init?.method === "POST");
+    await waitFor(() => expect(posts()).toEqual([[submitPath, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ request_id: requestId }),
+    }]]));
+    expect(recordAtPost).toEqual({ kind: "attempted", revision: 1 });
+    expect(screen.getByText("正在提交图片任务…")).toBeVisible();
+    fetchJson.mockResolvedValue(receipt);
+    await act(async () => { accept({ id: requestId }); });
+    expect(await screen.findByText("图片已完成")).toBeVisible();
+    expect(fetchJson).toHaveBeenLastCalledWith(taskPath, { signal: expect.any(AbortSignal) });
+    fireEvent.click(screen.getByRole("button", { name: "查看图片创作历史" }));
+    expect(onOpenHistory).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+    const remountStart = fetchJson.mock.calls.length;
+    renderChat([message, answer], { imageProposals });
+    expect(await screen.findByText("图片已完成")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "确认生成图片" })).not.toBeInTheDocument();
+    expect(fetchJson.mock.calls.slice(remountStart)).toEqual([[taskPath, { signal: expect.any(AbortSignal) }]]);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("allows only a manual retry with the original request after the studio rejects a busy submission", async () => {
+    const busyMessage = "工作台正忙，本次未提交。请在当前图片任务结束后重新确认。";
+    let attempts = 0;
+    const fetchJson = vi.fn(async (_path: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        attempts++;
+        if (attempts === 1) throw new ApiError(busyMessage, 409, 0, { code: "image_studio_busy" });
+        return { id: requestId };
+      }
+      if (attempts === 2) return receipt;
+      throw new ApiError("无此任务", 404);
+    });
+    const imageProposals = {
+      api: createImageStudioApi("/api", "test-token", fetchJson as ReturnType<typeof createApiClient>),
+      scope: "proposal-test", onOpenHistory: vi.fn(),
+    };
+    const { view } = renderChat([message, answer], { imageProposals });
+    fireEvent.click(await screen.findByRole("button", { name: "确认生成图片" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(busyMessage);
+    expect(await screen.findByRole("button", { name: "确认生成图片" })).toBeVisible();
+    expect(attempts).toBe(1);
+
+    view.unmount();
+    renderChat([message, answer], { imageProposals });
+    const retry = await screen.findByRole("button", { name: "确认生成图片" });
+    expect(attempts).toBe(1);
+    act(() => { retry.click(); retry.click(); });
+    expect(await screen.findByText("图片已完成")).toBeVisible();
+    const posts = fetchJson.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toEqual(posts[0]);
+    expect(posts[0][0]).toBe(submitPath);
+    expect(posts[0][1]?.body).toBe(JSON.stringify({ request_id: requestId }));
+  });
+
+  it.each([
+    ["a lost response", new Error("请求超时")],
+    ["a bad request", new ApiError("无效请求", 400)],
+    ["an expired login", new ApiError("请重新登录", 401)],
+    ["a permission error", new ApiError("无权限", 403)],
+    ["a missing submission route", new ApiError("不存在", 404)],
+    ["an unrelated conflict", new ApiError("其他冲突", 409, 0, { code: "other_conflict" })],
+    ["a validation failure", new ApiError("校验失败", 422)],
+    ["a busy code with a different HTTP status", new ApiError("繁忙", 503, 0, { code: "image_studio_busy" })],
+  ])("uses the same task GET after %s, remount and manual check without resending", async (_reason, failure) => {
+    const fetchJson = vi.fn(async (_path: string, init?: RequestInit) => {
+      if (init?.method === "POST") throw failure;
+      throw new ApiError("无此任务", 404);
+    });
+    const imageProposals = {
+      api: createImageStudioApi("/api", "test-token", fetchJson as ReturnType<typeof createApiClient>),
+      scope: "proposal-test", onOpenHistory: vi.fn(),
+    };
+    const { view } = renderChat([message, answer], { imageProposals });
+    fireEvent.click(await screen.findByRole("button", { name: "确认生成图片" }));
+    expect(await screen.findByText("未能确认提交结果。请查询原任务，系统不会自动重发。")).toBeVisible();
+    expect(await screen.findByText("暂未查到原任务，无法确认是否已受理。")).toBeVisible();
+    view.unmount();
+    renderChat([message, answer], { imageProposals });
+    expect(screen.queryByRole("button", { name: "确认生成图片" })).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "查询原任务" }));
+    expect(await screen.findByText("暂未查到原任务，无法确认是否已受理。")).toBeVisible();
+    expect(fetchJson.mock.calls.map(([path, init]) => [path, init?.method ?? "GET"])).toEqual([
+      [taskPath, "GET"], [submitPath, "POST"], [taskPath, "GET"], [taskPath, "GET"], [taskPath, "GET"],
+    ]);
+  });
+
+  it("shares one reservation across simultaneous confirmations and an independent mount", async () => {
+    const fetchJson = vi.fn(async (_path: string, init?: RequestInit) => {
+      if (init?.method === "POST") throw new Error("请求超时");
+      throw new ApiError("无此任务", 404);
+    });
+    const imageProposals = {
+      api: createImageStudioApi("/api", "test-token", fetchJson as ReturnType<typeof createApiClient>),
+      scope: "proposal-test", onOpenHistory: vi.fn(),
+    };
+    const first = within(renderChat([message, answer], { imageProposals }).view.container);
+    const second = within(renderChat([message, answer], { imageProposals }).view.container);
+    const firstConfirm = await first.findByRole("button", { name: "确认生成图片" });
+    const secondConfirm = await second.findByRole("button", { name: "确认生成图片" });
+    act(() => { firstConfirm.click(); secondConfirm.click(); });
+    await first.findByRole("button", { name: "查询原任务" });
+    await second.findByRole("button", { name: "查询原任务" });
+
+    sessionStorage.clear();
+    const independent = within(renderChat([message, answer], { imageProposals }).view.container);
+    fireEvent.click(await independent.findByRole("button", { name: "查询原任务" }));
+    await independent.findByRole("button", { name: "查询原任务" });
+    expect(independent.queryByRole("button", { name: "确认生成图片" })).not.toBeInTheDocument();
+    expect(fetchJson.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+  });
+
+  it("requires a fresh confirmation after a busy response in another tab", async () => {
+    const fetchJson = vi.fn(async (_path: string, init?: RequestInit) => {
+      if (init?.method === "POST") throw new ApiError("工作台正忙", 409, 0, { code: "image_studio_busy" });
+      throw new ApiError("无此任务", 404);
+    });
+    const imageProposals = {
+      api: createImageStudioApi("/api", "test-token", fetchJson as ReturnType<typeof createApiClient>),
+      scope: "proposal-test", onOpenHistory: vi.fn(),
+    };
+    const first = within(renderChat([message, answer], { imageProposals }).view.container);
+    const second = within(renderChat([message, answer], { imageProposals }).view.container);
+    const stale = await second.findByRole("button", { name: "确认生成图片" });
+    fireEvent.click(await first.findByRole("button", { name: "确认生成图片" }));
+    await first.findByRole("alert");
+    await first.findByRole("button", { name: "确认生成图片" });
+    fireEvent.click(stale);
+    const fresh = await second.findByRole("button", { name: "确认生成图片" });
+    expect(fresh).not.toBe(stale);
+    const posts = () => fetchJson.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(posts()).toHaveLength(1);
+    fireEvent.click(fresh);
+    await second.findByRole("alert");
+    expect(posts()).toHaveLength(2);
+    expect(posts()[1]).toEqual(posts()[0]);
+  });
+
+  it.each([404, 503])("promotes a legacy session receipt across independent mounts after a GET %i", async status => {
+    sessionStorage.setItem(attemptKey, "1");
+    const fetchJson = vi.fn(async (_path: string, _init?: RequestInit) => {
+      throw new ApiError("无法查询任务", sessionStorage.getItem(attemptKey) ? status : 404);
+    });
+    const imageProposals = {
+      api: createImageStudioApi("/api", "test-token", fetchJson as ReturnType<typeof createApiClient>),
+      scope: "proposal-test", onOpenHistory: vi.fn(),
+    };
+    const { view } = renderChat([message, answer], { imageProposals });
+    await screen.findByRole("button", { name: "查询原任务" });
+    await waitFor(() => expect(records.get(attemptKey)).toBe("closed"));
+    view.unmount();
+    sessionStorage.clear();
+    renderChat([message, answer], { imageProposals });
+    await screen.findByRole("button", { name: "查询原任务" });
+    expect(screen.queryByRole("button", { name: "确认生成图片" })).not.toBeInTheDocument();
+    expect(fetchJson.mock.calls.map(([path]) => path)).toEqual([taskPath, taskPath]);
+  });
+
+  it("keeps attempt records scoped to the backend account, assistant message and request", async () => {
+    records.set(attemptKey, { kind: "attempted", revision: 1 });
+    const fetchJson = vi.fn(async (_path: string, _init?: RequestInit) => { throw new ApiError("无此任务", 404); });
+    const imageProposals = {
+      api: createImageStudioApi("/api", "test-token", fetchJson as ReturnType<typeof createApiClient>),
+      scope: "proposal-test", onOpenHistory: vi.fn(),
+    };
+    const original = within(renderChat([message, answer], { imageProposals }).view.container);
+    const otherScope = within(renderChat([message, answer], {
+      imageProposals: { ...imageProposals, scope: "other-backend-account" },
+    }).view.container);
+    const otherMessage = within(renderChat([message, { ...answer, id: answer.id + 1 }], { imageProposals }).view.container);
+    const otherRequest = within(renderChat([message, {
+      ...answer, payload: { image_proposal: { request_id: "7eb710ae-cd0a-4be7-a2ca-4bd80ae355c4", prompt } },
+    }], { imageProposals }).view.container);
+    await original.findByRole("button", { name: "查询原任务" });
+    expect(original.queryByRole("button", { name: "确认生成图片" })).not.toBeInTheDocument();
+    await otherScope.findByRole("button", { name: "确认生成图片" });
+    await otherMessage.findByRole("button", { name: "确认生成图片" });
+    await otherRequest.findByRole("button", { name: "确认生成图片" });
+    expect(fetchJson.mock.calls.every(([, init]) => init?.method !== "POST")).toBe(true);
+  });
+
+  it("keeps GET available when browser storage is unavailable", async () => {
+    Object.defineProperty(window, "indexedDB", { configurable: true, value: undefined });
+    const fetchJson = vi.fn(async (_path: string, _init?: RequestInit): Promise<StudioTask> => { throw new ApiError("无此任务", 404); });
+    const imageProposals = {
+      api: createImageStudioApi("/api", "test-token", fetchJson as ReturnType<typeof createApiClient>),
+      scope: "proposal-test", onOpenHistory: vi.fn(),
+    };
+    renderChat([message, answer], { imageProposals });
+    const check = await screen.findByRole("button", { name: "查询原任务" });
+    expect(screen.queryByRole("button", { name: "确认生成图片" })).not.toBeInTheDocument();
+    fetchJson.mockResolvedValue(receipt);
+    fireEvent.click(check);
+    expect(await screen.findByText("图片已完成")).toBeVisible();
+    expect(fetchJson.mock.calls.map(([path]) => path)).toEqual([taskPath, taskPath]);
+  });
+
+  it("skips POST if the durable reservation fails to commit after confirmation", async () => {
+    const fetchJson = vi.fn(async (_path: string, _init?: RequestInit) => { throw new ApiError("无此任务", 404); });
+    const imageProposals = {
+      api: createImageStudioApi("/api", "test-token", fetchJson as ReturnType<typeof createApiClient>),
+      scope: "proposal-test", onOpenHistory: vi.fn(),
+    };
+    renderChat([message, answer], { imageProposals });
+    const confirm = await screen.findByRole("button", { name: "确认生成图片" });
+    rejectWrites = true;
+    fireEvent.click(confirm);
+    const check = await screen.findByRole("button", { name: "查询原任务" });
+    expect(screen.queryByRole("button", { name: "确认生成图片" })).not.toBeInTheDocument();
+    expect(fetchJson.mock.calls.map(([path]) => path)).toEqual([taskPath]);
+    rejectWrites = false;
+    fireEvent.click(check);
+    await screen.findByRole("button", { name: "确认生成图片" });
+    expect(fetchJson.mock.calls.map(([path]) => path)).toEqual([taskPath, taskPath]);
+    expect(records.has(attemptKey)).toBe(false);
+  });
+});
 
 describe("ChatWorkspace", () => {
   it("keeps the home input layout below the thread and supports follow-up sending and resources", async () => {
@@ -444,6 +770,7 @@ describe("ChatWorkspace", () => {
     await waitFor(() => expect(screen.getByRole("figure", { name: "模型生成图片" })).toBeVisible());
     expect(screen.queryByRole("status", { name: "正在生成图片" })).not.toBeInTheDocument();
     const completedOutput = screen.getByRole("region", { name: "输出结果" });
+    expect(screen.queryByRole("button", { name: "重新生成回答" })).not.toBeInTheDocument();
     expect(completedOutput).toHaveClass("message-image-output");
     expect(completedOutput).not.toHaveClass("message-dialog", "message-result");
     expect(screen.getByRole("figure", { name: "模型生成图片" }).parentElement).toBe(completedOutput);
@@ -451,6 +778,25 @@ describe("ChatWorkspace", () => {
     expect(completedOutput.querySelector(".generated-image-preview")).not.toBeNull();
     expect(completedOutput.querySelector(".chat-history-attachment")).toBeNull();
   });
+  it("keeps completed copy visible during image generation and if the image outcome is uncertain", async () => {
+    const text = "独立完成的活动文案";
+    const event = { round: 2, tool_call_id: "image-mixed", tool_name: "image_generation", status: "running", message: "正在生成图片" };
+    const agent: AgentRunResult = { provider: "text", platform: "local", rounds: 2, status: "done", events: [event] };
+    const pending = { ...assistantMessage(text, -12), payload: { agent } };
+    const props = renderChat([message, pending], { chatBusy: true });
+    const output = screen.getByRole("region", { name: "输出结果" });
+    expect(within(output).getByText(text)).toBeVisible();
+    expect(within(output).getByRole("status", { name: "正在生成图片" })).toBeVisible();
+    const error = { code: "image_generation_uncertain", message: "请核对服务记录", retryable: false };
+    const failed: ChatMessage = { ...assistantMessage(`${text}\n\n图片部分：${error.message}`), payload: { agent: {
+      ...agent, status: "failed", error, events: [{ ...event, status: "failed", message: error.message }]
+    } } };
+    props.view.rerender(<ChatWorkspace {...props} messages={[message, failed]} chatBusy={false} />);
+    expect(screen.getByText(text)).toBeVisible();
+    expect(await screen.findByText(`图片部分：${error.message}`)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /重试回答|重新生成回答/ })).not.toBeInTheDocument();
+  });
+
   it("opens image saving without altering the composer draft", async () => {
     const asset: ChatAttachment = { id: "generated", origin: "generated", kind: "image", original_filename: "生成图片.png", parse_status: "parsed" };
     const pure: ChatMessage = { ...assistantMessage(""), payload: { agent: { provider: "responses", platform: "local", rounds: 1, status: "done", events: [], assets: [asset], output_blocks: [{ type: "image", asset_id: asset.id }] } } };
@@ -483,7 +829,7 @@ describe("ChatWorkspace", () => {
     expect(load).not.toHaveBeenCalled();
   });
 
-  it("shows an image failure once, with a retry on the answer and no error-only artifact", () => {
+  it("shows an image failure once without offering a fresh paid retry or an error-only artifact", () => {
     const error = "当前连接暂不支持生成图片。你可以继续聊天。";
     const failed = { ...assistantMessage(error), payload: { agent: {
       provider: "responses", platform: "local", rounds: 1, status: "failed" as const,
@@ -494,7 +840,7 @@ describe("ChatWorkspace", () => {
     expect(screen.getAllByText(error)).toHaveLength(1);
     expect(screen.getByText("未生成图片")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "查看与保存成果" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "重试回答" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /重试回答|重新生成回答/ })).not.toBeInTheDocument();
     expect(screen.queryByText("服务不可用")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("消息发送失败")).not.toBeInTheDocument();
   });
