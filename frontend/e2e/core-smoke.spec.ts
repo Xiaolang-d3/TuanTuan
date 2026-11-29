@@ -5,6 +5,21 @@ import { expect, seedFirstRunDone, test } from "./test-fixtures";
 // development server. CI must restore the candidate build before starting it.
 test.use({ baseURL: "http://127.0.0.1:4184" });
 
+test("core smoke: login artwork loads before authentication", async ({ page }) => {
+  const artworkResponse = page.waitForResponse(response =>
+    /\/auth-orbit-robot(?:-[\w-]+)?\.webp$/.test(new URL(response.url()).pathname)
+  );
+  await page.goto("/");
+  const response = await artworkResponse;
+  expect(response.status()).toBe(200);
+  expect(await page.evaluate(async src => {
+    const image = new Image();
+    image.src = src;
+    await image.decode();
+    return image.naturalWidth;
+  }, response.url())).toBeGreaterThan(300);
+});
+
 test("core smoke: account imports a file, chats with it and reloads saved history", async ({ page }) => {
   test.setTimeout(90_000);
   const email = `smoke-${randomUUID()}@local.test`;
