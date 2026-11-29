@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from app import db
 from app.agent.run_store import AgentRunStore
@@ -105,6 +106,22 @@ class KernelRoutingTest(unittest.TestCase):
         self.assertIn("测试回复", "".join(
             event.get("delta", "") for event in events if event.get("type") == "TEXT_MESSAGE_CONTENT"
         ))
+
+    def test_chat_previews_image_and_preserves_independent_text_even_with_old_flag(self) -> None:
+        conversation = create_conversation("显式生图入口")
+        runtime = FakeAgentRuntime()
+        with patch.dict(os.environ, {"CHAT_AUTO_IMAGE_ENABLED": "true"}), patch.object(main_module, "get_agent_runtime", return_value=runtime) as get_runtime:
+            for index, prompt in enumerate(("生成一张猫咪海报", "写一句文案，再生成一张猫咪海报", "再生成一张")):
+                status, _ = self.run_ag_ui(conversation["id"], prompt, f"preview-{index}")
+                self.assertEqual(status, 200)
+            self.assertEqual([call["user_content"] for call in runtime.calls], ["写一句文案", "再生成一张"])
+            self.assertEqual(get_runtime.call_count, 2)
+            self.assertTrue(all(call.kwargs.get("user_content") == "" for call in get_runtime.call_args_list))
+        with connect() as conn:
+            proposals = conn.execute("SELECT prompt,assistant_message_id FROM chat_image_proposals ORDER BY user_message_id").fetchall()
+            self.assertEqual([row["prompt"] for row in proposals], ["生成一张猫咪海报", "生成一张猫咪海报"])
+            self.assertTrue(all(row["assistant_message_id"] for row in proposals))
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM chat_image_operations").fetchone()[0], 0)
 
     def test_dsh_conversation_rejected_when_feature_disabled(self) -> None:
         conversation = create_conversation("DSH 对话", kernel="dsh")

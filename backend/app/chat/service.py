@@ -23,9 +23,30 @@ def save_chat_message(
     payload: dict[str, Any] | None = None,
     conversation_id: int | None = None,
     task_id: int | None = None,
+    *,
+    image_proposal: dict[str, str] | None = None,
+    run_id: str | None = None,
+    connection: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
-    with connect() as conn:
-        return _insert_chat_message(conn, role, content, payload, conversation_id, task_id)
+    """保存聊天消息，可在调用方事务中一起写入可信图片提案和 run 绑定。"""
+    if image_proposal is not None and (role != "user" or run_id is None):
+        raise ValueError("图片建议必须属于已绑定运行的原始用户消息")
+    with (connect() if connection is None else nullcontext(connection)) as conn:
+        message = _insert_chat_message(conn, role, content, payload, conversation_id, task_id)
+        if image_proposal is not None:
+            conn.execute(
+                "INSERT INTO chat_image_proposals(request_id,user_message_id,prompt) VALUES (?,?,?)",
+                (image_proposal["request_id"], message["id"], image_proposal["prompt"]),
+            )
+        if run_id is not None:
+            binding = conn.execute(
+                "UPDATE agent_execution_runs SET user_message_id=?, updated_at=CURRENT_TIMESTAMP "
+                "WHERE run_id=? AND conversation_id=? AND status='running' AND user_message_id IS NULL",
+                (message["id"], run_id, conversation_id),
+            )
+            if binding.rowcount != 1:
+                raise ValueError("无法将原始用户消息绑定到本次聊天运行")
+        return message
 
 
 def _insert_chat_message(
@@ -45,12 +66,6 @@ def _insert_chat_message(
     )
     row = conn.execute("SELECT * FROM chat_messages WHERE id = ?", (cursor.lastrowid,)).fetchone()
     return row_to_dict(row)
-
-
-
-
-
-
 
 
 def default_conversation_id() -> int:
@@ -329,6 +344,14 @@ def save_stream_result(
         if any(row is None for row in asset_rows):
             raise ValueError("生成图片资源不可用")
         bound_ids = {row["message_id"] for row in asset_rows if row["message_id"] is not None}
+        proposal = None
+        if result.status == "done" and not asset_ids:
+            proposal = conn.execute(
+                "SELECT p.request_id,p.prompt,p.assistant_message_id FROM chat_image_proposals p "
+                "JOIN chat_messages u ON u.id=p.user_message_id "
+                "WHERE u.id=? AND u.conversation_id=? AND u.role='user'",
+                (user_message["id"], conversation_id),
+            ).fetchone()
         if bound_ids:
             if len(bound_ids) != 1 or any(row["message_id"] is None for row in asset_rows):
                 raise ValueError("图片的消息绑定不一致")
@@ -337,10 +360,25 @@ def save_stream_result(
             ).fetchone())
             if assistant_message is None:
                 raise ValueError("图片所属消息不可用")
+        elif proposal is not None and proposal["assistant_message_id"] is not None:
+            assistant_message = row_to_dict(conn.execute(
+                "SELECT * FROM chat_messages WHERE id=? AND conversation_id=? AND role='assistant'",
+                (proposal["assistant_message_id"], conversation_id),
+            ).fetchone())
+            if assistant_message is None:
+                raise ValueError("图片提案所属消息不可用")
         else:
+            assistant_payload = {"agent": public_result}
+            if proposal is not None:
+                assistant_payload["image_proposal"] = {"request_id": proposal["request_id"], "prompt": proposal["prompt"]}
             assistant_message = _insert_chat_message(
-                conn, "assistant", result.content, {"agent": public_result}, conversation_id, task_id,
+                conn, "assistant", result.content, assistant_payload, conversation_id, task_id,
             )
+            if proposal is not None:
+                conn.execute(
+                    "UPDATE chat_image_proposals SET assistant_message_id=? WHERE request_id=?",
+                    (assistant_message["id"], proposal["request_id"]),
+                )
             conn.executemany(
                 "UPDATE chat_image_assets SET message_id = ? WHERE id = ? AND conversation_id = ?",
                 [(assistant_message["id"], asset_id, conversation_id) for asset_id in asset_ids],

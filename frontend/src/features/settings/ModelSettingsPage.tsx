@@ -278,7 +278,7 @@ export function ModelSettingsPage({
           <h3>默认模型</h3>
           <strong>{savedSettings.model_name || "尚未配置"}</strong>
           <p>{savedSettings.model_base_url || "使用服务商默认地址"}</p>
-          <p className="model-default-explanation">{savedSettings.model_name ? resolvedProtocol(savedSettings.model_name, savedSettings.model_protocol, savedSettings.model_base_url) === "images" ? "图片生成模型 · 普通文字请求会尝试使用已启用的聊天模型。" : "新对话默认使用此模型；图片生成请求可能自动选择其他模型。" : "配置默认模型后可开始对话。"}</p>
+          <p className="model-default-explanation">{savedSettings.model_name ? resolvedProtocol(savedSettings.model_name, savedSettings.model_protocol, savedSettings.model_base_url) === "images" ? "图片生成模型 · 普通文字请求会尝试使用已启用的聊天模型。" : "新对话默认使用此模型；确认生成图片后，系统会另选适用的图片模型。" : "配置默认模型后可开始对话。"}</p>
           <div className="model-current-meta">
             <em className={savedSettings.api_key_configured ? "success" : "warning"}>
               {savedSettings.api_key_configured ? <CheckCircle2 size={12} aria-hidden="true" /> : <TriangleAlert size={12} aria-hidden="true" />}

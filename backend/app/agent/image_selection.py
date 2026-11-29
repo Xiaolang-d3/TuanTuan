@@ -8,6 +8,7 @@ from ..db import connect
 from ..model_protocol import model_protocol_for_profile
 from ..models.image_adapters import image_adapter
 from ..models.selection import model_output_types, select_model_for_purpose
+from ..secret_store import SecretStoreUnavailable
 from . import settings
 from .model_purposes import selection_catalog
 
@@ -21,6 +22,14 @@ class ImageSelectionConflict(ValueError):
 
     def detail(self) -> dict:
         return {"code": self.code, "message": str(self)}
+
+
+class ImageModelUnavailable(ValueError):
+    """The selected image model could not be bound."""
+
+
+class ImageModelCredentialsUnavailable(SecretStoreUnavailable):
+    """The selected image model's credentials could not be read during binding."""
 
 
 class ImageSourceMissing(ValueError):
@@ -110,12 +119,17 @@ def bind_image_selection(operation: ImageOperation, profile_id: str | None, *, c
         if comparison_key is not None and comparison_key != preview["comparison_key"]:
             raise ImageSelectionConflict("model_selection_changed", "模型配置已变化，请确认后重新提交")
         if not preview["eligible"]:
-            raise ValueError(preview["reason"])
+            raise ImageModelUnavailable(preview["reason"])
         if preview["requires_confirmation"] and not (comparison_key and confirmed):
             raise ImageSelectionConflict("image_data_boundary_confirmation_required", "发送原图前，请确认目标模型服务")
         selected = preview["selection"]
-        connection = resolver("image", profile_id=selected["profile_id"],
-                              action="image_edit" if operation == "image.edit" else None)
+        try:
+            connection = resolver("image", profile_id=selected["profile_id"],
+                                  action="image_edit" if operation == "image.edit" else None)
+        except SecretStoreUnavailable as exc:
+            raise ImageModelCredentialsUnavailable(str(exc)) from exc
+        except ValueError as exc:
+            raise ImageModelUnavailable(str(exc)) from exc
         current = _preview(operation, profile_id, asset_id)
         if current["comparison_key"] != preview["comparison_key"]:
             raise ImageSelectionConflict("model_selection_changed", "模型配置已变化，请确认后重新提交")

@@ -20,6 +20,14 @@ def internal_model_selection(connection: dict[str, Any] | None) -> dict[str, Any
     if not connection:
         return {"selection_reason": "legacy_unbound"}
     result = {key: deepcopy(value) for key, value in connection.items() if key in _SELECTION_FIELDS}
+    if connection.get("image_intent") in ("text", "direct", "mixed"):
+        result["image_intent"] = connection["image_intent"]
+    image = connection.get("image_selection")
+    if isinstance(image, dict):
+        # Whitelist the independent binding; no credentials or nested turn plan.
+        result["image_selection"] = internal_model_selection({
+            key: value for key, value in image.items() if key in _SELECTION_FIELDS or key == "stage_selections"
+        })
     stages = connection.get("stage_selections")
     if isinstance(stages, dict):
         result["stage_selections"] = {

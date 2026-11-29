@@ -8,18 +8,22 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from PIL import Image
 
+from app.agent.run_store import AgentRunStore
 from app.agent.runtime import AgentRuntime
 from app.chat.image_assets import (asset_file, asset_thumbnail, begin_generation, delete_images,
-                                   image_generation_intent, persist_images, with_generation_prompts)
+                                   image_generation_intent, legacy_image_checkpoint_missing, persist_images,
+                                   read_interrupted_direct_image_operation,
+                                   with_generation_prompts)
 from app.chat.artifacts import SaveArtifactIn, message_artifacts, save_artifact
 from app.chat.conversations import create_conversation
 from app.chat.service import save_stream_result
 from app.db import DB_SCHEMA_VERSION, connect, init_db, json_dump
-from app.domain import AgentMessage, AgentRunResult, ModelRequest, ModelResponse, ModelStreamEvent
+from app.domain import AgentMessage, AgentRunResult, ModelRequest, ModelResponse
 from app.domain.agent import ModelImageOutput
 from app.models import ModelProviderError, ModelProviderRegistry
 from app.models.auto_negotiating import AutoNegotiatingModelProvider
 from app.models.openai_responses import OpenAIResponsesProvider
+from app.observability.model_context import public_model_selection
 from app.library.sources import delete_source, get_source_asset, get_source_file
 from app.tools import ToolRegistry
 from app.workspace import use_workspace
@@ -132,37 +136,6 @@ def test_native_text_only_response_is_image_failure_with_usage_preserved(streami
     assert record['total_tokens'] == 5 and record['response_id'] == raw.id
 
 
-def test_runtime_blocks_known_unsupported_images_before_provider_call(images):
-    from app.agent.model_router import ModelRouter
-    path, _ = images
-    provider = NS(name='fake', generate=AsyncMock(return_value=response()))
-    agent = runtime(provider)
-    selection = agent._current_model_selection()
-    connection = {**selection, 'capabilities': {'image_generation': 'unsupported'}}
-    agent._model_router = ModelRouter({'execute': connection}, {'execute': provider})
-    with use_workspace(1, path.parent):
-        init_db(); cid = create_conversation('不支持生图')['id']
-        result = asyncio.run(agent.run('帮我生成一张图片', conversation_id=cid, run_id='unsupported-image'))
-        assert result.error.code == 'image_generation_unsupported'
-        provider.generate.assert_not_awaited()
-        with connect() as conn:
-            assert conn.execute('SELECT COUNT(*) FROM chat_image_operations').fetchone()[0] == 0
-    actual, _ = agent._model_router.select('execute', ModelRequest(messages=[]))
-    assert actual is provider  # Text chat remains usable with the same profile.
-
-
-def test_runtime_waits_for_validated_image_before_publishing_caption():
-    async def stream(_request):
-        yield ModelStreamEvent(type='text_delta', delta='已经生成了图片')
-        yield ModelStreamEvent(type='completed', response=response('图片说明'))
-    provider = NS(name='fake', stream=stream)
-    events = []
-    async def publish(event): events.append(event)
-    result = asyncio.run(runtime(provider)._generate_response_unscoped(provider, ModelRequest(messages=[], image_generation=True), publish))
-    assert result.content == '图片说明'
-    assert not any(event.type == 'text_delta' for event in events)
-
-
 def test_native_stream_collects_final_item_without_base64_events():
     provider = OpenAIResponsesProvider(api_key='test-key', model='grok-4.7', base_url='https://provider.invalid/v1')
     image = NS(type='image_generation_call', id='ig_mock', status='completed', result=base64.b64encode(png()).decode())
@@ -232,120 +205,219 @@ def test_pending_no_retry_foreign_and_invalid_images(images):
     with pytest.raises(ValueError): asset_file('../elsewhere', path)
 
 
-def runtime(provider, model='grok-4.7'):
-    registry = ModelProviderRegistry(); registry.register(provider.name, provider)
-    return AgentRuntime(registry, ToolRegistry(), provider.name, 'local', 4, max_model_retries=3,
-                        model_selection={'profile_id': 'p', 'connection_id': 'c', 'profile_revision': 1,
-                                         'connection_revision': 1, 'model_name': model, 'model_protocol': 'auto'})
+IMAGE_MODELS = [('responses', 'grok-4.7'), ('images', 'gpt-image-2')]
 
 
-def test_runtime_pure_image_and_no_auto_retry(images):
-    path, cid = images
-    provider = NS(name='fake', generate=AsyncMock(return_value=response()))
-    with use_workspace(1, path.parent):
-        # workspace default database differs from explicit fixture database
-        init_db(); cid = create_conversation('纯图片')['id']
-        result = asyncio.run(runtime(provider).run('画一只猫', conversation_id=cid, run_id='pure-image'))
-        assert result.status == 'done' and result.content == '' and len(result.assets) == 1
-        assert provider.generate.await_count == 1 and provider.generate.call_args.args[0].image_generation
-        failed = NS(name='fake', generate=AsyncMock(side_effect=ModelProviderError('timeout', '请求超时', True)))
-        result = asyncio.run(runtime(failed).run('画一只猫', conversation_id=cid, run_id='failed-image'))
-        assert result.status == 'failed' and not result.error.retryable and failed.generate.await_count == 1
-        result = asyncio.run(runtime(failed).run('画一只猫', conversation_id=cid, run_id='failed-image'))
-        assert result.error.code == 'image_generation_uncertain' and failed.generate.await_count == 1
-        wrong = asyncio.run(runtime(provider, 'other').run('画一只猫', conversation_id=cid))
-        assert wrong.error.code == 'image_model_required' and provider.generate.await_count == 1
+@pytest.fixture(params=IMAGE_MODELS, ids=['responses', 'images'])
+def direct_agent(tmp_path, request):
+    protocol, model = request.param
+    provider = NS(
+        name=protocol,
+        generate=AsyncMock(side_effect=AssertionError('Chat must not call the image provider')),
+        stream=Mock(side_effect=AssertionError('Chat must not stream from the image provider')),
+    )
+    registry = ModelProviderRegistry()
+    registry.register(provider.name, provider)
+    selection = {'profile_id': 'p', 'connection_id': 'c', 'profile_revision': 1,
+                 'connection_revision': 1, 'model_name': model, 'model_protocol': protocol}
+    with use_workspace(1, tmp_path):
+        init_db()
+        cid = create_conversation('历史生图')['id']
+        store = AgentRunStore()
+        agent = AgentRuntime(registry, ToolRegistry(), provider.name, 'local', 4, max_model_retries=3,
+                             model_selection=selection, run_store=store)
+        yield NS(runtime=agent, provider=provider, store=store, cid=cid,
+                 selection={**selection, 'image_intent': 'direct'})
+    provider.generate.assert_not_called()
+    provider.stream.assert_not_called()
 
 
-def test_runtime_images_api_with_sse_nonstreaming_capability_and_replay(images):
-    from app.agent.model_router import ModelRouter
-    path, _ = images
-    provider = NS(name='images', generate=AsyncMock(return_value=response()))
-    agent = runtime(provider, 'gpt-image-2')
-    connection = {**agent._current_model_selection(), 'capabilities': {'image_generation': 'supported', 'streaming': 'unsupported'}}
-    agent._model_selection['stage_selections'] = {'execute': agent._current_model_selection()}
-    agent._model_router = ModelRouter({'execute': connection}, {'execute': provider})
-    events = []
-    async def publish(event): events.append(event)
-    with use_workspace(1, path.parent):
-        init_db(); cid = create_conversation('Images API')['id']
-        result = asyncio.run(agent.run('画一只猫', conversation_id=cid, run_id='packy-image', event_callback=publish))
-        assert result.status == 'done' and len(result.assets) == 1
-        assert result.assets[0]['model_name'] == 'gpt-image-2'
-        assert result.image_generation_prompt == provider.generate.call_args.args[0].messages[0].content
-        assert result.image_generation_prompt.startswith('画一只猫\n\n')
-        assert 'image-design · v1' in result.image_generation_prompt
+def _image_ledger():
+    with connect() as conn:
+        return (
+            [dict(row) for row in conn.execute('SELECT * FROM chat_image_operations ORDER BY id')],
+            [dict(row) for row in conn.execute('SELECT * FROM chat_image_assets ORDER BY id')],
+        )
+
+
+@pytest.mark.parametrize('receipt', ['completed', 'pending', 'missing', 'wrong-revision', 'wrong-conversation'])
+def test_frozen_direct_chat_only_reads_matching_image_receipts(direct_agent, receipt):
+    agent = direct_agent
+    run_id = 'legacy-direct-image'
+    original_prompt = '画一只猫\n\n这是历史提交的完整提示词。'
+    agent.store.start_run(run_id, conversation_id=agent.cid, task_id=None,
+                          user_content='画一只猫', model_selection=agent.selection)
+    assert agent.store.interrupt_active_runs() == 1
+
+    receipt_selection = dict(agent.selection)
+    if receipt == 'wrong-revision':
+        receipt_selection['connection_revision'] += 1
+    receipt_cid = create_conversation('其他对话')['id'] if receipt == 'wrong-conversation' else agent.cid
+    stored = None
+    if receipt != 'missing':
+        assert begin_generation(run_id, receipt_cid, receipt_selection) is None
+        if receipt != 'pending':
+            stored = persist_images(run_id, response('历史图片说明'), agent.selection['model_name'], prompt=original_prompt)
+    before = _image_ledger()
+
+    async def reconnect():
+        return [event async for event in agent.runtime.run_stream(
+            '生成替代图片', conversation_id=agent.cid, run_id=run_id, routing_content='生成替代图片',
+            # Reconnection may not replace the frozen binding, even with the receipt's revision.
+            model_selection={**receipt_selection, 'image_intent': 'text'},
+        )]
+
+    events = asyncio.run(reconnect())
+    assert events[-1].type == 'completed'
+    result = events[-1].result
+    if receipt == 'completed':
+        assert result.status == 'done' and result.error is None
+        assert result.content == stored['content']
+        assert result.assets == stored['assets']
+        assert result.output_blocks == stored['output_blocks']
+        assert result.image_generation_prompt == original_prompt
         assert asset_file(result.assets[0]['id'])[0].read_bytes() == png()
-        replay = asyncio.run(agent.run('画一只猫', conversation_id=cid, run_id='packy-image', event_callback=publish))
-        assert replay.assets == result.assets and provider.generate.await_count == 1
-        assert replay.image_generation_prompt == result.image_generation_prompt
-        assert any(event.event and event.event.tool_name == 'image_generation' for event in events)
+    else:
+        code, guidance = {
+            'pending': ('image_generation_uncertain', '请查看服务记录'),
+            'missing': ('chat_image_confirmation_required', '确认图片建议或使用图片工作台'),
+            'wrong-revision': ('image_operation_conflict', '模型配置版本不匹配'),
+            'wrong-conversation': ('image_operation_conflict', '不属于当前对话'),
+        }[receipt]
+        assert result.status == 'failed' and result.stop_reason == code
+        assert result.error.code == code and not result.error.retryable
+        assert guidance in result.content
+        assert not result.assets and result.image_generation_prompt is None
+    assert not any(event.event and event.event.tool_name == 'image_generation' and event.event.status == 'running'
+                   for event in events)
+    assert _image_ledger() == before
 
 
-def test_runtime_images_timeout_remains_nonretryable(images):
-    path, _ = images
-    provider = NS(name='images', generate=AsyncMock(side_effect=ModelProviderError('request_timeout', '超时', True)))
-    with use_workspace(1, path.parent):
-        init_db(); cid = create_conversation('Images 超时')['id']
-        agent = runtime(provider, 'gpt-image-2')
-        result = asyncio.run(agent.run('画一只猫', conversation_id=cid, run_id='packy-timeout'))
-        assert result.error.code == 'request_timeout' and not result.error.retryable
-        replay = asyncio.run(agent.run('画一只猫', conversation_id=cid, run_id='packy-timeout'))
-        assert replay.error.code == 'image_generation_uncertain'
-        assert provider.generate.await_count == 1
-
-
-@pytest.mark.parametrize('protocol', ['auto', 'images'])
-def test_runtime_selected_images_draws_architecture_without_text_planning(images, protocol):
-    path, _ = images
-    provider = NS(name='images', generate=AsyncMock(return_value=response()))
-    agent = runtime(provider, 'gpt-image-2')
-    agent._model_selection['model_protocol'] = protocol
-    agent._generate_for_stage = AsyncMock(side_effect=AssertionError('Image request must bypass text stages'))
-    with use_workspace(1, path.parent):
-        init_db(); cid = create_conversation('架构图')['id']
-        result = asyncio.run(agent.run('画一下agent智能体常见架构图', conversation_id=cid, run_id='image-architecture'))
-        assert result.status == 'done' and len(result.assets) == 1
-        provider.generate.assert_awaited_once()
-        request = provider.generate.call_args.args[0]
-        assert request.image_generation and request.messages[0].content.startswith('画一下agent智能体常见架构图\n\n')
-        assert 'image-design · v1' in request.messages[0].content
-        agent._generate_for_stage.assert_not_awaited()
-
-
-def test_runtime_natural_image_instruction_uses_images_without_text_planning(images):
-    path, _ = images
-    provider = NS(name='images', generate=AsyncMock(return_value=response()))
-    agent = runtime(provider, 'gpt-image-2')
-    agent._generate_for_stage = AsyncMock(side_effect=AssertionError('Image request must bypass text stages'))
-    prompt = '生成一张小猫玩小鱼玩具图'
-    with use_workspace(1, path.parent):
-        init_db(); cid = create_conversation('自然生图意图')['id']
-        result = asyncio.run(agent.run(prompt, conversation_id=cid, run_id='natural-image'))
-        assert result.status == 'done' and len(result.assets) == 1
-        provider.generate.assert_awaited_once()
-        submitted = provider.generate.call_args.args[0].messages[0].content
-        assert submitted.startswith(prompt + '\n\n') and 'image-design · v1' in submitted
-        assert result.image_generation_prompt == submitted
-        agent._generate_for_stage.assert_not_awaited()
-
-
-@pytest.mark.parametrize('prompt', ['你好', '可以生成图片吗', '总结这份文档\n画一只猫'])
-def test_runtime_selected_images_rejects_text_locally_without_paid_attempt(images, prompt):
-    path, _ = images
-    provider = NS(name='images', generate=AsyncMock())
-    agent = runtime(provider, 'gpt-image-2')
-    agent._generate_for_stage = AsyncMock(side_effect=AssertionError('Invalid image input must fail locally'))
-    with use_workspace(1, path.parent):
-        init_db(); cid = create_conversation('图片模型输入校验')['id']
-        result = asyncio.run(agent.run(prompt, conversation_id=cid, run_id='invalid-image-input'))
-        assert result.status == 'failed' and result.error.code == 'image_prompt_required'
-        assert '模型服务不可用' not in result.content
-        assert [event.tool_name for event in result.events] == ['image_generation']
-        agent._generate_for_stage.assert_not_awaited()
-        provider.generate.assert_not_awaited()
+@pytest.mark.parametrize(('receipt', 'expected'), [
+    ('done', 'done'),
+    ('pending', 'pending'),
+    ('missing', None),
+    ('missing-auto', None),
+    ('wrong-stage-revision', 'conflict'),
+    ('wrong-conversation', 'conflict'),
+    ('invalid', 'invalid'),
+])
+def test_v45_unmarked_run_recovers_only_its_durable_image_receipt(tmp_path, receipt, expected):
+    with use_workspace(1, tmp_path):
+        init_db()
         with connect() as conn:
-            assert conn.execute('SELECT COUNT(*) FROM chat_image_operations').fetchone()[0] == 0
+            # Replay the migrations from an existing v45 run without proposal storage.
+            conn.execute('DROP TABLE chat_image_proposals')
+            conn.execute('DELETE FROM schema_migrations WHERE version > 45')
+            conn.execute("INSERT INTO schema_migrations(version, name) VALUES (45, 'image_studio_history_and_works')")
+        cid = create_conversation('升级图片')['id']
+        run_id = 'v45-direct-image'
+        prompt = '生成一张图片：海边灯塔\n\n这是历史提交的完整提示词。'
+        selection = dict(profile_id='legacy-img', connection_id='legacy-c', profile_revision=1,
+                         connection_revision=1, model_name='gpt-image-2', model_protocol='images',
+                         selection_reason='image_intent', credential_fingerprint='previous-fingerprint')
+        if receipt in ('done', 'missing-auto'):
+            selection['selection_reason'] = 'explicit_profile'
+        if receipt == 'missing':
+            selection.update(model_name='grok-4.7', model_protocol='responses')
+        elif receipt == 'missing-auto':
+            selection['model_protocol'] = 'auto'
+        selection['policy_version'] = 1
+        selection['stage_selections'] = {stage: dict(selection) for stage in ('classify', 'plan', 'execute')}
+        store = AgentRunStore()
+        store.start_run(run_id, conversation_id=cid, task_id=None, user_content=prompt, model_selection=selection)
+        with connect() as conn:
+            user_id = conn.execute("INSERT INTO chat_messages(conversation_id,role,content) VALUES (?,'user',?)",
+                                   (cid, prompt)).lastrowid
+        store.bind_messages(run_id, user_message_id=user_id)
+        receipt_selection = public_model_selection(selection)
+        if receipt == 'wrong-stage-revision':
+            receipt_selection['stage_selections']['execute']['connection_revision'] += 1
+        stored = None
+        if expected is not None:
+            receipt_cid = create_conversation('其他对话')['id'] if receipt == 'wrong-conversation' else cid
+            begin_generation(run_id, receipt_cid, receipt_selection)
+            if receipt != 'pending':
+                stored = persist_images(run_id, response('历史图片说明'), selection['model_name'], prompt=prompt)
+        else:
+            # A matching binding in the same conversation under a different run is ineligible.
+            begin_generation('another-run', cid, receipt_selection)
+            persist_images('another-run', response(), selection['model_name'], prompt='另一次请求')
+        if receipt == 'invalid':
+            with connect() as conn:
+                conn.execute('UPDATE chat_image_operations SET result_json=? WHERE id=?', ('null', run_id))
+        assert store.interrupt_active_runs() == 1
+        before = _image_ledger()
+
+        init_db()
+        with connect() as conn:
+            assert conn.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0] == DB_SCHEMA_VERSION
+            assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='chat_image_proposals'").fetchone()
+        reopened_store = AgentRunStore()
+        run = reopened_store.get_run(run_id)
+        assert run['status'] == 'interrupted' and run['user_message_id'] == user_id
+        assert run['checkpoint'] is None and run['result'] is None
+        assert run['model_selection'] == selection and 'image_intent' not in run['model_selection']
+        operation = read_interrupted_direct_image_operation(run, cid)
+        if expected is None:
+            assert operation is None
+        else:
+            assert operation is not None and operation.status == expected
+        assert _image_ledger() == before
+
+        registry = ModelProviderRegistry()
+        lookup = Mock(side_effect=AssertionError('Recovery must not resolve a provider'))
+        registry.get = lookup
+        runtime = AgentRuntime(registry, ToolRegistry(), 'unconfigured', 'local', 1,
+                               model_selection={'selection_reason': 'legacy_unbound'}, run_store=reopened_store)
+
+        async def reconnect(conversation_id=cid):
+            return [event async for event in runtime.run_stream(
+                '替换输入', conversation_id=conversation_id, run_id=run_id, model_selection=receipt_selection,
+            )]
+
+        async def reconnect_concurrently():
+            return await asyncio.gather(reconnect(), reconnect())
+
+        if expected is None:
+            with pytest.raises(ModelProviderError) as error:
+                asyncio.run(reconnect())
+            assert error.value.code == 'run_checkpoint_unavailable'
+            assert reopened_store.get_run(run_id)['status'] == 'interrupted'
+        else:
+            events, replay = asyncio.run(reconnect_concurrently())
+            assert events[-1].type == replay[-1].type == 'completed'
+            result = events[-1].result
+            assert result == replay[-1].result
+            assert result.model_selection == public_model_selection(selection)
+            if receipt == 'done':
+                assert result.status == 'done'
+                assert result.content == stored['content']
+                assert result.assets == stored['assets']
+                assert result.output_blocks == stored['output_blocks']
+                assert result.image_generation_prompt == prompt
+                assert asset_file(result.assets[0]['id'])[0].read_bytes() == png()
+                other_cid = create_conversation('其他对话')['id']
+                with pytest.raises(ValueError, match='run_id 已属于其他对话'):
+                    asyncio.run(reconnect(other_cid))
+            else:
+                code = 'image_operation_conflict' if expected == 'conflict' else 'image_generation_uncertain'
+                assert result.status == 'failed' and result.error.code == code and not result.error.retryable
+                assert not result.assets and result.image_generation_prompt is None
+        lookup.assert_not_called()
+        assert _image_ledger() == before
+
+
+def test_forged_fresh_direct_selection_cannot_submit_an_image(direct_agent):
+    agent = direct_agent
+    result = asyncio.run(agent.runtime.run(
+        '生成一张小猫玩小鱼玩具图', conversation_id=agent.cid, run_id='forged-fresh-image',
+        model_selection={**agent.selection, 'capability_status': 'supported', 'image_confirmed': True},
+    ))
+    assert result.status == 'failed' and not result.assets
+    assert result.error.code == 'chat_image_confirmation_required' and not result.error.retryable
+    assert '确认图片建议或使用图片工作台' in result.content
+    assert _image_ledger() == ([], [])
 
 
 def test_image_api_private_archive_and_account_isolation(tmp_path, monkeypatch):
@@ -429,40 +501,44 @@ def test_upgrade_28_creates_assets_without_changing_history(images):
         assert conn.execute('SELECT COUNT(*) FROM chat_image_assets').fetchone()[0] == 0
 
 
-def test_native_stream_replay_and_message_save_are_idempotent(images):
-    from app.agent.run_store import AgentRunStore
+def test_direct_receipt_stream_replay_and_message_save_are_idempotent(direct_agent):
     from app.chat.service import save_chat_message
-    path, _ = images
-    class Provider:
-        name = 'fake'
-        calls = 0
-        async def stream(self, request):
-            self.calls += 1
-            yield ModelStreamEvent(type='image_progress', delta='generating')
-            yield ModelStreamEvent(type='completed', response=response())
-    provider = Provider()
-    with use_workspace(1, path.parent):
-        init_db(); cid = create_conversation('流式生图')['id']
-        user = save_chat_message('user', '画一只猫', {}, conversation_id=cid)
-        with connect() as conn:
-            tid = conn.execute('INSERT INTO conversation_tasks(conversation_id,title) VALUES (?,?)', (cid, '生图')).lastrowid
-        agent = runtime(provider)
-        agent._run_store = AgentRunStore()
-        async def collect():
-            return [e async for e in agent.run_stream('画一只猫', conversation_id=cid, task_id=tid, run_id='replay-image')]
-        first = asyncio.run(collect())
-        result = first[-1].result
-        assert result.status == 'done' and result.content == ''
-        assert any(e.event and e.event.tool_name == 'image_generation' for e in first)
-        replayed = asyncio.run(collect())[-1].result
-        assert replayed.assets == result.assets and provider.calls == 1
-        saved = save_stream_result(cid, tid, user, result)
-        again = save_stream_result(cid, tid, user, replayed)
-        assert saved['assistant_message']['id'] == again['assistant_message']['id']
-        assert saved['assistant_message']['payload']['agent']['image_generation_prompt'] == result.image_generation_prompt
-        assert result.image_generation_prompt.startswith('画一只猫\n\n')
-        with connect() as conn:
-            assert conn.execute("SELECT COUNT(*) FROM chat_messages WHERE conversation_id=? AND role='assistant'", (cid,)).fetchone()[0] == 1
+
+    agent = direct_agent
+    cid = agent.cid
+    user = save_chat_message('user', '画一只猫', {}, conversation_id=cid)
+    with connect() as conn:
+        tid = conn.execute('INSERT INTO conversation_tasks(conversation_id,title) VALUES (?,?)', (cid, '生图')).lastrowid
+    run_id = 'replay-image'
+    prompt = '画一只猫\n\n历史提交的原始提示词。'
+    agent.store.start_run(run_id, conversation_id=cid, task_id=tid,
+                          user_content=user['content'], model_selection=agent.selection)
+    assert begin_generation(run_id, cid, agent.selection) is None
+    stored = persist_images(run_id, response(), agent.selection['model_name'], prompt=prompt)
+    assert agent.store.interrupt_active_runs() == 1
+
+    async def collect():
+        return [event async for event in agent.runtime.run_stream(
+            '新的重连内容', conversation_id=cid, task_id=tid, run_id=run_id,
+        )]
+
+    first = asyncio.run(collect())
+    assert first[-1].type == 'completed'
+    result = first[-1].result
+    assert result.status == 'done' and result.content == '' and result.assets == stored['assets']
+    assert result.output_blocks == stored['output_blocks']
+    assert result.image_generation_prompt == prompt
+    saved = save_stream_result(cid, tid, user, result)
+
+    replay = asyncio.run(collect())
+    assert replay[-1].type == 'completed' and replay[-1].result == result
+    again = save_stream_result(cid, tid, user, replay[-1].result)
+    assert saved['assistant_message']['id'] == again['assistant_message']['id']
+    assert saved['assistant_message']['payload']['agent']['image_generation_prompt'] == prompt
+    with connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM chat_messages WHERE conversation_id=? AND role='assistant'", (cid,)).fetchone()[0] == 1
+        assert conn.execute('SELECT COUNT(*) FROM chat_image_operations').fetchone()[0] == 1
+        assert conn.execute('SELECT COUNT(*) FROM chat_image_assets').fetchone()[0] == 1
 
 
 def test_legacy_image_prompt_uses_its_own_completed_run_not_visible_repeat_or_other_conversations(images):
@@ -510,40 +586,59 @@ def test_storage_failure_rolls_back_and_keeps_attempt_blocked(images, monkeypatc
         begin_generation('disk-failure', cid, {}, path)
 
 
-def test_runtime_chat_model_falls_back_to_image_purpose_model(images, monkeypatch):
-    from contextlib import asynccontextmanager
+@pytest.mark.parametrize(('kernel', 'route_kind', 'has_receipt', 'expected'), [
+    ('tuantuan', '', False, 'run_checkpoint_unavailable'),
+    ('tuantuan', '', True, 'image_operation_conflict'),
+    ('dsh', '', True, None),
+    ('tuantuan', 'chat', True, None),
+])
+def test_v49_purpose_image_recovery_requires_matching_frozen_binding(tmp_path, kernel, route_kind, has_receipt, expected):
+    with use_workspace(1, tmp_path):
+        init_db()
+        with connect() as conn:
+            conn.execute('DROP TABLE chat_image_proposals')
+            conn.execute('DELETE FROM schema_migrations WHERE version > 49')
+            conn.execute("INSERT INTO schema_migrations(version, name) VALUES (49, 'legacy')")
+        cid = create_conversation('历史图片默认模型')['id']
+        run_id = 'old-purpose-image'
+        prompt = '生成一张图片：海边灯塔'
+        text_binding = dict(profile_id='text', connection_id='chat', profile_revision=1,
+                            connection_revision=1, model_name='gpt-5', model_protocol='responses')
+        store = AgentRunStore()
+        store.start_run(run_id, conversation_id=cid, task_id=None, user_content=prompt,
+                        model_selection=text_binding, kernel=kernel, route_kind=route_kind)
+        if has_receipt:
+            image_binding = dict(profile_id='image', connection_id='studio', profile_revision=1,
+                                 connection_revision=1, model_name='gpt-image-2', model_protocol='images')
+            begin_generation(run_id, cid, image_binding)
+            persist_images(run_id, response(), image_binding['model_name'], prompt=prompt)
+        assert store.interrupt_active_runs() == 1
+        init_db()
+        before = _image_ledger()
+        run = store.get_run(run_id)
+        assert legacy_image_checkpoint_missing(run) == (expected is not None)
+        operation = read_interrupted_direct_image_operation(run, cid)
+        if expected == 'image_operation_conflict':
+            assert operation is not None and operation.status == 'conflict'
+        else:
+            assert operation is None
+        if expected is not None:
+            registry = ModelProviderRegistry()
+            lookup = Mock(side_effect=AssertionError('Recovery must not resolve a provider'))
+            registry.get = lookup
+            runtime = AgentRuntime(registry, ToolRegistry(), 'unconfigured', 'local', 1, run_store=store)
 
-    path, _ = images
-    chat = NS(name='chat', generate=AsyncMock(return_value=response()))
-    image_provider = NS(name='images', generate=AsyncMock(return_value=response()))
+            async def reconnect():
+                return [event async for event in runtime.run_stream(prompt, conversation_id=cid, run_id=run_id)]
 
-    @asynccontextmanager
-    async def open_provider(connection):
-        yield image_provider
-
-    adapter = NS(size_for_wire=lambda operation, size: None, open=open_provider)
-    connection = {'profile_id': 'img', 'connection_id': 'ic', 'profile_revision': 1, 'connection_revision': 1,
-                  'model_name': 'gpt-image-2', 'model_protocol': 'images', 'model_base_url': ''}
-    monkeypatch.setattr('app.agent.model_purposes.resolve_purpose_connection', lambda purpose: connection)
-    monkeypatch.setattr('app.models.image_adapters.connection_image_adapter', lambda value: adapter)
-    with use_workspace(1, path.parent):
-        init_db(); cid = create_conversation('工作台生图')['id']
-        result = asyncio.run(runtime(chat, 'gpt-5').run('画一只猫', conversation_id=cid, run_id='purpose-image'))
-    assert result.status == 'done' and len(result.assets) == 1
-    assert chat.generate.await_count == 0 and image_provider.generate.await_count == 1
-    assert image_provider.generate.call_args.args[0].image_generation
-
-
-def test_runtime_chat_image_without_image_model_reports_setup(images, monkeypatch):
-    path, _ = images
-    chat = NS(name='chat', generate=AsyncMock(return_value=response()))
-
-    def missing(purpose):
-        raise ValueError('没有可用的图片模型')
-
-    monkeypatch.setattr('app.agent.model_purposes.resolve_purpose_connection', missing)
-    with use_workspace(1, path.parent):
-        init_db(); cid = create_conversation('工作台生图')['id']
-        result = asyncio.run(runtime(chat, 'gpt-5').run('画一只猫', conversation_id=cid))
-    assert result.status == 'failed' and result.error.code == 'image_model_required'
-    assert '图片生成模型' in result.error.message and chat.generate.await_count == 0
+            if has_receipt:
+                result = asyncio.run(reconnect())[-1].result
+                assert result.status == 'failed' and result.error.code == expected
+                assert not result.assets and not result.error.retryable
+            else:
+                with pytest.raises(ModelProviderError) as error:
+                    asyncio.run(reconnect())
+                assert error.value.code == expected
+                assert store.get_run(run_id)['status'] == 'interrupted'
+            lookup.assert_not_called()
+        assert _image_ledger() == before

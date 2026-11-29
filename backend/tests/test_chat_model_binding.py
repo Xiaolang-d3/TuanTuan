@@ -7,8 +7,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app import db
-from app.chat import execution, run_recovery
+from app.agent.run_store import AgentRunStore
+from app.chat import execution, run_messages, run_recovery
+from app.chat.image_assets import IMAGE_REPEAT_PREFIX, IMAGE_REPEAT_SUFFIX, begin_generation, persist_images
+from app.chat.service import save_chat_message
 from app.db import connect
+from app.workspace import use_workspace
+from test_chat_image_generation import response as image_response
 from app.domain import AgentClarification, AgentRunResult, AgentRunSnapshot, AgentStreamEvent, ClarificationOption
 from app.main import app
 from app.secret_store import SecretStoreUnavailable
@@ -91,41 +96,184 @@ class ChatModelBindingTest(unittest.TestCase):
         with patch.object(execution, "get_agent_runtime", return_value=runtime) as resolve:
             response = self.stream("public-binding")
         self.assertEqual(response.status_code, 200)
-        resolve.assert_called_once_with(None, selection=None, user_content="你好", has_image_input=False, allow_chatgpt_subscription=True)
+        resolve.assert_called_once_with(None, selection=None, user_content="", has_image_input=False, allow_chatgpt_subscription=True)
+        self.assertEqual(runtime.inputs, ["你好"])
+        with use_workspace(1):
+            self.assertEqual(AgentRunStore().get_run("public-binding")["route_kind"], "chat")
         self.assertNotIn("secret_ref", response.text)
         messages = self.client.get(f"/chat/messages?conversation_id={self.conversation['id']}").json()
         agent = messages[-1]["payload"]["agent"]
         self.assertEqual(agent["model_selection"]["profile_id"], "account-default")
         self.assertNotIn("secret_ref", json.dumps(agent))
 
-    def test_image_request_passes_intent_before_binding_and_keeps_routing_reason(self):
-        binding = {**selection("image-model"), "model_name": "gpt-image-2", "selection_reason": "image_intent"}
-        runtime = BoundRuntime(binding)
+    def test_direct_image_proposal_does_not_need_a_text_binding_or_credentials(self):
         prompt = "生成一张小猫玩小鱼玩具图"
-        with patch.object(execution, "get_agent_runtime", return_value=runtime) as resolve:
-            response = self.stream("auto-image", {"modelProfileId": "chat-model"}, content=prompt)
+        with patch.object(execution, "get_agent_runtime", side_effect=SecretStoreUnavailable("文字模型凭证不可用")) as resolve:
+            response = self.stream("image-proposal", {"modelProfileId": "chat-model"}, content=prompt)
         self.assertEqual(response.status_code, 200)
-        resolve.assert_called_once_with("chat-model", selection=None, user_content=prompt, has_image_input=False, allow_chatgpt_subscription=True)
-        self.assertEqual(runtime.calls[0]["model_selection"]["selection_reason"], "image_intent")
-        self.assertEqual(runtime.calls[0]["model_selection"]["profile_id"], "image-model")
+        resolve.assert_not_called()
+        messages = self.client.get(f"/chat/messages?conversation_id={self.conversation['id']}").json()
+        self.assertEqual(messages[0]["content"], prompt)
+        self.assertEqual(messages[1]["payload"]["image_proposal"]["prompt"], prompt)
+        self.assertEqual(messages[1]["payload"]["agent"]["rounds"], 0)
+        self.assertNotIn("profile_id", messages[1]["payload"]["agent"]["model_selection"])
 
-    def test_repeat_resolves_before_binding_but_preserves_visible_user_text_and_replay(self):
-        binding = {**selection("image-model"), "selection_reason": "image_intent"}
+    def test_interrupted_proposal_reuses_server_prompt_without_model_lookup(self):
+        cid = self.conversation["id"]
+        prompt = "生成一张海边灯塔图"
+        request_id = "439ba02c-8a26-46ba-84e6-fb40a42e2aac"
+        with use_workspace(1):
+            store = AgentRunStore()
+            store.start_run("interrupted-proposal", conversation_id=cid, task_id=None,
+                            user_content=prompt, route_kind="image_proposal")
+            save_chat_message("user", prompt, conversation_id=cid,
+                              image_proposal={"request_id": request_id, "prompt": prompt},
+                              run_id="interrupted-proposal")
+            self.assertEqual(store.interrupt_active_runs(), 1)
+        with patch.object(execution, "get_agent_runtime", side_effect=AssertionError("unexpected model lookup")):
+            restored = self.stream("interrupted-proposal", content="修改原描述")
+            self.assertEqual(restored.status_code, 200, restored.text)
+            self.assertEqual(self.stream("interrupted-proposal", content="再修改").status_code, 200)
+        messages = self.client.get(f"/chat/messages?conversation_id={cid}").json()
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[0]["content"], prompt)
+        self.assertEqual(messages[1]["payload"]["image_proposal"], {"request_id": request_id, "prompt": prompt})
+        with use_workspace(1), connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM chat_image_operations").fetchone()[0], 0)
+
+    def test_interrupted_mixed_proposal_can_resume_its_frozen_text(self):
+        cid = self.conversation["id"]
+        run_id = "interrupted-mixed"
+        text = "介绍灯塔的历史"
+        prompt = "生成一张海边灯塔图"
+        original = f"{text}，然后{prompt}"
+        proposal = {"request_id": "439ba02c-8a26-46ba-84e6-fb40a42e2aac", "prompt": prompt}
+        binding = selection()
+        with use_workspace(1):
+            store = AgentRunStore()
+            save_chat_message("user", "我们在讨论海边灯塔。", conversation_id=cid)
+            store.start_run(run_id, conversation_id=cid, task_id=None, user_content=text, model_selection=binding)
+            save_chat_message("user", original, conversation_id=cid, image_proposal=proposal, run_id=run_id)
+            self.assertEqual(store.interrupt_active_runs(), 1)
+        current = self.client.get(f"/agent/runs/current?conversation_id={cid}").json()["run"]
+        self.assertTrue(current["can_resume"])
         runtime = BoundRuntime(binding)
-        prompt = "生成一张图片，画面是小猫玩小鱼玩具。"
-        with patch.object(execution, "resolve_image_followup", return_value=prompt) as followup, patch.object(execution, "get_agent_runtime", return_value=runtime) as resolve:
+        with patch.object(execution, "get_agent_runtime", return_value=runtime):
+            restored = self.stream(run_id, content="被更改的重连内容")
+        self.assertEqual(restored.status_code, 200, restored.text)
+        self.assertEqual(runtime.inputs, [text])
+        self.assertEqual(runtime.calls[0]["routing_content"], text)
+        self.assertEqual([message.content for message in runtime.calls[0]["history"]], ["我们在讨论海边灯塔。"])
+        messages = self.client.get(f"/chat/messages?conversation_id={cid}").json()
+        self.assertEqual(len(messages), 3)
+        self.assertEqual(messages[1]["content"], original)
+        self.assertEqual(messages[2]["payload"]["image_proposal"], proposal)
+        with use_workspace(1), connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM chat_image_operations").fetchone()[0], 0)
+
+    def test_first_save_failure_rolls_back_run_message_and_proposal(self):
+        cid = self.conversation["id"]
+        run_id = "rolled-back-image-proposal"
+        prompt = "生成一张海边灯塔图"
+
+        def fail_after_insert(*args, **kwargs):
+            save_chat_message(*args, **kwargs)
+            raise ValueError("injected failure after binding the first message")
+
+        with patch.object(run_messages, "save_chat_message", side_effect=fail_after_insert):
+            rejected = self.stream(run_id, content=prompt)
+        self.assertEqual(rejected.status_code, 409, rejected.text)
+        with use_workspace(1), connect() as conn:
+            self.assertIsNone(AgentRunStore().get_run(run_id))
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM chat_image_proposals").fetchone()[0], 0)
+        self.assertEqual(self.stream(run_id, content=prompt).status_code, 200)
+        messages = self.client.get(f"/chat/messages?conversation_id={cid}").json()
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[1]["payload"]["image_proposal"]["prompt"], prompt)
+
+    def test_v45_missing_grok_image_receipt_cannot_fall_into_text(self):
+        cid = self.conversation["id"]
+        for case, protocol, prompt, route_kind, blocked in (
+            ("responses", "responses", "生成一张海边灯塔图", "", True),
+            ("auto", "auto", "生成图片：一座海边灯塔", "", True),
+            ("ordinary-text", "responses", "请解释海边灯塔的历史", "", False),
+            ("current-chat", "auto", "生成图片：一座海边灯塔", "chat", False),
+        ):
+            with self.subTest(case=case):
+                run_id = f"grok-{case}"
+                binding = {**selection(), "model_name": "grok-4.7", "model_protocol": protocol,
+                           "model_base_url": "https://api.x.ai/v1", "selection_reason": "default_profile"}
+                with use_workspace(1):
+                    store = AgentRunStore()
+                    store.start_run(run_id, conversation_id=cid, task_id=None, user_content=prompt,
+                                    model_selection=binding, route_kind=route_kind)
+                    save_chat_message("user", prompt, conversation_id=cid, run_id=run_id)
+                    self.assertEqual(store.interrupt_active_runs(), 1)
+                runtime = BoundRuntime(binding)
+                with patch.object(execution, "get_agent_runtime", return_value=runtime) as resolve:
+                    result = self.stream(run_id, content="替换恢复输入")
+                if blocked:
+                    self.assertEqual(result.status_code, 409, result.text)
+                    resolve.assert_not_called()
+                    self.assertEqual(runtime.inputs, [])
+                else:
+                    self.assertEqual(result.status_code, 200, result.text)
+                    self.assertEqual(runtime.inputs, [prompt])
+
+    def test_v45_image_receipts_recover_through_api_without_model_lookup(self):
+        for state in ("done", "pending", "missing"):
+            with self.subTest(state=state):
+                cid = self.conversation["id"]
+                run_id = f"v45-{state}"
+                prompt = "生成一张海边灯塔图"
+                binding = {**selection("removed-image"), "model_protocol": "images", "selection_reason": "image_intent"}
+                with use_workspace(1):
+                    store = AgentRunStore()
+                    store.start_run(run_id, conversation_id=cid, task_id=None, user_content=prompt, model_selection=binding)
+                    user = save_chat_message("user", prompt, conversation_id=cid)
+                    store.bind_messages(run_id, user_message_id=user["id"])
+                    if state != "missing":
+                        begin_generation(run_id, cid, binding)
+                    receipt = persist_images(run_id, image_response(), binding["model_name"], prompt=prompt) if state == "done" else None
+                    self.assertEqual(store.interrupt_active_runs(), 1)
+                    run = store.get_run(run_id)
+                    self.assertNotIn("image_intent", run["model_selection"])
+                    self.assertEqual(execution._durable_run_payload(run)["can_resume"], state != "missing")
+                with patch.object(execution, "get_agent_runtime", side_effect=AssertionError("unexpected model lookup")):
+                    replay = self.stream(run_id, content="change the prompt")
+                    if state == "missing":
+                        self.assertEqual(replay.status_code, 409)
+                        continue
+                    self.assertEqual(replay.status_code, 200, replay.text)
+                    self.assertEqual(self.stream(run_id).status_code, 200)
+                with use_workspace(1), connect() as conn:
+                    finished = store.get_run(run_id)
+                    result = finished["result"]
+                    row = conn.execute("SELECT status FROM chat_image_operations WHERE id=?", (run_id,)).fetchone()
+                    self.assertEqual(row[0], "done" if receipt else "started")
+                    if receipt:
+                        self.assertEqual(result.assets, receipt["assets"])
+                        self.assertEqual(result.image_generation_prompt, prompt)
+                        asset = conn.execute("SELECT message_id FROM chat_image_assets WHERE operation_id=?", (run_id,)).fetchone()
+                        self.assertEqual(asset[0], finished["assistant_message_id"])
+                    else:
+                        self.assertEqual(result.error.code, "image_generation_uncertain")
+                        self.assertFalse(result.error.retryable)
+
+    def test_repeat_proposal_preserves_visible_user_text_and_replay(self):
+        prompt = f"{IMAGE_REPEAT_PREFIX}生成一张小猫玩小鱼玩具图{IMAGE_REPEAT_SUFFIX}"
+        with patch.object(execution, "resolve_image_followup", return_value=prompt) as followup, patch.object(execution, "get_agent_runtime") as resolve:
             response = self.stream("repeat-image", content="再生成一张")
             self.assertEqual(response.status_code, 200)
             followup.assert_called_once_with("再生成一张", self.conversation["id"])
-            resolve.assert_called_once_with(None, selection=None, user_content=prompt, has_image_input=False, allow_chatgpt_subscription=True)
             replay = self.stream("repeat-image", content="改成其他内容")
             self.assertEqual(replay.status_code, 200)
             self.assertEqual(followup.call_count, 1)
-            self.assertEqual(resolve.call_count, 1)
-        self.assertEqual(runtime.inputs, [prompt])
-        self.assertEqual(runtime.calls[0]["model_selection"]["selection_reason"], "image_intent")
+            resolve.assert_not_called()
         messages = self.client.get(f"/chat/messages?conversation_id={self.conversation['id']}").json()
         self.assertEqual(messages[0]["content"], "再生成一张")
+        self.assertEqual(messages[1]["payload"]["image_proposal"]["prompt"], prompt)
         self.assertEqual(len(messages), 2)
 
     def test_waiting_resume_uses_original_versions_despite_explicit_new_model(self):

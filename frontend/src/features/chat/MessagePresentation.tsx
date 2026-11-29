@@ -4,7 +4,8 @@ import "./run-process.css";
 import "./research-sources.css";
 import { MarkdownContent, SourceFavicon, sourceDomain, type WebSource } from "./ChatMarkdown";
 export type { WebSource } from "./ChatMarkdown";
-import type { AgentRunResult, ChatClarification, ChatMessage, ChatSessionContext } from "./types";
+import type { AgentRunResult, ChatClarification, ChatImageProposalServices, ChatMessage, ChatSessionContext } from "./types";
+import { ImageProposal } from "./ImageProposal";
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { searchMetadataFromAgent, type SearchMetadata } from "./searchMetadata";
 import { webSearchTopicLabels } from "./webSearchOptions";
@@ -651,7 +652,9 @@ function SearchMetadataContent({ metadata }: { metadata: SearchMetadata[] }) {
   </span>)}</>;
 }
 
-export function ChatTurn({ state, chatBusy, stopping = false }: { state: MessageState; chatBusy: boolean; stopping?: boolean }) {
+export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: {
+  state: MessageState; chatBusy: boolean; stopping?: boolean; imageProposals?: ChatImageProposalServices;
+}) {
   const researchPanel = useContext(ResearchPanelActionsContext);
   const quoteSelection = useContext(QuoteSelectionContext);
   const deleteTurn = useContext(DeleteTurnContext);
@@ -672,6 +675,10 @@ export function ChatTurn({ state, chatBusy, stopping = false }: { state: Message
   const isActiveAssistant = (chatBusy && source.id < 0) || !!source.payload?.image_edit_pending;
   const agent = source.payload?.agent;
   const uncertainWrite = isUncertainWrite(agent);
+  // Reload starts a fresh turn. A paid image attempt may already have reached the provider.
+  const mayRegenerate = !uncertainWrite && !agent?.image_generation_prompt
+    && !agent?.assets?.some((asset) => asset.origin === "generated")
+    && !agent?.events.some((event) => event.tool_name === "image_generation");
   const resultContent = uncertainWrite && agent ? uncertainWriteAnswer(agent, source.content) : resultOnlyContent(source.content, Boolean(thoughtEvent?.message));
   const failed = source.payload?.agent?.status === "failed";
   const assets = source.payload?.agent?.assets ?? [];
@@ -714,9 +721,17 @@ export function ChatTurn({ state, chatBusy, stopping = false }: { state: Message
         {source.role === "assistant" ? (
           <>
             <RunProcess agent={source.payload?.agent} streaming={isActiveAssistant} stopping={stopping && isActiveAssistant} content={resultContent} />
-            {imagePending ? <section className="message-image-output" aria-label="输出结果"><ImageGenerationProgress /></section> : assets.length ? <section className="message-image-output" aria-label="输出结果">{blocks.length ? blocks.map((block, index) => block.type === "image" ? imageBlock(block.asset_id) : <MarkdownContent key={`text-${index}`} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{block.text}</MarkdownContent>) : resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}{assets.filter(asset => !seenAssets.has(asset.id)).map(asset => imageBlock(asset.id))}</section> : <>
+            {imagePending ? <section className="message-image-output" aria-label="输出结果">{resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}<ImageGenerationProgress /></section> : assets.length ? <section className="message-image-output" aria-label="输出结果">{blocks.length ? blocks.map((block, index) => block.type === "image" ? imageBlock(block.asset_id) : <MarkdownContent key={`text-${index}`} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{block.text}</MarkdownContent>) : resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}{assets.filter(asset => !seenAssets.has(asset.id)).map(asset => imageBlock(asset.id))}</section> : <>
               {resultContent ? <section className="message-result message-dialog" aria-label="输出结果"><MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent></section> : null}
             </>}
+            {source.id > 0 && !isActiveAssistant && (!agent || agent.status === "done") && source.payload?.image_proposal && imageProposals ? (
+              <ImageProposal
+                key={JSON.stringify([imageProposals.scope, source.id, source.payload.image_proposal.request_id])}
+                messageId={source.id}
+                proposal={source.payload.image_proposal}
+                {...imageProposals}
+              />
+            ) : null}
             {!isActiveAssistant ? <div className="message-footer">
               {quoted ? <button type="button" className="message-quote-action" onMouseDown={(event) => event.preventDefault()} onClick={() => { quoteSelection?.(quoted); setQuoted(""); }}>针对这段提问</button> : null}
               <div className="message-footer-tools">
@@ -724,7 +739,7 @@ export function ChatTurn({ state, chatBusy, stopping = false }: { state: Message
                 <ActionBarPrimitive.Root className="message-actions" hideWhenRunning>
                   {(!assets.length || resultContent.trim()) ? <MessageCopyButton content={resultContent} label={assets.length ? "复制文字" : "复制回答"} /> : null}
                   {openDocument && source.id > 0 && !assets.length && resultContent.trim() ? <button type="button" className="message-icon-action" aria-label="编辑文档" title="将完整回答编辑为文档" onClick={() => openDocument(source.id)}><Pencil size={14} aria-hidden="true" /></button> : null}
-                  {!uncertainWrite && <ActionBarPrimitive.Reload className="message-icon-action" aria-label={failed ? "重试回答" : "重新生成回答"} title={failed ? "重试回答，将替换本轮及后续消息" : "重新生成，将替换本轮及后续消息"} aria-describedby={`regenerate-impact-${source.id}`}>
+                  {mayRegenerate && <ActionBarPrimitive.Reload className="message-icon-action" aria-label={failed ? "重试回答" : "重新生成回答"} title={failed ? "重试回答，将替换本轮及后续消息" : "重新生成，将替换本轮及后续消息"} aria-describedby={`regenerate-impact-${source.id}`}>
                     <RefreshCw size={14} aria-hidden="true" />
                   </ActionBarPrimitive.Reload>}
                   <GeneratedImageActions assets={assets} messageId={source.id} />
@@ -732,7 +747,7 @@ export function ChatTurn({ state, chatBusy, stopping = false }: { state: Message
               </div>
               {answerModelName ? <span className="message-answer-model" aria-label={`回答模型：${answerModelName}`} title={answerModelName}>{answerModelName}</span> : null}
             </div> : <WebSourcesPanel sources={webSources} onOpen={() => openResearch()} />}
-            {!uncertainWrite && <span className="message-action-hint sr-only" id={`regenerate-impact-${source.id}`}>重新生成将替换本轮及后续消息</span>}
+            {mayRegenerate && <span className="message-action-hint sr-only" id={`regenerate-impact-${source.id}`}>重新生成将替换本轮及后续消息</span>}
           </>
         ) : (
           <>

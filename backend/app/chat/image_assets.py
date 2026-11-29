@@ -5,41 +5,417 @@ import base64
 import json
 import re
 import uuid
+from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
+from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from PIL import Image, UnidentifiedImageError
 
 from ..db import connect, json_dump
-from ..domain import ModelResponse
+from ..domain import AgentRunResult, ModelResponse, ToolError, ToolEvent
+from ..model_protocol import resolve_model_protocol
 from ..models import ModelProviderError
+from ..observability.model_context import public_model_selection
 from ..workspace import resolve_document_dir
 
 
+ImageIntent = Literal['direct', 'mixed', 'text']
+IMAGE_REPEAT_PREFIX = "生成一张图片，沿用以下画面要求，重新创作一个版本：\n\n"
+IMAGE_REPEAT_SUFFIX = "\n\n仅生成一张新图片。"
+
+_QUOTE = re.compile(r'“[^“”]*”|‘[^‘’]*’|「[^「」]*」|『[^『』]*』|"[^"]*"|(?<!\w)\x27[^\x27\n]+\x27|```[\s\S]*?(?:```|\Z)|`[^`\n]*`|(?m:^[ \t]*>[^\n]*)')
+_BREAK = re.compile(r"[，,。！？!?；;\n]+|(?<!\d)[：:]|[：:](?!\d)|\.(?=\s|$)")
+_ZH_FRAMING = r"请你|请|帮我|帮忙|能不能|可不可以|能否|可以|你能|你可以|麻烦你|麻烦|我想要|我想|我需要|我要|用\s*Grok|现在|立即|马上|先"
+_ZH_FRAME = re.compile(rf"^(?:(?:{_ZH_FRAMING})\s*)+", re.I)
+_ZH_IMAGE_FRAME = re.compile(rf"^(?:(?:{_ZH_FRAMING}|给我|为我)\s*)+", re.I)
+_EN_FRAME = re.compile(r"^(?:(?:please|can you|could you|would you|first)\s+)+", re.I)
+_IMAGE_NOUN = r"(?:图片|图像|插画|海报|壁纸|封面图?|照片|宣传图|配图|图|banner)"
+_DIAGRAM = r"(?:图表|思维导图|流程图|时序图|架构图|折线图|柱状图|饼图|Mermaid)"
+_IMAGE_VERB = r"(?:生成|绘制|画(?:一下|出)?|制作|做|设计|出|配|来)"
+_COUNTER = r"(?:(?:这|那|[一二两三四五六七八九十几\d]+)?[张幅]|(?:一)?个)"
+_POLITE_END = r"(?:给我)?(?:吧|好吗|可以吗|行吗)?"
+_IMAGE_OBJECT = re.compile(rf"(?P<subject>.*?)(?P<noun>{_IMAGE_NOUN}|{_DIAGRAM}){_POLITE_END}$", re.I)
+_DRAW_SUBJECT = re.compile(rf"画(?:出)?(?:[一二两三四五六七八九十\d]+[只条头棵座朵]|{_COUNTER})(?P<subject>.+)$")
+_ZH_NON_IMAGE_OBJECT = re.compile(r"^(?:一?[个段份篇首套]|几[段篇])?\s*(?:Python|JavaScript|JS|TypeScript|TS)?\s*(?:代码|程序|脚本|接口|教程|文档|提示词|prompt|文章|视频|方案|建议|思路|文案|说明|文字|标题|PPT|演示文稿|诗)", re.I)
+_EN_IMAGE_OBJECT = re.compile(
+    r"(?:(?:an?|the|one|two|three|\d+)\s+)?(?:(?!\b(?:python|script|program|code|tutorial|guide|article|poem|prompt|video|presentation|document|description|story)\b)[\w-]+\s+)*?"
+    r"(?P<noun>images?|pictures?|illustrations?|posters?|paintings?|photos?|banners?)\b"
+    r"(?P<details>(?:\s+(?:of|for|with|showing|depicting|featuring|in|on|about)\s+.+|\s+please)?)$",
+    re.I,
+)
+# These patterns describe a clause's role, not words disallowed inside a visual.
+# E.g. a poster displaying a price can be an image request; a quote for making
+# that poster, or a poster generation prompt, is not one.
+_META = re.compile(
+    r"这(?:个|项)?(?:句(?:话)?|需求|指令|请求|说法|命令|表达)(?:请?先记下|是(?:不是)?|有没有|有(?:没有)?语病|怎么理解|怎么改)|"
+    r"(?:这|只|仅)?(?:是|作为)(?:一?个)?(?:例子|示例|引用)$|"
+    r"(?:(?:大概|预计|估计)?(?:要|得|需要)?(?:花)?多少钱|多少费用|收费吗|怎么收费|(?:费用|价格|成本|预算)(?:是?多少|怎么算))$|"
+    r"(?:怎么做|怎么设计|是什么意思|有什么原理|怎么生成|是否可行|能实现吗|能做到吗)$|"
+    r"\b(?:how much (?:does|would|will) it (?:cost|be)|what (?:does|would) it cost|"
+    r"is (?:it|that) (?:possible|grammatical)|is (?:an? )?example|as an example)$",
+    re.I,
+)
+_NO_ACTION = re.compile(
+    r"^(?:(?:请|先(?!给|写|提供)|现在|不过|但是?|实际(?:上)?|然后|之后|接着|并且?|再|but\b|however\b|please\b)\s*)*(?:"
+    r"(?:只(?:需要|要|需|给)|仅(?:需要|要|需|给)|先(?:给|写|提供))(?:我|给我)?\s*(?:提示词|prompt)|"
+    r"(?:请)?(?:不要|不用|不必|别|无需|先别|暂(?:时)?不)(?:真的|实际|现在|立刻|立即|马上|直接|再|去|帮我)*"
+    rf"(?:生图|做图|执行|出图|(?:生成|绘制|画|制作|做)(?=\s*(?:$|[吧了，,。！!；;\n]|{_COUNTER}|{_IMAGE_NOUN}|它|这个|这幅|这张)))|"
+    r"(?:(?:如果|若|等|待|只有).+|(?:确认|批准|审核|回复|授权)(?:通过)?后)(?:再|才|就)(?:生成|生图|绘制|画|制作|做图|执行|做|出图)|"
+    r"(?:if|once|after)\s+(?:I|we|you)\s+(?:confirm|approve|agree|reply|say yes)\b|"
+    r"(?:等|待)(?:我|你|用户)?(?:先)?(?:确认|批准|审核|回复|授权)(?:后|为止|再说)?$|"
+    r"(?:please\s+)?(?:wait|hold off|pause)(?:\s+until|\s+for)\s+.*\b(?:approval|confirmation|confirm|approve|say yes)\b|"
+    r"(?:only|just)\s+(?:give|write|provide|want|need)\b.*\b(?:prompt|text|instructions)\b|"
+    r"(?:do not|don['’]t|no need to|not yet)\s+(?:actually\s+)?(?:generate|create|draw|paint|execute|make)\b)",
+    re.I,
+)
+# Inspect timing controls across the whole unquoted turn before splitting the
+# text and image tasks. An ordinary sequence ("write, then draw") is not a hold.
+_IMAGE_TIMING_CONSTRAINT = re.compile(
+    r"先(?:来|向我)?问(?:我|一下)|先(?:跟|和|找|向)我(?:确认|核实)|"
+    r"(?:先|前)(?:向我)?(?:征得|征求|取得|获得)(?:我(?:的)?)?(?:同意|确认|授权|意见)|"
+    r"(?:等|待)(?:我|你|用户)(?:先)?(?:说|发消息|看过|看完|过目|同意|点头|确认|批准|授权|回复|答复)|"
+    r"(?:我(?:的|先)?(?:同意|点头|确认|批准|授权|回复|答复)|(?:审核|审批)(?:通过)?)(?:了|以后|之后|后)?[，,\s]*(?:再|才)(?:可以|能|允许|开始|动手|继续|做|生成|画|出图|生图|执行)|"
+    r"(?:没有|未经|未获|未得到)(?:我|用户)(?:的)?(?:同意|确认|批准|授权)|"
+    r"(?:别|不要|不用|不必|先别|暂(?:且|时)不)(?:现在|真(?:的)?|实际|立刻|立即|马上|直接|急着|按[^，,。；;\n]{1,24}?)?(?:就)?"
+    r"(?:生图|出图|动手|开始|(?:生成|画|做)(?=这[张幅]|它|[吧了，,。！!；;\n]|$))|"
+    r"(?:晚点|之后|稍后|明天|明晚|后天|下(?:周|星期|月))\s*再\s*(?:开始|动手|生成|画|出图|生图|做|执行)|"
+    r"先(?:沟通|讨论|对齐|了解|澄清)[^，,。；;\n]{0,10}(?:需求|细节|方案|要求)|"
+    r"(?:先(?:把.{1,24}?(?:给|发给|发|让)我|(?:给|让)我)(?:看(?:看|一下|(?:方案|草图|预览|效果))|过目|审阅|确认)|"
+    r"先(?:给我|发我|提供)(?:一份|一版|个)?(?:设计|生图|出图)?方案(?=$|[。！？!?；;\n]))|"
+    r"\b(?:ask (?:me|us)(?: first| for (?:permission|approval|confirmation)| before (?:you |actually )?(?:generat|creat|draw|paint|render|mak|start|proceed|do))|"
+    r"(?:check with|run it by) (?:me|us)\b)|"
+    r"\b(?:ask for|get|seek|request|obtain|wait for|await|need|require) (?:my|our|the user['’]s|your) (?:approval|permission|confirmation|go-ahead|sign-off)\b|"
+    r"\b(?:wait|hold off|pause|(?:do not|don['’]t) (?:start|proceed|generat\w*|creat\w*|draw))\b[^;.!?\n]{0,64}\b(?:until|before)\s+(?:I|we|you|approval)\b|"
+    r"\b(?:if|once|after|until)\s+(?:I|we|you)\s+(?:confirm|approve|agree|reply|say yes|give (?:you )?(?:the )?go-ahead)\b|"
+    r"\b(?:show|send|give) (?:me|us) (?:the |your |a )?(?:concept|design|plan|proposal|preview) (?:first|for (?:review|approval))\b|"
+    r"\b(?:not (?:yet|right now)\b|(?:only|just) (?:write|draft|show|provide|give)[^;.!?\n]{0,80}\bfor now\b|"
+    r"hold off (?:on|before) (?:generating|creating|drawing|rendering)\b|"
+    r"(?:do it|(?:start|generat\w*|creat\w*|draw) (?:it|the (?:image|poster))) (?:later|tomorrow|next (?:week|month))\b)",
+    re.I,
+)
+# A cost condition in the user's instructions cannot be verified here. This is
+# a routing constraint, not a checkout or an upstream price check.
+_COST_CONSTRAINT = re.compile(
+    r"(?:不要|不用|不能|不许|不想|无需|不接受|不允许|别|不)(?:额外|实际|真的|任何|产生)*\s*(?:付费|收费|扣费|(?:花|支出)\s*(?:钱|费用))|"
+    r"(?:只(?:能|要|接受)|仅(?:限|接受)|必须|前提(?:是|要))\s*(?:免费|不收费|不扣费)|"
+    r"(?:成本|费用|花费|价格|预算)\s*(?:必须是|最多|不超过|上限(?:是|为)?|控制在|不能超过)|"
+    r"\b(?:do not|don['’]t|never|must not|cannot|can['’]t)\s+(?:actually\s+)?(?:spend|pay|charge|incur)\b|"
+    r"\b(?:only if (?:it(?: is|'s)|you can (?:do|make|generate) it) free|only (?:if )?free|must be free|"
+    r"(?:no|without) (?:any )?(?:extra |additional )?(?:fees?|charges?|(?:monetary )?costs?)|"
+    r"(?:cost|budget|price|spend(?:ing)?)\s*(?:must (?:be|stay)|at most|no more than|not exceed|under|below))\b|"
+    r"(?:如果|假如|若|要是)(?:需要|要|会|有|得|产生|额外)*\s*(?:收费|扣费|付费|付钱|花钱|费用)|"
+    r"\bif (?:there (?:is|are) (?:an? |any )?(?:fees?|charges?)|it (?:costs|requires payment)|I (?:have|need) to pay)\b",
+    re.I,
+)
+_ZH_TEXT_TASK = re.compile(
+    r"^(?:写(?:出|下|一下)?|撰写|起草|拟定|列出|提供|给出|给|准备|整理|编写|生成|创作|输出)\s*"
+    r"(?:.{0,32})(?:文案|文字|标题|标语|文章|摘要|总结|脚本|提示词|prompt|方案|建议|设计思路|说明|介绍|描述|报告|大纲|列表|邮件|文档|代码|分析|提纲)|"
+    r"^(?:用文字)?(?:总结|概括|归纳|比较|对比|分析|解释|说明|描述|翻译|介绍|推荐|评价|回答|改写|润色|复述|解读|检查|识别|读出).+",
+    re.I,
+)
+_EN_TEXT_TASK = re.compile(
+    r"^(?:(?:write|draft|provide|give|list|compose|outline|produce|generate)\s+.{0,80}\b"
+    r"(?:copy|captions?|titles?|headlines?|slogans?|prompts?|text|articles?|summar(?:y|ies)|reports?|scripts?|code|paragraphs?|emails?|notes?|explanations?)\b|"
+    r"(?:summari[sz]e|compare|analy[sz]e|explain|describe|translate|review|recommend|answer|rewrite|evaluate)\s+\S)",
+    re.I,
+)
+_ON_IMAGE = re.compile(
+    r"^写上|(?:写|放|加|印)(?:在|到)(?:这张|该|这幅)?(?:海报|图|封面|照片|插画)(?:上|里|中)|"
+    r"(?:海报|图片|画面)(?:上|里|中)(?:的)?(?:文案|文字|标题|标语)|\b(?:on|onto|inside|in)\s+(?:the|this)\s+(?:image|poster|picture|photo|illustration)\b",
+    re.I,
+)
+_CROSS_LANE = re.compile(
+    r"刚(?:刚)?(?:生成|画|制作|绘制)(?:的|好)?|上(?:面|一步)(?:生成|画|制作|绘制)(?:的|好)?|"
+    r"(?:上文|刚写|刚才写|前一步(?:的)?)(?:的)?(?:标题|文案|内容|文字|分析|结论)|"
+    r"(?:选(?:一个|出|中)|根据(?:以上|前面|上述)|对应的|按(?:刚|前面|上述))|"
+    r"(?:解释|分析|描述|解读|评价|检查|识别|读出)(?:一下)?(?:这张|这幅|该|那张)(?:图|海报|照片|封面|插画)|"
+    r"\b(?:(?:newly|just) (?:generated|created|drawn)|(?:image|picture|poster) (?:you|we) (?:just )?(?:generated|created|drew)|"
+    r"(?:copy|slogans?|headlines?) (?:you|we) (?:just )?wrote|"
+    r"(?:explain|analy[sz]e|describe|review|inspect) (?:the|this) (?:poster|picture|image|photo|illustration))\b",
+    re.I,
+)
+# Trailing clauses are not extra instructions unless positively recognized.
+# Quoted visual copy is opaque at this point (each quoted span is masked).
+_VISUAL_COLOR = r"(?:[浅深亮暗暖冷淡粉]?[红橙黄绿青蓝紫黑白灰棕金银米奶]色|黑白|彩色|暖色|冷色|暖色调|冷色调)"
+_VISUAL_QUALIFIER = re.compile(
+    rf"(?:背景(?:用|为|是)?\s*{_VISUAL_COLOR}|{_VISUAL_COLOR}(?:\s*(?:背景|底色|配色|为主|主色调))?|"
+    r"(?:构图(?:用|为)?\s*)?(?:竖版|横版|方形|居中(?:构图)?|对称(?:构图)?)|"
+    r"(?:比例(?:为|用)?\s*)?\d{1,3}\s*[：:]\s*\d{1,3}|"
+    r"(?:[铅钢毛]笔|水彩|油画|扁平|极简|写实|卡通|复古|像素|国风|赛博朋克)(?:画|风格)?|"
+    r"(?:标题|主标题|副标题|文案|(?:图上|海报上|画面上)的文字|文字)\s*(?:写|用|为|是|显示|写成)?\s*\ufffc+|"
+    r"(?:并\s*)?(?:写上|印上|标上|显示|排上)\s*(?:\ufffc+|[一二两三四五六七八九十\d]+句(?:宣传)?文案)|"
+    r"价格\s*(?:写|标|为)\s*\d{1,8}(?:\.\d{1,2})?\s*元|"
+    r"(?:不要画|不画)(?:一[座棵只条朵])?(?:山|树|人|猫|狗|花|鸟|云)|(?:不要|不加|无)(?:文字|水印|边框)|"
+    r"(?:一[只座条棵朵])?(?:蓝色的)?(?:海边灯塔|小狗)|"
+    r"(?:portrait|landscape|square)(?: format| orientation)?|(?:in )?(?:watercolou?r|oil paint|pixel art|minimalist style)|"
+    r"(?:with (?:a )?)?(?:navy|red|orange|yellow|green|blue|black|white|gr[ae]y|pink|purple|warm|cool) (?:background|palette)|"
+    r"(?:with )?(?:text|title|headline|caption)(?: reading| saying)?\s+\ufffc+)",
+    re.I,
+)
+# These signals also matter when a qualifier is embedded without punctuation.
+# The qualifier allowlist, not absence of these words, is what permits a suffix.
+_INLINE_CONDITION = re.compile(
+    r"(?:但是?|不过|前提是|除非|只有|如果|假如|否则|等我|收到我的|我说可以|同意后|通过后|"
+    r"明天|后天|下周|下个月|稍后|不着急|不急着|先别|先只|先确定|草案后|看完再)|"
+    r"\b(?:but|however|although|if|unless|until|before|once|after|whenever|when|pending|subject to|"
+    r"provided that|as long as|only after|only once|not yet|later|tomorrow|approval|permission|schedule)\b",
+    re.I,
+)
+_UNSUPPORTED_TASK = re.compile(
+    r"^(?:(?:把|将).{0,32})?(?:发给|发送|上传|保存|下载|发布|删除|运行|调用|执行)|"
+    r"^(?:send|save|publish|upload|download|delete|run|execute)\b", re.I,
+)
+_CLAUSE_EDGE = ' \t\r\n，,。；;.!！?？'
+_CONNECTOR = re.compile(
+    r"(?:然后再?|之后再?|接着|并且|并|同时|另外|以及|再|和)(?!次|说|比如)|"
+    r"(?<!\w)(?:and(?:\s+then)?|then|also|as well as)\s+", re.I,
+)
+
+
+def _image_clause(clause: str, *, image_model_selected: bool) -> bool:
+    head = _BREAK.split(clause, maxsplit=1)[0].strip()
+    if _META.search(head):
+        return False
+    # A beneficiary before the verb: “请为读书会配一张封面图”。
+    zh = _ZH_IMAGE_FRAME.sub('', head)
+    zh = re.sub(rf"^为[^\n，,。；;]{{1,32}}?(?={_IMAGE_VERB}{_COUNTER})", '', zh)
+    command = re.match(rf"^{_IMAGE_VERB}\s*(?P<object>.+)$", zh, re.I)
+    if command or re.match(rf"^{_COUNTER}", zh):
+        obj = command.group('object') if command else zh
+        target = _IMAGE_OBJECT.fullmatch(obj)
+        if _ZH_NON_IMAGE_OBJECT.match(obj):
+            return False
+        if target:
+            noun, subject = target['noun'], target['subject'].strip()
+            if re.fullmatch(_DIAGRAM, noun, re.I):
+                return image_model_selected and command is not None
+            return bool(subject) and (command is not None or re.fullmatch(_COUNTER, subject) is None or zh != head)
+        drawing = _DRAW_SUBJECT.fullmatch(zh)
+        if drawing:
+            subject = drawing['subject']
+            return not re.search(rf"{_IMAGE_NOUN}|{_DIAGRAM}|(?:怎么|如何|是否|能不能|可不可以|有没有)|(?:提示词|代码|教程|文档|例子|示例|报价|预算|步骤|吗|么)$", subject, re.I)
+    en = _EN_FRAME.sub('', head)
+    command_en = re.match(r"^(?:generate|create|draw|paint|make|design|render)\s+(?:me\s+)?(.+)$", en, re.I)
+    if command_en:
+        target_en = _EN_IMAGE_OBJECT.fullmatch(command_en[1])
+        if target_en:
+            # A bare “Can you generate an image?” asks about capability.
+            return not (re.match(r"^(?:please\s+)?(?:can|could|would) you\b", head, re.I)
+                        and re.fullmatch(rf"(?:an?\s+)?{target_en['noun']}", command_en[1], re.I))
+    return False
+
+
+def _text_clause(clause: str) -> bool:
+    zh = _ZH_FRAME.sub('', clause)
+    if _ON_IMAGE.search(zh):
+        return False
+    return bool(_ZH_TEXT_TASK.match(zh) or _EN_TEXT_TASK.match(_EN_FRAME.sub('', clause)))
+
+
+_MixedRequest = tuple[str, str, bool]
+
+
+def _parse_image_request(text: str, *, image_model_selected: bool) -> tuple[ImageIntent, _MixedRequest | None]:
+    original = text.strip()
+    # Legacy composer input can start a multiline request heading with a stray
+    # opening quote. A balanced quotation is never an executable instruction.
+    if re.match(r'^[“"「『](?:请|帮我|麻烦|生成|绘制|画)[^\n]+[：:]\s*\n', original) and not _QUOTE.match(original):
+        original = original[1:]
+    original = re.sub(r"^(?:具体要求如下|要求如下|请按以下要求(?:完成|执行))[：:]\s*", '', original)
+    # Keep offsets into the original so callers get the literal visual copy.
+    text = _QUOTE.sub(lambda match: '\ufffc' * len(match[0]), original)
+    if (not text or text.startswith(('\ufffc', '“', '"', '「', '『', "'", '`', '>'))
+            or _IMAGE_TIMING_CONSTRAINT.search(text) or _COST_CONSTRAINT.search(text)):
+        return 'text', None
+
+    def image_clause(clause: str) -> bool:
+        return _image_clause(clause, image_model_selected=image_model_selected)
+
+    def clause_kind(clause: str) -> str | None:
+        clauses = [part.strip() for part in _BREAK.split(clause) if part.strip()]
+        if not clauses:
+            return None
+        head, *qualifiers = clauses
+        if _INLINE_CONDITION.search(head):
+            return None
+        if image_clause(head) and all(_VISUAL_QUALIFIER.fullmatch(part) for part in qualifiers):
+            return 'image'
+        if not qualifiers and _text_clause(head):
+            return 'text'
+        return None
+
+    parts = [part.strip() for part in _BREAK.split(text) if part.strip()]
+    # An explicit deferral or text-only instruction can override an apparent
+    # request. “先给我提示词” alone is a deferral, but not with “再生成…”.
+    deferred = False
+    for part in parts:
+        if _NO_ACTION.match(part) or _META.match(part):
+            if re.match(r"^先(?:给|写|提供)", part):
+                deferred = True
+            else:
+                return 'text', None
+
+    # Only an explicit conjunction followed by an actionable clause can split
+    # a request; “a poster with a dog and a cat” is one visual description.
+    # Bound the number of alternative splits examined in long pasted content.
+    connectors = list(islice(_CONNECTOR.finditer(text), 65))
+    if len(connectors) > 64:
+        return 'text', None
+    bounds = []
+    start = 0
+    for index, match in enumerate(connectors):
+        end = connectors[index + 1].start() if index + 1 < len(connectors) else len(text)
+        rest = text[match.end():end].lstrip()
+        if _NO_ACTION.match(rest) or _META.match(rest.strip(_CLAUSE_EDGE)) or _UNSUPPORTED_TASK.match(rest):
+            return 'text', None
+        if clause_kind(rest) or _image_clause(rest, image_model_selected=image_model_selected) or _text_clause(rest):
+            if text[start:match.start()].rstrip().endswith(('：', ':')):
+                return 'text', None
+            bounds.append((start, match.start()))
+            start = end - len(rest)
+    if bounds:
+        bounds.append((start, len(text)))
+        clauses = [text[left:right].strip(_CLAUSE_EDGE) for left, right in bounds]
+        kinds = [clause_kind(clause) for clause in clauses]
+        # Every clause must account for all of its qualifiers. An unknown
+        # qualifier is not authorization, even after an explicit connector.
+        if all(kind == 'image' for kind in kinds) and not deferred:
+            return 'direct', None
+        if len(kinds) == 2 and set(kinds) == {'image', 'text'} and not _CROSS_LANE.search(text):
+            image_index = kinds.index('image')
+            replies = [original[left:right].strip(_CLAUSE_EDGE) for left, right in bounds]
+            return 'mixed', (replies[1 - image_index], replies[image_index], image_index == 0)
+        return 'text', None
+    if not deferred and clause_kind(text) == 'image':
+        return 'direct', None
+    # Natural need + explicitly requested visual, not a request buried in prose.
+    if len(parts) == 2 and re.search(rf"(?:还?缺|还?少)(?:一?[张幅]){_IMAGE_NOUN}$", parts[0], re.I) and re.fullmatch(rf"(?:帮我|请|麻烦(?:你)?){_IMAGE_VERB}{_COUNTER}{_POLITE_END}", parts[1]):
+        return 'direct', None
+    return 'text', None
+
+
+def classify_image_request(text: str, *, image_model_selected: bool = False) -> ImageIntent:
+    """Classify explicit current-turn intent, without inferring from attachments or history."""
+    if text.startswith(IMAGE_REPEAT_PREFIX) and text.endswith(IMAGE_REPEAT_SUFFIX):
+        # The resolver's canonical envelope is not a second task; the subject
+        # must still pass the direct-request parser on its own.
+        subject = text[len(IMAGE_REPEAT_PREFIX):-len(IMAGE_REPEAT_SUFFIX)]
+        intent, _ = _parse_image_request(subject, image_model_selected=True)
+        return 'direct' if intent == 'direct' else 'text'
+    return _parse_image_request(text, image_model_selected=image_model_selected)[0]
+
+
+def split_mixed_image_request(text: str, *, image_model_selected: bool = False) -> _MixedRequest | None:
+    """Return (text clause, image clause, image first) only for a payable mixed request."""
+    return _parse_image_request(text, image_model_selected=image_model_selected)[1]
+
+
 def image_generation_intent(text: str, *, image_model_selected: bool = False) -> bool:
-    # Only an instruction in this turn enables the billed native tool. Quoted
-    # documents, past turns and requests to explain image generation do not.
-    instruction_text = text.strip()
-    # A pasted opening quote can prefix a request heading, e.g. “请生成这张图片：\n…”.
-    # Only normalize a heading that introduces a separate description.
-    if "\n" in instruction_text and re.match(r'^[“"「『](?:请|帮我|麻烦|生成|绘制|画).*[：:]\s*\n', instruction_text):
-        instruction_text = instruction_text[1:]
-    first = instruction_text.split("\n", 1)[0]
-    instruction_block = instruction_text.split("\n\n", 1)[0]
+    return classify_image_request(text, image_model_selected=image_model_selected) == 'direct'
+
+
+def _operation_selection(selection: dict[str, Any]) -> dict:
+    fields = ("profile_id", "profile_revision", "connection_id", "connection_revision", "model_name", "model_protocol")
+    public_details = {key: selection[key] for key in ("service_name", "selection_reason") if key in selection} if "service_name" in selection else {}
+    return {**{k: selection[k] for k in fields if k in selection}, **public_details,
+            **({"stages": {name: {k: stage[k] for k in fields if k in stage} for name, stage in selection["stage_selections"].items()}}
+               if selection.get("stage_selections") else {})}
+
+
+def _read_generation(conn, operation_id: str, conversation_id: int, selection: dict) -> dict | None:
+    row = conn.execute("SELECT * FROM chat_image_operations WHERE id=?", (operation_id,)).fetchone()
+    if row is None:
+        return None
+    if row["conversation_id"] != conversation_id:
+        raise ModelProviderError("image_operation_conflict", "生图任务不属于当前对话")
+    if json.loads(row["selection_json"]) != selection:
+        raise ModelProviderError("image_operation_conflict", "生图任务的模型配置版本不匹配")
+    if row["status"] == "done":
+        result = json.loads(row["result_json"])
+        if not isinstance(result, dict):
+            raise ValueError("Invalid image operation result")
+        return result
+    raise ModelProviderError("image_generation_uncertain", "上次生图请求的执行结果尚未确认，已阻止自动重复生成。请查看服务记录后重新发起请求")
+
+
+def read_generation(operation_id: str, conversation_id: int, selection: dict[str, Any], db_path=None) -> dict | None:
+    with connect(db_path) as conn:
+        return _read_generation(conn, operation_id, conversation_id, _operation_selection(selection))
+
+
+@dataclass(frozen=True)
+class DirectImageOperation:
+    status: Literal["done", "pending", "missing", "conflict", "invalid"]
+    receipt: dict[str, Any] | None = None
+    message: str = ""
+
+
+def _read_direct_image_operation(run_id: str, conversation_id: int, selection: dict, db_path=None) -> DirectImageOperation:
+    try:
+        receipt = read_generation(run_id, conversation_id, public_model_selection(selection), db_path)
+    except ModelProviderError as exc:
+        status = "pending" if exc.code == "image_generation_uncertain" else "conflict"
+        return DirectImageOperation(status, message=str(exc))
+    except (TypeError, ValueError):
+        return DirectImageOperation("invalid")
+    if receipt is None:
+        return DirectImageOperation("missing")
+    if (
+        not isinstance(receipt, dict)
+        or not isinstance(receipt.get("content"), str)
+        or not receipt.get("assets")
+        or any(not isinstance(receipt.get(key), list) or any(not isinstance(item, dict) for item in receipt[key])
+               for key in ("assets", "output_blocks"))
+        or not isinstance(receipt.get("image_generation_prompt", ""), str)
+    ):
+        return DirectImageOperation("invalid")
+    return DirectImageOperation("done", receipt=receipt)
+
+
+def read_interrupted_direct_image_operation(run: dict[str, Any], conversation_id: int, db_path=None) -> DirectImageOperation | None:
+    """Identify a direct image receipt from the interrupted run's frozen binding."""
+    from ..agent.model_binding import is_bound_selection
+
+    if run.get("status") != "interrupted" or run.get("conversation_id") != conversation_id or not run.get("run_id"):
+        return None
+    selection = run.get("model_selection") or {}
+    intent = selection.get("image_intent")
+    if run.get("kernel") != "tuantuan" or intent not in (None, "direct"):
+        return None
+    if intent is None and run.get("route_kind"):
+        return None
+    operation = _read_direct_image_operation(run["run_id"], conversation_id, selection, db_path)
+    if intent == "direct":
+        return operation
+    # 历史运行以 run ID 记账。只有能够核对原冻结绑定的回执才可恢复。
+    if operation.status == "missing":
+        return None
+    if not (is_bound_selection(selection) and selection.get("model_name") and selection.get("model_protocol")):
+        return DirectImageOperation("invalid")
+    return operation
+
+
+def _legacy_direct_image_prompt(text: str) -> bool:
+    """Recognize a historical direct image request whose receipt may be missing."""
+    # 旧版以此规则直接分流生图，部分提示词与当前的确认规则不同。
+    text = text.strip()
+    if "\n" in text and re.match(r'^[“"「『](?:请|帮我|麻烦|生成|绘制|画).*[：:]\s*\n', text):
+        text = text[1:]
+    first = text.split("\n", 1)[0]
+    instruction_block = text.split("\n\n", 1)[0]
     if re.search(r"(?:图片|图像)(?:的(?:原理|功能|接口|能力)|功能|接口|能力|是什么|支持吗|怎么用)", first):
         return False
     if re.search(r"(?:图片|图像|插画|海报|壁纸|封面|照片|图)(?:的)?(?:提示词|prompt|原理|教程|代码|费用|价格)", first, re.I):
         return False
     if re.search(r"(?:只(?:要|需)|仅(?:要|需)|先(?:给|写|提供)).{0,12}(?:提示词|prompt)|不要(?:生成|绘制|画).{0,12}(?:图片|图像)", instruction_block, re.I):
         return False
-    if not image_model_selected and re.search(r"(?:图表|思维导图|流程图|时序图|架构图|折线图|柱状图|饼图|Mermaid)", first, re.I) and not re.search(r"图片|图像|插画|海报", first):
+    if re.search(r"(?:图表|思维导图|流程图|时序图|架构图|折线图|柱状图|饼图|Mermaid)", first, re.I) and not re.search(r"图片|图像|插画|海报", first):
         return False
     if re.match(r"^(?:请|帮我)?生成(?:图片|图像)(?:需要|有什么|怎么|是否)", first):
         return False
-    # Strip polite framing without imposing a short subject-length limit. A
-    # concrete request such as “能不能生成一张小猫图？” is still an instruction.
     instruction = re.sub(r"^(?:(?:请你|请|帮我|帮忙|给我|能不能|可不可以|能否|可以|你能|你可以|麻烦你|麻烦|我想要|我想|我要|用\s*Grok|为我)\s*)+", "", first, flags=re.I)
     if re.fullmatch(r"(?:生成|绘制|画|生图)(?:图片|图像|图)?(?:吗|么)?[?？。！!]*", instruction):
         return False
@@ -58,23 +434,61 @@ def image_generation_intent(text: str, *, image_model_selected: bool = False) ->
     )
 
 
+def legacy_image_checkpoint_missing(run: dict[str, Any]) -> bool:
+    """After a receipt lookup misses, block dispatch for old image-oriented bindings."""
+    from ..agent.model_binding import is_bound_selection
+
+    selection = run.get("model_selection") or {}
+    if (
+        run.get("status") != "interrupted"
+        or run.get("kernel") != "tuantuan"
+        or run.get("route_kind")
+        or run.get("checkpoint") is not None
+        or selection.get("image_intent") is not None
+    ):
+        return False
+    if selection.get("selection_reason") in ("image_intent", "image_default"):
+        return True
+    execute = public_model_selection(selection).get("stage_selections", {}).get("execute") or selection
+    model = str(execute.get("model_name") or "")
+    protocol = str(execute.get("model_protocol") or "auto")
+    base_url = str(execute.get("model_base_url") or "")
+    if resolve_model_protocol(model, protocol, base_url) == "images":
+        return True
+    # 旧版可用默认生图模型提交，即使运行只冻结了普通文本模型。
+    return is_bound_selection(execute) and _legacy_direct_image_prompt(run.get("user_content") or "")
+
+
+def build_direct_image_recovery_result(
+    operation: DirectImageOperation, *, run_id: str, model_selection: dict[str, Any],
+    platform: str = "local", provider: str | None = None,
+) -> AgentRunResult:
+    selection = public_model_selection(model_selection)
+    attrs = {"provider": provider or selection.get("model_protocol") or "legacy", "platform": platform,
+             "rounds": 1, "model_selection": selection}
+    if operation.status == "done" and operation.receipt is not None:
+        receipt = operation.receipt
+        return AgentRunResult(content=receipt["content"], assets=receipt["assets"], output_blocks=receipt["output_blocks"],
+                              image_generation_prompt=receipt.get("image_generation_prompt"), **attrs)
+    if operation.status == "missing":
+        code, message = "chat_image_confirmation_required", "未提交本次图片请求。请确认图片建议或使用图片工作台。"
+    elif operation.status == "conflict":
+        code, message = "image_operation_conflict", operation.message
+    else:
+        code = "image_generation_uncertain"
+        message = operation.message or "无法确认本次生图结果，系统不会自动重试。"
+    event = ToolEvent(round=1, tool_call_id=f"image-{run_id}", tool_name="image_generation", status="failed", message=message)
+    return AgentRunResult(content=message, status="failed", error=ToolError(code=code, message=message, retryable=False),
+                          stop_reason=code, events=[event], **attrs)
+
+
 def begin_generation(operation_id: str, conversation_id: int, selection: dict[str, Any], db_path=None) -> dict | None:
-    fields = ("profile_id", "profile_revision", "connection_id", "connection_revision", "model_name", "model_protocol")
-    public_details = {key: selection[key] for key in ("service_name", "selection_reason") if key in selection} if "service_name" in selection else {}
-    selection = {**{k: selection[k] for k in fields if k in selection}, **public_details,
-                 **({"stages": {name: {k: stage[k] for k in fields if k in stage} for name, stage in selection["stage_selections"].items()}}
-                    if selection.get("stage_selections") else {})}
+    selection = _operation_selection(selection)
     with connect(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT * FROM chat_image_operations WHERE id=?", (operation_id,)).fetchone()
-        if row:
-            if row["conversation_id"] != conversation_id:
-                raise ModelProviderError("image_operation_conflict", "生图任务不属于当前对话")
-            if json.loads(row["selection_json"]) != selection:
-                raise ModelProviderError("image_operation_conflict", "生图任务的模型配置版本不匹配")
-            if row["status"] == "done":
-                return json.loads(row["result_json"])
-            raise ModelProviderError("image_generation_uncertain", "上次生图请求的执行结果尚未确认，已阻止自动重复生成。请查看服务记录后重新发起请求")
+        cached = _read_generation(conn, operation_id, conversation_id, selection)
+        if cached is not None:
+            return cached
         conn.execute("INSERT INTO chat_image_operations (id,conversation_id,selection_json) VALUES (?,?,?)",
                      (operation_id, conversation_id, json_dump(selection)))
     return None

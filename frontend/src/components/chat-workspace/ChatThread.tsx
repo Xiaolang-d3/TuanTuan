@@ -6,7 +6,7 @@ import type { ChatWorkspaceProps } from "../../features/chat/types";
 import type { useConversationScroll } from "../../features/chat/useConversationScroll";
 
 type ChatThreadProps = Pick<ChatWorkspaceProps,
-  "chatBusy" | "chatEndRef" | "density" | "hiddenMessageCount" | "messages" | "onLoadMore" | "taskCancelBusy"
+  "chatBusy" | "chatEndRef" | "density" | "hiddenMessageCount" | "imageProposals" | "messages" | "onLoadMore" | "taskCancelBusy"
 > & {
   scrolling: ReturnType<typeof useConversationScroll>;
   modelFeedback: ReactNode;
@@ -32,7 +32,7 @@ export function ChatThread({ scrolling, modelFeedback, children, ...props }: Cha
               <ThreadPrimitive.Messages>
                 {({ message }) => message.composer.isEditing
                   ? <EditMessageComposer />
-                  : <ChatTurn state={message} chatBusy={props.chatBusy} stopping={props.taskCancelBusy} />}
+                  : <ChatTurn state={message} chatBusy={props.chatBusy} stopping={props.taskCancelBusy} imageProposals={props.imageProposals} />}
               </ThreadPrimitive.Messages>
             )}
             {props.chatBusy && (!props.messages.length || props.messages.at(-1)?.role === "user")

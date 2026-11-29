@@ -157,6 +157,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           chatEndRef={props.chatEndRef}
           scrolling={scrolling}
           modelFeedback={hasConversationContent ? modelFeedback : null}
+          imageProposals={props.imageProposals}
         >
           {presentationService && conversationId ? <PresentationChat service={presentationService} conversationId={conversationId} request={pptSelected && !quickMode ? 1 : 0} hideStoredForm={quickMode} modelScope={modelScope} disabled={Boolean(props.modelSelectionBusy)} submittedJob={submittedJob} onReuseQuick={reuseQuickPpt} onContentChange={handlePresentationContentChange} onOpenModelSettings={() => props.onOpenModelSettings?.()} /> : null}
           {props.documentReviewService && conversationId ? <DocumentReviewPanel service={props.documentReviewService} conversationId={conversationId} attachments={[...props.messages.flatMap(message => message.payload?.attachments ?? []), ...pendingAttachments]} onContentChange={handleReviewContentChange} /> : null}
