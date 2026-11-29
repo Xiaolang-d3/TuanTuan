@@ -17,17 +17,15 @@ test("the sign-in page adapts to desktop and mobile and the product page opens d
     await expect(signIn).toBeInViewport({ ratio: 1 });
     await expect(page.getByRole("heading", { name: "团团", exact: true })).toBeVisible();
     const brand = page.getByRole("heading", { name: "团团", exact: true });
-    const logo = brand.locator('img[src="/tuantuan-mark.svg"]');
-    await expect(logo).toBeVisible();
-    await expect.poll(() => logo.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    await expect(brand.locator(".final-brand-icon")).toBeVisible();
     await expect(page.getByRole("heading", { name: /理解你的想法/ })).toHaveCount(0);
     const card = (await signIn.boundingBox())!;
-    const art = page.locator(".auth-artwork");
-    await expect(art).toHaveCSS("background-image", /auth-orbit-robot\.webp/);
-    const image = (await art.boundingBox())!;
+    const art = page.locator(".tt-robot");
+    await expect(art).toHaveJSProperty("naturalWidth", 1124);
+    const image = (await page.locator(".tt-stage").boundingBox())!;
     if (viewport.width > 860) {
-      expect(card.x).toBeGreaterThan(image.x + image.width / 2);
-      expect(card.x + card.width).toBeLessThan(image.x + image.width);
+      expect(card.x).toBeGreaterThan(image.x + image.width);
+      expect(card.x + card.width).toBeLessThan(viewport.width);
     } else {
       expect(card.y).toBeGreaterThanOrEqual(image.y + image.height - 4);
       expect(card.x + card.width / 2).toBeCloseTo(viewport.width / 2, 0);
