@@ -46,10 +46,12 @@ test("the mobile prompt bar opens real resource actions without losing a draft",
   const model = page.getByRole("button", { name: /切换模型，当前/ });
   const panel = page.getByRole("menu", { name: "资料选项" });
   const upload = panel.getByRole("menuitem", { name: "上传文件" });
+  await expect(trigger).toHaveText("");
+  await expect(voice).toHaveText("");
   for (const width of [320, 512]) {
     await page.setViewportSize({ width, height: 640 });
+    await expect(search.getByText("联网搜索", { exact: true })).toBeHidden();
     for (const tool of [trigger, voice, search]) {
-      await expect(tool.locator(".composer-tool-label")).toBeHidden();
       await expect(tool).toBeInViewport({ ratio: 1 });
       await expect(tool).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
       const box = (await tool.boundingBox())!;
@@ -62,7 +64,7 @@ test("the mobile prompt bar opens real resource actions without losing a draft",
     await expect(send).toBeInViewport({ ratio: 1 });
   }
   await page.setViewportSize({ width: 1024, height: 640 });
-  for (const tool of [trigger, voice, search]) await expect(tool.locator(".composer-tool-label")).toBeVisible();
+  await expect(search.getByText("联网搜索", { exact: true })).toBeVisible();
   await page.setViewportSize({ width: 320, height: 640 });
   await draft.fill("保留这段草稿");
   await trigger.press("ArrowDown");

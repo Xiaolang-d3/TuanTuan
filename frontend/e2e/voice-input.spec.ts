@@ -52,12 +52,13 @@ for (const theme of ["light", "dark"] as const) {
         : route.fulfill({ status: 404, json: { detail: `Unhandled voice test route: ${path}` } });
     });
     await page.goto("/#/chat/1");
-    const button = page.locator(".composer-voice-tool");
+    const button = page.locator(".creation-voice-button");
     const icon = button.locator(".composer-voice-icon");
     const input = page.getByRole("textbox", { name: "输入消息" });
     const idleColor = await icon.evaluate(el => getComputedStyle(el).color);
     await button.click();
-    await expect(button).toHaveText("语音");
+    await expect(button).toHaveAccessibleName("停止语音输入");
+    await expect(button).toHaveText("");
     await expect(button).toHaveAttribute("aria-pressed", "true");
     await expect(icon).not.toHaveCSS("color", idleColor);
     await expect(page.locator("#composer-voice-feedback")).toHaveCount(0);
@@ -74,7 +75,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.screenshot({ path: resolve(output, `voice-recording-${theme}.png`) });
     await button.click();
     await expect(button).toHaveAttribute("aria-pressed", "false");
-    await expect(button).toHaveText("语音");
+    await expect(button).toHaveAccessibleName("语音输入");
     await expect(button.locator(".composer-voice-wave")).toHaveCount(0);
     await expect(icon).toHaveCSS("--voice-level", "0");
     await input.click();

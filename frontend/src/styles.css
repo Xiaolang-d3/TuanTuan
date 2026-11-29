@@ -394,7 +394,7 @@ button:active:not(:disabled) { transform: translateY(0) scale(.98); }
   resize: none;
 }
 .composer-dropzone { position: relative; display: flex; flex-direction: column; }
-.composer-dropzone.is-dragging .composer-input {
+.composer-dropzone.is-dragging .creation-entry-form {
   border-color: #8c8c8c;
   background: #f9f9f9;
   box-shadow: 0 0 0 3px rgba(140, 140, 140, .14);

@@ -1333,7 +1333,7 @@
 .assistant-page .chat-workspace.is-empty .chat-composer {
   grid-row: 3;
   align-self: end;
-  padding: 10px var(--chat-gutter) max(12px, env(safe-area-inset-bottom));
+  padding: 10px max(16px, calc((100% - clamp(720px, 65%, 1200px)) / 2)) max(12px, env(safe-area-inset-bottom));
   border: 0;
   background: var(--chat-canvas);
   transform: none;
@@ -1363,13 +1363,10 @@
   line-height: 1.6;
 }
 
-.assistant-page .chat-workspace .composer-dropzone {
-  width: min(100%, var(--chat-column));
-  max-width: var(--chat-column);
+.assistant-page .chat-workspace .chat-composer .composer-dropzone {
+  width: 100%;
+  max-width: none;
   margin-inline: auto;
-}
-
-.assistant-page .chat-workspace .composer-dropzone {
   box-shadow: none;
 }
 
@@ -1720,16 +1717,8 @@
 .assistant-page .chat-workspace.has-history .message-markdown > :first-child { margin-top: 0; }
 .assistant-page .chat-workspace.has-history .message-markdown > :last-child { margin-bottom: 0; }
 .assistant-page .chat-workspace.has-history .run-process { margin-bottom: 6px; }
-.assistant-page .chat-workspace.has-history .chat-composer .composer-input.composer-input--enhanced {
-  min-height: 100px !important;
-  padding: 10px !important;
-  gap: 8px;
-}
-.assistant-page .chat-workspace.has-history .chat-composer .composer-input.composer-input--enhanced textarea { min-height: 32px !important; }
 @media (min-width: 601px) {
   .assistant-page .chat-workspace.has-history .chat-main > .chat-composer { padding-block: 8px max(24px, env(safe-area-inset-bottom)); }
-  .assistant-page .chat-workspace.has-history .composer-dropzone { position: relative; }
-  .assistant-page .chat-workspace.has-history .composer-input-hint { position: absolute; top: 100%; right: 0; left: 0; min-height: 16px; padding-top: 3px; font-size: 11px; line-height: 16px; }
 }
 @media (min-width: 821px) and (hover: hover) and (pointer: fine) {
   .assistant-page .chat-workspace.has-history .run-process-toggle { min-height: 28px; }
