@@ -3,10 +3,9 @@ import { resolve } from "node:path";
 import { expect, test } from "./test-fixtures";
 import { icpNumber, icpUrl, mockHostedSite } from "./hosted-site";
 import { tokenStorageKey } from "../src/features/auth/session";
-
 const fallbackIcpLink = `body > a[href="${icpUrl}"]`;
 
-test("the sign-in page links to the product page across viewport sizes", async ({ page }) => {
+test("the sign-in page adapts to desktop and mobile and the product page opens directly", async ({ page }) => {
   await page.route("**/auth/config", (route) => route.fulfill({ json: { enabled: true, setup_required: false, registration_open: true } }));
   const evidenceDir = resolve(import.meta.dirname, "../../output/playwright");
   await mkdir(evidenceDir, { recursive: true });
@@ -17,16 +16,26 @@ test("the sign-in page links to the product page across viewport sizes", async (
     const signIn = page.getByRole("form", { name: "欢迎登录" });
     await expect(signIn).toBeInViewport({ ratio: 1 });
     await expect(page.getByRole("heading", { name: "团团", exact: true })).toBeVisible();
-    await expect(page.locator('.auth-header img[src="/tuantuan-mark.svg"]')).toBeVisible();
-    await expect(signIn.locator('img[src="/tuantuan-mark.svg"], img[src="/tuantuan-favicon.png"]')).toHaveCount(0);
-    await expect(page.locator(".auth-hero").getByRole("heading", { level: 2 })).toBeInViewport();
+    const brand = page.getByRole("heading", { name: "团团", exact: true });
+    const logo = brand.locator('img[src="/tuantuan-mark.svg"]');
+    await expect(logo).toBeVisible();
+    await expect.poll(() => logo.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
     await expect(page.getByRole("heading", { name: /理解你的想法/ })).toHaveCount(0);
     const card = (await signIn.boundingBox())!;
-    const aboutLink = page.getByRole("link", { name: "关于 团团" });
-    const aboutBounds = await aboutLink.boundingBox();
-    expect(aboutBounds).not.toBeNull();
-    expect(aboutBounds!.y + aboutBounds!.height).toBeLessThanOrEqual(card.y);
-    await aboutLink.click();
+    const art = page.locator(".auth-artwork");
+    await expect(art).toHaveCSS("background-image", /auth-orbit-robot\.webp/);
+    const image = (await art.boundingBox())!;
+    if (viewport.width > 860) {
+      expect(card.x).toBeGreaterThan(image.x + image.width / 2);
+      expect(card.x + card.width).toBeLessThan(image.x + image.width);
+    } else {
+      expect(card.y).toBeGreaterThanOrEqual(image.y + image.height - 4);
+      expect(card.x + card.width / 2).toBeCloseTo(viewport.width / 2, 0);
+    }
+    await page.screenshot({ path: resolve(evidenceDir, `login-only-${viewport.width}.png`), animations: "disabled" });
+    await expect(page.getByRole("link", { name: "关于 团团" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "交流群" })).toBeVisible();
+    await page.goto("/#/about");
     await expect(page).toHaveURL(/#\/about$/);
     await expect(page.getByRole("heading", { name: /理解你的想法/ })).toBeVisible();
     await expect(page.locator(".product-intro-brand img")).toHaveJSProperty("naturalWidth", 940);
@@ -45,7 +54,7 @@ test("the sign-in page links to the product page across viewport sizes", async (
   await expect(page.getByRole("link", { name: "返回登录" })).toBeVisible();
 });
 
-test("the public site shows one centered and usable ICP link on both public pages", async ({ page, baseURL }) => {
+test("the public site shows one centered and usable ICP link on each public page", async ({ page, baseURL }) => {
   await mockHostedSite(page, baseURL);
   const footer = page.getByRole("contentinfo", { name: "网站页脚" });
   async function checkRegistration(viewportWidth: number) {
@@ -67,7 +76,7 @@ test("the public site shows one centered and usable ICP link on both public page
     await expect(loginHeading).toBeVisible();
 
     const registration = await checkRegistration(viewport.width);
-    const privacy = footer.getByRole("link", { name: "隐私说明" });
+    const privacy = footer.getByRole("link", { name: "隐私政策" });
     const feedback = footer.getByRole("link", { name: "帮助与反馈" });
     const privacyBounds = (await privacy.boundingBox())!;
     const feedbackBounds = (await feedback.boundingBox())!;
@@ -75,13 +84,14 @@ test("the public site shows one centered and usable ICP link on both public page
     expect(registration.y).toBeGreaterThanOrEqual(privacyBounds.y + privacyBounds.height);
 
     await privacy.click();
-    const privacySection = page.getByRole("region", { name: "你的资料，始终由你掌握。" });
-    await expect(privacySection).toBeFocused();
-    const privacyHeading = privacySection.getByRole("heading", { level: 2 });
+    await expect(page).toHaveURL(/#\/privacy$/);
+    const privacyHeading = page.getByRole("heading", { name: "隐私政策", level: 1 });
+    await expect(privacyHeading).toBeFocused();
     await expect(privacyHeading).toBeInViewport({ ratio: 1 });
-    const headerBounds = (await page.locator(".product-intro-header").boundingBox())!;
-    expect((await privacyHeading.boundingBox())!.y).toBeGreaterThanOrEqual(headerBounds.y + headerBounds.height);
+    await expect(page.getByRole("heading", { name: "第三方服务" })).toBeVisible();
     await checkRegistration(viewport.width);
+    await footer.getByRole("link", { name: "返回登录" }).click();
+    await expect(loginHeading).toBeVisible();
 
     await page.goto("https://xiaocheng.online/#/about");
     const introHeading = page.getByRole("heading", { name: /理解你的想法/ });

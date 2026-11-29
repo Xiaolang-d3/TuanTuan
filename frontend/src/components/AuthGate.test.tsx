@@ -55,7 +55,7 @@ describe("AuthGate", () => {
     expect(qqButton).not.toHaveAccessibleDescription();
     expect(screen.getByRole("form", { name: "欢迎登录" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "登录" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "没有账号？创建账号" }));
+    fireEvent.click(screen.getByRole("button", { name: "切换到注册" }));
     expect(screen.getByRole("button", { name: "使用 QQ 注册" })).toBeEnabled();
     expect(screen.getByRole("heading", { name: "创建团团账户" })).toBeInTheDocument();
   });
@@ -241,10 +241,8 @@ describe("AuthGate", () => {
     expect(screen.getByRole("heading", { name: "团团" })).toBeInTheDocument();
     expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
     expect(screen.queryByText(/沉淀到你的本地知识库/)).not.toBeInTheDocument();
-    const aboutLink = screen.getByRole("link", { name: "关于 团团" });
-    expect(aboutLink).toHaveAttribute("href", "#/about");
-    expect(aboutLink.closest("form")).toBeNull();
-    expect(screen.getByRole("navigation", { name: "公共导航" })).toContainElement(aboutLink);
+    expect(screen.queryByRole("link", { name: "关于 团团" })).not.toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "公共导航" })).toContainElement(screen.getByRole("button", { name: "交流群" }));
 
     fireEvent.click(screen.getByRole("button", { name: "显示密码" }));
     expect(screen.getByLabelText("密码")).toHaveAttribute("type", "text");
@@ -464,11 +462,11 @@ describe("AuthGate", () => {
     expect(email).toHaveAttribute("aria-invalid", "false");
     expect(screen.queryByText("请输入有效的邮箱地址")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "没有账号？创建账号" }));
+    fireEvent.click(screen.getByRole("button", { name: "切换到注册" }));
     expect(screen.getByText("请输入有效的邮箱地址")).toBeInTheDocument();
     expect(email).toHaveAttribute("aria-invalid", "true");
 
-    fireEvent.click(screen.getByRole("button", { name: "已有账号？去登录" }));
+    fireEvent.click(screen.getByRole("button", { name: "已有账号？ 去登录" }));
     expect(email).toHaveValue("legacy-owner");
     expect(email).toHaveAttribute("aria-invalid", "false");
     expect(screen.queryByText("请输入有效的邮箱地址")).not.toBeInTheDocument();
@@ -484,7 +482,7 @@ describe("AuthGate", () => {
 
     render(<AuthGate apiBase="https://app.example.com">{() => null}</AuthGate>);
     await screen.findByLabelText("邮箱");
-    fireEvent.click(screen.getByRole("button", { name: "没有账号？创建账号" }));
+    fireEvent.click(screen.getByRole("button", { name: "切换到注册" }));
     fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "invalid" } });
     fireEvent.change(screen.getByLabelText("密码"), { target: { value: "short" } });
     fireEvent.click(screen.getByRole("button", { name: "创建账号" }));
@@ -533,7 +531,7 @@ describe("AuthGate", () => {
 
     render(<AuthGate apiBase="https://app.example.com">{(_token, _logout, user) => <div>已进入 {user.email}</div>}</AuthGate>);
     await screen.findByLabelText("邮箱");
-    fireEvent.click(screen.getByRole("button", { name: "没有账号？创建账号" }));
+    fireEvent.click(screen.getByRole("button", { name: "切换到注册" }));
     fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "new@example.com" } });
     fireEvent.change(screen.getByLabelText("密码"), { target: { value: "rkt9876543!" } });
     fireEvent.change(screen.getByLabelText("确认密码"), { target: { value: "rkt9876543!" } });
@@ -717,7 +715,7 @@ describe("account session lifecycle", () => {
     vi.stubGlobal("fetch", mockAuth((path) => path.endsWith("/auth/register") ? new Response('{"detail":"该邮箱已注册"}', { status: 409 }) : undefined));
     render(<AuthGate apiBase="https://app.example.com">{() => null}</AuthGate>);
     await screen.findByLabelText("邮箱");
-    fireEvent.click(screen.getByRole("button", { name: "没有账号？创建账号" }));
+    fireEvent.click(screen.getByRole("button", { name: "切换到注册" }));
     fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "owner@example.com" } });
     fireEvent.change(screen.getByLabelText("密码"), { target: { value: "a-long-test-password" } });
     fireEvent.change(screen.getByLabelText("确认密码"), { target: { value: "a-long-test-password" } });
@@ -733,7 +731,7 @@ describe("account session lifecycle", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response('{"enabled":true,"setup_required":false,"registration_open":false}')));
     render(<AuthGate apiBase="https://app.example.com">{() => null}</AuthGate>);
     await screen.findByLabelText("邮箱");
-    expect(screen.queryByRole("button", { name: "没有账号？创建账号" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "切换到注册" })).not.toBeInTheDocument();
   });
 
   it("rejects malformed successful login data without saving an undefined token", async () => {

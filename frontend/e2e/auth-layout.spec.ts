@@ -34,7 +34,7 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 375, height: 667 }
 test("registration stays reachable in short viewports without scrolling the document", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 667 });
   await page.goto("/");
-  await page.getByRole("button", { name: "没有账号？创建账号" }).click();
+  await page.getByRole("button", { name: "切换到注册" }).click();
   for (const viewport of [{ width: 375, height: 667 }, { width: 375, height: 360 }, { width: 844, height: 390 }, { width: 1024, height: 480 }]) {
     await page.setViewportSize(viewport);
     const confirm = page.getByLabel("确认密码", { exact: true });
@@ -46,10 +46,10 @@ test("registration stays reachable in short viewports without scrolling the docu
     await expect(submit).toBeInViewport();
     expect(await page.evaluate(() => document.scrollingElement!.scrollTop)).toBe(0);
     expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(viewport.height);
-    await page.getByRole("button", { name: "已有账号？去登录" }).scrollIntoViewIfNeeded();
-    await expect(page.getByRole("button", { name: "已有账号？去登录" })).toBeInViewport();
+    await page.getByRole("button", { name: "已有账号？ 去登录" }).scrollIntoViewIfNeeded();
+    await expect(page.getByRole("button", { name: "已有账号？ 去登录" })).toBeInViewport();
     await page.locator(".auth-gate").evaluate(el => { el.scrollTop = 0; });
-    await expect(page.getByRole("heading", { name: "创建本地账户" })).toBeInViewport();
+    await expect(page.getByRole("button", { name: "切换到注册", pressed: true })).toBeInViewport();
   }
 });
 

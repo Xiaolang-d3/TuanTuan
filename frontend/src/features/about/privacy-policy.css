@@ -1,0 +1,31 @@
+html:has(.privacy-policy-page) { scrollbar-gutter: auto; }
+
+.privacy-policy-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  gap: 32px;
+  padding: clamp(28px, 7vw, 72px) max(20px, env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+.privacy-policy-content {
+  width: min(100%, 680px);
+  margin-inline: auto;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+
+.privacy-policy-content h1 {
+  margin: 0 0 12px;
+  font-size: clamp(28px, 6vw, 40px);
+  line-height: 1.25;
+}
+
+.privacy-policy-content section { margin-block-start: 28px; }
+.privacy-policy-content h2 { margin: 0 0 8px; font-size: 20px; line-height: 1.4; }
+.privacy-policy-content p { margin: 0; color: var(--color-text-secondary); }
+.privacy-policy-content p + p { margin-top: 10px; }
+.privacy-policy-content a { color: var(--color-text); text-underline-offset: .18em; }
+.privacy-policy-page .public-site-footer { margin-top: auto; }
