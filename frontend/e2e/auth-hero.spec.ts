@@ -3,13 +3,12 @@ import { expect, test, type Page } from "./test-fixtures";
 import { hostedHome, icpNumber, mockHostedSite } from "./hosted-site";
 
 const evidenceDir = resolve(import.meta.dirname, "../../output/playwright/login-orbit");
-const robot = "/auth-orbit-robot.webp";
 
 async function checkLayout(page: Page, width: number) {
   const art = page.locator(".auth-artwork");
   const form = page.getByRole("form", { name: "欢迎登录" });
   await expect(art).toHaveAttribute("aria-hidden", "true");
-  await expect(art).toHaveCSS("background-image", `url("${hostedHome.slice(0, -1)}${robot}")`);
+  await expect(art).toHaveCSS("background-image", /\/assets\/auth-orbit-robot-[\w-]+\.webp/);
   await expect(form).toBeInViewport();
   const card = (await form.boundingBox())!;
   const artwork = (await art.boundingBox())!;
@@ -53,12 +52,12 @@ for (const theme of ["light", "dark", "blue"]) {
       await expect(registration).toBeInViewport();
       const original = size.width === 1672 ? "wide" : size.width === 430 ? "mobile" : undefined;
       if (original) {
-        expect(await page.evaluate(async src => {
+        expect(await page.locator(".auth-artwork").evaluate(async element => {
           const image = new Image();
-          image.src = src;
+          image.src = getComputedStyle(element).backgroundImage.slice(5, -2);
           await image.decode();
           return image.naturalWidth;
-        }, robot)).toBeGreaterThan(300);
+        })).toBeGreaterThan(300);
         await page.screenshot({ path: resolve(evidenceDir, `${theme}-${original}.png`), animations: "disabled" });
       }
     });
