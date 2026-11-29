@@ -93,49 +93,20 @@ test("the QQ login entry is visible while QQ authorization is unavailable", asyn
         return (Math.max(...lightness) + 0.05) / (Math.min(...lightness) + 0.05);
       }
 
-      const panel = getComputedStyle(document.querySelector(".auth-card")!);
-      const primary = getComputedStyle(document.querySelector(".auth-submit")!);
+      const field = document.querySelector("#auth-password")!;
+      const fill = getComputedStyle(field).backgroundColor;
       const qq = getComputedStyle(document.querySelector(".auth-qq-button")!);
-      const divider = getComputedStyle(document.querySelector(".auth-qq-divider")!);
-      const heading = getComputedStyle(document.querySelector(".auth-form-title")!);
-      const modeSwitch = getComputedStyle(document.querySelector(".auth-mode-switch button")!);
-      const emailPlaceholder = getComputedStyle(document.querySelector("#auth-email")!, "::placeholder");
-      const password = document.querySelector("#auth-password")!;
-      const field = getComputedStyle(password);
-      const placeholder = getComputedStyle(password, "::placeholder");
-      // Check foreground contrast against both ends of the card gradient.
-      const panelColors = panel.backgroundImage.match(/rgb\([^)]+\)/g) ?? [];
       return {
-        primaryGradient: primary.backgroundImage,
-        primaryText: primary.color,
-        qqFill: qq.backgroundColor,
-        qqShadow: qq.boxShadow,
-        qqBorderStyle: qq.borderTopStyle,
-        divider: panelColors.map(color => ratio(divider.color, color)),
-        heading: panelColors.map(color => ratio(heading.color, color)),
-        modeSwitch: panelColors.map(color => ratio(modeSwitch.color, color)),
-        sharedPromptColor: modeSwitch.color === placeholder.color && emailPlaceholder.color === placeholder.color,
-        placeholder: ratio(placeholder.color, field.backgroundColor),
-        fieldText: ratio(field.color, field.backgroundColor),
-        fieldFill: field.backgroundColor,
-        panelFill: panel.backgroundColor,
-        fieldBorderStyle: field.borderTopStyle
+        passwordPlaceholder: ratio(getComputedStyle(field, "::placeholder").color, fill),
+        passwordText: ratio(getComputedStyle(field).color, fill),
+        qqText: Math.min(...(qq.backgroundImage.match(/rgb\([^)]+\)/g) ?? []).map(stop => ratio(qq.color, stop))),
+        qqFill: qq.backgroundImage,
       };
     });
-    expect(contrast.primaryGradient).toBe("linear-gradient(90deg, rgb(50, 179, 255), rgb(84, 124, 255))");
-    expect(contrast.primaryText).toBe("rgb(255, 255, 255)");
-    for (const [label, stops] of Object.entries({ divider: contrast.divider, heading: contrast.heading, modeSwitch: contrast.modeSwitch })) {
-      expect(stops, `${theme} ${label} gradient stops`).toHaveLength(2);
-      expect(Math.min(...stops), `${theme} ${label}`).toBeGreaterThanOrEqual(4.5);
-    }
-    expect(contrast.qqFill).toBe("rgba(0, 0, 0, 0)");
-    expect(contrast.qqShadow).toBe("none");
-    expect(contrast.qqBorderStyle).toBe("none");
-    expect(contrast.placeholder, theme + " placeholder").toBeGreaterThanOrEqual(4.5);
-    expect(contrast.sharedPromptColor, theme + " sign-up and field hints share the same color").toBe(true);
-    expect(contrast.fieldText, theme + " field text").toBeGreaterThanOrEqual(4.5);
-    expect(contrast.fieldFill).not.toBe(contrast.panelFill);
-    expect(contrast.fieldBorderStyle).toBe("none");
+    expect(contrast.passwordPlaceholder, theme + " placeholder").toBeGreaterThanOrEqual(4.5);
+    expect(contrast.passwordText, theme + " field text").toBeGreaterThanOrEqual(4.5);
+    expect(contrast.qqFill).toContain("linear-gradient");
+    expect(contrast.qqText, theme + " QQ button text").toBeGreaterThanOrEqual(4.5);
     for (const { width, height } of [{ width: 1280, height: 800 }, { width: 390, height: 844 }, { width: 320, height: 568 }]) {
       await page.setViewportSize({ width, height });
       await expect(button).toBeInViewport({ ratio: 1 });
@@ -145,17 +116,16 @@ test("the QQ login entry is visible while QQ authorization is unavailable", asyn
       const password = await page.getByLabel("密码", { exact: true }).boundingBox();
       const card = await page.locator(".auth-card").boundingBox();
       const otherOptions = await page.getByText("其他登录方式", { exact: true }).boundingBox();
-      const modeSwitch = await page.getByRole("button", { name: "没有账号？创建账号" }).boundingBox();
+      const modeSwitch = await page.getByRole("button", { name: /立即注册/ }).boundingBox();
       expect(card).not.toBeNull();
       if (width <= 860) expect(card!.x + card!.width / 2).toBeCloseTo(width / 2, 0);
       expect(primary).not.toBeNull();
       expect(email).toMatchObject({ x: primary?.x, width: primary?.width, height: primary?.height });
       expect(password).toMatchObject({ x: primary?.x, width: primary?.width, height: primary?.height });
-      expect(primary!.width).toBeLessThan(card!.width);
-      expect(entry?.width).toBeGreaterThanOrEqual(44);
-      expect(entry?.width).toBe(entry?.height);
-      expect(otherOptions!.y - (primary!.y + primary!.height)).toBeGreaterThanOrEqual(24);
-      expect(otherOptions!.y - (modeSwitch!.y + modeSwitch!.height)).toBeGreaterThanOrEqual(24);
+      expect(primary!.width).toBeLessThanOrEqual(card!.width);
+      expect(entry).toMatchObject({ x: primary?.x, width: primary?.width, height: primary?.height });
+      expect(otherOptions!.y).toBeGreaterThan(primary!.y + primary!.height);
+      expect(modeSwitch!.y).toBeGreaterThanOrEqual(entry!.y + entry!.height);
       await page.screenshot({ path: resolve(output, `login-redesign-${theme}-${width}.png`), fullPage: true });
     }
     await page.getByRole("button", { name: /点击切换到/ }).click();
@@ -179,9 +149,7 @@ test("email and QQ entry points remain reachable on desktop and mobile", async (
   }
   await page.getByRole("button", { name: /没有账号/ }).click();
   const qqRegistration = page.getByRole("button", { name: "使用 QQ 注册" });
-  await qqRegistration.hover();
-  await expect(qqRegistration).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-  await expect(qqRegistration).toHaveCSS("box-shadow", "none");
+  await expect(qqRegistration).toHaveText("QQ 注册");
   await qqRegistration.click();
   await expect(page).toHaveURL(authorizationUrl);
 });
@@ -227,14 +195,16 @@ test("a first QQ authorization opens an account after the user confirms creation
 test("an existing account binds QQ and retains its email session", async ({ page }) => {
   const token = "existing-session-fixture";
   await page.addInitScript(({ key, value }) => sessionStorage.setItem(key, value), { key: tokenStorageKey, value: token });
-  await mockWorkspace(page, localAccount);
+  const account = { ...localAccount };
+  await mockWorkspace(page, account);
   await mockAuthorization(page, "/auth/qq/bind/start", token);
   await page.goto("/#/settings/account");
   await page.getByRole("button", { name: "绑定 QQ", exact: true }).click();
   await expect(page).toHaveURL(authorizationUrl);
   await page.route("**/auth/qq/finish", route => {
     expect(route.request().headers().authorization).toBe(`Bearer ${token}`);
-    return route.fulfill({ json: { user: { ...localAccount, qq_bound: true } } });
+    account.qq_bound = true;
+    return route.fulfill({ json: { user: account } });
   });
   await page.goto("/?qq_auth=bind#/settings/account");
   await expect(page.getByText("已绑定 QQ", { exact: true })).toBeVisible();

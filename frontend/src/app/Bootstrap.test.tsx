@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render as renderComponent, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Bootstrap } from "./Bootstrap";
 import { resolveApiBase } from "./runtime";
 import { ThemeProvider } from "../features/appearance/ThemeProvider";
@@ -32,6 +32,10 @@ function configureService() {
 }
 
 describe("public product entry", () => {
+  beforeEach(() => {
+    vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  });
+
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
@@ -53,6 +57,19 @@ describe("public product entry", () => {
     expect(screen.getByRole("link", { name: "登录 / 注册" })).toHaveAttribute("href", "#/home");
     expect(screen.queryByLabelText("邮箱")).not.toBeInTheDocument();
     expect(document.title).toBe("产品介绍｜团团");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["#/privacy", "#/about?section=privacy"])("opens the text privacy policy directly at %s", async (hash) => {
+    const fetchMock = configureService();
+    navigate(hash);
+    render(<Bootstrap />);
+
+    await act(async () => {});
+    expect(screen.getByRole("heading", { name: "隐私政策" })).toHaveFocus();
+    expect(screen.getByRole("heading", { name: "第三方服务" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "返回登录" })).toHaveAttribute("href", "#/home");
+    expect(document.title).toBe("隐私政策｜团团");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -78,16 +95,18 @@ describe("public product entry", () => {
     const nav = within(await screen.findByRole("contentinfo", { name: "网站页脚" })).getByRole("navigation");
     const links = within(nav).getAllByRole("link");
     expect(links).toHaveLength(2);
-    expect(links[0]).toHaveAccessibleName("隐私说明");
+    expect(links[0]).toHaveAccessibleName("隐私政策");
+    expect(links[0]).toHaveAttribute("href", "#/privacy");
     expect(links[0]).not.toHaveAttribute("target");
     expect(links[1]).toHaveAccessibleName("帮助与反馈");
     expect(links[1]).toHaveAttribute("href", "https://github.com/Xiaolang-d3/TuanTuan/issues/new/choose");
     expect(links[1]).toHaveAttribute("target", "_blank");
     expect(links[1]).toHaveAttribute("rel", "noopener noreferrer");
-    expect(screen.getByRole("link", { name: "关于 团团" })).toHaveAttribute("href", "#/about");
+    expect(screen.queryByRole("link", { name: "关于 团团" })).not.toBeInTheDocument();
 
     navigate(links[0].getAttribute("href")!);
-    expect(screen.getByRole("region", { name: "你的资料，始终由你掌握。" })).toHaveFocus();
+    expect(screen.getByRole("heading", { name: "隐私政策" })).toHaveFocus();
+    expect(screen.queryByRole("heading", { name: /理解你的想法/ })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "返回登录" })).toHaveAttribute("href", "#/home");
   });
 
@@ -96,7 +115,7 @@ describe("public product entry", () => {
     render(<Bootstrap />);
     fireEvent.change(await screen.findByLabelText("邮箱"), { target: { value: "owner@example.test" } });
     fireEvent.change(screen.getByLabelText("密码"), { target: { value: "secret-password" } });
-    navigate("#/about");
+    navigate("#/privacy");
     expect(screen.queryByLabelText("密码")).not.toBeInTheDocument();
     navigate("#/home");
     expect(await screen.findByLabelText("邮箱")).toHaveValue("owner@example.test");
