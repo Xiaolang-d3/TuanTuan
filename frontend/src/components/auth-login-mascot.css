@@ -1,0 +1,100 @@
+.final-scene {
+  position: fixed;
+  inset: 0;
+  z-index: -4;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.tt-stage {
+  --px: 0px;
+  --py: 0px;
+  --rx: 0deg;
+  --gaze-x: 0px;
+  --gaze-y: 0px;
+  --gesture-x: 0px;
+  --gesture-y: 0px;
+  --gesture-tilt: 0deg;
+  --float-height: 12px;
+  --float-tilt: .7deg;
+  --eye-width: 13px;
+  --mouth-opacity: 0;
+  position: relative;
+  isolation: isolate;
+  width: calc(610 * var(--u));
+  max-width: 100%;
+  aspect-ratio: 562 / 728;
+  margin-top: calc(6 * var(--u));
+}
+
+.tt-pedestal, .tt-robot-track, .tt-avatar, .tt-robot, .tt-face {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+}
+.tt-pedestal { transform: scaleX(1.035); transform-origin: center bottom; }
+.tt-robot { object-fit: contain; }
+.tt-robot-track {
+  transform: translate3d(calc(var(--px) + var(--gesture-x)), calc(var(--py) + var(--gesture-y)), 0) rotate(calc(var(--rx) + var(--gesture-tilt)));
+  transition: transform .56s cubic-bezier(.22, .85, .3, 1.1);
+}
+.tt-avatar { transform-origin: 50% 45%; animation: tt-avatar-hover 5.8s ease-in-out infinite; }
+.tt-face { overflow: visible; pointer-events: none; }
+.tt-expression { transform: translate(var(--gaze-x), var(--gaze-y)); transition: transform .2s ease-out; }
+.tt-eye-motion { transform-box: fill-box; transform-origin: center; transition: transform .16s ease-out; }
+.tt-eye-stroke, .tt-eye-bloom {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: var(--eye-width);
+  transition: d .2s cubic-bezier(.2, .75, .2, 1), stroke-width .2s ease, opacity .18s ease;
+}
+.tt-eye-stroke { stroke: url(#tt-eye-gradient); }
+.tt-eye-bloom { stroke: var(--eye-glow); filter: url(#tt-soft-light); opacity: .45; }
+.tt-mouth { opacity: var(--mouth-opacity); transition: opacity .2s ease; }
+.tt-mouth path { fill: none; stroke: var(--eye-bottom); stroke-width: 4.5px; stroke-linecap: round; }
+.tt-stage[data-state="attentive"] { --eye-width: 23px; --mouth-opacity: .62; }
+.tt-stage[data-state="private"] { --eye-width: 7px; --gesture-tilt: -3deg; --gesture-x: -7px; --mouth-opacity: .35; }
+.tt-stage[data-state="concerned"] { --eye-width: 11px; --gesture-tilt: -1.4deg; --mouth-opacity: .7; }
+.tt-stage[data-state="cheerful"] { --eye-width: 14px; --gesture-y: -10px; --gesture-tilt: 1.8deg; --mouth-opacity: 1; }
+.tt-stage[data-state="wink"] { --gesture-y: -10px; --gesture-tilt: 1.8deg; --mouth-opacity: 1; }
+.tt-stage[data-state="thinking"] { --eye-width: 20px; --gesture-tilt: -2.2deg; --mouth-opacity: .38; }
+.tt-stage[data-blink="true"] .tt-eye-motion { transform: scaleY(.09); }
+.tt-stage[data-state="wink"] .tt-eye-right { transform: scaleY(.12); }
+.tt-stage[data-paused="true"] .tt-avatar { animation-play-state: paused; }
+.tt-mascot-hit {
+  position: absolute;
+  z-index: 3;
+  inset: 3% auto auto 10%;
+  width: 80%;
+  height: 74%;
+  padding: 0;
+  border: 0;
+  border-radius: 40%;
+  background: none;
+  pointer-events: auto;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.tt-mascot-hit:focus-visible { outline: 2px solid var(--auth-accent); outline-offset: 5px; }
+.tt-pedestal .final-base-light { stroke: var(--base-glow); stroke-width: 2.4; opacity: .85; filter: drop-shadow(0 0 4px var(--base-glow-soft)); }
+.tt-pedestal .final-base-halo { fill: var(--base-glow-soft); opacity: .17; filter: blur(7px); }
+:root[data-theme="dark"] .tt-pedestal .final-base-light { stroke-width: 3; opacity: 1; filter: drop-shadow(0 0 6px var(--base-glow)); }
+@keyframes tt-avatar-hover {
+  0%, 100% { transform: translateY(0) rotate(calc(-1 * var(--float-tilt))); }
+  50% { transform: translateY(calc(-1 * var(--float-height))) rotate(var(--float-tilt)); }
+}
+@media (max-width: 860px) {
+  .final-floor-reflection { display: none; }
+  .tt-stage { --float-height: 6px; --float-tilt: .45deg; width: calc(var(--auth-mobile-art-height) * .772); max-width: 80%; margin: 0; }
+  .tt-stage:is([data-state="cheerful"], [data-state="wink"]) { --gesture-y: -5px; }
+  .tt-stage[data-state="private"] { --gesture-x: -2px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .auth-gate .tt-avatar { animation: none; }
+  .tt-robot-track { transform: none; }
+}

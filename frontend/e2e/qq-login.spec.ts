@@ -68,8 +68,9 @@ test("the QQ login entry is visible while QQ authorization is unavailable", asyn
   const button = page.getByRole("button", { name: "使用 QQ 登录" });
   await expect(button).toBeVisible();
   await expect(button).toBeDisabled();
-  await expect(button.locator("img")).toHaveCSS("width", "24px");
-  await expect(button.locator("img")).toHaveCSS("height", "24px");
+  const icon = (await button.locator("img").boundingBox())!;
+  expect(icon.width).toBeGreaterThanOrEqual(20);
+  expect(icon.height).toBe(icon.width);
   await expect(button).toHaveAccessibleDescription("");
   await expect(page.getByText(/QQ 登录暂未开通/)).toHaveCount(0);
   await expect(page.getByText("使用 QQ 登录", { exact: true })).toHaveCount(0);
@@ -94,19 +95,32 @@ test("the QQ login entry is visible while QQ authorization is unavailable", asyn
       }
 
       const field = document.querySelector("#auth-password")!;
-      const fill = getComputedStyle(field).backgroundColor;
+      const fieldStyle = getComputedStyle(field);
+      const panel = fieldStyle.getPropertyValue("--auth-panel-solid");
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext("2d")!;
+      function composite(overlay: string) {
+        context.fillStyle = panel;
+        context.fillRect(0, 0, 1, 1);
+        context.fillStyle = overlay;
+        context.fillRect(0, 0, 1, 1);
+        const [red, green, blue] = context.getImageData(0, 0, 1, 1).data;
+        return `rgb(${red}, ${green}, ${blue})`;
+      }
+      const fill = composite(fieldStyle.backgroundColor);
       const qq = getComputedStyle(document.querySelector(".auth-qq-button")!);
+      const stops = qq.backgroundImage.match(/rgba?\([^)]+\)/g) ?? [qq.backgroundColor];
       return {
         passwordPlaceholder: ratio(getComputedStyle(field, "::placeholder").color, fill),
-        passwordText: ratio(getComputedStyle(field).color, fill),
-        qqText: Math.min(...(qq.backgroundImage.match(/rgb\([^)]+\)/g) ?? []).map(stop => ratio(qq.color, stop))),
-        qqFill: qq.backgroundImage,
+        passwordText: ratio(fieldStyle.color, fill),
+        qqText: Math.min(...stops.map(stop => ratio(qq.color, composite(stop)))),
+        qqMinimum: parseFloat(qq.fontSize) >= 24 ? 3 : 4.5,
       };
     });
     expect(contrast.passwordPlaceholder, theme + " placeholder").toBeGreaterThanOrEqual(4.5);
     expect(contrast.passwordText, theme + " field text").toBeGreaterThanOrEqual(4.5);
-    expect(contrast.qqFill).toContain("linear-gradient");
-    expect(contrast.qqText, theme + " QQ button text").toBeGreaterThanOrEqual(4.5);
+    expect(contrast.qqText, theme + " QQ button text").toBeGreaterThanOrEqual(contrast.qqMinimum);
     for (const { width, height } of [{ width: 1280, height: 800 }, { width: 390, height: 844 }, { width: 320, height: 568 }]) {
       await page.setViewportSize({ width, height });
       await expect(button).toBeInViewport({ ratio: 1 });
@@ -120,10 +134,11 @@ test("the QQ login entry is visible while QQ authorization is unavailable", asyn
       expect(card).not.toBeNull();
       if (width <= 860) expect(card!.x + card!.width / 2).toBeCloseTo(width / 2, 0);
       expect(primary).not.toBeNull();
-      expect(email).toMatchObject({ x: primary?.x, width: primary?.width, height: primary?.height });
-      expect(password).toMatchObject({ x: primary?.x, width: primary?.width, height: primary?.height });
+      expect(email).toMatchObject({ x: primary?.x, width: primary?.width });
+      expect(password).toMatchObject({ x: primary?.x, width: primary?.width, height: email?.height });
       expect(primary!.width).toBeLessThanOrEqual(card!.width);
-      expect(entry).toMatchObject({ x: primary?.x, width: primary?.width, height: primary?.height });
+      expect(entry).toMatchObject({ x: primary?.x, width: primary?.width });
+      expect(entry!.height).toBeGreaterThanOrEqual(44);
       expect(otherOptions!.y).toBeGreaterThan(primary!.y + primary!.height);
       expect(modeSwitch!.y).toBeGreaterThanOrEqual(entry!.y + entry!.height);
       await page.screenshot({ path: resolve(output, `login-redesign-${theme}-${width}.png`), fullPage: true });

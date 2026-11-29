@@ -8,12 +8,15 @@ const THEME_ORDER: { value: ThemePreference; label: string; Icon: typeof Sun }[]
 ];
 const NEXT_THEME: Record<ThemePreference, ThemePreference> = { light: "dark", dark: "blue", blue: "light" };
 
-export function ThemeToggleButton({ className }: { className: string }) {
+export function ThemeToggleButton({ className, icons }: {
+  className: string;
+  icons?: Partial<Record<ThemePreference, typeof Sun>>;
+}) {
   const { preference, setPreference } = useTheme();
   const current = THEME_ORDER.find(({ value }) => value === preference) ?? THEME_ORDER[0];
   const next = THEME_ORDER.find(({ value }) => value === NEXT_THEME[preference]) ?? THEME_ORDER[1];
   const label = `当前${current.label}，点击切换到${next.label}`;
-  const Icon = current.Icon;
+  const Icon = icons?.[current.value] ?? current.Icon;
 
   return (
     <button className={className} type="button" onClick={() => setPreference(next.value)} aria-label={label} title={label}>

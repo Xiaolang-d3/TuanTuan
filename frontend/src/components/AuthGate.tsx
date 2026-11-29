@@ -1,5 +1,5 @@
 import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
-import { Eye, EyeOff, Lock, UserRound } from "lucide-react";
+import { Eye, EyeOff, Lock, Moon, Sun, UserRound } from "lucide-react";
 import qqConnectLogo from "./qq-connect-logo.png";
 import { ApiError, createApiClient } from "../api/client";
 import { AuthSession, AuthUser, validateSession } from "../features/auth/session";
@@ -7,6 +7,8 @@ import { useAuthSession } from "../features/auth/useAuthSession";
 import { beginQq, canUseQq, clearQqReturn, finishQq, readQqReturn } from "../features/auth/qq";
 import { privacyPolicyHash, publicFeedbackUrl } from "../routing";
 import { AuthEmailInput } from "./AuthEmailInput";
+import { AuthLoginMascot } from "./AuthLoginMascot";
+import { AuthBrandIcon, AuthScene } from "./AuthScene";
 import { readStorageItem, removeStorageItem, writeStorageItem } from "../storage";
 import { PublicSiteFooter } from "./PublicSiteFooter";
 import { QqGroupEntry } from "./QqGroupEntry";
@@ -109,6 +111,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   const submitController = useRef<AbortController | null>(null);
   const focusAfterSubmit = useRef<keyof FieldErrors | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  const [mascotReaction, setMascotReaction] = useState<{ expression: "concerned" | "cheerful" } | null>(null);
   const emailInputRef = useRef<HTMLInputElement>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
   const passwordConfirmationRef = useRef<HTMLInputElement>(null);
@@ -298,10 +301,12 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
     });
     setFieldErrors(nextFields);
     if (Object.keys(nextFields).length) {
+      setMascotReaction({ expression: "concerned" });
       setError("");
       focusFirstInvalid(nextFields);
       return;
     }
+    setMascotReaction({ expression: "cheerful" });
     const controller = new AbortController();
     submitController.current = controller;
     setBusy(true);
@@ -396,7 +401,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   const submittingLabel = bindingQq ? "正在登录并绑定…" : creating ? "正在创建…" : "正在登录…";
   return (
     <AuthGateShell>
-      <div className="auth-artwork" aria-hidden="true" />
+      <AuthLoginMascot reaction={mascotReaction} />
       <div className="auth-shell">
         {choosingQq ? <section className="auth-card" aria-labelledby="auth-qq-choice-title" aria-busy={busy}>
           <div className="auth-heading">
@@ -588,11 +593,16 @@ function suppressBackgroundDoubleClick(event: { target: EventTarget | null; prev
 function AuthGateShell({ status = false, children }: { status?: boolean; children: ReactNode }) {
   return (
     <main className={status ? "auth-gate auth-gate-status" : "auth-gate"} onDoubleClick={suppressBackgroundDoubleClick}>
+      <AuthScene />
       <header className="auth-header">
-        <h1 className="auth-wordmark"><img src="/tuantuan-mark.svg" width="28" height="28" alt="" draggable={false} />团团</h1>
+        <div className="auth-brand">
+          <h1 className="auth-wordmark"><AuthBrandIcon />团团</h1>
+          <span className="final-brand-sep" aria-hidden="true" />
+          <span className="final-brand-caption">AI 智能体平台</span>
+        </div>
         <nav className="auth-public-nav" aria-label="公共导航">
           <QqGroupEntry />
-          <ThemeToggleButton className="auth-theme-toggle" />
+          <ThemeToggleButton className="auth-theme-toggle" icons={{ light: Moon, dark: Sun }} />
         </nav>
       </header>
       {children}

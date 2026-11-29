@@ -7,8 +7,8 @@ const evidenceDir = resolve(import.meta.dirname, "../../output/playwright/login-
 async function checkLayout(page: Page, width: number) {
   const art = page.locator(".auth-artwork");
   const form = page.getByRole("form", { name: "欢迎登录" });
-  await expect(art).toHaveAttribute("aria-hidden", "true");
-  await expect(art).toHaveCSS("background-image", /\/assets\/auth-orbit-robot-[\w-]+\.webp/);
+  await expect(art.locator(".tt-robot")).toHaveAttribute("src", /\/assets\/auth-orbit-robot-[\w-]+\.webp/);
+  await expect(art.getByRole("button", { name: "和团团打招呼" })).toBeInViewport();
   await expect(form).toBeInViewport();
   const card = (await form.boundingBox())!;
   const artwork = (await art.boundingBox())!;
@@ -52,17 +52,34 @@ for (const theme of ["light", "dark", "blue"]) {
       await expect(registration).toBeInViewport();
       const original = size.width === 1672 ? "wide" : size.width === 430 ? "mobile" : undefined;
       if (original) {
-        expect(await page.locator(".auth-artwork").evaluate(async element => {
-          const image = new Image();
-          image.src = getComputedStyle(element).backgroundImage.slice(5, -2);
-          await image.decode();
-          return image.naturalWidth;
-        })).toBeGreaterThan(300);
+        const robot = page.locator(".tt-robot");
+        await expect(robot).toHaveJSProperty("naturalWidth", 1124);
         await page.screenshot({ path: resolve(evidenceDir, `${theme}-${original}.png`), animations: "disabled" });
       }
     });
   }
 }
+
+test("the mascot reacts to the real form and keeps its focus behavior with reduced motion", async ({ page, baseURL }) => {
+  await mockHostedSite(page, baseURL);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(hostedHome);
+  const stage = page.locator(".tt-stage");
+  await expect(stage.locator(".tt-avatar")).toHaveCSS("animation-name", "none");
+  await page.getByRole("combobox", { name: "邮箱" }).focus();
+  await expect(stage).toHaveAttribute("data-state", "attentive");
+  await page.getByLabel("密码", { exact: true }).focus();
+  await expect(stage).toHaveAttribute("data-state", "private");
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expect(stage).toHaveAttribute("data-state", "concerned");
+  await expect(page.getByRole("combobox", { name: "邮箱" })).toBeFocused();
+  const greet = page.getByRole("button", { name: "和团团打招呼" });
+  await greet.focus();
+  await greet.press("Enter");
+  await expect(stage).toHaveAttribute("data-state", "wink");
+  await expect(stage).toHaveAttribute("data-state", "cheerful");
+});
 
 test("the login layout switches at 861px and keeps keyboard controls usable", async ({ page, baseURL }) => {
   await mockHostedSite(page, baseURL);
