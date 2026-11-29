@@ -516,9 +516,9 @@ describe("ChatWorkspace image proposals", () => {
 });
 
 describe("ChatWorkspace", () => {
-  it("keeps the home input layout below the thread and supports follow-up sending and resources", async () => {
+  it.each([true, false])("uses the workbench input layout and supports follow-up sending and resources (from workbench: %s)", async fromWorkbench => {
     cleanup();
-    const { view, ...props } = renderChat([], { creationComposer: true, currentModelName: "所选模型" });
+    const { view, ...props } = renderChat(fromWorkbench ? [] : [message], { creationComposer: fromWorkbench, currentModelName: "所选模型" });
     const input = screen.getByRole("textbox", { name: "输入消息" });
     expect(input.closest("form")).toHaveClass("creation-prompt-surface");
     expect(screen.queryByText("今天，想完成什么？")).not.toBeInTheDocument();
@@ -691,7 +691,7 @@ describe("ChatWorkspace", () => {
     const prompt = "生成一张小猫玩小鱼玩具图，暖色光线，横向构图";
     expect(screen.queryByRole("button", { name: "Banner 设计台" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Banner 设计台" })).not.toBeInTheDocument();
-    expect(input).toHaveAttribute("placeholder", "直接说说你的想法…");
+    expect(input).toHaveAttribute("placeholder", "说说你想做什么，或描述想要的画面…");
     fireEvent.change(input, { target: { value: prompt } });
     expect(p.onSend).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: /^发送$/ }));
@@ -920,8 +920,8 @@ describe("ChatWorkspace", () => {
       fireEvent.click(screen.getByRole("button", { name: "语音输入" }));
       await waitFor(() => expect(voiceInput.open).toHaveBeenCalledOnce());
       const recording = screen.getByRole("button", { name: "停止语音输入" });
-      expect(recording).toHaveTextContent(/^语音$/);
-      expect(recording).toHaveClass("is-recording");
+      expect(recording).toHaveTextContent(/^$/);
+      expect(recording).toHaveAttribute("aria-pressed", "true");
       expect(recording).not.toHaveAttribute("title");
       expect(recording.querySelector(".composer-voice-wave")).toBeInTheDocument();
       act(() => voiceCaptureMocks.onLevel?.(0.75));
@@ -937,8 +937,8 @@ describe("ChatWorkspace", () => {
       expect(screen.getByRole("textbox", { name: "输入消息" })).toHaveAttribute("aria-describedby", "composer-input-hint");
       fireEvent.click(screen.getByRole("button", { name: "停止语音输入" }));
       expect(screen.getByRole("button", { name: "语音输入" })).toHaveAttribute("aria-pressed", "false");
-      expect(recording).not.toHaveClass("is-recording");
-      expect(recording).toHaveTextContent(/^语音$/);
+      expect(recording).toHaveAttribute("aria-pressed", "false");
+      expect(recording).toHaveTextContent(/^$/);
       expect(recording.querySelector(".composer-voice-wave")).not.toBeInTheDocument();
       expect(recording.querySelector(".composer-voice-icon")).toHaveStyle("--voice-level: 0");
       expect(stop).toHaveBeenCalled();
@@ -962,12 +962,12 @@ describe("ChatWorkspace", () => {
       const p = renderChat([], { voiceInput });
       fireEvent.click(screen.getByRole("button", { name: "语音输入" }));
       const button = screen.getByRole("button", { name: "停止语音输入" });
-      expect(button).toHaveTextContent(/^语音$/);
-      expect(button).toHaveClass("is-recording");
+      expect(button).toHaveTextContent(/^$/);
+      expect(button).toHaveAttribute("aria-pressed", "true");
       expect(p.view.container.querySelector("#composer-voice-feedback")).not.toBeInTheDocument();
       expect(screen.queryByText(/准备中|启动中|停止转录|下载.*%/)).not.toBeInTheDocument();
       fireEvent.click(button);
-      expect(button).not.toHaveClass("is-recording");
+      expect(button).toHaveAttribute("aria-pressed", "false");
       expect(button).toHaveAttribute("aria-pressed", "false");
       await act(async () => ready());
       expect(voiceInput.open).not.toHaveBeenCalled();
@@ -979,8 +979,8 @@ describe("ChatWorkspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "语音输入" }));
     const button = screen.getByRole("button", { name: "语音输入" });
     expect(button).toHaveAttribute("aria-description", expect.stringContaining("不支持录音"));
-    expect(button).toHaveTextContent(/^语音$/);
-    expect(button).not.toHaveClass("is-recording");
+    expect(button).toHaveTextContent(/^$/);
+    expect(button).toHaveAttribute("aria-pressed", "false");
     expect(button).not.toHaveAttribute("title");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "输入消息" })).toHaveAttribute("aria-describedby", "composer-input-hint");
@@ -1167,7 +1167,8 @@ describe("ChatWorkspace", () => {
     expect(hint).toHaveAttribute("aria-hidden", "false");
     const attachment = screen.getByRole("button", { name: "添加资料" });
     expect(within(screen.getByRole("group", { name: "输入选项" })).getByRole("button", { name: "添加资料" })).toBe(attachment);
-    expect(attachment).toHaveTextContent("添加资料");
+    expect(attachment.textContent).toBe("");
+    expect(attachment).toHaveAttribute("title", "添加资料");
     fireEvent.blur(input, { relatedTarget: attachment });
     fireEvent.focus(attachment);
     expect(hint).toHaveAttribute("aria-hidden", "false");
@@ -1796,16 +1797,16 @@ describe("ChatWorkspace", () => {
     expect(screen.queryByRole("button", { name: "分析一份材料" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "查找公开信息" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "起草一份内容" })).not.toBeInTheDocument();
-    expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "直接说说你的想法…");
+    expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "说说你想做什么，或描述想要的画面…");
   });
 
   it("keeps the opening hint visible and separates supporting tools from model and send actions", () => {
     const props = renderChat([]);
     const tools = screen.getByRole("group", { name: "输入选项" });
-    expect(within(tools).getByRole("button", { name: "添加资料" })).toHaveTextContent("添加资料");
+    expect(within(tools).getByRole("button", { name: "添加资料" })).toHaveTextContent(/^$/);
     expect(within(tools).getByRole("button", { name: "联网搜索" })).toHaveAttribute("aria-pressed", "false");
     expect(within(tools).queryByRole("button", { name: /切换模型/ })).not.toBeInTheDocument();
-    const actions = props.view.container.querySelector(".composer-primary-actions") as HTMLElement;
+    const actions = props.view.container.querySelector(".creation-entry-actions") as HTMLElement;
     expect(within(actions).getByRole("button", { name: /切换模型/ })).toBeInTheDocument();
     expect(within(actions).getByRole("button", { name: "发送" })).toBeDisabled();
     expect(props.view.container.querySelector(".composer-input-hint")).toHaveAttribute("aria-hidden", "false");

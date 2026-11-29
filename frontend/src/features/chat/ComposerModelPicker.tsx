@@ -54,8 +54,9 @@ export function ComposerModelPicker(props: Props) {
     const place = () => {
       const rect = rootRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const width = Math.min(parametersPanel ? 240 : 280, window.innerWidth - 16);
-      setMenuStyle({ left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)), bottom: window.innerHeight - rect.top + 8, width, maxHeight: Math.max(160, Math.min(360, rect.top - 16)) });
+      const compact = window.innerWidth <= 600;
+      const width = Math.min(compact || parametersPanel ? 240 : 280, window.innerWidth - 16);
+      setMenuStyle({ left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)), bottom: window.innerHeight - rect.top + 8, width, maxHeight: Math.max(160, Math.min(compact ? 280 : 360, rect.top - 16)) });
     };
     place();
     window.addEventListener("resize", place);
@@ -76,7 +77,7 @@ export function ComposerModelPicker(props: Props) {
     return (
       <button type="button" className="model-pill model-pill--setup" onClick={props.onOpenSettings} title="还没有可用的模型，先去设置添加模型连接">
         <Settings2 size={15} />
-        <span>未配置模型，去设置</span>
+        <span className="model-pill-name">未配置模型，去设置</span>
       </button>
     );
   }
