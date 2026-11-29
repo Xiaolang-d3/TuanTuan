@@ -691,7 +691,8 @@ test("home web search choice reaches the first message and the new conversation"
   await toggle.hover();
   await expect(toggle).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await toggle.click();
-  await expect(toggle).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(toggle.locator("svg")).toHaveCSS("stroke-width", "2.75px");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await expect(toggle).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
@@ -1240,6 +1241,13 @@ test("home voice input edits the workbench draft and finishes before sending", a
     closed.push(new URL(route.request().url()).pathname.split("/").pop()!);
     return route.fulfill({ json: { closed: true } });
   });
+  await page.route("**/ag-ui", route => {
+    const { threadId, runId, messages } = route.request().postDataJSON();
+    const userMessage = { id: 101, role: "user", content: messages.at(-1).content, created_at: "2026-09-22T08:00:00Z" };
+    const assistantMessage = { id: 102, role: "assistant", content: "已收到。", created_at: userMessage.created_at };
+    const events = [{ type: "RUN_STARTED", threadId, runId }, { type: "STATE_SNAPSHOT", snapshot: { tuantuan: { status: "done", userMessage, assistantMessage } } }, { type: "RUN_FINISHED", threadId, runId }];
+    return route.fulfill({ contentType: "text/event-stream", body: events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") });
+  });
   const writes: string[] = [];
   page.on("request", request => {
     const path = new URL(request.url()).pathname;
@@ -1279,7 +1287,7 @@ test("home voice input edits the workbench draft and finishes before sending", a
     releaseAudio();
   }
   // 转写完成后直接把最终文字发进对话。
-  await expect(page.getByText("海报：最后一句。", { exact: true }).first()).toBeVisible();
+  await expect(page.locator(".chat-thread:visible").getByText("海报：最后一句。", { exact: true }).first()).toBeVisible();
   expect(closed).toEqual(["home-1", "home-2", "home-3"]);
   await expect.poll(() => writes).toEqual(["/conversations", "/ag-ui"]);
 });
