@@ -19,7 +19,7 @@ type ChatComposerProps = Pick<ChatWorkspaceProps,
   | "modelSelectionBusy" | "modelSettings" | "modelUnavailable" | "onComposerDraftConsumed" | "onDiscoverServiceModels"
   | "onDraftFilesChange" | "onModelProfileChange" | "onOpenLibrary" | "onOpenModelSettings" | "onSelectSkill"
   | "onServiceModelChange" | "onWebSearchChange" | "selectedModelProfileId" | "selectedSkillId" | "serviceModels"
-  | "sessionContext" | "taskCancelBusy" | "webSearchAvailable" | "creationComposer"
+  | "sessionContext" | "taskCancelBusy" | "webSearchAvailable"
 > & {
   composer: Pick<ReturnType<typeof useConversationComposer>,
     "composerText" | "showComposerHint" | "setComposerFocused" | "voiceListening" | "voiceError"
@@ -49,7 +49,6 @@ export function ChatComposer(props: ChatComposerProps) {
   const { composerText, showComposerHint, setComposerFocused, voiceListening, voiceError, voiceIconRef, toggleVoice } = composer;
   const { attachmentInputRef, isDraggingAttachment, draftFiles, hasDraftFiles, uploadDraftFile } = attachmentInput;
   const { presentationService, quickMode, quickStatus, quickBusy, quickDisabled, quickError, pptProblem, submitQuickPpt, retryQuickCheck } = quickPresentation;
-  const creationMode = props.creationComposer && !quickMode;
   const sendTitle = hasDraftFiles ? "请先上传或移除草稿附件"
     : props.attachmentBusy ? "资料处理完成后即可发送"
     : props.modelSelectionBusy ? "模型选择保存后即可发送"
@@ -155,7 +154,7 @@ export function ChatComposer(props: ChatComposerProps) {
           {pptProblem || quickError?.conversationId === conversationId ? <p role="alert">{pptProblem || quickError?.message}</p> : null}
         </div> : null}
         <ComposerPrimitive.Root
-          className={creationMode ? "creation-entry-form creation-prompt-surface" : "composer-input composer-input--enhanced"}
+          className="creation-entry-form creation-prompt-surface"
           onFocusCapture={() => setComposerFocused(true)}
           onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setComposerFocused(false); }}
           onSubmit={(event) => {
@@ -163,16 +162,16 @@ export function ChatComposer(props: ChatComposerProps) {
             else if (hasDraftFiles || props.attachmentBusy || props.modelSelectionBusy || props.modelProfileUnavailable) event.preventDefault();
           }}
         >
-          {creationMode ? <CreationPromptLayout
+          <CreationPromptLayout
             modelPicker={modelPicker}
             input={<ComposerPrimitive.Input ref={props.chatInputRef} rows={2} maxLength={200_000}
               aria-label="输入消息" aria-describedby="composer-input-hint"
-              placeholder={props.hasClarification ? "回答上面的问题，或直接说下一件…" : "说说你想做什么，或描述想要的画面…"}
+              placeholder={quickMode ? "例如：智能体架构设计讲解" : props.hasClarification ? "回答上面的问题，或直接说下一件…" : "说说你想做什么，或描述想要的画面…"}
               submitMode="enter" unstable_insertNewlineOnTouchEnter onPaste={attachmentInput.handleComposerPaste} />}
             tools={<>
-              <ComposerResources key={conversationId} creation busy={props.attachmentBusy} documentsOnly={false}
+              <ComposerResources key={conversationId} busy={props.attachmentBusy} documentsOnly={quickMode}
                 onUpload={() => attachmentInputRef.current?.click()} onOpenLibrary={props.onOpenLibrary} />
-              {props.onWebSearchChange && <button className="creation-web-search-button" type="button"
+              {!quickMode && props.onWebSearchChange && <button className="creation-web-search-button" type="button"
                 aria-label="联网搜索" aria-pressed={webSearchActive}
                 disabled={!conversationId || props.webSearchAvailable === false}
                 title={props.webSearchAvailable === false ? "联网搜索服务未启用" : "允许当前对话接下来的回复按需联网搜索"}
@@ -180,89 +179,41 @@ export function ChatComposer(props: ChatComposerProps) {
                 <Globe size={16} aria-hidden="true" /><span>联网搜索</span>
               </button>}
             </>}
+            children={<ChatContextChips context={props.sessionContext} />}
             actions={<>
               <button className="creation-voice-button" type="button" disabled={props.chatBusy}
                 aria-pressed={voiceListening} aria-label={voiceListening ? "停止语音输入" : "语音输入"}
                 aria-description={voiceError || undefined} onClick={toggleVoice}>
-                <span className="composer-voice-icon" ref={voiceIconRef} aria-hidden="true"><Mic size={17} /></span>
-              </button>
-              {props.chatBusy ? <ComposerPrimitive.Cancel className="creation-submit" disabled={props.taskCancelBusy}
-                aria-label={props.taskCancelBusy ? "正在停止生成" : "停止生成"} title="停止生成">
-                <Square size={14} fill="currentColor" aria-hidden="true" />
-              </ComposerPrimitive.Cancel> : <ComposerPrimitive.Send className="creation-submit" aria-label="发送"
-                disabled={hasDraftFiles || props.attachmentBusy || props.modelSelectionBusy || props.modelProfileUnavailable} title={sendTitle}>
-                <ArrowUp size={17} aria-hidden="true" />
-              </ComposerPrimitive.Send>}
-            </>}
-          /> : <><ComposerPrimitive.Input
-            ref={props.chatInputRef}
-            rows={1}
-            maxLength={200_000}
-            aria-label="输入消息"
-            aria-describedby="composer-input-hint"
-            placeholder={quickMode ? "例如：智能体架构设计讲解" : props.hasClarification ? "回答上面的问题，或直接说下一件…" : "直接说说你的想法…"}
-            submitMode="enter"
-            unstable_insertNewlineOnTouchEnter
-            onPaste={attachmentInput.handleComposerPaste}
-          />
-          <div className="composer-bottom-row">
-            <div className="composer-shortcuts" role="group" aria-label="输入选项">
-              <ComposerResources
-                key={conversationId}
-                busy={props.attachmentBusy}
-                documentsOnly={quickMode}
-                onUpload={() => attachmentInputRef.current?.click()}
-                onOpenLibrary={props.onOpenLibrary}
-              />
-              <button className={`composer-tool composer-voice-tool${voiceListening ? " is-recording" : ""}`} type="button" aria-pressed={voiceListening} aria-label={voiceListening ? "停止语音输入" : "语音输入"} aria-description={voiceError || undefined} disabled={props.chatBusy} onClick={toggleVoice}>
                 <span className="composer-voice-icon" ref={voiceIconRef} aria-hidden="true">
-                  <Mic size={16} />
+                  <Mic size={17} />
                   {voiceListening ? <svg className="composer-voice-wave" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round">
                     <line x1="10.5" x2="10.5" y1="6" y2="10" />
                     <line x1="12" x2="12" y1="4.5" y2="11.5" />
                     <line x1="13.5" x2="13.5" y1="5.5" y2="10.5" />
                   </svg> : null}
                 </span>
-                <span className="composer-tool-label">语音</span>
               </button>
-              {!quickMode && props.onWebSearchChange ? <button
-                className={`composer-tool composer-web-search-tool${webSearchActive ? " active" : ""}`}
-                type="button"
-                aria-label="联网搜索"
-                aria-pressed={webSearchActive}
-                disabled={!conversationId || props.webSearchAvailable === false}
-                title={props.webSearchAvailable === false ? "联网搜索服务未启用" : "允许当前对话接下来的回复按需联网搜索"}
-                onClick={() => props.onWebSearchChange?.(!webSearchActive)}
-              >
-                <Globe size={16} aria-hidden="true" />
-                <span className="composer-tool-label">联网搜索</span>
-              </button> : null}
-              <ChatContextChips context={props.sessionContext} />
-            </div>
-            <div className="composer-primary-actions">
-              {modelPicker}
-              {props.chatBusy ? (
-                <ComposerPrimitive.Cancel className="send-button stop-button" disabled={props.taskCancelBusy} aria-label={props.taskCancelBusy ? "正在停止生成" : "停止生成"} title={props.taskCancelBusy ? "正在停止生成" : "停止生成"}>
-                  <Square size={12} fill="currentColor" aria-hidden="true" /><span>停止</span>
-                </ComposerPrimitive.Cancel>
-              ) : (
-                <span className="composer-send-tooltip" title={sendTitle}>
-                  {quickMode ? <button type="submit" className="send-button" aria-label="生成 PPT" disabled={quickDisabled} title={sendTitle}>
-                    {quickBusy ? <LoaderCircle className="spinning" size={18} aria-hidden="true" /> : <ArrowUp size={18} aria-hidden="true" />}<span>发送</span>
-                  </button> : <ComposerPrimitive.Send className="send-button" aria-label="发送" disabled={hasDraftFiles || props.attachmentBusy || props.modelSelectionBusy || props.modelProfileUnavailable} title={sendTitle}>
-                    <ArrowUp size={18} aria-hidden="true" /><span>发送</span>
-                  </ComposerPrimitive.Send>}
-                </span>
-              )}
-            </div>
-          </div>
-          </>}
+              {props.chatBusy ? <ComposerPrimitive.Cancel className="creation-submit" disabled={props.taskCancelBusy}
+                aria-label={props.taskCancelBusy ? "正在停止生成" : "停止生成"} title={props.taskCancelBusy ? "正在停止生成" : "停止生成"}>
+                <Square size={14} fill="currentColor" aria-hidden="true" />
+              </ComposerPrimitive.Cancel> : quickMode ? (
+                <button type="submit" className="creation-submit" aria-label="生成 PPT" disabled={quickDisabled} title={sendTitle}>
+                  {quickBusy ? <LoaderCircle className="spinning" size={17} aria-hidden="true" /> : <ArrowUp size={17} aria-hidden="true" />}
+                </button>
+              ) : <span title={sendTitle}>
+                <ComposerPrimitive.Send className="creation-submit" aria-label="发送"
+                  disabled={hasDraftFiles || props.attachmentBusy || props.modelSelectionBusy || props.modelProfileUnavailable} title={sendTitle}>
+                  <ArrowUp size={17} aria-hidden="true" />
+                </ComposerPrimitive.Send>
+              </span>}
+            </>}
+          />
         </ComposerPrimitive.Root>
         <span id="composer-input-hint" className="sr-only"><span className="composer-keyboard-hint">Enter 发送 · Shift + Enter 换行</span><span className="composer-touch-hint">回车换行，点击发送按钮发送</span></span>
-        <div className={`composer-footer${creationMode ? " creation-chat-footer" : ""}`}>
+        <div className="composer-footer">
           <div className="composer-tools-bar" role="group" aria-label="技能与外部工具">
             <SkillPicker selectedSkillId={props.selectedSkillId} onSelectSkill={props.onSelectSkill} />
-            <a className="composer-tool composer-connections-tool" href="#/settings/extensions" title="管理插件与 MCP 外部连接">
+            <a className="composer-tool composer-connections-tool" href="#/settings/extensions" aria-label="外部连接" title="管理插件与 MCP 外部连接">
               <Plug size={16} aria-hidden="true" /><span>外部连接</span>
             </a>
           </div>

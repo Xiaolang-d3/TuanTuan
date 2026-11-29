@@ -589,11 +589,9 @@ test("long conversations keep one scroll viewport without blank space above the 
   };
   await assertSingleViewport();
   const composer = page.locator(".chat-composer");
-  // The compact editor now has a separate, always-reachable skills footer.
-  // Include the two 1px borders around the 100px editor.
-  expect((await composer.locator(".composer-input").boundingBox())!.height).toBeLessThanOrEqual(102);
+  expect((await composer.locator(".creation-entry-form").boundingBox())!.height).toBeLessThanOrEqual(130);
   await expect(composer.getByRole("group", { name: "技能与外部工具" })).toBeInViewport();
-  expect((await composer.boundingBox())!.height).toBeLessThanOrEqual(176);
+  expect((await composer.boundingBox())!.height).toBeLessThanOrEqual(200);
   const [questionBox, answerBox] = await Promise.all([
     // The question includes its in-flow toolbar, even while the controls are hidden.
     page.locator(".message.user").last().boundingBox(),
@@ -649,14 +647,14 @@ test("long conversations keep one scroll viewport without blank space above the 
   await page.setViewportSize({ width: 390, height: 640 });
   const sessionHeader = page.locator(".chat-session-header");
   expect((await sessionHeader.boundingBox())!.height).toBe(44);
-  expect((await composer.locator(".composer-input").boundingBox())!.height).toBeLessThanOrEqual(110);
+  expect((await composer.locator(".creation-entry-form").boundingBox())!.height).toBeLessThanOrEqual(130);
   const regenerate = viewport.getByRole("button", { name: "重新生成回答", exact: true }).last();
   await regenerate.focus();
   await regenerate.press("Enter");
   const undo = page.getByRole("status", { name: "撤销替换" });
   await expect(undo).toContainText("生成的图片无法恢复");
   expect((await undo.boundingBox())!.height).toBeLessThanOrEqual(56);
-  expect((await viewport.boundingBox())!.height).toBeGreaterThan(300);
+  expect((await viewport.boundingBox())!.height).toBeGreaterThanOrEqual(640 * 0.45);
   const latest = page.getByRole("button", { name: /回到最新/ });
   await viewport.evaluate(el => { el.scrollTop = 0; });
   await expect(latest).toBeVisible();
@@ -693,13 +691,14 @@ test("home web search choice reaches the first message and the new conversation"
   await toggle.hover();
   await expect(toggle).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await toggle.click();
-  await expect(toggle).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(toggle.locator("svg")).toHaveCSS("stroke-width", "2.75px");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await expect(toggle).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await page.locator(".creation-entry-form").screenshot({ path: testInfo.outputPath("home-web-search-desktop.png") });
+  await page.locator(".creation-entry-form:visible").screenshot({ path: testInfo.outputPath("home-web-search-desktop.png") });
   await page.reload();
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
   await page.setViewportSize({ width: 320, height: 740 });
@@ -707,7 +706,7 @@ test("home web search choice reaches the first message and the new conversation"
     await expect(home.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
   }
   await expect(toggle.locator("span")).toBeHidden();
-  await page.locator(".creation-entry-form").screenshot({ path: testInfo.outputPath("home-web-search-mobile.png") });
+  await page.locator(".creation-entry-form:visible").screenshot({ path: testInfo.outputPath("home-web-search-mobile.png") });
   await home.getByRole("textbox", { name: "工作台草稿" }).fill("查找最新公开资料");
   await home.getByRole("button", { name: "发送", exact: true }).click();
   await expect(page).toHaveURL(/#\/chat\/2$/);
@@ -717,6 +716,58 @@ test("home web search choice reaches the first message and the new conversation"
   await page.reload();
   await expect(chatToggle).toHaveAttribute("aria-pressed", "true");
   expect(requests).toEqual([true]);
+});
+
+test("workbench, new chats and saved chats share the same composer", async ({ page }) => {
+  const message = { id: 101, role: "user", content: "帮我整理周末活动计划。", created_at: conversation.updated_at };
+  const output = process.env.CI ? resolve("../..", "output", "playwright") : resolve("..", "output", "unified-composer");
+  await mkdir(output, { recursive: true });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.route("**/conversations", route => route.fulfill({ json: [{ ...conversation, message_count: 1 }, anotherConversation] }));
+  await page.route("**/chat/messages?*", route => {
+    const id = new URL(route.request().url()).searchParams.get("conversation_id");
+    return route.fulfill({ json: id === "1" ? [message] : [] });
+  });
+
+  const layout = async () => {
+    const form = page.locator(".creation-entry-form:visible");
+    await expect(form).toHaveCount(1);
+    for (const name of ["添加资料", "联网搜索", "语音输入", "发送"]) {
+      await expect(form.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
+    }
+    await expect(form.getByText(/团团内核|DeepSeek Harness/)).toHaveCount(0);
+    return form.evaluate(el => {
+      const style = getComputedStyle(el);
+      const frame = el.getBoundingClientRect();
+      const toolbar = el.querySelector(".creation-entry-footer")!.getBoundingClientRect();
+      return {
+        height: frame.height,
+        toolbarOffset: toolbar.top - frame.top,
+        background: style.backgroundColor,
+        borderRadius: style.borderRadius,
+        padding: style.padding
+      };
+    });
+  };
+
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("/#/home");
+    const expected = await layout();
+    await page.goto("/#/chat/2");
+    await expect(page.getByRole("heading", { name: "今天，想完成什么？" })).toBeVisible();
+    expect(await layout()).toEqual(expected);
+    const emptyWidth = (await page.locator(".creation-entry-form:visible").boundingBox())!.width;
+    await page.goto("/#/chat/1");
+    await expect(page.getByText(message.content, { exact: true })).toBeVisible();
+    expect(await layout()).toEqual(expected);
+    const form = page.locator(".creation-entry-form:visible");
+    const idle = (await form.boundingBox())!;
+    expect(idle.width).toBeCloseTo(emptyWidth, 0);
+    await form.getByRole("textbox").focus();
+    expect((await form.boundingBox())!.y).toBeCloseTo(idle.y, 0);
+    await page.screenshot({ path: resolve(output, `unified-composer-history-${width}.png`), animations: "disabled" });
+  }
 });
 
 test("home sending keeps the input at the bottom with conversation messages above it", async ({ page }, testInfo) => {
@@ -741,12 +792,12 @@ test("home sending keeps the input at the bottom with conversation messages abov
   });
   await page.goto("/#/home");
   const homeInput = page.getByRole("textbox", { name: "工作台草稿" });
-  const before = await page.locator(".creation-entry-form").boundingBox();
+  const before = await page.locator(".creation-entry-form:visible").boundingBox();
   await homeInput.fill("帮我写一份活动计划");
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect(page).toHaveURL(/#\/chat\/2$/);
   const input = page.getByRole("textbox", { name: "输入消息", exact: true });
-  const frame = page.locator(".creation-entry-form");
+  const frame = page.locator(".creation-entry-form:visible");
   await expect(frame).toHaveCount(1);
   await expect(frame.getByRole("button", { name: "停止生成" })).toBeVisible();
   const after = (await frame.boundingBox())!;
@@ -782,8 +833,8 @@ for (const theme of ["light", "dark"]) {
     await expect(input).toHaveCSS("outline-width", "0px");
     await expect(input).toHaveCSS("box-shadow", "none");
     await expect(input).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-    await expect(page.locator(".creation-entry-form")).not.toHaveCSS("box-shadow", "none");
-    await page.locator(".creation-entry-form").screenshot({ path: testInfo.outputPath(`home-focus-${theme}.png`) });
+    await expect(page.locator(".creation-entry-form:visible")).not.toHaveCSS("box-shadow", "none");
+    await page.locator(".creation-entry-form:visible").screenshot({ path: testInfo.outputPath(`home-focus-${theme}.png`) });
   });
 }
 
@@ -824,14 +875,14 @@ test("home has an icon-only attachment action and an inline model picker that ca
   await expect(model).toBeVisible();
   expect(writes.filter(path => path.startsWith("/conversations") || path === "/ag-ui")).toEqual([]);
   await expect(home.getByRole("textbox", { name: "工作台草稿" })).toHaveValue("请使用选中的模型回答");
-  await page.locator(".creation-entry-form").screenshot({ path: testInfo.outputPath("home-inline-model-desktop.png") });
+  await page.locator(".creation-entry-form:visible").screenshot({ path: testInfo.outputPath("home-inline-model-desktop.png") });
   await page.setViewportSize({ width: 320, height: 740 });
   for (const control of [attachment, model, home.getByRole("button", { name: "联网搜索" }), home.getByRole("button", { name: "语音输入" }), home.getByRole("button", { name: "发送", exact: true })]) await expect(control).toBeInViewport({ ratio: 1 });
-  await page.locator(".creation-entry-form").screenshot({ path: testInfo.outputPath("home-inline-model-mobile.png") });
+  await page.locator(".creation-entry-form:visible").screenshot({ path: testInfo.outputPath("home-inline-model-mobile.png") });
   await home.getByRole("button", { name: "发送", exact: true }).click();
   await expect(page).toHaveURL(/#\/chat\/2$/);
   await expect.poll(() => requestModel).toBe("model-b");
-  const frame = page.locator(".creation-entry-form");
+  const frame = page.locator(".creation-entry-form:visible");
   await expect(frame.getByRole("button", { name: /切换模型，当前 model-b/ })).toBeVisible();
   await expect(frame.getByRole("button", { name: "添加资料" })).toHaveText("");
   const chatInput = frame.getByRole("textbox", { name: "输入消息" });
@@ -923,7 +974,7 @@ test("AI workspace keeps one reading axis and switches history rail by breakpoin
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
     const panel = page.locator(".conversation-history-panel");
     const main = page.locator(".chat-main");
-    const composer = page.locator(".composer-input");
+    const composer = page.locator(".creation-entry-form:visible");
     const header = page.locator(".chat-session-header");
 
     await expect(panel).toBeVisible();
@@ -1190,6 +1241,13 @@ test("home voice input edits the workbench draft and finishes before sending", a
     closed.push(new URL(route.request().url()).pathname.split("/").pop()!);
     return route.fulfill({ json: { closed: true } });
   });
+  await page.route("**/ag-ui", route => {
+    const { threadId, runId, messages } = route.request().postDataJSON();
+    const userMessage = { id: 101, role: "user", content: messages.at(-1).content, created_at: "2026-09-22T08:00:00Z" };
+    const assistantMessage = { id: 102, role: "assistant", content: "已收到。", created_at: userMessage.created_at };
+    const events = [{ type: "RUN_STARTED", threadId, runId }, { type: "STATE_SNAPSHOT", snapshot: { tuantuan: { status: "done", userMessage, assistantMessage } } }, { type: "RUN_FINISHED", threadId, runId }];
+    return route.fulfill({ contentType: "text/event-stream", body: events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") });
+  });
   const writes: string[] = [];
   page.on("request", request => {
     const path = new URL(request.url()).pathname;
@@ -1229,7 +1287,7 @@ test("home voice input edits the workbench draft and finishes before sending", a
     releaseAudio();
   }
   // 转写完成后直接把最终文字发进对话。
-  await expect(page.getByText("海报：最后一句。", { exact: true }).first()).toBeVisible();
+  await expect(page.locator(".chat-thread:visible").getByText("海报：最后一句。", { exact: true }).first()).toBeVisible();
   expect(closed).toEqual(["home-1", "home-2", "home-3"]);
   await expect.poll(() => writes).toEqual(["/conversations", "/ag-ui"]);
 });

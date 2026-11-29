@@ -46,7 +46,7 @@ test("shows actual task rows, code changes, source excerpts and explicit approva
 
   await page.goto("/#/chat/1");
   await expect(page.getByRole("textbox", { name: "输入消息", exact: true })).toBeVisible();
-  await expect(page.locator(".composer-primary-actions").getByText(/团团内核|DeepSeek Harness/)).toHaveCount(0);
+  await expect(page.locator(".creation-entry-actions").getByText(/团团内核|DeepSeek Harness/)).toHaveCount(0);
   await page.getByRole("button", { name: "展开思考与执行过程" }).click();
   const tasks = page.getByRole("region", { name: "任务步骤" });
   await expect(tasks).toContainText("已完成 1/2");
