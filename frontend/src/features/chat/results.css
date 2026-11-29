@@ -51,6 +51,10 @@
 
 .chat-generated-image { margin: 0; width: min(100%, 400px); min-width: 0; }
 .chat-workspace .message-image-output { display: grid; justify-items: start; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+.chat-image-proposal { display: grid; gap: 8px; min-width: 0; margin-top: 10px; padding: 12px; border: 1px solid var(--color-border); border-radius: 12px; font-size: 13px; }
+.chat-image-proposal > p { margin: 0; line-height: 1.55; }
+.chat-image-proposal-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-image-proposal-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .chat-generated-image .generated-image-preview { display: flex; flex-direction: column; align-items: flex-start; width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
 .chat-workspace .chat-generated-image .generated-image-preview > button:first-child { position: relative; display: grid; place-items: center; box-sizing: border-box; width: 100%; min-width: 0; gap: 0; padding: 0; overflow: hidden; border: 0; border-radius: 12px; background: transparent; box-shadow: none; color: var(--color-text-muted); cursor: zoom-in; }
 .chat-workspace .chat-generated-image .generated-image-preview > button:first-child > span { display: none; }

@@ -5,6 +5,7 @@ import json
 import logging
 from dataclasses import dataclass
 from typing import Any
+from uuid import uuid4
 from ag_ui.core import RunAgentInput
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
@@ -29,12 +30,20 @@ from ..search_options import WebSearchOptions, legacy_web_search_mode, normalize
 from ..research.search import validate_search_options
 from ..research.web import WebResearchError
 from .ag_ui import event_stream
+from .image_assets import (
+    build_direct_image_recovery_result,
+    classify_image_request,
+    legacy_image_checkpoint_missing,
+    read_interrupted_direct_image_operation,
+    split_mixed_image_request,
+)
 from .image_followup import resolve_image_followup
 from .run_messages import RunMessages, persist_run_result, prepare_run_messages
 from .run_recovery import RunRecovery, load_run_recovery, resolve_run_resume
 from .service import attachment_context, default_conversation_id as _default_conversation_id
 
 log = logging.getLogger(__name__)
+_IMAGE_PROPOSAL_ROUTE = "image_proposal"
 _active_chat_runs: dict[tuple[int, int], asyncio.Task[None]] = {}
 
 
@@ -85,6 +94,17 @@ async def cancel_current_agent_task(conversation_id: int | None = None) -> dict[
     return {"cancelled": cancelled}
 
 
+def _has_pending_image_proposal(run: dict[str, Any]) -> bool:
+    if not run.get("user_message_id") or run.get("conversation_id") is None:
+        return False
+    with connect() as conn:
+        return conn.execute(
+            "SELECT 1 FROM chat_image_proposals p JOIN chat_messages m ON m.id=p.user_message_id "
+            "WHERE m.id=? AND m.conversation_id=? AND m.role='user' AND p.assistant_message_id IS NULL",
+            (run["user_message_id"], run["conversation_id"]),
+        ).fetchone() is not None
+
+
 def _durable_run_payload(run: dict[str, Any]) -> dict[str, Any]:
     run_id = str(run["run_id"])
     tool_executions = [
@@ -100,6 +120,19 @@ def _durable_run_payload(run: dict[str, Any]) -> dict[str, Any]:
         }
         for item in AgentRunStore().list_tool_executions(run_id)
     ]
+    resumable = False
+    if run.get("status") == "interrupted" and not run.get("cancel_requested"):
+        resumable = run.get("checkpoint") is not None
+        conversation_id = run.get("conversation_id")
+        if not resumable and conversation_id is not None and run.get("user_message_id"):
+            selection = run.get("model_selection") or {}
+            resumable = (
+                _has_pending_image_proposal(run)
+                or selection.get("image_intent") in {"direct", "mixed"}
+            )
+            if not resumable:
+                operation = read_interrupted_direct_image_operation(run, int(conversation_id))
+                resumable = operation is not None and operation.status in {"done", "pending"}
     return {
         "run_id": run_id,
         "conversation_id": run.get("conversation_id"),
@@ -111,9 +144,7 @@ def _durable_run_payload(run: dict[str, Any]) -> dict[str, Any]:
         "model_selection": public_model_selection(run.get("model_selection")),
         "stop_reason": run.get("stop_reason"),
         "cancel_requested": bool(run.get("cancel_requested")),
-        "can_resume": bool(
-            run.get("status") == "interrupted" and run.get("checkpoint") is not None
-        ),
+        "can_resume": resumable,
         "parent_run_id": run.get("parent_run_id"),
         "resumed_by_run_id": run.get("resumed_by_run_id"),
         "steps": AgentRunStore().list_steps(run_id),
@@ -181,6 +212,7 @@ class _RunContext:
     routing_content: str
     search_options: WebSearchOptions
     skill_binding: dict[str, Any] | None
+    local_result: AgentRunResult | None
 
 
 def _validate_run_search(
@@ -243,24 +275,62 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
     resume = resolve_run_resume(payload, conversation_id, conversation_kernel, run_store, recovery)
     resume_snapshot = resume.snapshot
     search_options = resume.search_options
-    needs_kernel = cached_execution is None and not recovery.recovering_terminal_result
-    if needs_kernel:
+    routing_content = resume.routing_content
+    effective_content = payload.content
+    image_proposal = None
+    proposal_only = False
+    pending_proposal = False
+    legacy_operation = None
+    recovered_user = recovery.recovered_user_message
+    has_attachments = bool(payload.attachment_ids or payload.vision_attachment_ids)
+    if recovered_user is not None and persisted_run["status"] == "interrupted":
+        has_attachments = bool((recovered_user.get("payload") or {}).get("attachments"))
+        if conversation_kernel == "tuantuan":
+            routing_content = "" if has_attachments else recovered_user["content"]
+        proposal_only = persisted_run.get("route_kind") == _IMAGE_PROPOSAL_ROUTE
+        pending_proposal = _has_pending_image_proposal(persisted_run)
+        if proposal_only and not pending_proposal:
+            raise HTTPException(status_code=409, detail="原图片建议已经不可用")
+        if pending_proposal:
+            # 重连只恢复已保存的文本部分，图片描述仍由原消息持有。
+            routing_content = persisted_run["user_content"]
+        else:
+            legacy_operation = read_interrupted_direct_image_operation(persisted_run, conversation_id)
+            if legacy_operation is None and legacy_image_checkpoint_missing(persisted_run):
+                raise HTTPException(status_code=409, detail="运行缺少可恢复的记录，请重新发送请求。")
+        marked_image = (persisted_run.get("model_selection") or {}).get("image_intent") in {"direct", "mixed"}
+        if (legacy_operation is not None or pending_proposal or marked_image) and (has_attachments or conversation_kernel != "tuantuan"):
+            raise HTTPException(status_code=409, detail="当前对话无法恢复这次图片任务")
+        if (legacy_operation is not None or pending_proposal) and persisted_run.get("cancel_requested"):
+            raise HTTPException(status_code=409, detail="本次任务已取消")
+    if persisted_run is None and resume_snapshot is None and not has_attachments and conversation_kernel == "tuantuan":
+        suggestion = resolve_image_followup(payload.content, conversation_id).strip()
+        intent = classify_image_request(suggestion)
+        if intent == "mixed":
+            mixed = split_mixed_image_request(suggestion)
+            if mixed is not None and len(mixed[1]) <= 8000:
+                effective_content, prompt, _ = mixed
+                routing_content = effective_content
+                image_proposal = {"request_id": str(uuid4()), "prompt": prompt}
+        elif intent == "direct" and len(suggestion) <= 8000:
+            image_proposal = {"request_id": str(uuid4()), "prompt": suggestion}
+            proposal_only = True
+
+    uses_runtime = cached_execution is None and not recovery.recovering_terminal_result and not proposal_only and legacy_operation is None
+    if uses_runtime:
         search_options = _validate_run_search(search_options, payload, is_new_run=persisted_run is None)
 
-    effective_content = payload.content
-    if persisted_run is None and resume_snapshot is None and not payload.attachment_ids and not payload.vision_attachment_ids:
-        effective_content = resolve_image_followup(payload.content, conversation_id)
     runtime = None
-    skill_binding = _resolve_skill_binding(payload, recovery, resume_snapshot, resume.dsh_waiting)
+    skill_binding = _resolve_skill_binding(payload, recovery, resume_snapshot, resume.dsh_waiting) if uses_runtime else None
     if not resume.dsh_waiting and resume_snapshot is not None and "skill_id" in payload.model_fields_set and skill_binding != resume_snapshot.skill_binding:
         resume_snapshot = None
     prepared_attachments = None
-    if cached_execution is None and recovery.recovered_user_message is None and payload.vision_attachment_ids:
+    if uses_runtime and recovered_user is None and payload.vision_attachment_ids:
         prepared_attachments = attachment_context(conversation_id, payload.attachment_ids, payload.vision_attachment_ids)
     model_selection: dict[str, Any] = {}
-    if recovery.recovering_terminal_result:
+    if recovery.recovering_terminal_result or legacy_operation is not None:
         model_selection = internal_model_selection(persisted_run.get("model_selection"))
-    elif cached_execution is None:
+    elif uses_runtime:
         persisted_selection = persisted_run.get("model_selection") if persisted_run is not None else None
         if persisted_run is not None and persisted_run.get("status") == "interrupted":
             historical_selection = persisted_selection
@@ -280,7 +350,7 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
                           else conversation.get("model_profile_id"))
             runtime = require_configured_runtime(
                 profile_id,
-                user_content=effective_content if historical_selection is None else None,
+                user_content=None if historical_selection is not None else "",
                 has_image_input=bool(historical_selection is None and conversation_kernel == "tuantuan" and prepared_attachments and prepared_attachments[2]),
                 allow_chatgpt_subscription=allow_chatgpt_subscription,
             )
@@ -293,11 +363,11 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
                         "explicit_profile" if "model_profile_id" in payload.model_fields_set and profile_id is not None
                         else "conversation_profile" if profile_id is not None else model_selection.get("selection_reason", "default_profile")
                     )
-        if resume.abandon_snapshot:
-            clear_run_snapshot(conversation_id)
+    if resume.abandon_snapshot:
+        clear_run_snapshot(conversation_id)
 
     kernel_runtime = None
-    if needs_kernel:
+    if uses_runtime:
         try:
             validated_kernel = validate_kernel_selection(conversation_kernel)
             kernel_runtime = resolve_kernel_runtime(validated_kernel, runtime)
@@ -308,7 +378,21 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
         payload, conversation_id, conversation_kernel, run_store, run_id, recovery,
         effective_content=effective_content, prepared_attachments=prepared_attachments,
         skill_binding=skill_binding, search_options=search_options, model_selection=model_selection,
+        route_kind=_IMAGE_PROPOSAL_ROUTE if proposal_only else "chat" if conversation_kernel == "tuantuan" else "",
+        image_proposal=image_proposal,
+        restore_history=uses_runtime and pending_proposal and persisted_run.get("checkpoint") is None,
     )
+    local_result = None
+    if legacy_operation is not None:
+        local_result = build_direct_image_recovery_result(legacy_operation, run_id=run_id, model_selection=model_selection)
+    elif proposal_only:
+        local_result = AgentRunResult(
+            content="图片提案已准备好，请核对画面描述后确认生成。",
+            provider="local", platform="local", rounds=0,
+        )
+    if recovered_user is not None and local_result is not None:
+        if not run_store.claim_interrupted_run(run_id, conversation_id):
+            raise HTTPException(status_code=409, detail="原图片任务的运行状态已变更，请重新查询")
     return _RunContext(
         run_id=run_id,
         conversation_id=conversation_id,
@@ -320,9 +404,10 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
         model_selection=model_selection,
         resume_snapshot=resume_snapshot,
         dsh_waiting=resume.dsh_waiting,
-        routing_content=resume.routing_content,
+        routing_content=routing_content,
         search_options=search_options,
         skill_binding=skill_binding,
+        local_result=local_result,
     )
 
 
@@ -380,6 +465,14 @@ async def _execute_run(
                 _publish_run_result(context, queue, result)
             return
 
+        if context.local_result is not None:
+            if context.local_result.content:
+                await queue.put(("text_delta", {"delta": context.local_result.content}))
+            for event in context.local_result.events:
+                await queue.put(("agent_event", {"event": event.model_dump(mode="json")}))
+            _publish_run_result(context, queue, context.local_result)
+            return
+
         kernel_runtime = context.kernel_runtime
         assert kernel_runtime is not None
         result = None
@@ -421,14 +514,14 @@ async def _execute_run(
                 await queue.put(
                     ("agent_event", {"event": stream_event.event.model_dump(mode="json")})
                 )
-            elif stream_event.type in {"completed", "error"} or (
+            elif stream_event.type in {"completed", "error", "cancelled"} or (
                 context.conversation_kernel == "dsh" and stream_event.type == "waiting_user"
             ):
                 result = stream_event.result
         if result is None:
             raise RuntimeError("Agent 流已结束，但没有返回结果")
 
-        _publish_run_result(context, queue, result)
+        _publish_run_result(context, queue, result, "cancelled" if result.status == "cancelled" else "completed")
     except asyncio.CancelledError:
         cancel_event = ToolEvent(
             round=0,
@@ -448,6 +541,23 @@ async def _execute_run(
             error=ToolError(code="user_cancelled", message="用户已停止生成"),
             events=list(streamed_events.values()),
         )
+        if model_selection.get("image_intent") in {"direct", "mixed"}:
+            state = run_store.get_run(run_id) or {}
+            recorded = state.get("result")
+            prepared = state.get("mixed_text_result")
+            if recorded is not None and (recorded.status == "done" or any(
+                event.tool_name == "image_generation" for event in recorded.events
+            )):
+                # A provider receipt may have landed before the stream closed.
+                cancelled_result = recorded
+            else:
+                from ..agent.mixed_image import mixed_image_partial_result
+
+                cancelled_result = mixed_image_partial_result(
+                    prepared if prepared is not None else cancelled_result,
+                    ToolError(code="user_cancelled", message="已停止等待图片；若已提交，服务端可能仍会完成，请先核对记录。"),
+                    status="cancelled",
+                )
         _publish_run_result(context, queue, cancelled_result, "cancelled")
     except Exception as exc:
         failed_result = AgentRunResult(

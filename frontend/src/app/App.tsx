@@ -19,6 +19,7 @@ import { useChatRun } from "../features/chat/useChatRun";
 import { useConversationWebSearch } from "../features/chat/useConversationWebSearch";
 import { VideoPage, WorksPage } from "../features/product/ProductPages";
 import { ImageWorkspacePage } from "../features/product/ImageWorkspacePage";
+import { createImageStudioApi } from "../features/product/imageStudioApi";
 import { useLibrary } from "../features/library/useLibrary";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { createApiClient, fetchWithTimeout } from "../api/client";
@@ -142,6 +143,7 @@ export function App({
   const userEmail = user.email;
   const firstRun = useFirstRun(userEmail);
   const fetchJson = useMemo(() => createApiClient(apiBase, accessToken), [apiBase, accessToken]);
+  const imageStudioApi = useMemo(() => createImageStudioApi(apiBase, accessToken, fetchJson), [apiBase, accessToken, fetchJson]);
   const documentReviewService = useMemo(() => createDocumentReviewService(apiBase, accessToken), [apiBase, accessToken]);
   const documentService = useMemo(() => createDocumentService(apiBase, accessToken), [apiBase, accessToken]);
   const documentOwner = useRef(documentService); documentOwner.current = documentService;
@@ -970,6 +972,10 @@ export function App({
             onUploadAttachment={uploadChatAttachment}
             voiceInput={voiceInput}
             onEditGeneratedImage={imageEdits.editImage}
+            imageProposals={{ api: imageStudioApi, scope: `${apiBase}:${userEmail}`, onOpenHistory: () => {
+              setAssistantOpen(false);
+              navigateRoute({ section: "images" });
+            } }}
             onLoadAttachment={loadChatAttachment}
             onLoadAttachmentThumbnail={async (attachment, signal) => {
               const response = await fetchWithTimeout(`${apiBase}/${attachment.origin === "generated" ? "chat-assets" : "attachments"}/${encodeURIComponent(attachment.id)}/thumbnail`, { signal, headers: { Authorization: `Bearer ${accessToken}` } });

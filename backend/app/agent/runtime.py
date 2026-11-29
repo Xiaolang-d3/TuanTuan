@@ -332,6 +332,7 @@ class AgentRuntime:
         local_evidence: list[dict[str, Any]] | None = None,
         document_targets: list[dict[str, Any]] | None = None,
     ) -> AgentRunResult:
+        may_run_images = resume is None or resume.resume_mode == "checkpoint"
         task_context: str | None = None
         private_context = False
         inherited_selection = None
@@ -377,7 +378,7 @@ class AgentRuntime:
             selection = {
                 **self._model_selection,
                 **{key: value for key, value in selection.items()
-                   if key in {"selection_reason", "policy_version", "capability_status", "stage_selections"}},
+                   if key in {"selection_reason", "policy_version", "capability_status", "stage_selections", "image_intent", "image_selection"}},
             }
             if self._model_selection.get("stage_selections"):
                 selection["stage_selections"] = {
@@ -423,18 +424,49 @@ class AgentRuntime:
         document_token = self._document_conversation.set(conversation_id)
         document_permission_token = self._document_library_permission.set(True)
         try:
-            result = await self._run(
-                user_content, platform_name=platform_name, history=history,
-                conversation_id=conversation_id, task_id=task_id, event_callback=event_callback,
-                image_urls=image_urls, routing_content=routing_content, web_search_mode=web_search_mode,
-                resume=resume, run_id=run_id,
-                task_context=task_context, private_context=private_context,
-                local_evidence=local_evidence,
-                document_targets=document_targets,
-            )
-            result.model_selection = self._current_model_selection()
-            from .citations import finalize_local_citations
-            finalize_local_citations(result, list((self._local_evidence_context.get() or {}).values()), conversation_id=conversation_id)
+            mixed = None
+            if may_run_images and not image_urls and selection.get("image_intent") == "mixed":
+                from ..chat.image_assets import split_mixed_image_request
+
+                mixed = split_mixed_image_request(user_content if routing_content is None else routing_content,
+                                                  image_model_selected=True)
+            stored_run = self._run_store.get_run(run_id) if mixed and self._run_store is not None and run_id else None
+            prepared = (stored_run or {}).get("mixed_text_result")
+            if stored_run and (stored_run.get("checkpoint_invalid") or stored_run.get("mixed_text_result_invalid")):
+                message = "文字部分的保存记录不可用，未再次调用生图模型。"
+                return AgentRunResult(
+                    content=message, provider=self._model_provider, platform=platform_name or self._platform_name,
+                    rounds=0, model_selection=self._current_model_selection(), status="failed",
+                    error=ToolError(code="mixed_image_checkpoint_unavailable", message=message, retryable=False),
+                    stop_reason="mixed_image_checkpoint_unavailable",
+                    events=[ToolEvent(round=0, tool_call_id="mixed-image-checkpoint", tool_name="image_generation",
+                                      status="failed", message=message)],
+                )
+            if prepared is not None:
+                result = prepared
+                if result.content:
+                    await self._publish(event_callback, AgentStreamEvent(type="text_delta", delta=result.content))
+            else:
+                result = await self._run(
+                    mixed[0] if mixed else user_content, platform_name=platform_name, history=history,
+                    conversation_id=conversation_id, task_id=task_id, event_callback=event_callback,
+                    image_urls=image_urls, routing_content=mixed[0] if mixed else routing_content, web_search_mode=web_search_mode,
+                    resume=resume, run_id=run_id,
+                    task_context=task_context, private_context=private_context,
+                    local_evidence=local_evidence,
+                    document_targets=document_targets, may_run_images=may_run_images,
+                )
+                result.model_selection = self._current_model_selection()
+                from .citations import finalize_local_citations
+                finalize_local_citations(result, list((self._local_evidence_context.get() or {}).values()), conversation_id=conversation_id)
+            if mixed and result.status == "done":
+                from .mixed_image import complete_mixed_image
+
+                result = await complete_mixed_image(
+                    result, mixed, selection.get("image_selection"),
+                    run_id=run_id,
+                    conversation_id=conversation_id, store=self._run_store, prepared=prepared is not None,
+                )
             return result
         finally:
             self._run_tool_state.reset(tools_token)
@@ -465,27 +497,19 @@ class AgentRuntime:
         private_context: bool = False,
         local_evidence: list[dict[str, Any]] | None = None,
         document_targets: list[dict[str, Any]] | None = None,
+        may_run_images: bool = True,
     ) -> AgentRunResult:
         from ..library.document_context import bounded_document_messages, document_targets_in_messages
+        provider = self._models.get(self._model_provider)
+        selected_platform = platform_name or self._platform_name
+        if may_run_images and resume is None and self._current_model_selection().get("image_intent") == "direct":
+            return await self._read_legacy_chat_image(selected_platform, conversation_id, event_callback, run_id)
         seed = AgentMessage(role="user", content=user_content, payload={"document_targets": document_targets or [], "evidence": local_evidence or []})
         current = bounded_document_messages([seed], conversation_id, db_path=self._document_db_path)[0]
         user_content = current.content
         document_targets = current.payload.get("document_targets", [])
         local_evidence = current.payload.get("evidence", [])
         history = bounded_document_messages(history or [], conversation_id, db_path=self._document_db_path)
-        provider = self._models.get(self._model_provider)
-        selected_platform = platform_name or self._platform_name
-        from ..chat.image_assets import image_generation_intent
-        from ..model_protocol import resolve_model_protocol
-
-        selection = self._current_model_selection()
-        execute = selection.get("stage_selections", {}).get("execute") or selection
-        image_model_selected = resolve_model_protocol(
-            str(execute.get("model_name", "")), execute.get("model_protocol", "auto"),
-            str(execute.get("model_base_url", "")),
-        ) == "images"
-        if resume is None and (image_model_selected or image_generation_intent(user_content)):
-            return await self._generate_image_run(provider, user_content, selected_platform, conversation_id, event_callback, run_id, image_urls)
         if resume is not None:
             return await self._resume_run(
                 provider=provider,
@@ -2248,15 +2272,25 @@ class AgentRuntime:
     ) -> AsyncIterator[AgentStreamEvent]:
         execution_id = run_id or f"agent-{uuid.uuid4().hex}"
         effective_content = user_content
+        effective_routing_content = routing_content
         effective_resume = resume
         effective_options = web_search_options
         effective_selection = internal_model_selection(model_selection or self._model_selection)
         if resume is not None:
             effective_selection = internal_model_selection(resume.model_selection)
+        from ..chat.image_assets import (
+            build_direct_image_recovery_result,
+            legacy_image_checkpoint_missing,
+            read_interrupted_direct_image_operation,
+        )
+
         cached_result: AgentRunResult | None = None
+        receipt_result: AgentRunResult | None = None
         interrupted_write: ToolResult | None = None
         if self._run_store is not None:
             existing = self._run_store.get_run(execution_id)
+            if existing is not None and existing.get("conversation_id") not in (None, conversation_id):
+                raise ValueError("run_id 已属于其他对话")
             if existing is not None and existing.get("model_selection_invalid"):
                 raise ModelProviderError("model_selection_unavailable", "运行的模型绑定信息损坏，无法恢复")
             if (
@@ -2276,19 +2310,41 @@ class AgentRuntime:
                 ):
                     interrupted_write = self._run_store.interrupted_write_result(execution_id)
                     effective_content = str(existing.get("user_content") or user_content)
+                    if effective_selection.get("image_intent") in {"direct", "mixed"}:
+                        # Native image routes cannot have attachment expansions, and
+                        # their persisted input includes any validated repeat prompt.
+                        effective_content = str(existing.get("user_content") or "")
+                        effective_routing_content = effective_content
+                    else:
+                        # A pre-upgrade run never authorized a paid route under the new parser.
+                        effective_routing_content = ""
                     if existing.get("checkpoint") is not None:
                         effective_resume = existing["checkpoint"].model_copy(
                             update={"resume_mode": "checkpoint",
                                     "web_search_options": effective_options}
                         )
-                self._run_store.start_run(
-                    execution_id,
-                    conversation_id=conversation_id,
-                    task_id=task_id,
-                    user_content=effective_content,
-                    model_selection=effective_selection,
-                    web_search_options=effective_options,
-                )
+                    if interrupted_write is None and conversation_id is not None:
+                        operation = read_interrupted_direct_image_operation(existing, conversation_id, self._run_store.db_path)
+                        if operation is not None:
+                            receipt_result = build_direct_image_recovery_result(
+                                operation, run_id=execution_id, model_selection=effective_selection,
+                                platform=platform_name or self._platform_name,
+                            )
+                        elif legacy_image_checkpoint_missing(existing):
+                            raise ModelProviderError("run_checkpoint_unavailable", "运行缺少可恢复的记录，请重新发送请求。")
+                if receipt_result is not None:
+                    # Stay interrupted until the receipt becomes terminal. A concurrent
+                    # reconnect must never see a running receipt and dispatch it as chat.
+                    self._run_store.finish(execution_id, receipt_result)
+                else:
+                    self._run_store.start_run(
+                        execution_id,
+                        conversation_id=conversation_id,
+                        task_id=task_id,
+                        user_content=effective_content,
+                        model_selection=effective_selection,
+                        web_search_options=effective_options,
+                    )
         queue: asyncio.Queue[AgentStreamEvent | None] = asyncio.Queue()
 
         async def publish(event: AgentStreamEvent) -> None:
@@ -2303,6 +2359,12 @@ class AgentRuntime:
                         await queue.put(
                             AgentStreamEvent(type="text_delta", delta=result.content)
                         )
+                elif receipt_result is not None:
+                    result = receipt_result
+                    for event in result.events:
+                        await publish(AgentStreamEvent(type="agent_event", event=event))
+                    if result.content:
+                        await publish(AgentStreamEvent(type="text_delta", delta=result.content))
                 elif interrupted_write is not None:
                     result = AgentRunResult(
                         content=interrupted_write.message,
@@ -2326,7 +2388,7 @@ class AgentRuntime:
                         task_id=task_id,
                         event_callback=publish,
                         image_urls=image_urls,
-                        routing_content=routing_content,
+                        routing_content=effective_routing_content,
                         web_search_mode=web_search_mode,
                         web_search_options=effective_options,
                         resume=effective_resume,
@@ -2352,6 +2414,14 @@ class AgentRuntime:
                     error=ToolError(code="user_cancelled", message="用户已停止生成"),
                 )
                 if self._run_store is not None:
+                    if effective_selection.get("image_intent") == "mixed":
+                        prepared = (self._run_store.get_run(execution_id) or {}).get("mixed_text_result")
+                        if prepared is not None:
+                            from .mixed_image import mixed_image_partial_result
+
+                            cancelled = mixed_image_partial_result(prepared, ToolError(
+                                code="user_cancelled", message="已停止等待图片；若已提交，服务端可能仍会完成，请先核对记录。",
+                            ), status="cancelled")
                     self._run_store.finish(execution_id, cancelled)
                 await queue.put(AgentStreamEvent(type="cancelled", result=cancelled))
             except Exception as exc:
@@ -2441,109 +2511,25 @@ class AgentRuntime:
         self._selection_context.set(current)
         return provider, selection, request
 
-    async def _generate_image_run(self, provider, prompt, platform, conversation_id, callback, run_id, image_urls) -> AgentRunResult:
-        from ..chat.image_assets import begin_generation, persist_images
-        from .image_design_skill import image_design_prompt
+    async def _read_legacy_chat_image(self, platform, conversation_id, callback, run_id) -> AgentRunResult:
+        """Restore an old image receipt. Chat can never begin a new image operation."""
+        from ..chat.image_assets import read_generation
         from ..observability.model_context import public_model_selection
 
-        events: list[ToolEvent] = []
-        selection = self._current_model_selection()
-        execute = selection.get("stage_selections", {}).get("execute") or selection
-        operation_id = run_id or f"image-{uuid.uuid4().hex}"
         try:
-            from ..model_protocol import resolve_model_protocol
-
-            model_name = str(execute.get("model_name", ""))
-            protocol = execute.get("model_protocol", "auto")
-            uses_images = resolve_model_protocol(model_name, protocol, str(execute.get("model_base_url", ""))) == "images"
-            if not uses_images and not re.match(r"^grok-4\.7(?:[-.]|$)", model_name, re.I):
-                # 聊天模型不能生图时，改用设置里的“图片生成”模型，与图片创作页同一来源。
-                return await self._generate_image_with_purpose_model(prompt, platform, conversation_id, callback, run_id, operation_id, image_urls, events)
-            if not uses_images and protocol not in {"auto", "responses"}:
-                raise ModelProviderError("image_generation_protocol", "Grok 生图需要 Responses 接口，请在模型配置中使用自动识别或 Responses")
-            if uses_images:
-                from ..chat.image_assets import image_generation_intent
-
-                if not image_generation_intent(prompt, image_model_selected=True):
-                    raise ModelProviderError("image_prompt_required", "当前为图片模型，请发送生图指令，例如“画一张智能体架构图”；普通问答请切换聊天模型")
-            if conversation_id is None:
-                raise ModelProviderError("image_conversation_required", "请在聊天对话中生成图片")
-            if image_urls:
-                raise ModelProviderError("image_edit_not_supported", "当前支持文字生图；基于附件的图片编辑尚未接入")
-            design_prompt = image_design_prompt(prompt)
-            image_request = ModelRequest(messages=[AgentMessage(role="user", content=design_prompt)], image_generation=True)
-            # Reject a known unsupported capability before marking a paid
-            # attempt as started and before any provider call.
-            self._select_stage_model(provider, "execute", image_request, streaming=callback is not None)
-            cached = begin_generation(operation_id, conversation_id, public_model_selection(selection))
-            if cached is None:
-                event = ToolEvent(round=1, tool_call_id=f"image-{operation_id}", tool_name="image_generation", status="running", message="正在生成图片")
-                events.append(event)
-                await self._publish(callback, AgentStreamEvent(type="agent_event", event=event))
-                # Native generation may have completed upstream when a transport
-                # fails. Neither runtime retries nor protocol fallback are safe.
-                response = await self._await_with_cancellation(self._generate_response(provider, image_request, callback), run_id)
-                cached = persist_images(operation_id, response, str(execute["model_name"]), prompt=design_prompt)
-            event = ToolEvent(round=1, tool_call_id=f"image-{operation_id}", tool_name="image_generation", status="done", message=f"已生成 {len(cached['assets'])} 张图片")
-            events.append(event)
-            await self._publish(callback, AgentStreamEvent(type="agent_event", event=event))
-            return AgentRunResult(**cached, provider=self._model_provider, platform=platform, rounds=1, events=events)
-        except RunCancellationRequested:
-            return self._cancelled_run_result(platform, 1, events, None)
+            cached = read_generation(run_id, conversation_id, public_model_selection(self._current_model_selection())) if run_id and conversation_id is not None else None
+            if cached is not None:
+                return AgentRunResult(**cached, provider=self._model_provider, platform=platform, rounds=1)
+            raise ModelProviderError("chat_image_confirmation_required", "未提交本次图片请求。请确认图片建议或使用图片工作台。")
         except ModelProviderError as exc:
-            event = ToolEvent(round=1, tool_call_id=f"image-{operation_id}", tool_name="image_generation", status="failed", message=str(exc))
-            events.append(event)
-            await self._publish(callback, AgentStreamEvent(type="agent_event", event=event))
-            return AgentRunResult(content=str(exc), provider=self._model_provider, platform=platform, rounds=1,
-                                  status="failed", error=ToolError(code=exc.code, message=str(exc), retryable=False), events=events)
-
-    async def _generate_image_with_purpose_model(self, prompt, platform, conversation_id, callback, run_id, operation_id, image_urls, events) -> AgentRunResult:
-        """Generate an image in chat with the configured image-purpose model.
-
-        Errors are raised as ``ModelProviderError`` so the caller reports them
-        exactly like the chat-model image path.
-        """
-        from openai import APIError
-
-        from ..chat.image_assets import begin_generation, persist_images
-        from ..models.image_adapters import connection_image_adapter
-        from ..models.image_errors import image_request_error
-        from .image_design_skill import image_design_prompt
-        from .model_purposes import resolve_purpose_connection
-
-        if conversation_id is None:
-            raise ModelProviderError("image_conversation_required", "请在聊天对话中生成图片")
-        if image_urls:
-            raise ModelProviderError("image_edit_not_supported", "当前支持文字生图；基于附件的图片编辑尚未接入")
-        try:
-            connection = resolve_purpose_connection("image")
-            adapter = connection_image_adapter(connection)
-        except ValueError as exc:
-            raise ModelProviderError("image_model_required", f"还没有可用的图片生成模型：{exc}。请在设置里配置图片生成模型") from None
-        design_prompt = image_design_prompt(prompt)
-        call = ModelRequest(messages=[AgentMessage(role="user", content=design_prompt)], image_generation=True,
-                            image_size=adapter.size_for_wire("generate", "auto"), allow_option_fallback=False)
-        async with adapter.open(connection) as image_provider:
-            cached = begin_generation(operation_id, conversation_id, connection)
-            if cached is None:
-                event = ToolEvent(round=1, tool_call_id=f"image-{operation_id}", tool_name="image_generation", status="running", message="正在生成图片")
-                events.append(event)
-                await self._publish(callback, AgentStreamEvent(type="agent_event", event=event))
-                # 付费生成不自动重试；上游错误统一转成可读的图片错误。
-                with model_call_scope(connection, self._run_context.get(), selection_reason=connection.get("selection_reason", "")):
-                    try:
-                        response = await self._await_with_cancellation(image_provider.generate(call), run_id)
-                    except (ModelProviderError, APIError) as exc:
-                        upstream = exc if isinstance(exc, APIError) else exc.__cause__
-                        if isinstance(upstream, APIError):
-                            error = image_request_error(upstream)
-                            raise ModelProviderError("image_generation_failed", str(error)) from None
-                        raise
-                cached = persist_images(operation_id, response, str(connection["model_name"]), prompt=design_prompt)
-        event = ToolEvent(round=1, tool_call_id=f"image-{operation_id}", tool_name="image_generation", status="done", message=f"已生成 {len(cached['assets'])} 张图片")
-        events.append(event)
+            message, code = str(exc), exc.code
+        except Exception:
+            message, code = "无法确认本次生图结果，系统不会自动重试。", "image_generation_uncertain"
+        event = ToolEvent(round=1, tool_call_id=f"image-{run_id}", tool_name="image_generation", status="failed", message=message)
         await self._publish(callback, AgentStreamEvent(type="agent_event", event=event))
-        return AgentRunResult(**cached, provider=image_provider.name, platform=platform, rounds=1, events=events)
+        return AgentRunResult(content=message, provider=self._model_provider, platform=platform, rounds=1,
+                              status="failed", error=ToolError(code=code, message=message, retryable=False),
+                              stop_reason=code, events=[event])
 
     async def _generate_response(self, provider, request: ModelRequest, event_callback: StreamCallback | None, *, stream_text: bool = True) -> ModelResponse:
         from ..library.document_context import bounded_document_messages

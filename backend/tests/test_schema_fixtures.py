@@ -46,7 +46,7 @@ def test_real_old_workspace_upgrades_to_current(tmp_path, version):
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         migrations = dict(conn.execute("SELECT version, name FROM schema_migrations"))
         assert migrations[old_version] == ("litellm_model_layer" if version == "29_litellm" else "independent_library")
-        assert migrations[DB_SCHEMA_VERSION] == migration_name(DB_SCHEMA_VERSION) == "project_context"
+        assert migrations[DB_SCHEMA_VERSION] == migration_name(DB_SCHEMA_VERSION) == "chat_image_proposals"
         # No existing row is lost (schema_migrations gains one row).
         for table, count in before_counts.items():
             expected = count + 1 if table == "schema_migrations" else count
@@ -60,7 +60,7 @@ def test_real_old_workspace_upgrades_to_current(tmp_path, version):
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"model_fallback_policy", "model_capability_records", "chat_image_assets", "chat_image_operations"} <= tables
         assert {"library_collections", "library_collection_sources"} <= tables
-        assert {"conversation_context_seeds", "image_studio_tasks", "image_studio_works"} <= tables
+        assert {"conversation_context_seeds", "image_studio_tasks", "image_studio_works", "chat_image_proposals"} <= tables
         assert {"projects", "project_items"} <= tables
         assert conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM project_items").fetchone()[0] == 0
@@ -80,7 +80,7 @@ def test_fresh_workspace_records_named_current_migration(tmp_path):
     init_db(path)
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT version, name FROM schema_migrations").fetchall() == [
-            (DB_SCHEMA_VERSION, "project_context"),
+            (DB_SCHEMA_VERSION, "chat_image_proposals"),
         ]
 
 
@@ -101,7 +101,7 @@ def test_project_context_upgrade_preserves_projects_and_legacy_sources(tmp_path)
     init_db(path)
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT version, name FROM schema_migrations ORDER BY version").fetchall() == [
-            (48, "workspace_projects"), (49, "project_context"),
+            (48, "workspace_projects"), (DB_SCHEMA_VERSION, "chat_image_proposals"),
         ]
         assert conn.execute("SELECT id, name, default_model_profile_id FROM projects").fetchall() == [("prior-project", "旧项目", None)]
         assert conn.execute("SELECT * FROM conversation_project_scopes").fetchall() == []
@@ -109,6 +109,29 @@ def test_project_context_upgrade_preserves_projects_and_legacy_sources(tmp_path)
         assert conn.execute("SELECT * FROM library_sources").fetchall() == before_sources
         assert conn.execute("SELECT * FROM conversations").fetchall() == before_chats
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+@pytest.mark.parametrize("version", [45, 49])
+def test_legacy_chat_payload_is_not_promoted_to_a_trusted_image_proposal(tmp_path, version):
+    path = tmp_path / "tuantuan.db"
+    init_db(path)
+    payload = '{"image_proposal":{"request_id":"legacy","prompt":"生成一张海报"}}'
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP TABLE chat_image_proposals")
+        conn.execute("UPDATE schema_migrations SET version=?, name=?", (version, migration_name(version)))
+        conversation_id = conn.execute("SELECT MIN(id) FROM conversations").fetchone()[0]
+        conn.execute(
+            "INSERT INTO chat_messages(conversation_id,role,content,payload_json) VALUES (?, 'assistant', '历史消息', ?)",
+            (conversation_id, payload),
+        )
+    init_db(path)
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM chat_image_proposals").fetchone()[0] == 0
+        assert conn.execute("SELECT payload_json FROM chat_messages WHERE content='历史消息'").fetchone() == (payload,)
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    backup = tmp_path / ".upgrade-backups" / f"before-schema-v{DB_SCHEMA_VERSION}" / path.name
+    with sqlite3.connect(backup) as conn:
+        assert conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone() == (version,)
+        assert conn.execute("SELECT name FROM sqlite_master WHERE name='chat_image_proposals'").fetchone() is None
 
 
 def test_v36_services_remain_visible_after_removal_migration(tmp_path):

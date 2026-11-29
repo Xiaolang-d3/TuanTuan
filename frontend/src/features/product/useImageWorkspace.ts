@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "../../api/client";
-import { studioAdmissionConflict, type StudioTask, type createImageStudioApi } from "./imageStudioApi";
+import { isImageStudioBusy, studioAdmissionConflict, type StudioTask, type createImageStudioApi } from "./imageStudioApi";
 
 export type StudioApi = ReturnType<typeof createImageStudioApi>;
 export type StatusFilter = StudioTask["status"] | "";
@@ -100,6 +100,17 @@ export function useImageWorkspace(api: StudioApi, enabled: boolean, accountKey: 
       if(mounted.current)settled.current();
       return true;
     } catch(e) {
+      if (isImageStudioBusy(e)) {
+        saveReceipt(key, null);
+        if (mounted.current) {
+          setReceipt(null);
+          setRecent(null);
+          setChecked(false);
+          setIssue(e.message);
+          setCheck(value => value + 1);
+        }
+        return false;
+      }
       if (studioAdmissionConflict(e)) {
         saveReceipt(key, null);
         if (mounted.current) {

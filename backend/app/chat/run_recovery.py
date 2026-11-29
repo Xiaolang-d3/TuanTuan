@@ -47,7 +47,7 @@ def load_run_recovery(store: AgentRunStore, run_id: str, conversation_id: int) -
     ):
         with connect() as conn:
             cached_user = conn.execute(
-                "SELECT * FROM chat_messages WHERE id = ? AND conversation_id = ?",
+                "SELECT * FROM chat_messages WHERE id = ? AND conversation_id = ? AND role = 'user'",
                 (persisted_run["user_message_id"], conversation_id),
             ).fetchone()
             cached_assistant = conn.execute(
@@ -73,11 +73,13 @@ def load_run_recovery(store: AgentRunStore, run_id: str, conversation_id: int) -
     ):
         with connect() as conn:
             bound_user = conn.execute(
-                "SELECT * FROM chat_messages WHERE id = ? AND conversation_id = ?",
+                "SELECT * FROM chat_messages WHERE id = ? AND conversation_id = ? AND role = 'user'",
                 (persisted_run["user_message_id"], conversation_id),
             ).fetchone()
         if bound_user is not None:
             recovered_user_message = row_to_dict(bound_user)
+    if persisted_run is not None and persisted_run.get("status") == "interrupted" and recovered_user_message is None:
+        raise HTTPException(status_code=409, detail="原始用户消息不可用，无法恢复本次执行")
     recovering_terminal_result = bool(
         cached_execution is None and recovered_user_message is not None and persisted_run is not None
         and persisted_run.get("status") in REPLAYABLE_RUN_STATUSES and persisted_run.get("result") is not None

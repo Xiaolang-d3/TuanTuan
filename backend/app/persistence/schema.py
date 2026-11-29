@@ -17,6 +17,12 @@ CREATE TABLE IF NOT EXISTS model_catalog_entries (
 """
 
 CURRENT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS chat_image_proposals (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    user_message_id INTEGER NOT NULL UNIQUE REFERENCES chat_messages(id) ON DELETE CASCADE,
+    assistant_message_id INTEGER UNIQUE REFERENCES chat_messages(id) ON DELETE CASCADE,
+    prompt TEXT NOT NULL CHECK(length(prompt) BETWEEN 1 AND 8000)
+);
 CREATE TABLE IF NOT EXISTS chat_image_operations (
     id TEXT PRIMARY KEY,
     conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,

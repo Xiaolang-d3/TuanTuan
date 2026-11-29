@@ -6,6 +6,7 @@ import hashlib
 import logging
 import threading
 from pathlib import Path
+from sqlite3 import Connection, Row
 from uuid import UUID
 
 from openai import APIError
@@ -35,6 +36,19 @@ _lock = threading.RLock()
 
 class StudioConflict(ValueError):
     pass
+
+
+class StudioBusy(StudioConflict):
+    """The workspace was occupied before this request created a task."""
+
+
+class StudioProposalNotFound(ValueError):
+    pass
+
+
+class SubmitChatProposalIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID
 
 
 class GenerateIn(BaseModel):
@@ -138,12 +152,57 @@ def _existing(conn, task_id: str, digest: str) -> bool:
     return row is not None
 
 
-async def submit(request: GenerateIn) -> str:
+def _proposal_prompt(conn, message_id: int, task_id: str) -> str:
+    # Message payloads can be restored by clients; only this server-owned
+    # binding can authorize entry into the explicit Studio submit flow.
+    row = conn.execute(
+        "SELECT request_id,prompt FROM chat_image_proposals WHERE assistant_message_id=?", (message_id,),
+    ).fetchone()
+    if row is None:
+        raise StudioProposalNotFound("图片建议不存在")
+    if row["request_id"] != task_id:
+        raise StudioConflict("图片建议已变化，请重新核对后再提交")
+    return row["prompt"]
+
+
+def _request_digest(prompt: str, profile_id: str | None, size: ImageSize, source_message_id: int | None) -> str:
+    identity = [prompt, profile_id, size]
+    if source_message_id is not None:
+        identity.extend(["chat_proposal", source_message_id])
+    return hashlib.sha256(json_dump(identity).encode()).hexdigest()
+
+
+def confirmed_chat_proposal_prompt(conn: Connection, assistant_message_id: int, proposal: Row) -> str | None:
+    """Recover the prompt only after its exact Chat confirmation produced a Studio image."""
+    prompt = proposal["prompt"]
+    # Chat confirmation uses the default profile and automatic size. The task's
+    # stored profile is the resolved profile, whereas its digest binds the inputs.
+    digest = _request_digest(prompt, None, "auto", assistant_message_id)
+    success = conn.execute(
+        """SELECT 1 FROM image_studio_tasks t
+           JOIN chat_image_operations o ON o.id=t.id AND o.conversation_id=t.conversation_id
+           JOIN chat_image_assets a ON a.operation_id=o.id AND a.conversation_id=o.conversation_id
+           JOIN chat_messages m ON m.id=a.message_id AND m.conversation_id=a.conversation_id AND m.role='assistant'
+           WHERE t.id=? AND t.request_hash=? AND t.prompt=? AND t.size='auto'
+             AND t.source_asset_id IS NULL AND t.status='done' AND o.status='done'
+           LIMIT 1""",
+        (proposal["request_id"], digest, prompt),
+    ).fetchone()
+    return prompt if success else None
+
+
+async def submit_chat_proposal(message_id: int, confirmation: SubmitChatProposalIn) -> str:
+    with connect() as conn:
+        prompt = _proposal_prompt(conn, message_id, str(confirmation.request_id))
+    return await submit(GenerateIn(request_id=confirmation.request_id, prompt=prompt, size="auto"), source_message_id=message_id)
+
+
+async def submit(request: GenerateIn, *, source_message_id: int | None = None) -> str:
     workspace = resolve_db_path()
     task_id = str(request.request_id)
-    # Bind the caller's explicit intent; replay with a null pin must not depend
-    # on a changed/deleted default model or require re-reading its secret.
-    digest = hashlib.sha256(json_dump([request.prompt, request.profile_id, request.size]).encode()).hexdigest()
+    # Do not re-resolve the image model during replay. Chat confirmation also
+    # binds the idempotency key to the exact saved proposal and its source turn.
+    digest = _request_digest(request.prompt, request.profile_id, request.size, source_message_id)
     with connect() as conn:
         if _existing(conn, task_id, digest):
             return task_id
@@ -156,6 +215,8 @@ async def submit(request: GenerateIn) -> str:
     try:
         with connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if source_message_id is not None and _proposal_prompt(conn, source_message_id, task_id) != request.prompt:
+                raise StudioConflict("图片建议已变化，请重新核对后再提交")
             if _existing(conn, task_id, digest):
                 return task_id
             if conn.execute("SELECT 1 FROM chat_image_operations WHERE id=?", (task_id,)).fetchone():
@@ -165,7 +226,7 @@ async def submit(request: GenerateIn) -> str:
             # Never acquire SQLite locks with the in-memory reservation lock held.
             reserved = _reserve(workspace, task_id, cid)
             if not reserved:
-                raise StudioConflict("已有图片任务在运行，请等待本轮完成")
+                raise StudioBusy("工作台正忙，本次未提交。请在当前图片任务结束后重新确认。")
             conn.execute("INSERT INTO conversation_tasks(conversation_id,title) VALUES (?,'当前任务')", (cid,))
             conn.execute("INSERT INTO chat_messages(conversation_id,role,content,payload_json) VALUES (?,'user',?,'{}')",
                          (cid, request.prompt))
@@ -173,7 +234,10 @@ async def submit(request: GenerateIn) -> str:
                          "VALUES (?,?,?,?,?,?,?,'running')", (task_id, digest, cid, request.prompt,
                          connection["profile_id"], connection["model_name"], request.size))
         # create_task copies contextvars, including the authenticated workspace.
-        task = asyncio.create_task(_execute(task_id, cid, request, connection, adapter, wire_size), name=f"image-studio-{task_id}")
+        task = asyncio.create_task(
+            _execute(task_id, cid, request, connection, adapter, wire_size, exact_prompt=source_message_id is not None),
+            name=f"image-studio-{task_id}",
+        )
         with _lock:
             _active[workspace] = (task_id, cid, task)
         task.add_done_callback(lambda finished: _retire(workspace, finished))
@@ -219,10 +283,10 @@ def _publish(task_id: str, cid: int, result: dict, provider: str) -> None:
 
 
 async def _execute(task_id: str, cid: int, request: GenerateIn, connection: dict,
-                   adapter: ImageAdapter, wire_size: str | None) -> None:
+                   adapter: ImageAdapter, wire_size: str | None, *, exact_prompt: bool = False) -> None:
     sent = False
     try:
-        effective_prompt = image_design_prompt(request.prompt)
+        effective_prompt = request.prompt if exact_prompt else image_design_prompt(request.prompt)
         call = ModelRequest(messages=[AgentMessage(role="user", content=effective_prompt)], image_generation=True,
                             image_size=wire_size, allow_option_fallback=False)
         async with adapter.open(connection) as provider:

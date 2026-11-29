@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from .model_binding import internal_model_selection
-from .model_router import ModelRouter, bind_image_model, bind_model_stages, bind_text_model, bind_vision_model, get_routing_policy
+from .model_router import ModelRouter, bind_model_stages, bind_text_model, bind_vision_model, get_routing_policy
 from ..observability.model_context import public_model_selection
 from ..config import get_settings
 from ..models import ModelProviderRegistry, build_model_provider
@@ -55,6 +55,7 @@ def _runtime_cache_key(connection: dict[str, Any]) -> tuple[Any, ...]:
         tuple((stage, value.get("profile_id"), value.get("profile_revision"),
                value.get("connection_id"), value.get("connection_revision"), value.get("credential_fingerprint"), value.get("selection_reason"), value.get("vision_status"))
               for stage, value in sorted(connection.get("stage_connections", {}).items())),
+        connection.get("image_intent"), repr(connection.get("image_selection")),
         backend, routing_revision, _extension_revision(),
     )
 
@@ -269,7 +270,6 @@ def get_agent_runtime(profile_id: str | None = None, *, selection: dict[str, Any
     # Resolve exactly once, before caching; restoring never consults a mutable default.
     from .settings import _settings_lock
     from .model_purposes import selection_catalog
-    from ..chat.image_assets import image_generation_intent
 
     with _settings_lock(None):
         vision_catalog = None
@@ -280,7 +280,7 @@ def get_agent_runtime(profile_id: str | None = None, *, selection: dict[str, Any
                 vision_catalog = selection_catalog(include_vision=True)
                 if initial_profile_id is None and not vision_catalog["default_profile_id"]:
                     initial_profile_id = vision_catalog["purpose_defaults"].get("vision")
-            elif profile_id is None and not image_generation_intent(user_content or "", image_model_selected=False):
+            elif profile_id is None:
                 subscription_default = _subscription_chat_default_id(selection_catalog())
                 initial_profile_id = subscription_default
         connection = get_profile_connection(initial_profile_id, selection=selection)
@@ -290,28 +290,25 @@ def get_agent_runtime(profile_id: str | None = None, *, selection: dict[str, Any
             connection, explicit_profile=profile_id is not None, selection=selection,
             resolve=get_profile_connection, policy=get_routing_policy() if selection is None else None,
         )
-        if selection is None and user_content and not is_chatgpt_subscription(connection):
+        if selection is None and user_content is not None and not is_chatgpt_subscription(connection):
             from ..model_protocol import resolve_model_protocol
             from .model_catalog import get_model_catalog
             from ..models.selection import model_output_types
 
             image_only = resolve_model_protocol(connection["model_name"], connection.get("model_protocol"), connection.get("model_base_url", "")) == "images"
             output_types, _ = model_output_types(connection, {"protocol": connection.get("model_protocol", "auto")})
-            if image_generation_intent(user_content, image_model_selected=image_only and not has_image_input):
-                connection = bind_image_model(connection, catalog=get_model_catalog(), resolve=get_profile_connection, explicit_profile=profile_id is not None)
-            else:
-                chosen = bind_vision_model(connection, catalog=vision_catalog, resolve=get_profile_connection, profile_id=profile_id) if vision_catalog is not None else connection
-                if chosen is connection and (image_only or (output_types and "chat" not in output_types) or connection.get("capabilities", {}).get("chat") == "unsupported"):
-                    chosen = bind_text_model(connection, catalog=get_model_catalog(), resolve=get_profile_connection)
-                connection = chosen
-        # Intent routing can change the executor after the initial selection.
-        # Check the final executor and all stage bindings before building providers.
+            # 聊天运行时只选择文本或看图模型。图片工作台在用户提交后独立解析生图模型。
+            chosen = bind_vision_model(connection, catalog=vision_catalog, resolve=get_profile_connection, profile_id=profile_id) if vision_catalog is not None else connection
+            if chosen is connection and (image_only or (output_types and "chat" not in output_types) or connection.get("capabilities", {}).get("chat") == "unsupported"):
+                chosen = bind_text_model(connection, catalog=get_model_catalog(), resolve=get_profile_connection)
+            connection = chosen
+        # 文本或看图路由可更换执行模型，构建供应商前检查最终执行模型及全部阶段绑定。
         if is_chatgpt_subscription(connection) or any(
             is_chatgpt_subscription(stage) for stage in connection.get("stage_connections", {}).values()
         ):
             if not allow_chatgpt_subscription:
                 raise ValueError("ChatGPT 订阅仅支持团团内的交互式文本聊天，不支持外部消息渠道")
-            if selection is None and (has_image_input or image_generation_intent(user_content or "", image_model_selected=False)):
+            if selection is None and has_image_input:
                 raise ValueError("ChatGPT 订阅仅支持交互式文本聊天，请为图片请求选择兼容模型")
     runtime, _ = _cached_components(connection)
     return runtime

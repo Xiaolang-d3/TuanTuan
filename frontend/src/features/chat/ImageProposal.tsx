@@ -1,0 +1,142 @@
+import { useEffect, useRef, useState } from "react";
+import { ApiError } from "../../api/client";
+import { statusText, type StudioApi } from "../product/useImageWorkspace";
+import { isImageStudioBusy, isImageStudioModelUnavailable, type StudioTask } from "../product/imageStudioApi";
+import { migrateLegacyProposalReceipt, readProposalConfirmation, recordProposalRejection, recordProposalTask, reserveProposalAttempt } from "./imageProposalAttempts";
+import type { ChatImageProposal } from "./types";
+import "./results.css";
+
+type ProposalStatus =
+  | { kind: "checking" | "submitting" | "missing" | "readError" | "storageUnavailable" }
+  | { kind: "available"; revision: number }
+  | { kind: "task"; task: StudioTask };
+
+export function ImageProposal({ messageId, proposal, scope, api, onOpenHistory }: {
+  messageId: number;
+  proposal: ChatImageProposal;
+  scope: string;
+  api: Pick<StudioApi, "task" | "submitChatProposal">;
+  onOpenHistory: () => void;
+}) {
+  const requestId = proposal.request_id;
+  const receiptKey = `tuantuan:chat-image-proposal:${JSON.stringify([scope, messageId, requestId])}`;
+  const taskSeen = useRef(false);
+  const submitting = useRef(false);
+  const mounted = useRef(false);
+  const [status, setStatus] = useState<ProposalStatus>({ kind: "checking" });
+  const [submitError, setSubmitError] = useState("");
+  const [readVersion, setReadVersion] = useState(0);
+
+  useEffect(() => {
+    mounted.current = true;
+    void migrateLegacyProposalReceipt(receiptKey).catch(() => { /* Confirmation rechecks storage before dispatch. */ });
+    return () => { mounted.current = false; };
+  }, [receiptKey]);
+
+  // Mount, polling and manual checks only read the original task ID.
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: number | undefined;
+    async function read() {
+      try {
+        const task = await api.task(requestId, controller.signal);
+        if (controller.signal.aborted || submitting.current) return;
+        if (task.id !== requestId) throw new Error("任务编号不一致");
+        taskSeen.current = true;
+        void recordProposalTask(receiptKey).catch(() => { /* The GET result still describes the task. */ });
+        setSubmitError("");
+        setStatus({ kind: "task", task });
+        if (task.status === "running") timer = window.setTimeout(read, 2000);
+      } catch (error) {
+        if (controller.signal.aborted || submitting.current) return;
+        if (!(error instanceof ApiError && error.status === 404)) {
+          setStatus({ kind: "readError" });
+          return;
+        }
+        if (taskSeen.current) {
+          setStatus({ kind: "missing" });
+          return;
+        }
+        try {
+          const revision = await readProposalConfirmation(receiptKey);
+          if (controller.signal.aborted || submitting.current) return;
+          setStatus(revision === null ? { kind: "missing" } : { kind: "available", revision });
+        } catch {
+          if (controller.signal.aborted || submitting.current) return;
+          setStatus({ kind: "storageUnavailable" });
+        }
+      }
+    }
+    void read();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [api, requestId, receiptKey, readVersion]);
+
+  function checkStatus() {
+    setStatus({ kind: "checking" });
+    setReadVersion(version => version + 1);
+  }
+
+  async function confirm() {
+    if (status.kind !== "available" || submitting.current || taskSeen.current) return;
+    const revision = status.revision;
+    submitting.current = true;
+    setStatus({ kind: "submitting" });
+    setSubmitError("");
+    let reservationFailed = false;
+    try {
+      let reserved: boolean;
+      try {
+        reserved = await reserveProposalAttempt(receiptKey, revision);
+      } catch {
+        reservationFailed = true;
+        return;
+      }
+      if (!reserved) return;
+
+      try {
+        const receipt = await api.submitChatProposal(messageId, requestId);
+        if (receipt.id !== requestId) throw new Error("任务编号不一致");
+      } catch (error) {
+        const busy = isImageStudioBusy(error);
+        if (busy || isImageStudioModelUnavailable(error)) {
+          try {
+            await recordProposalRejection(receiptKey, revision, busy ? "busy" : "modelUnavailable");
+            if (mounted.current) setSubmitError(`图片任务未提交：${error.message}`);
+          } catch {
+            if (mounted.current) setSubmitError("无法安全保存提交记录。请查询原任务。");
+          }
+        } else if (mounted.current) {
+          setSubmitError("未能确认提交结果。请查询原任务，系统不会自动重发。");
+        }
+      }
+    } finally {
+      submitting.current = false;
+      if (mounted.current) {
+        if (reservationFailed) setStatus({ kind: "storageUnavailable" });
+        else checkStatus();
+      }
+    }
+  }
+
+  const task = status.kind === "task" ? status.task : null;
+  const canCheck = status.kind === "missing" || status.kind === "readError" || status.kind === "storageUnavailable" || task?.status === "uncertain";
+  return (
+    <section className="chat-image-proposal" aria-label="图片生成提案">
+      <strong>图片生成提案</strong>
+      <p className="chat-image-proposal-prompt">{proposal.prompt}</p>
+      <p>确认后，图片服务只会收到上面的原样提示词，不会收到其他对话内容。结果保存在图片创作历史中的独立创作对话，不会追加到本聊天。</p>
+      {status.kind === "checking" && <p role="status">正在查询图片任务…</p>}
+      {status.kind === "submitting" && <p role="status">正在提交图片任务…</p>}
+      {status.kind === "missing" && <p role="status">暂未查到原任务，无法确认是否已受理。</p>}
+      {status.kind === "readError" && <p role="alert">无法查询图片任务，请稍后查询原任务。</p>}
+      {status.kind === "storageUnavailable" && <p role="status">无法访问安全的提交记录。可以继续查询原任务。</p>}
+      {submitError && <p role="alert">{submitError}</p>}
+      {task && <p role="status">图片{statusText[task.status]}{task.error && (task.status === "failed" || task.status === "uncertain") ? `：${task.error}` : ""}</p>}
+      <div className="chat-image-proposal-actions">
+        {status.kind === "available" && <button className="primary-button" type="button" onClick={() => void confirm()}>确认生成图片</button>}
+        {canCheck && <button className="secondary-button" type="button" onClick={checkStatus}>查询原任务</button>}
+        <button className="secondary-button" type="button" onClick={onOpenHistory}>查看图片创作历史</button>
+      </div>
+    </section>
+  );
+}
