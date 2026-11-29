@@ -1,13 +1,13 @@
 import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
-import { Eye, EyeOff, Lock } from "lucide-react";
+import { Eye, EyeOff, Lock, UserRound } from "lucide-react";
 import qqConnectLogo from "./qq-connect-logo.png";
 import { ApiError, createApiClient } from "../api/client";
 import { AuthSession, AuthUser, validateSession } from "../features/auth/session";
 import { useAuthSession } from "../features/auth/useAuthSession";
 import { beginQq, canUseQq, clearQqReturn, finishQq, readQqReturn } from "../features/auth/qq";
-import { productIntroHash, productPrivacyHash } from "../routing";
+import { privacyPolicyHash, publicFeedbackUrl } from "../routing";
 import { AuthEmailInput } from "./AuthEmailInput";
-import { AuthHero } from "./AuthHero";
+import { readStorageItem, removeStorageItem, writeStorageItem } from "../storage";
 import { PublicSiteFooter } from "./PublicSiteFooter";
 import { QqGroupEntry } from "./QqGroupEntry";
 import { ThemeToggleButton } from "./ThemeToggleButton";
@@ -20,6 +20,7 @@ type AuthConfig = { enabled: boolean; setup_required: boolean; registration_open
 type FieldErrors = { email?: string; password?: string; passwordConfirmation?: string };
 type LoginIssue = { kind: "credentials" | "unregistered" | "network" | "throttled" | "exists" | "generic"; message: string; field?: keyof FieldErrors; retryAfterSeconds?: number };
 
+const rememberedEmailKey = "tuantuan-remembered-email";
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const qqBoundMessage = "QQ 已绑定，下次可用 QQ 登录此账户。";
 
@@ -91,7 +92,9 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   const [registering, setRegistering] = useState(false);
   const [pendingCreation, setPendingCreation] = useState(false);
   const creating = registering || pendingCreation;
-  const [email, setEmail] = useState("");
+  const [rememberedEmail] = useState(() => readStorageItem(rememberedEmailKey) ?? "");
+  const [email, setEmail] = useState(rememberedEmail);
+  const [rememberEmail, setRememberEmail] = useState(Boolean(rememberedEmail));
   const [password, setPassword] = useState("");
   const [passwordConfirmation, setPasswordConfirmation] = useState("");
   const [passwordVisible, setPasswordVisible] = useState(false);
@@ -332,6 +335,9 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
       chosenMode.current = true;
       setRegistering(false);
       setPendingCreation(false);
+      if (!creating && !bindingQq && rememberEmail) {
+        writeStorageItem(rememberedEmailKey, email.trim().toLowerCase());
+      }
       session.acceptSession(next);
     } catch (reason) {
       if (controller.signal.aborted) return;
@@ -382,6 +388,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   if (!qqConfirmation && !config) return <AuthStatus message="正在连接登录服务…" />;
   const showQq = typeof config?.qq_enabled === "boolean" && canUseQq(apiBase);
   const qqEnabled = showQq && config?.qq_enabled === true;
+  const showModeButtons = !bindingQq && !pendingCreation && config?.registration_open !== false;
   const confirmMismatch = Boolean(registering && passwordConfirmation && password.normalize("NFC") !== passwordConfirmation.normalize("NFC"));
   const livePasswordError = creating && password ? newPasswordError(password, email) : undefined;
   const title = bindingQq ? "登录已有账号" : creating ? (qqEnabled ? "创建团团账户" : "创建本地账户") : "欢迎登录";
@@ -389,8 +396,8 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   const submittingLabel = bindingQq ? "正在登录并绑定…" : creating ? "正在创建…" : "正在登录…";
   return (
     <AuthGateShell>
+      <div className="auth-artwork" aria-hidden="true" />
       <div className="auth-shell">
-        <AuthHero />
         {choosingQq ? <section className="auth-card" aria-labelledby="auth-qq-choice-title" aria-busy={busy}>
           <div className="auth-heading">
             <h2 id="auth-qq-choice-title" className="auth-form-title" ref={qqChoiceHeadingRef} tabIndex={-1}>继续使用 QQ</h2>
@@ -404,36 +411,44 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
           </button>
           <p className="auth-mode-switch"><button type="button" disabled={busy} onClick={dismissQqReturn}>返回登录</button></p>
         </section> : <form className="auth-card" onSubmit={submit} noValidate aria-busy={busy} aria-labelledby="auth-form-title">
-          <div className="auth-heading">
-            <h2 className="auth-form-title" id="auth-form-title">{title}</h2>
-          </div>
+          <h2 className={showModeButtons ? "auth-visually-hidden" : "auth-form-title"} id="auth-form-title">{title}</h2>
+          {showModeButtons ? (
+            <div className="auth-mode-buttons" role="group" aria-label="账号操作">
+              <button type="button" aria-label="切换到登录" aria-pressed={!registering} disabled={busy || qqBusy} onClick={() => switchMode(false)}>登录</button>
+              <button type="button" aria-label="切换到注册" aria-pressed={registering} disabled={busy || qqBusy} onClick={() => switchMode(true)}>注册</button>
+            </div>
+          ) : null}
           {bindingQq ? <p className="auth-qq-description">登录后，这个 QQ 将绑定到该账号。</p> : null}
           {notice ? <p className="auth-notice" role="status">{notice}</p> : null}
           {pendingCreation ? <p className="auth-create-notice" role="status">该邮箱尚未注册。确认邮箱无误后，点击「创建并登录」将使用当前邮箱和密码创建{qqEnabled ? "团团" : "本地"}账户，并自动登录。</p> : null}
           <div className="auth-fields">
             <div className="auth-field">
-              <AuthEmailInput
-                inputRef={emailInputRef}
-                registering={creating}
-                value={email}
-                disabled={busy}
-                error={fieldErrors.email}
-                onChange={(nextEmail) => {
-                  setEmail(nextEmail);
-                  if (pendingCreation) {
-                    setPendingCreation(false);
-                    setError("");
-                    setErrorKind("");
-                    setFieldErrors({ email: validateEmail(nextEmail, registering) });
-                  } else {
-                    setFieldErrors((current) => ({ ...current, email: validateEmail(nextEmail, registering) }));
-                  }
-                }}
-              />
+              <div className="auth-field-with-icon">
+                <UserRound className="auth-field-icon" size={21} aria-hidden="true" />
+                <AuthEmailInput
+                  inputRef={emailInputRef}
+                  registering={creating}
+                  value={email}
+                  disabled={busy}
+                  error={fieldErrors.email}
+                  onChange={(nextEmail) => {
+                    setEmail(nextEmail);
+                    if (pendingCreation) {
+                      setPendingCreation(false);
+                      setError("");
+                      setErrorKind("");
+                      setFieldErrors({ email: validateEmail(nextEmail, registering) });
+                    } else {
+                      setFieldErrors((current) => ({ ...current, email: validateEmail(nextEmail, registering) }));
+                    }
+                  }}
+                />
+              </div>
               {fieldErrors.email ? <small id="auth-email-error" className="auth-field-error">{fieldErrors.email}</small> : null}
             </div>
             <div className="auth-field">
-              <span className="auth-password-field">
+              <span className="auth-password-field auth-field-with-icon">
+                <Lock className="auth-field-icon" size={20} aria-hidden="true" />
                 <input
                   id="auth-password"
                   ref={passwordInputRef}
@@ -468,7 +483,8 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
             </div>
             {registering ? (
               <div className="auth-field">
-                <span className="auth-password-field">
+                <span className="auth-password-field auth-field-with-icon">
+                  <Lock className="auth-field-icon" size={20} aria-hidden="true" />
                   <input
                     id="auth-password-confirm"
                     ref={passwordConfirmationRef}
@@ -490,6 +506,28 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
               </div>
             ) : null}
           </div>
+          {!creating && !bindingQq ? (
+            <div className="auth-utilities">
+              <label className="auth-remember">
+                <input
+                  type="checkbox"
+                  checked={rememberEmail}
+                  disabled={busy}
+                  aria-describedby="auth-remember-description"
+                  onChange={(event) => {
+                    setRememberEmail(event.target.checked);
+                    if (!event.target.checked) removeStorageItem(rememberedEmailKey);
+                  }}
+                />
+                记住我
+              </label>
+              <span className="auth-visually-hidden" id="auth-remember-description">仅在这台设备上记住登录邮箱</span>
+              <details className="auth-password-help">
+                <summary>忘记密码？</summary>
+                <p>{qqEnabled ? "已绑定 QQ 的账号可以通过 QQ 登录。其他账号请联系团团支持。" : "请联系团团支持，获取账号恢复帮助。"}</p>
+              </details>
+            </div>
+          ) : null}
           {error && !fieldErrors.password ? (
             <p className="auth-error" role="alert">
               <span>{error}</span>
@@ -501,19 +539,6 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
           <button className="auth-submit" type="submit" disabled={busy || qqBusy || cooldown > 0} aria-busy={busy}>
             {cooldown ? `${cooldown} 秒后重试` : busy ? submittingLabel : submitLabel}
           </button>
-          {bindingQq || creating || config?.registration_open !== false ? (
-            <p className="auth-mode-switch">
-              {bindingQq ? (
-                <button type="button" onClick={() => { switchMode(false); setBindingQq(false); }} disabled={busy}>返回上一步</button>
-              ) : pendingCreation ? (
-                <button type="button" onClick={() => switchMode(false)} disabled={busy}>返回登录</button>
-              ) : registering ? (
-                <button type="button" onClick={() => switchMode(false)} disabled={busy}>已有账号？<span>去登录</span></button>
-              ) : (
-                <button type="button" onClick={() => switchMode(true)} disabled={busy}>没有账号？<span>创建账号</span></button>
-              )}
-            </p>
-          ) : null}
           {showQq && !bindingQq ? (
             <div className="auth-qq-options" role="group" aria-labelledby="auth-qq-label">
               <div className="auth-qq-divider" id="auth-qq-label">{creating ? "其他注册方式" : "其他登录方式"}</div>
@@ -526,9 +551,23 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
                 onClick={() => void startQq()}
               >
                 <img src={qqConnectLogo} width="24" height="24" alt="" />
+                {creating ? "QQ 注册" : "QQ 登录"}
               </button>
               {qqBusy ? <p className="auth-notice" role="status">正在前往 QQ…</p> : null}
             </div>
+          ) : null}
+          {bindingQq || creating || config?.registration_open !== false ? (
+            <p className="auth-mode-switch">
+              {bindingQq ? (
+                <button type="button" onClick={() => { switchMode(false); setBindingQq(false); }} disabled={busy}>返回上一步</button>
+              ) : pendingCreation ? (
+                <button type="button" onClick={() => switchMode(false)} disabled={busy}>返回登录</button>
+              ) : registering ? (
+                <button type="button" onClick={() => switchMode(false)} disabled={busy || qqBusy}>已有账号？ <strong>去登录</strong></button>
+              ) : (
+                <button type="button" onClick={() => switchMode(true)} disabled={busy || qqBusy}>还没有账号？ <strong>立即注册</strong></button>
+              )}
+            </p>
           ) : null}
           {!showQq && !bindingQq ? <p className="auth-local-note"><Lock size={13} aria-hidden="true" /><span>账户、资料和对话只保存在这台设备上，不是云端账号。</span></p> : null}
         </form>}
@@ -550,17 +589,16 @@ function AuthGateShell({ status = false, children }: { status?: boolean; childre
   return (
     <main className={status ? "auth-gate auth-gate-status" : "auth-gate"} onDoubleClick={suppressBackgroundDoubleClick}>
       <header className="auth-header">
-        <div className="auth-brand"><img className="auth-brand-mark" src="/tuantuan-mark.svg" width="32" height="32" alt="" draggable={false} /><h1 className="auth-wordmark">团团</h1><span className="auth-brand-caption" aria-hidden="true">AI STUDIO</span></div>
+        <h1 className="auth-wordmark"><img src="/tuantuan-mark.svg" width="28" height="28" alt="" draggable={false} />团团</h1>
         <nav className="auth-public-nav" aria-label="公共导航">
-          <a href={productIntroHash}>关于 团团</a>
           <QqGroupEntry />
           <ThemeToggleButton className="auth-theme-toggle" />
         </nav>
       </header>
       {children}
       <PublicSiteFooter links={[
-        { href: productPrivacyHash, label: "隐私说明" },
-        { href: "https://github.com/Xiaolang-d3/TuanTuan/issues/new/choose", label: "帮助与反馈", external: true },
+        { href: privacyPolicyHash, label: "隐私政策" },
+        { href: publicFeedbackUrl, label: "帮助与反馈", external: true },
       ]} />
     </main>
   );

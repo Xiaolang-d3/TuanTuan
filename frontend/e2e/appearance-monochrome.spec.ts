@@ -49,7 +49,7 @@ test("registration email suggestions support keyboard selection and native Tab a
   await mockWorkspace(page, "dark", false);
   await page.setViewportSize({ width: 320, height: 740 });
   await page.goto("/");
-  await page.getByRole("button", { name: "没有账号？创建账号", exact: true }).click();
+  await page.getByRole("button", { name: "切换到注册", exact: true }).click();
   const email = page.getByRole("combobox", { name: "邮箱" });
   const suggestions = page.getByRole("listbox", { name: "常见邮箱建议" });
   await email.fill("reader@");
@@ -82,7 +82,7 @@ for (const theme of ["light", "dark"] as const) {
   test(`${theme} validation keeps filled fields readable`, async ({ page }) => {
     await mockWorkspace(page, theme, false);
     await page.goto("/");
-    await page.getByRole("button", { name: "没有账号？创建账号", exact: true }).click();
+    await page.getByRole("button", { name: "切换到注册", exact: true }).click();
     const email = page.getByLabel("邮箱", { exact: true });
     await email.fill("not-an-email");
     await expect(page.getByRole("listbox", { name: "常见邮箱建议" })).toBeVisible();

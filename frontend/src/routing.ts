@@ -1,11 +1,22 @@
 import type { ViewKey } from "./types";
 
 export const productIntroHash = "#/about";
-export const productPrivacyHash = `${productIntroHash}?section=privacy`;
+export const privacyPolicyHash = "#/privacy";
+export const publicFeedbackUrl = "https://github.com/Xiaolang-d3/TuanTuan/issues/new/choose";
 
 /** 判断地址是否指向公开产品页，包括隐私说明等带查询参数的入口。 */
 export function isProductIntroHash(hash: string): boolean {
   return hash.split("?")[0].replace(/\/+$/, "") === productIntroHash;
+}
+
+/** 判断地址是否为独立隐私政策，兼容登录页曾使用的旧链接。 */
+export function isPrivacyPolicyHash(hash: string): boolean {
+  return hash.split("?")[0].replace(/\/+$/, "") === privacyPolicyHash || hash === `${productIntroHash}?section=privacy`;
+}
+
+/** 判断地址是否为无需登录的产品介绍或隐私政策。 */
+export function isPublicEntryHash(hash: string): boolean {
+  return isProductIntroHash(hash) || isPrivacyPolicyHash(hash);
 }
 
 export type SettingsPage = "overview" | "account" | "library" | "model" | "agent" | "appearance" | "channels" | "extensions" | "memory";

@@ -4,7 +4,7 @@ import { PublicSiteFooter } from "../../components/PublicSiteFooter";
 import { ProductDemo } from "./ProductDemo";
 import "./product-intro.css";
 
-export function ProductIntroPage({ returnHash, signedIn = false, showPrivacy = false }: { returnHash: string; signedIn?: boolean; showPrivacy?: boolean }) {
+export function ProductIntroPage({ returnHash, signedIn = false }: { returnHash: string; signedIn?: boolean }) {
   const pageRef = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const experienceRef = useRef<HTMLElement>(null);
@@ -19,11 +19,9 @@ export function ProductIntroPage({ returnHash, signedIn = false, showPrivacy = f
   }, []);
 
   useEffect(() => {
-    const section = showPrivacy ? privacyRef.current : headingRef.current;
-    if (showPrivacy) section?.scrollIntoView?.({ behavior: "instant", block: "start" });
-    else pageRef.current?.scrollTo?.({ top: 0, behavior: "instant" });
-    section?.focus({ preventScroll: true });
-  }, [showPrivacy]);
+    pageRef.current?.scrollTo?.({ top: 0, behavior: "instant" });
+    headingRef.current?.focus({ preventScroll: true });
+  }, []);
 
   function explore(section: HTMLElement | null) {
     section?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });

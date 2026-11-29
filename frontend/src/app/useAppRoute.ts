@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { appRouteHash, initialAppRoute, isProductIntroHash, parseAppHash, routeForSection, type AppRoute } from "../routing";
+import { appRouteHash, initialAppRoute, isPublicEntryHash, parseAppHash, routeForSection, type AppRoute } from "../routing";
 import type { ViewKey } from "../types";
 
 /** 读取并同步应用路由，返回页面导航方法和用于判断导航是否过期的计数。 */
@@ -30,7 +30,7 @@ export function useAppRoute() {
       window.history.replaceState(null, "", canonicalHash);
     }
     function syncRoute() {
-      if (isProductIntroHash(window.location.hash)) return;
+      if (isPublicEntryHash(window.location.hash)) return;
       navigationIntent.current += 1;
       const next = initialAppRoute(window.location.hash);
       const canonicalHash = appRouteHash(next);
