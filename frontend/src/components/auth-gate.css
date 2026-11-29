@@ -188,7 +188,7 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
   z-index: -1;
   inset: 0 0 auto;
   height: var(--auth-mobile-art-height);
-  background: url('/auth-orbit-robot.webp') center top / auto 100% no-repeat;
+  background: url('./auth-orbit-robot.webp') center top / auto 100% no-repeat;
   filter: drop-shadow(0 6px 11px var(--auth-robot-shadow));
   pointer-events: none;
 }
