@@ -259,6 +259,47 @@ def test_generation_failures_never_retry_or_switch_endpoints(failure):
     assert calls == ["https://cf.api.fan/v1/images/generations"]
 
 
+@pytest.mark.parametrize(('failure', 'code'), [
+    ('missing', 'image_generation_not_executed'),
+    ('invalid-image', 'invalid_image_output'),
+    ('invalid-json', 'invalid_provider_response'),
+    ('download', 'image_download_failed'),
+])
+def test_edit_response_failures_record_one_error_without_retry(failure, code):
+    calls = []
+
+    def handler(request):
+        calls.append((request.method, request.url.path))
+        if request.method == 'GET':
+            return httpx.Response(503)
+        if failure == 'invalid-json':
+            return httpx.Response(200, content=b'{', headers={'Content-Type': 'application/json'})
+        data = {'missing': [], 'invalid-image': [{}], 'download': [{'url': 'https://8.8.8.8/edit.png'}]}
+        return httpx.Response(200, json={'data': data[failure]})
+
+    async def run():
+        provider = OpenAIImagesProvider(api_key='test-image-key', model='gpt-image-2', base_url='https://example.invalid')
+        await provider._client.close()
+        provider._record_event = Mock()
+        transport = httpx.MockTransport(handler)
+        provider._image_download_transport = transport
+        async with httpx.AsyncClient(transport=transport) as client:
+            provider._client = AsyncOpenAI(api_key='test-image-key', base_url=provider._base_url, http_client=client)
+            with pytest.raises(ModelProviderError) as caught:
+                await provider.edit_image(b'png-source', 'edit')
+        assert caught.value.code == code
+        assert not caught.value.retryable and not caught.value.retry_safe
+        provider._record_event.assert_called_once()
+        assert provider._record_event.call_args.args[0] == 'edit'
+        assert provider._record_event.call_args.kwargs == {'error': caught.value}
+
+    asyncio.run(run())
+    expected = [('POST', '/v1/images/edits')]
+    if failure == 'download':
+        expected.append(('GET', '/edit.png'))
+    assert calls == expected
+
+
 def test_diagnostics_only_read_catalog_and_do_not_generate():
     requests = []
     def handler(request):

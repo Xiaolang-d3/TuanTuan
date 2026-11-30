@@ -76,6 +76,8 @@ def build_router(primary: RouteTarget, fallbacks: dict[str, list[RouteTarget]], 
     for role in ("general", "context_window", "content_policy"):
         for target in fallbacks.get(role, []):
             targets.setdefault(_group(target), target)
+    if hosted_models() and any(target.provider.name == "ollama" for target in (primary, *targets.values())):
+        raise ValueError("托管 Ollama 仅通过原生适配器运行，不参与 LiteLLM 备用路由")
     model_list = [primary.deployment(PRIMARY_GROUP), *[target.deployment(group) for group, target in targets.items()]]
 
     def chain(role: str) -> list[dict[str, list[str]]] | None:
@@ -316,6 +318,8 @@ def route_target_for_connection(connection: dict[str, Any], *, timeout_seconds: 
     protocol = connection.get("detected_protocol") or connection["resolved_model_protocol"]
     if protocol == "images":
         raise ValueError("图片模型不能作为聊天备用模型")
+    if protocol == "ollama" and hosted_models():
+        raise ValueError("托管 Ollama 仅通过原生适配器运行，不参与 LiteLLM 备用路由")
     if protocol_requires_api_key(protocol) and not connection.get("api_key"):
         raise ValueError("备用模型缺少 API Key")
     provider = LiteLLMProvider(

@@ -144,26 +144,22 @@ def wire_response(payload, content_type="application/json", status="200 OK"):
 @pytest.mark.parametrize("backend", ["native", "litellm"])
 @pytest.mark.parametrize("protocol", ["openai", "responses", "anthropic", "gemini", "ollama"])
 @pytest.mark.parametrize("streaming", [False, True])
-def test_public_generation_and_streaming_keep_working(hosted, monkeypatch, model_db, backend, protocol, streaming, request):
+def test_public_generation_and_streaming_keep_working(hosted, monkeypatch, model_db, backend, protocol, streaming):
     import fake_llm_server as fake
+    from app.db import connect
     from app.domain import AgentMessage, ModelRequest
     from app.models.factory import build_model_provider
+    from app.models.litellm_core import lookup_model_info
+    from app.models.ollama_chat import OllamaChatProvider
+    from app.observability.model_context import model_call_scope
 
-    if backend == "litellm" and protocol == "ollama":
-        from app.models.litellm_core import get_litellm
+    unguarded = []
 
-        # LiteLLM's cost logging can issue a separate synchronous /api/show
-        # request. Mock only that client's transport; keep the async chat path
-        # on setup_network so it still exercises guarded DNS, TLS and parsing.
-        def metadata(request):
-            assert request.method == "POST"
-            assert request.url.host == "new-gateway.example.com"
-            assert request.url.path.endswith("/api/show")
-            return httpx.Response(200, json={"model_info": {}, "template": ""})
+    def metadata(self, request, **kwargs):
+        unguarded.append(request.url.host)
+        return httpx.Response(200, json={"model_info": {}, "template": ""}, request=request)
 
-        metadata_client = httpx.Client(transport=httpx.MockTransport(metadata), trust_env=False)
-        request.addfinalizer(metadata_client.close)
-        monkeypatch.setattr(get_litellm().module_level_client, "client", metadata_client)
+    monkeypatch.setattr(httpx.Client, "send", metadata)
 
     prefix = "openai_chat" if protocol == "openai" else protocol
     suffix = "ndjson" if protocol == "ollama" and streaming else "sse" if streaming else "json"
@@ -180,8 +176,19 @@ def test_public_generation_and_streaming_keep_working(hosted, monkeypatch, model
         else:
             assert (await provider.generate(model_request)).content
 
-    asyncio.run(exercise())
-    assert connections and all(pair == ("8.8.8.8", 443) for pair in connections)
+    if protocol == "ollama":
+        assert isinstance(provider, OllamaChatProvider)
+        assert lookup_model_info(protocol, "test-model") is None
+    with model_call_scope({"profile_id": "test-profile", "model_name": "selected"}, run_id="run-1", call_id="call-1"):
+        asyncio.run(exercise())
+    assert connections == [("8.8.8.8", 443)]
+    assert unguarded == []
+    with connect() as conn:
+        rows = conn.execute("SELECT run_id,call_id,profile_id,model_name,protocol,base_url,status,error_code,response_id FROM model_service_events WHERE request_kind='transport_attempt'").fetchall()
+    assert [tuple(row) for row in rows] == [(
+        "run-1", "call-1", "test-profile", "gpt-5" if protocol == "responses" else "test-model",
+        protocol, "new-gateway.example.com", "http_response", "200", "1",
+    )]
 
 
 @pytest.mark.parametrize("protocol", ["openai", "responses", "anthropic", "gemini", "ollama"])
@@ -203,6 +210,11 @@ def test_hosted_router_cannot_replace_guarded_clients(hosted, monkeypatch, model
     connections, _, _ = setup_network(monkeypatch, ["8.8.8.8"], wire_response(payload))
     provider = LiteLLMProvider("fixture-key", "test-model", "https://new-gateway.example.com/v1", protocol=protocol)
     target = RouteTarget(identity={"profile_id": "test-profile"}, provider=provider)
+    if protocol == "ollama":
+        with pytest.raises(ValueError, match="原生适配器"):
+            build_router(target, {}, {})
+        assert connections == []
+        return
     router = build_router(target, {}, {})
     arguments = provider.chat_arguments(ModelRequest(messages=[AgentMessage(role="user", content="你好")]))
     response = asyncio.run(router.acompletion(model=PRIMARY_GROUP, **arguments))
@@ -213,7 +225,10 @@ def test_hosted_router_cannot_replace_guarded_clients(hosted, monkeypatch, model
 def test_cross_protocol_fallback_keeps_its_own_guard_and_key(hosted, monkeypatch, model_db):
     import anyio
     from fake_llm_server import anthropic_json
+    from app.db import connect
     from app.domain import AgentMessage, ModelRequest
+    from app.observability.model_context import model_call_scope
+    from app.observability.model_monitor import get_model_monitor_snapshot
     from app.models.litellm_provider import LiteLLMProvider
     from app.models.litellm_router import RouteTarget, build_router, PRIMARY_GROUP
 
@@ -229,9 +244,23 @@ def test_cross_protocol_fallback_keeps_its_own_guard_and_key(hosted, monkeypatch
     backup = LiteLLMProvider("backup-fixture-key", "claude-test", "https://backup.example.com", protocol="anthropic")
     router = build_router(RouteTarget(identity={"profile_id": "primary"}, provider=primary),
         {"general": [RouteTarget(identity={"profile_id": "backup"}, provider=backup)]}, {})
-    arguments = primary.chat_arguments(ModelRequest(messages=[AgentMessage(role="user", content="你好")]))
-    response = asyncio.run(router.acompletion(model=PRIMARY_GROUP, **arguments))
+    arguments = primary.chat_arguments(ModelRequest(messages=[AgentMessage(role="user", content="private test prompt")]))
+    selection = {"profile_id": "primary", "model_name": "test-model", "model_base_url": "https://primary.example.com/v1",
+                 "model_protocol": "openai", "resolved_model_protocol": "openai", "api_key": "primary-fixture-key",
+                 "connection_id": "main", "profile_revision": 1, "connection_revision": 1}
+    with model_call_scope(selection, run_id="fallback-run", call_id="fallback-call"):
+        response = asyncio.run(router.acompletion(model=PRIMARY_GROUP, **arguments))
     assert backup.response_from_completion(response).content == "你好"
+    snapshot = get_model_monitor_snapshot(connection=selection)
+    assert snapshot["summary"]["total_requests"] == 0
+    assert [(event["run_id"], event["call_id"], event["attempt_no"], event["request_model"],
+             event["host"], event["outcome_code"]) for event in reversed(snapshot["recent_transport_attempts"])] == [
+        ("fallback-run", "fallback-call", 1, "test-model", "primary.example.com", "503"),
+        ("fallback-run", "fallback-call", 2, "claude-test", "backup.example.com", "200"),
+    ]
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM model_service_events").fetchall()
+    assert all("private test prompt" not in repr(tuple(row)) and "fixture-key" not in repr(tuple(row)) for row in rows)
     assert connections == [("8.8.8.8", 443), ("1.1.1.1", 443)]
     assert b"backup-fixture-key" in b"".join(streams[1].writes)
     assert b"primary-fixture-key" not in b"".join(streams[1].writes)

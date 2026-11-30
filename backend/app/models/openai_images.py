@@ -87,6 +87,13 @@ class OpenAIImagesProvider(OpenAICompatibleProvider):
             error.retryable = False
             self._record_event("edit", started_at, error=error)
             raise error from exc
+        except ModelProviderError as error:
+            self._record_event("edit", started_at, error=error)
+            raise
+        except (ValueError, TypeError, AttributeError, OverflowError) as exc:
+            error = ModelProviderError("invalid_provider_response", "图片编辑服务返回了无法解析的 Images API 响应；不会自动重新编辑")
+            self._record_event("edit", started_at, error=error)
+            raise error from exc
         self._record_event("edit", started_at, usage=result.usage)
         return result
 

@@ -7,9 +7,12 @@ No process-wide resolver patches or environment proxies are used.
 from __future__ import annotations
 
 import ipaddress
+import json
+import logging
 import re
 import socket
 import ssl
+from time import perf_counter
 from urllib.parse import urlsplit
 
 import anyio
@@ -132,11 +135,64 @@ class PublicModelTransport(httpx.AsyncHTTPTransport):
             validate_public_model_url(str(request.url))
         except ValueError as exc:
             raise ModelAddressError(str(exc), request=request) from exc
-        response = await super().handle_async_request(request)
+        path = request.url.path
+        protocol = (
+            "openai" if path.endswith("/chat/completions") else
+            "responses" if path.endswith("/responses") else
+            "images" if path.endswith(("/images/generations", "/images/edits")) else
+            "anthropic" if path.endswith("/messages") else
+            "gemini" if path.endswith((":generateContent", ":streamGenerateContent")) else
+            "ollama" if path.endswith("/api/chat") else ""
+        ) if request.method == "POST" else ""
+        if protocol:
+            response = await self._trace_inference(request, protocol)
+        else:
+            response = await super().handle_async_request(request)
         if 300 <= response.status_code < 400:
             await response.aclose()
             raise ModelAddressError("模型服务返回了地址跳转；为保护密钥已停止请求，请填写最终 HTTPS API 地址", request=request)
         return response
+
+    async def _trace_inference(self, request: httpx.Request, protocol: str) -> httpx.Response:
+        from .observability.model_context import current_model_call, next_model_attempt
+        from .observability.model_monitor import record_model_service_event
+        from .redaction import redact_secrets
+
+        attempt = next_model_attempt()
+        if not attempt:
+            return await super().handle_async_request(request)
+
+        # 只保存模型标识与主机，不保存正文、请求头、路径或查询参数。
+        model = current_model_call()["model_name"]
+        if protocol == "gemini":
+            model = request.url.path.rsplit("/", 1)[-1].split(":", 1)[0]
+        elif request.headers.get("content-type", "").startswith("application/json"):
+            try:
+                payload = json.loads(request.content)
+            except (ValueError, httpx.RequestNotRead):
+                payload = None
+            if isinstance(payload, dict) and isinstance(payload.get("model"), str):
+                model = payload["model"]
+
+        started_at = perf_counter()
+        status, code = "transport_unknown", ""
+        try:
+            response = await super().handle_async_request(request)
+            status, code = "http_response", str(response.status_code)
+            return response
+        except httpx.RequestError as exc:
+            status, code = "transport_error", type(exc).__name__
+            raise
+        finally:
+            try:
+                record_model_service_event(
+                    request_kind="transport_attempt", status=status, error_code=code,
+                    latency_ms=round((perf_counter() - started_at) * 1000),
+                    model_name=redact_secrets(model)[:256], base_url=request.url.host,
+                    response_id=str(attempt), protocol=protocol,
+                )
+            except Exception:
+                logging.getLogger(__name__).warning("托管模型 HTTP 尝试记录写入失败")
 
 
 def model_http_client(**kwargs) -> httpx.AsyncClient:

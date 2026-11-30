@@ -211,7 +211,7 @@ class DocumentReviewHandler:
         ledger = JobModelCallLedger(control.service.repository, clock=control.service.repository.clock)
         request_id = ledger.reserve(job["id"], job["owner_token"], stage, control.context, input_tokens=bound, output_tokens=request.parameters["max_output_tokens"])
         try:
-            with model_call_scope(job["snapshot"]["model_selection"], run_id=job["id"], stage=f"document.review.{stage}"):
+            with model_call_scope(job["snapshot"]["model_selection"], run_id=job["id"], stage=f"document.review.{stage}", call_id=request_id):
                 response = await asyncio.wait_for(provider.generate(request), timeout=120)
             envelope = {"version": 1, "stage": stage, "input_hash": input_hash, "content": response.content, "unexpected_output": bool(response.tool_calls or response.images)}
             content = json.dumps(envelope, ensure_ascii=False).encode()

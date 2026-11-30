@@ -14,6 +14,7 @@ from .openai_compatible import OpenAICompatibleProvider
 from .openai_responses import OpenAIResponsesProvider
 from .openai_images import OpenAIImagesProvider
 from ..model_protocol import base_url_for_protocol, model_protocol_candidates, normalize_model_protocol
+from ..model_network import hosted_models
 
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,9 @@ def _provider_class(candidate: str, backend: str):
     if candidate == "images":
         # Images are a single paid operation, outside Completion retries/router.
         return OpenAIImagesProvider
+    if candidate == "ollama" and hosted_models():
+        # LiteLLM 的 Ollama 元数据查询走独立同步客户端，绕过托管传输。
+        return OllamaChatProvider
     if backend == "litellm":
         from .litellm_provider import LiteLLMProvider
 
@@ -106,7 +110,7 @@ def build_model_provider(
                     fallback=index > 0,
                 ),
                 timeout_seconds=timeout_seconds,
-                **(extra if candidate != "images" else {}),
+                **(extra if candidate != "images" and not (candidate == "ollama" and hosted_models()) else {}),
             ),
         )
         for index, candidate in enumerate(candidates)

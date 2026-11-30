@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 from ...branding import env
 from ...db import connect
+from ...model_network import hosted_models
 from ...search_options import WebSearchOptions
 
 if TYPE_CHECKING:
@@ -96,7 +97,8 @@ def is_valid_kernel(value: Any) -> bool:
 
 
 def dsh_feature_enabled() -> bool:
-    return env("TUANTUAN_DSH_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+    """仅在非托管模式下启用 DSH；其模型请求不经过团团受管入口。"""
+    return not hosted_models() and env("TUANTUAN_DSH_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 _DEEPSEEK_OFFICIAL_HOSTS = {"api.deepseek.com", "deepseek.com"}
