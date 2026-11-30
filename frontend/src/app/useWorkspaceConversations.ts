@@ -24,7 +24,7 @@ export function useWorkspaceConversations({ appRoute, navigateRoute, userEmail, 
   const currentConversation = conversations.find((item) => item.id === currentConversationId) ?? null;
 
   useEffect(() => {
-    if (appRoute.section !== "chat" || appRoute.page === "library" || !currentConversationId || !conversations.length) return;
+    if (appRoute.section !== "chat" || appRoute.page || !currentConversationId || !conversations.length) return;
     const requestedConversationId = appRoute.conversationId;
     if (requestedConversationId && conversations.some((item) => item.id === requestedConversationId)) {
       if (requestedConversationId !== currentConversationId) setCurrentConversationId(requestedConversationId);

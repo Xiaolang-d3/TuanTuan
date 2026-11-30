@@ -17,8 +17,6 @@ export function requiredDataForRoute(route: AppRoute): RouteDataKey[] {
     case "skills":
     case "dashboard":
       return ["capabilities"];
-    case "history":
-    case "projects":
     case "images":
     case "video":
     case "works":

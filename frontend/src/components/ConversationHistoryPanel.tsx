@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Archive, FolderPlus, History, MessageCircle, MoreHorizontal, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
+import { Archive, ChevronRight, FolderKanban, FolderPlus, History, MessageCircle, MoreHorizontal, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
 import type { Conversation } from "../types";
 import { DropdownMenu, DropdownMenuContent } from "./ui/DropdownMenu";
 
@@ -66,7 +66,7 @@ export function groupConversationsByTime(
     return items?.length ? [{ label, items }] : [];
   });
   const folderGroups = folders.flatMap((folder) => {
-    const items = conversations.filter((conversation) => assignments[conversation.id] === folder.id);
+    const items = conversations.filter((conversation) => !pinned.has(conversation.id) && assignments[conversation.id] === folder.id);
     return items.length ? [{ label: folder.name, items, folderId: folder.id }] : [];
   });
   const pinnedItems = pinnedIds.flatMap((id) => {
@@ -117,6 +117,8 @@ type Props = {
   onArchive: (conversation: Conversation) => void;
   onRemove: (conversation: Conversation) => void;
   onSearch?: (query: string) => Promise<Conversation[] | null>;
+  projects?: Array<{ id: string; name: string; status: "active" | "archived" }>;
+  onOpenProjects?: (id?: string, startChat?: boolean) => void;
   /**
    * Whether the open drawer covers the surrounding content. When omitted it is
    * read from the drawer's own computed position (fixed/absolute = overlay), so
@@ -145,6 +147,8 @@ export function ConversationHistoryPanel({
   onArchive,
   onRemove,
   onSearch,
+  projects,
+  onOpenProjects,
   overlay,
   pinnedIds = [],
   onTogglePin,
@@ -197,7 +201,7 @@ export function ConversationHistoryPanel({
     const siblings = modal
       ? Array.from(panel?.parentElement?.children ?? []).filter(
         (element): element is HTMLElement => element !== panel && element instanceof HTMLElement
-          && !element.classList.contains("conversation-history-backdrop") && !element.hasAttribute("inert")
+          && !element.matches(".chat-session-header, .conversation-history-backdrop") && !element.hasAttribute("inert")
       )
       : [];
     for (const element of siblings) element.setAttribute("inert", "");
@@ -260,10 +264,29 @@ export function ConversationHistoryPanel({
     const needle = query.trim().toLocaleLowerCase();
     return conversations.filter((conversation) => !needle || `${conversation.title} ${conversation.summary}`.toLocaleLowerCase().includes(needle));
   }, [conversations, query, remoteResults]);
-  const groups = useMemo(
-    () => groupConversationsByTime(filtered, new Date(), pinnedIds, query.trim() ? [] : folders, query.trim() ? {} : folderAssignments),
-    [filtered, pinnedIds, folders, folderAssignments, query]
-  );
+  const searching = Boolean(query.trim());
+  const [collapsedProjects, setCollapsedProjects] = useState<Set<string | null>>(() => new Set());
+  const projectGroups = useMemo(() => {
+    const now = new Date();
+    const groupItems = (items: Conversation[]) => groupConversationsByTime(items, now, pinnedIds, searching ? [] : folders, searching ? {} : folderAssignments);
+    if (!onOpenProjects) return [{ id: null, name: "", archived: false, count: filtered.length, groups: groupItems(filtered) }];
+    const projectsById = new Map<string | null, { name: string; archived: boolean; items: Conversation[] }>();
+    for (const project of projects ?? []) {
+      if (project.status === "active") projectsById.set(project.id, { name: project.name, archived: false, items: [] });
+    }
+    for (const conversation of filtered) {
+      const project = conversation.project_context;
+      const id = project?.id ?? null;
+      const group = projectsById.get(id) ?? { name: project?.name ?? "未归类", archived: projects?.some(item => item.id === id && item.status === "archived") ?? false, items: [] };
+      group.items.push(conversation);
+      projectsById.set(id, group);
+    }
+    const uncategorized = projectsById.get(null);
+    if (uncategorized) { projectsById.delete(null); projectsById.set(null, uncategorized); }
+    return Array.from(projectsById).filter(([, group]) => !searching || group.items.length > 0).map(([id, group]) => ({
+      id, name: group.name, archived: group.archived, count: group.items.length, groups: groupItems(group.items)
+    }));
+  }, [filtered, folders, folderAssignments, onOpenProjects, pinnedIds, projects, searching]);
   useEffect(() => setOpenMenuId(null), [currentConversationId, open, query]);
 
   function openConversationDialog(action: (conversation: Conversation) => void, conversation: Conversation) {
@@ -316,6 +339,7 @@ export function ConversationHistoryPanel({
           </form>
         ) : <button className="conversation-history-folder" type="button" onClick={() => setCreatingFolder(true)}><FolderPlus size={15} /><span>新建文件夹</span></button>
       ) : null}
+      {onOpenProjects && <button className="conversation-history-folder" type="button" onClick={() => onOpenProjects()}><FolderKanban size={15} /><span>管理项目</span></button>}
       <label className="conversation-history-search">
         <Search size={14} aria-hidden="true" />
         <input type="search" aria-label="搜索对话标题、摘要或正文" placeholder="搜索对话…" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
@@ -339,8 +363,28 @@ export function ConversationHistoryPanel({
             <button type="button" onClick={() => setSearchAttempt((attempt) => attempt + 1)}>重试</button>
           </p>
         ) : null}
-        {!groups.length && !searchPending ? <p className="conversation-history-empty" role="status">{query.trim() ? (searchFailed ? "标题和摘要中没有匹配项" : "没有匹配的对话，试试其他关键词") : "还没有对话，点击上方开始"}</p> : null}
-        {groups.map((group) => (
+        {!projectGroups.some(group => group.count || group.id !== null) && !searchPending ? <p className="conversation-history-empty" role="status">{searching ? (searchFailed ? "标题和摘要中没有匹配项" : "没有匹配的对话，试试其他关键词") : "还没有对话，点击上方开始"}</p> : null}
+        {projectGroups.map(({ id, name, archived, count, groups }) => {
+          const expanded = searching || !collapsedProjects.has(id);
+          return <section key={id ?? "unassigned"} className="conversation-project-group" aria-label={onOpenProjects ? name : undefined}>
+            {onOpenProjects && <div className="conversation-project-header">
+              <button type="button" className="conversation-project-toggle" aria-expanded={expanded} aria-label={name} onClick={() => {
+                if (searching) return;
+                setOpenMenuId(null);
+                setCollapsedProjects(previous => {
+                  const next = new Set(previous);
+                  if (next.has(id)) next.delete(id);
+                  else next.add(id);
+                  return next;
+                });
+              }}><ChevronRight size={14} aria-hidden="true" /><strong>{name}</strong><small>{archived ? `已归档 · ${count}` : count}</small></button>
+              {id !== null && <>
+                {!archived && <button type="button" aria-label={`在${name}中新建对话`} title="新建项目对话" disabled={busy} onClick={() => onOpenProjects(id, true)}><Plus size={15} /></button>}
+                <button type="button" aria-label={`打开项目 ${name}`} title="项目详情" onClick={() => onOpenProjects(id)}><MoreHorizontal size={15} /></button>
+              </>}
+            </div>}
+            {expanded && id !== null && !count && <p className="conversation-history-empty">暂无项目对话</p>}
+            {expanded && groups.map((group) => (
           <section className="conversation-history-group" key={group.folderId ? `folder:${group.folderId}` : group.label} aria-label={group.label}>
             <FolderHeading
               label={group.label}
@@ -394,7 +438,9 @@ export function ConversationHistoryPanel({
               </div>
             ))}
           </section>
-        ))}
+            ))}
+          </section>;
+        })}
       </div>
     </aside>
   );

@@ -260,6 +260,8 @@ export type ChatWorkspaceProps = ResultServices & {
   onDeleteTurn?: (userMessageId: number) => Promise<void>;
   onExportConversation?: () => void;
   onSearchConversations?: (query: string) => Promise<Conversation[] | null>;
+  projects?: Array<{ id: string; name: string; status: "active" | "archived" }>;
+  onOpenProjects?: (id?: string, startChat?: boolean) => void;
   pinnedConversationIds?: number[];
   onTogglePinConversation?: (conversation: Conversation) => void;
   conversationFolders?: Array<{ id: string; name: string }>;

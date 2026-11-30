@@ -18,14 +18,21 @@ describe("product destination routes", () => {
     ["images", "#/images"],
     ["video", "#/video"],
     ["works", "#/works"],
-    ["history", "#/history"],
-    ["projects", "#/projects"],
     ["skills", "#/skills"]
   ] as const)("keeps %s addressable after refresh", (section, hash) => {
     expect(parseAppHash(hash)).toEqual({ section });
     expect(initialAppRoute(hash)).toEqual({ section });
     expect(routeForSection(section)).toEqual({ section });
     expect(appRouteHash({ section })).toBe(hash);
+  });
+  it("keeps old history and project links within their new sections", () => {
+    const records = { section: "dashboard", page: "records" } as const;
+    const project = { section: "chat", page: "projects", projectId: "a/b & c" } as const;
+    const start = { ...project, startProjectChat: true } as const;
+    expect(parseAppHash("#/history")).toEqual(records);
+    expect(parseAppHash(appRouteHash(records))).toEqual(records);
+    expect(parseAppHash("#/projects?id=a%2Fb+%26+c")).toEqual(project);
+    expect(parseAppHash(appRouteHash(start))).toEqual(start);
   });
   it("preserves encoded image record links without changing the old workspace URL", () => {
     const task = { section: "images", taskId: "a/b & c" } as const;

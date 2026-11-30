@@ -55,7 +55,6 @@ export function useWorkspacePanels(props: WorkspacePanelOptions) {
   useEffect(() => {
     setExpandedPreview(null);
     setResultSelection(null);
-    setConversationListOpen(false);
     setResearchPanelOpen(false);
     setResearchSelection(null);
     researchReturn.current = null;

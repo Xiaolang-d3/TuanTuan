@@ -12,6 +12,7 @@ import "./ProjectsPage.css";
 type Props = {
   fetchJson: FetchCreationJson;
   id?: string;
+  startChat?: boolean;
   modelOptions: ProjectModelOption[];
   modelLoading: boolean;
   modelError: string;
@@ -84,7 +85,7 @@ function LinkSource({ fetchJson, linked, busy, onAdd }: { fetchJson: FetchCreati
   </form>;
 }
 
-function ProjectView({ fetchJson, id, onSelect, onOpen, modelOptions, modelLoading, modelError, onRetryModels, conversationBusy, onOpenConversation, onProjectsChanged }: Props) {
+function ProjectView({ fetchJson, id, startChat = false, onSelect, onOpen, modelOptions, modelLoading, modelError, onRetryModels, conversationBusy, onOpenConversation, onProjectsChanged }: Props) {
   const api = useMemo(() => createProjectsApi(fetchJson), [fetchJson]);
   const [list, setList] = useState<Project[]>();
   const [detail, setDetail] = useState<ProjectDetail>();
@@ -96,7 +97,7 @@ function ProjectView({ fetchJson, id, onSelect, onOpen, modelOptions, modelLoadi
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [form, setForm] = useState<{ name: string; description: string; modelId: string }>();
   const [linking, setLinking] = useState(false);
-  const [startingChat, setStartingChat] = useState(false);
+  const [startingChat, setStartingChat] = useState(startChat);
   const [sourceAttempt, setSourceAttempt] = useState(0);
   const [sourceIds, setSourceIds] = useState<number[]>([]);
   const [sourceError, setSourceError] = useState("");
@@ -295,5 +296,5 @@ function ProjectView({ fetchJson, id, onSelect, onOpen, modelOptions, modelLoadi
 }
 
 export function ProjectsPage(props: Props) {
-  return <ProjectView key={props.id ?? "list"} {...props}/>;
+  return <ProjectView key={JSON.stringify([props.id, props.startChat])} {...props}/>;
 }
