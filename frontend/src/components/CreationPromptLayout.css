@@ -23,33 +23,35 @@
   border: 1px solid var(--color-border);
   border-radius: 23px;
   background: color-mix(in srgb, var(--creation-background) 97%, var(--color-text));
+  box-shadow: 0 0 14px color-mix(in srgb, var(--creation-accent-edge) 10%, transparent);
+  transition: box-shadow .2s ease;
 }
 .creation-entry-form::before {
   position: absolute;
   inset: -1px;
-  padding: 1.5px;
+  padding: 2px;
   border-radius: inherit;
-  background: conic-gradient(from var(--creation-glow-angle), transparent 0deg 245deg, var(--creation-accent-edge) 285deg, #b9a5ec 315deg, var(--creation-accent) 340deg, transparent 360deg);
+  background: conic-gradient(from var(--creation-glow-angle), transparent 0deg 170deg, var(--creation-accent-edge) 225deg, #56d5ff 265deg, #b495ff 300deg, #eef6ff 320deg, #75bbff 340deg, transparent 360deg);
   content: "";
   pointer-events: none;
-  opacity: .65;
+  opacity: .85;
   -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
   mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
-  animation: creation-border-glow 8s linear infinite;
-  transition: opacity .2s ease;
+  animation: creation-border-glow 6s linear infinite;
+  transition: opacity .2s ease, padding .2s ease;
 }
-.creation-entry-form:is(:hover, :focus-within)::before { opacity: 1; }
+.creation-entry-form:is(:hover, :focus-within)::before { padding: 2.5px; opacity: 1; }
 @keyframes creation-border-glow {
   to { --creation-glow-angle: 360deg; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .creation-entry-form { transition: none; }
   .creation-entry-form::before { animation: none; transition: none; }
 }
 .creation-entry-form:focus-within {
-  border-color: var(--creation-accent-edge);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--creation-accent-edge) 18%, transparent);
+  box-shadow: 0 0 22px color-mix(in srgb, var(--creation-accent-edge) 24%, transparent);
 }
 .creation-entry-form textarea {
   width: 100%;

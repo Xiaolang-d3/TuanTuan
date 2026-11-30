@@ -1495,9 +1495,16 @@ test("composer glow preserves typing and respects reduced motion", async ({ page
     await page.goto("/#/home");
     await page.reload();
     const input = page.getByRole("textbox", { name: "工作台草稿" });
+    await expect(input).toBeVisible();
+    const form = page.locator(".creation-entry-form").filter({ has: input });
+    await page.getByRole("heading", { name: "让想法成为现实" }).click();
+    await expect.poll(() => form.evaluate(element => getComputedStyle(element, "::before").opacity)).toBe("0.85");
+    const beforeFocus = await form.boundingBox();
+    await form.screenshot({ path: testInfo.outputPath(`composer-idle-${theme}.png`) });
     await input.fill("整理今天的创作灵感");
     await expect(input).toHaveValue("整理今天的创作灵感");
-    const form = page.locator(".creation-entry-form").filter({ has: input });
+    await expect.poll(() => form.evaluate(element => getComputedStyle(element, "::before").opacity)).toBe("1");
+    expect(await form.boundingBox()).toEqual(beforeFocus);
     await expect.poll(() => form.evaluate(element => getComputedStyle(element, "::before").animationName)).toBe("creation-border-glow");
     expect(await form.evaluate(element => getComputedStyle(element, "::before").pointerEvents)).toBe("none");
     await form.screenshot({ path: testInfo.outputPath(`composer-glow-${theme}.png`) });
