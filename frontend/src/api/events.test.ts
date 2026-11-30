@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { createApiClient } from './client';
+import { createApiClient, SESSION_EXPIRED_EVENT } from './client';
+import { cookieSessionReference, SESSION_HEADER } from './sessionHeaders';
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); delete (window as Window & { __TAURI__?: unknown }).__TAURI__; });
 
@@ -31,6 +32,27 @@ it('keeps authenticated notifications alive beyond 30 seconds and decodes split 
   controller.abort();
   await finished;
   expect(signal.aborted).toBe(true);
+});
+
+it('reports the Cookie session that opened an expired event stream', async () => {
+  const reference = cookieSessionReference('expired-stream');
+  vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+    const headers = new Headers(init.headers);
+    expect(headers.get(SESSION_HEADER)).toBe('expired-stream');
+    expect(headers.has('Authorization')).toBe(false);
+    return new Response('event: auth-expired\ndata: {}\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+  }));
+  const onExpired = vi.fn();
+  const onEvent = vi.fn();
+  window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  try {
+    const api = createApiClient(window.location.origin, reference);
+    await expect(api.events!('/channels/weixin/events', new AbortController().signal, onEvent)).rejects.toMatchObject({ status: 401 });
+    expect(onExpired).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: { token: reference } }));
+    expect(onEvent).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  }
 });
 
 it('aborts a notification stream that stops sending heartbeats', async () => {

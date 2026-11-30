@@ -134,9 +134,12 @@ def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def _issue_token(user: dict[str, Any]) -> str:
+def _issue_token(
+    user: dict[str, Any], *, ttl_seconds: int | None = None, expires_at: int | None = None,
+) -> str:
     now = int(time.time())
-    expires_at = now + get_settings().auth_token_ttl_seconds
+    if expires_at is None:
+        expires_at = now + (ttl_seconds if ttl_seconds is not None else get_settings().auth_token_ttl_seconds)
     payload = _encode(json.dumps({
         "id": user["id"], "email": user["email"], "exp": expires_at,
         "sid": secrets.token_urlsafe(24),
@@ -164,7 +167,10 @@ QQ_ACCOUNT_SUFFIX = "@qq.tuantuan.invalid"
 _DUMMY_PASSWORD_HASH = _hash_password(secrets.token_urlsafe(32))
 
 
-def authenticate(email: str, password: str, client: str | None = None) -> str:
+def authenticate(
+    email: str, password: str, client: str | None = None, *, ttl_seconds: int | None = None,
+) -> str:
+    """校验邮箱密码，按指定秒数或默认有效期签发会话令牌，失败时返回 HTTP 错误。"""
     normalized = email.strip().lower()
     if not normalized or len(normalized) > 320 or not 1 <= len(password) <= LEGACY_PASSWORD_MAX_LENGTH:
         raise HTTPException(status_code=422, detail="请输入邮箱和密码，密码不能超过 500 位")
@@ -183,10 +189,13 @@ def authenticate(email: str, password: str, client: str | None = None) -> str:
         raise HTTPException(status_code=401, detail="密码不正确")
     _clear_login_failures(normalized, client)
     ensure_workspace(int(row["id"]))
-    return _issue_token(dict(row))
+    return _issue_token(dict(row), ttl_seconds=ttl_seconds)
 
 
-def register_user(email: str, password: str, *, initial_only: bool = False) -> str:
+def register_user(
+    email: str, password: str, *, initial_only: bool = False, ttl_seconds: int | None = None,
+) -> str:
+    """创建邮箱账户并签发指定有效期的令牌，输入无效或账户冲突时返回 HTTP 错误。"""
     normalized_email = email.strip().lower()
     if len(normalized_email) > 320 or normalized_email.endswith(QQ_ACCOUNT_SUFFIX) or not _EMAIL_PATTERN.fullmatch(normalized_email):
         raise HTTPException(status_code=422, detail="请输入有效的邮箱地址，长度不能超过 320 个字符")
@@ -207,11 +216,12 @@ def register_user(email: str, password: str, *, initial_only: bool = False) -> s
             "SELECT id, email, password_hash FROM users WHERE id = ?", (cursor.lastrowid,),
         ).fetchone()
     ensure_workspace(int(user["id"]))
-    return _issue_token(dict(user))
+    return _issue_token(dict(user), ttl_seconds=ttl_seconds)
 
 
-def create_initial_user(email: str, password: str) -> str:
-    return register_user(email, password, initial_only=True)
+def create_initial_user(email: str, password: str, *, ttl_seconds: int | None = None) -> str:
+    """创建首个用户并签发会话令牌，已有账户时返回 HTTP 409。"""
+    return register_user(email, password, initial_only=True, ttl_seconds=ttl_seconds)
 
 
 def current_user(authorization: str | None) -> dict[str, Any]:
@@ -323,7 +333,10 @@ def update_account(user_id: int, display_name: str) -> dict[str, Any]:
     return get_account(user_id)
 
 
-def change_password(user_id: int, current_password: str, new_password: str, client: str | None = None) -> str:
+def change_password(
+    user_id: int, current_password: str, new_password: str, client: str | None = None, *, expires_at: int | None = None,
+) -> str:
+    """更新账户密码、撤销旧会话并签发新令牌，可保留原会话的到期时间。"""
     if not 1 <= len(current_password) <= 500:
         raise HTTPException(status_code=422, detail="请输入当前密码")
     if normalize_password(current_password) == normalize_password(new_password):
@@ -351,7 +364,7 @@ def change_password(user_id: int, current_password: str, new_password: str, clie
             raise HTTPException(status_code=409, detail="密码已被更新，请重新登录后再试")
         conn.execute("DELETE FROM auth_sessions WHERE user_id = ?", (user_id,))
     _clear_login_failures(row["email"], client)
-    return _issue_token({"id": row["id"], "email": row["email"], "password_hash": password_hash})
+    return _issue_token({"id": row["id"], "email": row["email"], "password_hash": password_hash}, expires_at=expires_at)
 
 
 def avatar_path(user_id: int) -> Path | None:

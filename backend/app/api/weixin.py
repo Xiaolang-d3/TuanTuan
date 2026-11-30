@@ -14,6 +14,7 @@ from ..channels.weixin.client import WeixinError
 from ..channels.weixin.manager import manager
 from ..auth import current_user
 from ..streaming import until_shutdown
+from ..web_session import request_authorization
 
 router = APIRouter(prefix="/channels/weixin", tags=["weixin"])
 HEARTBEAT_SECONDS = 15
@@ -23,7 +24,7 @@ HEARTBEAT_SECONDS = 15
 async def events(request: Request):
     # Capture the authenticated workspace now; never select it from query input.
     channel = manager.current()
-    authorization = request.headers.get('Authorization')
+    authorization = request_authorization(request)
 
     async def stream():
         checked_at = time.monotonic()

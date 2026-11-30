@@ -2,7 +2,8 @@ import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { Eye, EyeOff, Lock, Moon, Sun, UserRound } from "lucide-react";
 import qqConnectLogo from "./qq-connect-logo.png";
 import { ApiError, createApiClient } from "../api/client";
-import { AuthSession, AuthUser, validateSession } from "../features/auth/session";
+import { COOKIE_SESSION_MARKER, SESSION_HEADER, supportsCookieSession } from "../api/sessionHeaders";
+import { AuthUser, UpdateSession, validateAuthUser, validateSession } from "../features/auth/session";
 import { useAuthSession } from "../features/auth/useAuthSession";
 import { beginQq, canUseQq, clearQqReturn, finishQq, readQqReturn } from "../features/auth/qq";
 import { privacyPolicyHash, publicFeedbackUrl } from "../routing";
@@ -77,13 +78,15 @@ function validateLoginFields(input: {
   return next;
 }
 
-export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; children: (accessToken: string, onLogout: () => void, user: AuthUser, updateSession: (token: string, user: AuthUser) => void) => ReactNode; publicPage?: (signedIn: boolean) => ReactNode }) {
+/** 在应用入口验证会话并处理邮箱登录、注册与 QQ 回调。 */
+export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; children: (accessToken: string, onLogout: () => void, user: AuthUser, updateSession: UpdateSession) => ReactNode; publicPage?: (signedIn: boolean) => ReactNode }) {
   const showingPublicPage = Boolean(publicPage);
   const [config, setConfig] = useState<AuthConfig | null>(null);
-  const session = useAuthSession(apiBase);
-  const { token, authenticated, restoreError, notice, logoutBusy, logoutError, retryRestore, logout, updateSession, acceptSession } = session;
   const [qqReturn, setQqReturn] = useState(readQqReturn);
   const completingQq = (qqReturn === "login" || qqReturn === "bind") && canUseQq(apiBase);
+  const cookie = supportsCookieSession(apiBase);
+  const { authenticated, restoring, restoreError, notice, logoutBusy, logoutError, retryRestore, logout, updateSession, acceptSession } = useAuthSession(apiBase, !showingPublicPage || completingQq);
+  const token = authenticated?.token ?? null;
   const [qqConfirmation, setQqConfirmation] = useState<string | null>(null);
   const [bindingQq, setBindingQq] = useState(false);
   const [qqBusy, setQqBusy] = useState(false);
@@ -139,7 +142,8 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
       complete("未能完成 QQ 授权，请重试。");
       return;
     }
-    if (binding && !token) {
+    if (restoring) return;
+    if (binding && !authenticated) {
       complete("请先登录原来的团团账号，再重新绑定 QQ。");
       return;
     }
@@ -161,14 +165,17 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
         setQqConfirmation(payload.confirmation);
         return;
       }
-      const next = binding ? { ...(payload as { user: AuthUser }), access_token: token } : payload;
-      acceptSessionRef.current(validateSession(next));
+      if (binding && authenticated) {
+        acceptSessionRef.current({ ...authenticated, user: validateAuthUser(payload) });
+      } else {
+        acceptSessionRef.current(validateSession(payload, cookie));
+      }
       complete(binding ? qqBoundMessage : "", false);
     }).catch((reason: unknown) => {
       if (!cancelled) complete(reason instanceof Error ? reason.message : "未能完成 QQ 授权，请重试。");
     });
     return () => { cancelled = true; };
-  }, [apiBase, qqReturn, token]);
+  }, [apiBase, authenticated, cookie, qqReturn, restoring, token]);
 
   useEffect(() => {
     if (!qqConfirmation || showingPublicPage) return;
@@ -185,7 +192,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   }, [busy]);
 
   useEffect(() => {
-    if (token || showingPublicPage || completingQq) return;
+    if (token || restoring || showingPublicPage || completingQq) return;
     const controller = new AbortController();
     let cancelled = false;
     void createApiClient(apiBase)<AuthConfig>("/auth/config", { signal: controller.signal })
@@ -203,7 +210,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
           : raw);
       });
     return () => { cancelled = true; controller.abort(); };
-  }, [apiBase, token, bootNonce, completingQq, showingPublicPage]);
+  }, [apiBase, token, bootNonce, completingQq, restoring, showingPublicPage]);
 
   useEffect(() => {
     if (!showingPublicPage) return;
@@ -263,13 +270,13 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   }
 
   async function createQqAccount() {
-    if (!qqConfirmation || submitController.current) return;
+    if (!qqConfirmation || restoring || token || submitController.current) return;
     const controller = new AbortController();
     submitController.current = controller;
     setBusy(true);
     try {
       const payload = await finishQq(apiBase, undefined, { action: "create", confirmation: qqConfirmation }, controller.signal);
-      if (!controller.signal.aborted) acceptSessionRef.current(validateSession(payload));
+      if (!controller.signal.aborted) acceptSessionRef.current(validateSession(payload, cookie));
     } catch (reason) {
       if (!controller.signal.aborted) {
         setQqNotice({ message: reason instanceof Error ? reason.message : "无法创建账号，请重新授权 QQ。", error: true });
@@ -313,19 +320,19 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
     setError("");
     setErrorKind("");
     try {
-      const payload = await createApiClient(apiBase)<AuthSession>(creating ? "/auth/register" : "/auth/login", {
+      const payload = await createApiClient(apiBase)(creating ? "/auth/register" : "/auth/login", {
         method: "POST",
         signal: controller.signal,
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(cookie && { [SESSION_HEADER]: COOKIE_SESSION_MARKER }) },
         body: JSON.stringify({ email: email.trim().toLowerCase(), password })
       });
       if (controller.signal.aborted) return;
-      let next = validateSession(payload);
+      let next = validateSession(payload, cookie);
       if (bindingQq && qqConfirmation) {
         try {
-          const bound = await finishQq(apiBase, next.access_token, { action: "bind", confirmation: qqConfirmation }, controller.signal);
+          const bound = await finishQq(apiBase, next.token, { action: "bind", confirmation: qqConfirmation }, controller.signal);
           if (controller.signal.aborted) return;
-          next = validateSession({ ...(bound as { user: AuthUser }), access_token: next.access_token });
+          next = { ...next, user: validateAuthUser(bound) };
           setQqNotice({ message: qqBoundMessage, error: false });
         } catch (reason) {
           if (controller.signal.aborted) return;
@@ -343,7 +350,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
       if (!creating && !bindingQq && rememberEmail) {
         writeStorageItem(rememberedEmailKey, email.trim().toLowerCase());
       }
-      session.acceptSession(next);
+      acceptSession(next);
     } catch (reason) {
       if (controller.signal.aborted) return;
       const issue = classifyLoginError(reason, creating);
@@ -365,10 +372,9 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
     }
   }
 
-  if (publicPage) return publicPage(Boolean(token && authenticated));
-  if (!qqConfirmation && completingQq) return <AuthStatus message="正在完成 QQ 授权…" />;
+  if (publicPage) return publicPage(Boolean(authenticated));
   if (logoutBusy) return <AuthStatus message="正在退出登录…" />;
-  if (token && !authenticated) {
+  if (restoring) {
     return (
       <AuthStatus
         message={restoreError || "正在验证登录状态…"}
@@ -377,6 +383,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
       />
     );
   }
+  if (!qqConfirmation && completingQq) return <AuthStatus message="正在完成 QQ 授权…" />;
   if (token && authenticated) {
     return <>
       {qqNotice ? <div className={`auth-session-error${qqNotice.error ? "" : " auth-session-notice"}`} role={qqNotice.error ? "alert" : "status"}>

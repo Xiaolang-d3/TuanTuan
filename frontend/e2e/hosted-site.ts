@@ -17,6 +17,10 @@ export async function mockHostedSite(page: Page, baseURL: string | undefined, re
       await route.fulfill({ json: responses[path] });
       return;
     }
+    if (path === "/auth/me") {
+      await route.fulfill({ status: 401, json: { detail: "请先登录" } });
+      return;
+    }
     if (path !== "/" && !path.startsWith("/assets/") && !/\.[a-z0-9]+$/i.test(path)) {
       await route.fulfill({ status: 404, json: { detail: `Unhandled test route: ${path}` } });
       return;

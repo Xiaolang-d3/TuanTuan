@@ -16,8 +16,10 @@ async function mockWorkspace(page: Page, theme: "light" | "dark", signedIn = tru
     if (pathname === "/" || /^\/(?:src\/|node_modules\/|@|assets\/)/.test(pathname) || /\.[a-z0-9]+$/i.test(pathname)) return route.continue();
     const path = pathname.replace(/^\/api/, "");
     if (path === "/auth/config") return route.fulfill({ json: { enabled: true, setup_required: false, registration_open: true } });
-    if (path === "/auth/login") return route.fulfill({ json: { access_token: "monochrome-test", user: { id: 1, email: "theme@local.test", display_name: "主题预览" } } });
-    if (path === "/auth/me") return route.fulfill({ json: { user: { id: 1, email: "theme@local.test", display_name: "主题预览" } } });
+    if (path === "/auth/login") return route.fulfill({ json: { expires_at: Math.floor(Date.now() / 1000) + 86_400, session_id: "monochrome-test", user: { id: 1, email: "theme@local.test", display_name: "主题预览" } } });
+    if (path === "/auth/me") return signedIn
+      ? route.fulfill({ json: { user: { id: 1, email: "theme@local.test", display_name: "主题预览" } } })
+      : route.fulfill({ status: 401, json: { detail: "请先登录" } });
     if (path === "/system/database-status") return route.fulfill({ json: { status: "ready", schema_version: 25, required_schema_version: 25 } });
     if (path === "/home/feed") return route.fulfill({ json: {
       news: [], repositories: { day: [], week: [] }, updates: [], practices: [], sources: [],

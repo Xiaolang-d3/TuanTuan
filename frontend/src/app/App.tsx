@@ -23,9 +23,10 @@ import { createImageStudioApi } from "../features/product/imageStudioApi";
 import { useLibrary } from "../features/library/useLibrary";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { createApiClient, fetchWithTimeout } from "../api/client";
+import { sessionHeaders } from "../api/sessionHeaders";
 import { createDocumentReviewService } from "../features/chat/document-review-service";
 import { createVoiceInputService } from "../features/chat/voiceInput";
-import type { AuthUser } from "../components/AuthGate";
+import type { AuthUser, UpdateSession } from "../features/auth/session";
 import { AssistantSurface } from "../components/AssistantSurface";
 import { AIWorkspaceModules } from "../features/chat/AIWorkspaceModules";
 import { AppSidebar, type ProductNavKey } from "../components/AppSidebar";
@@ -138,7 +139,7 @@ export function App({
   accessToken: string;
   onLogout: () => void;
   user: AuthUser;
-  updateSession: (token: string, nextUser: AuthUser) => void;
+  updateSession: UpdateSession;
 }) {
   const userEmail = user.email;
   const firstRun = useFirstRun(userEmail);
@@ -261,7 +262,7 @@ export function App({
       return;
     }
     void fetchWithTimeout(`${apiBase}/auth/me/avatar`, {
-      headers: { Authorization: `Bearer ${accessToken}` }
+      headers: sessionHeaders(apiBase, accessToken)
     })
       .then(async (response) => {
         if (!response.ok) throw new Error("avatar missing");
@@ -635,7 +636,7 @@ export function App({
         onCreateFolder={createLibraryFolder}
         onLoadOriginal={loadLibraryOriginal}
         onLoadAsset={async (sourceId, assetId, signal) => {
-          const response = await fetchWithTimeout(`${apiBase}/library/sources/${sourceId}/assets/${encodeURIComponent(assetId)}/file`, { signal, headers: { Authorization: `Bearer ${accessToken}` } });
+          const response = await fetchWithTimeout(`${apiBase}/library/sources/${sourceId}/assets/${encodeURIComponent(assetId)}/file`, { signal, headers: sessionHeaders(apiBase, accessToken) });
           if (!response.ok) throw new Error("存档图片读取失败");
           return response.blob();
         }}
@@ -978,7 +979,7 @@ export function App({
             } }}
             onLoadAttachment={loadChatAttachment}
             onLoadAttachmentThumbnail={async (attachment, signal) => {
-              const response = await fetchWithTimeout(`${apiBase}/${attachment.origin === "generated" ? "chat-assets" : "attachments"}/${encodeURIComponent(attachment.id)}/thumbnail`, { signal, headers: { Authorization: `Bearer ${accessToken}` } });
+              const response = await fetchWithTimeout(`${apiBase}/${attachment.origin === "generated" ? "chat-assets" : "attachments"}/${encodeURIComponent(attachment.id)}/thumbnail`, { signal, headers: sessionHeaders(apiBase, accessToken) });
               if (!response.ok) throw new Error("缩略图读取失败");
               return response.blob();
             }}

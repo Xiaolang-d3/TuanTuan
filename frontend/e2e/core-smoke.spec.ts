@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { chromium } from "@playwright/test";
+import { tokenStorageKey } from "../src/features/auth/session";
 import { expect, seedFirstRunDone, test } from "./test-fixtures";
 
 // The real FastAPI e2e server serves this checkout's frontend/dist, not Vite's
@@ -18,6 +20,57 @@ test("core smoke: login artwork loads before authentication", async ({ page }) =
     await image.decode();
     return image.naturalWidth;
   }, response.url())).toBeGreaterThan(300);
+});
+
+test("core smoke: email login survives closing Chromium until logout", async ({ request, baseURL }, testInfo) => {
+  test.setTimeout(60_000);
+  const email = `session-${randomUUID()}@local.test`;
+  const password = "local-session-test-passphrase";
+  expect((await request.post("/auth/register", { data: { email, password } })).ok()).toBe(true);
+  const profile = testInfo.outputPath("browser-profile");
+  const options = { baseURL, channel: testInfo.project.use.channel };
+  const browser = await chromium.launchPersistentContext(profile, options);
+  try {
+    await browser.route(/^https:\/\/fonts\.(?:googleapis|gstatic)\.com\//, route => route.fulfill({ body: "" }));
+    const [page] = browser.pages();
+    await seedFirstRunDone(page, email);
+    await page.goto("/");
+    await page.getByLabel("邮箱", { exact: true }).fill(email);
+    await page.getByLabel("密码", { exact: true }).fill(password);
+    const signingIn = page.waitForResponse(response => new URL(response.url()).pathname === "/auth/login");
+    await page.getByRole("button", { name: "登录", exact: true }).click();
+    const login = await signingIn;
+    expect(login.ok()).toBe(true);
+    const session = await login.json();
+    expect(session).not.toHaveProperty("access_token");
+    const cookie = (await browser.cookies()).find(item => item.name === "tuantuan_session");
+    expect(cookie).toMatchObject({ httpOnly: true, sameSite: "Lax" });
+    expect(Math.abs((cookie?.expires ?? 0) - session.expires_at)).toBeLessThan(3);
+    expect(await page.evaluate(key => [sessionStorage.getItem(key), localStorage.getItem(key)], tokenStorageKey)).toEqual([null, null]);
+    await expect(page.getByRole("button", { name: "账号菜单", exact: true })).toBeVisible();
+  } finally {
+    await browser.close();
+  }
+
+  const reopened = await chromium.launchPersistentContext(profile, options);
+  try {
+    await reopened.route(/^https:\/\/fonts\.(?:googleapis|gstatic)\.com\//, route => route.fulfill({ body: "" }));
+    const [page] = reopened.pages();
+    const restoring = page.waitForResponse(response => new URL(response.url()).pathname === "/auth/me");
+    await page.goto("/");
+    const restored = await restoring;
+    expect(restored.ok()).toBe(true);
+    expect((await restored.json()).user.email).toBe(email);
+    expect(await restored.headerValue("set-cookie")).toBeNull();
+    await page.getByRole("button", { name: "账号菜单", exact: true }).click();
+    await page.getByRole("menuitem", { name: "退出登录", exact: true }).click();
+    await expect(page.getByLabel("密码", { exact: true })).toBeVisible();
+    expect((await reopened.cookies()).some(item => item.name === "tuantuan_session")).toBe(false);
+    await page.reload();
+    await expect(page.getByLabel("密码", { exact: true })).toBeVisible();
+  } finally {
+    await reopened.close();
+  }
 });
 
 test("core smoke: account imports a file, chats with it and reloads saved history", async ({ page }) => {

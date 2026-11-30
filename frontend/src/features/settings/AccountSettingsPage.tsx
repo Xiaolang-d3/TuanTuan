@@ -1,7 +1,8 @@
 import { Camera, Check, Eye, EyeOff, Link2, LoaderCircle, Save, ShieldCheck, Sparkles, Trash2, UserRound, X } from "lucide-react";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { createApiClient } from "../../api/client";
-import type { AuthUser } from "../../components/AuthGate";
+import { isCookieSessionReference } from "../../api/sessionHeaders";
+import { type AuthUser, type UpdateSession, validateSession } from "../auth/session";
 import { ActionButton } from "../../components/ui/ActionButton";
 import { PasswordGuidance } from "../../components/PasswordGuidance";
 import { newPasswordError, passwordLength, passwordMaxLength, passwordMinLength } from "../auth/passwordPolicy";
@@ -17,7 +18,7 @@ type Props = {
   account: AuthUser;
   avatarUrl: string | null;
   onAccountChange: (account: AuthUser) => void;
-  onPasswordChanged: (token: string, account: AuthUser) => void;
+  onPasswordChanged: UpdateSession;
 };
 
 const nameLimit = 40;
@@ -235,16 +236,19 @@ export function AccountSettingsPage({
     setCurrentPasswordError("");
     setPasswordNotice("");
     try {
-      const payload = await fetchJson<{ access_token: string; user: AuthUser }>("/auth/me/password", {
+      const payload = await fetchJson("/auth/me/password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ current_password: currentPassword, new_password: newPassword })
       });
+      const cookie = isCookieSessionReference(accessToken);
+      const next = validateSession(payload, cookie);
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
       setVisibleFields({ current: false, next: false, confirm: false });
-      onPasswordChanged(payload.access_token, payload.user);
+      if (cookie && next.expiresAt !== null) onPasswordChanged(next.token, next.user, next.expiresAt);
+      else onPasswordChanged(next.token, next.user);
       setPasswordNotice("密码已更新，当前登录仍然有效");
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "修改密码失败";
