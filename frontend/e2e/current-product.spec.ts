@@ -1484,3 +1484,33 @@ test("home and library use current sources and stay usable on narrow screens", a
     await page.screenshot({ path: resolve("..", "..", "output", "playwright", `library-${width}.png`), fullPage: true });
   }
 });
+
+
+test("home toolbar stays in one row on a fresh page", async ({ page }, testInfo) => {
+  await mockCurrentProduct(page);
+  for (const width of [1338, 768, 390]) {
+    await page.setViewportSize({ width, height: 1200 });
+    await page.goto("/#/home");
+    await page.reload();
+    const toolbar = page.locator(".home-content > .app-topbar");
+    const search = toolbar.getByRole("button", { name: "全局搜索", exact: true });
+    await expect(search).toBeVisible();
+    const boxes = await Promise.all([
+      toolbar.boundingBox(), search.boundingBox(),
+      toolbar.getByRole("button", { name: "任务中心", exact: true }).boundingBox(),
+      toolbar.getByRole("button", { name: "记录", exact: true }).boundingBox(),
+    ]);
+    const [header, ...buttons] = boxes.map(box => {
+      expect(box).not.toBeNull();
+      return box!;
+    });
+    for (const button of buttons) {
+      expect(button.y).toBeGreaterThanOrEqual(Math.max(0, header.y));
+      expect(button.y + button.height).toBeLessThanOrEqual(header.y + header.height + 1);
+      expect(Math.abs(button.y + button.height / 2 - (header.y + header.height / 2))).toBeLessThanOrEqual(1);
+    }
+    expect(buttons[0].x + buttons[0].width).toBeLessThanOrEqual(buttons[1].x);
+    expect(buttons[1].x + buttons[1].width).toBeLessThanOrEqual(buttons[2].x);
+    if (width === 1338) await toolbar.screenshot({ path: testInfo.outputPath("home-toolbar.png") });
+  }
+});
