@@ -149,10 +149,13 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
       {failed && <p role="alert" className="studio-error">部分作品未能读取。 <button onClick={() => setRetry(value => value + 1)}>重新加载</button></p>}
       {pending && !visible.length ? <p role="status">正在读取作品…</p> : !failed && !visible.length ? <div className="studio-empty"><Archive/><h2>还没有{filter === "all" ? "作品" : filters[filter]}</h2><p>在工作台生成图片、文档或 PPT 后，会自动出现在这里。</p></div> : null}
       <div className="studio-grid">{visible.slice(0, count).map(work => <article className="studio-card" key={`${work.origin}:${work.kind}:${work.id}`}>
-        <button className={`studio-card-cover${work.kind === "image" ? "" : " final-work-cover"}`} onClick={() => openWork(work)} aria-label={`打开 ${work.filename}`}>
-          {work.kind === "image" ? <StudioThumb id={work.id} load={work.origin === "generated" ? api.thumbnail : api.workThumbnail}/> : <>{work.kind === "document" ? <FileText size={34} aria-hidden="true"/> : <Presentation size={34} aria-hidden="true"/>}<span>{work.origin === "record" ? filters[work.kind] : work.kind === "document" ? "Markdown" : "PPTX"}</span></>}
+        <button type="button" className="studio-gallery-open" onClick={() => openWork(work)} aria-label={`打开 ${work.filename}`}>
+          <span className={`studio-card-cover${work.kind === "image" ? "" : " final-work-cover"}`}>
+            {work.kind === "image" ? <StudioThumb id={work.id} load={work.origin === "generated" ? api.thumbnail : api.workThumbnail}/> : <>{work.kind === "document" ? <FileText size={34} aria-hidden="true"/> : <Presentation size={34} aria-hidden="true"/>}<span>{work.origin === "record" ? filters[work.kind] : work.kind === "document" ? "Markdown" : "PPTX"}</span></>}
+          </span>
+          <span className="studio-card-body studio-gallery-title"><strong>{work.filename}</strong></span>
         </button>
-        <div className="studio-card-body"><strong>{work.filename}</strong><p>{dimensions(work) ?? `${filters[work.kind]} · `}{work.created_at.slice(0, 10)}{work.origin === "archived" ? " · 已存档" : ""}</p><button onClick={() => openWork(work)}>{work.origin === "record" ? "打开来源" : "查看作品"}</button></div>
+        <div className="studio-card-body studio-gallery-meta"><p>{dimensions(work) ?? `${filters[work.kind]} · `}{work.created_at.slice(0, 10)}{work.origin === "archived" ? " · 已存档" : ""}</p></div>
       </article>)}</div>
       {visible.length > count && <button onClick={() => setCount(value => value + 24)}>加载更多作品</button>}
     </div>

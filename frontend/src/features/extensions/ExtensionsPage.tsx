@@ -12,7 +12,8 @@ import "./extensions.css";
 
 const tabs = [{ id: "skill", name: "技能", icon: BookOpen }, { id: "plugin", name: "插件", icon: Blocks }, { id: "mcp", name: "MCP", icon: Server }] as const;
 
-export function ExtensionsPage() {
+/** 展示扩展目录，可在进入页面时展开执行活动并定位到指定后台任务。 */
+export function ExtensionsPage({ activityJobId }: { activityJobId?: string }) {
   const preview = useExtensionPreview();
   const refresh = preview.refresh;
   useEffect(() => {
@@ -26,7 +27,7 @@ export function ExtensionsPage() {
   const discovering = tab === "skill" && skillView === "discover";
   const [detailId, setDetailId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [activityOpen, setActivityOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(Boolean(activityJobId));
   const detail = preview.items.find((item) => item.id === detailId);
   const items = preview.items.filter((item) => item.kind === tab && `${item.name} ${item.description}`.toLowerCase().includes(query.toLowerCase()));
   const connections = tab === "mcp" ? preview.connections.filter((item) => `${item.name} ${item.endpoint}`.toLowerCase().includes(query.toLowerCase())) : [];
@@ -72,6 +73,6 @@ export function ExtensionsPage() {
     {detail && !adding ? <PreviewDialog title={detail.name} onClose={() => setDetailId(null)} wide><aside className="extension-detail" aria-label={`${detail.name} 详细信息`}><header><div><h2>{detail.name}</h2><p className="extension-detail-status">{detail.enabled ? "已启用" : "已停用"}</p></div></header><p>{detail.description}</p>{detail.kind === "skill" ? <><h3>在聊天中使用</h3><ol className="extension-usage"><li><b>1</b><span>先在这里启用技能，状态变为“已启用”。</span></li><li><b>2</b><span>回到聊天，点输入框旁的“技能”，选择 {detail.name}。</span></li><li><b>3</b><span>发送任务；技能只影响新发起的任务。</span></li></ol>{!detail.enabled ? <button className="extension-button primary" type="button" disabled={preview.busy || Boolean(detail.unavailableReason)} onClick={() => void preview.toggle(detail.id).catch(() => undefined)}>启用技能</button> : null}</> : null}<h3>来源</h3>{detail.origin ? <p className="skill-preview-origin"><a href={`https://github.com/${detail.origin.repository}/tree/${detail.origin.commit}/${detail.origin.path}`} target="_blank" rel="noreferrer">{detail.origin.repository}<ArrowUpRight size={13} /></a><span>{detail.origin.path || "仓库根目录"} · 版本 {detail.origin.commit.slice(0, 12)}</span></p> : <p className="extension-muted">{detail.source === "example" ? "内置示例" : detail.source === "builtin" ? "内置技能" : "本地导入"}</p>}<h3>权限声明</h3><p className="extension-muted">{detail.permissions.length ? detail.permissions.join(" · ") : "未声明权限"}。此处仅展示声明，尚未授予执行权限。</p><h3>{detail.kind === "skill" ? "技能指令" : "插件清单"}</h3><pre>{detail.instructions || "没有附加说明。"}</pre>{detail.source !== "example" && detail.source !== "builtin" ? <button className="extension-button danger" type="button" onClick={() => { void preview.remove(detail.id).then(() => setDetailId(null)).catch(() => undefined); }}><Trash2 size={15} />{preview.isPreview ? "移除预览" : "移除扩展"}</button> : null}</aside></PreviewDialog> : null}
     {adding && tab !== "mcp" ? <ExtensionImport kind={tab} live={!preview.isPreview} onAdd={(content) => preview.importContent(tab, content)} onImportFile={preview.importFile} onImported={(id) => { setSkillView("installed"); setQuery(""); if (id) setDetailId(id); }} onClose={() => setAdding(false)} /> : null}
     {adding && tab === "mcp" ? <McpImport live={!preview.isPreview} onAdd={preview.addConnection} onClose={() => setAdding(false)} /> : null}
-    {preview.activityService ? <details className="extension-activity-disclosure" onToggle={event => setActivityOpen(event.currentTarget.open)}><summary>执行环境与后台任务</summary>{activityOpen ? <><p className="extension-muted">{preview.executionReason || "正在检查执行环境…"}</p><ExecutionActivity service={preview.activityService} /></> : null}</details> : null}
+    {preview.activityService ? <details className="extension-activity-disclosure" open={activityOpen} onToggle={event => setActivityOpen(event.currentTarget.open)}><summary>执行环境与后台任务</summary>{activityOpen ? <><p className="extension-muted">{preview.executionReason || "正在检查执行环境…"}</p><ExecutionActivity service={preview.activityService} initialJobId={activityJobId} /></> : null}</details> : null}
   </div>;
 }

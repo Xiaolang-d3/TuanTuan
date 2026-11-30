@@ -21,6 +21,9 @@ type HomePageProps = {
   accountKey: string;
   onAnalyze: (item: HomeReadableItem) => Promise<void>;
   onLibraryChanged: () => Promise<void>;
+  onOpenTask: (jobId: string) => void;
+  onOpenTaskCenter: () => void;
+  onOpenLibrarySource: (id: number) => void;
   weixinLive?: { connected: boolean; unread_count: number } | null;
   creationEntry?: ReactNode;
 };
@@ -51,7 +54,7 @@ function publishedTime(article: HomeArticle) {
   return Number.isFinite(time) ? time : -Infinity;
 }
 
-export function HomePage({ fetchJson, accountName, accountKey, onAnalyze, onLibraryChanged, weixinLive, creationEntry }: HomePageProps) {
+export function HomePage({ fetchJson, accountName, accountKey, onAnalyze, onLibraryChanged, onOpenTask, onOpenTaskCenter, onOpenLibrarySource, weixinLive, creationEntry }: HomePageProps) {
   const { feed, loading, error, refreshing, notice, setNotice, refresh, savePreferences, setItemState, generateDigest, regenerateCuration } = useHomeFeed(fetchJson);
   const { workspace, loading: workspaceLoading, error: workspaceError, refresh: refreshWorkspace } = useHomeWorkspace(fetchJson);
   const [now, setNow] = useState(() => new Date());
@@ -123,9 +126,6 @@ export function HomePage({ fetchJson, accountName, accountKey, onAnalyze, onLibr
   }
   const onFeedMenuAction: OnFeedMenuAction = (action, item, trigger) => {
     switch (action) {
-      case "bookmark":
-        void changeState(item.id, { bookmarked: !feed?.item_states[item.id]?.bookmarked });
-        break;
       case "save":
         // The Save dialog replaces Favorites. Return to its stable page trigger on close.
         bookmarksHandingOff.current = bookmarksOpen;
@@ -218,7 +218,7 @@ export function HomePage({ fetchJson, accountName, accountKey, onAnalyze, onLibr
       </HomeNewsSummary>
     </> : infoStatus}
     <div className="home-overview">
-      <HomeWorkspaceBar workspace={workspace} loading={workspaceLoading} error={workspaceError} now={now} onRefresh={() => { void refreshWorkspace(); }} weixinLive={weixinLive} />
+      <HomeWorkspaceBar workspace={workspace} loading={workspaceLoading} error={workspaceError} now={now} onRefresh={() => { void refreshWorkspace(); }} onOpenTask={onOpenTask} onOpenTaskCenter={onOpenTaskCenter} onOpenLibrarySource={onOpenLibrarySource} weixinLive={weixinLive} />
       {compact && (workspace || workspaceLoading) && <button
         className="home-updates-toggle"
         type="button"

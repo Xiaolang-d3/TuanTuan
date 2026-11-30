@@ -475,9 +475,7 @@ test("task notifications open the original receipt without resubmitting", async 
   await tools.getByRole("button", { name: "任务中心" }).click();
   const tasks = page.getByRole("dialog", { name: "任务中心" });
   await expect(tasks.getByText(/结果待核实/)).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(tasks).toBeHidden();
-  await tools.getByRole("button", { name: "通知", exact: true }).click();
+  await tasks.getByRole("button", { name: "通知", exact: true }).click();
   const notification = page.getByRole("dialog", { name: "通知" });
   await expect(notification.getByText(/不会自动重新提交/)).toBeVisible();
   const screenshot = testInfo.outputPath("task-notifications-mobile.png");

@@ -252,24 +252,48 @@ export function LibraryPage(props: Props) {
   const mediaLibrary = fileType === "image" || fileType === "video";
   const effectiveFilters = mediaLibrary ? { ...filters, knowledge: "all" as const } : filters;
   const visible = visibleLibrarySources(sources, { category, fileType, folderId, unfiled, filters: effectiveFilters, query, searchIds, ascending, collectionSourceIds: collection?.source_ids });
-  const filterActive = collectionId !== null || folderId !== null || unfiled || filters.origin !== "all" || effectiveFilters.knowledge !== "all";
-  const scopeLabel = query
+  const isTrash = category === "trash";
+  const imageItems = isTrash ? [] : visible.filter((source) => source.mime_type.startsWith("image/"));
+  const listItems = isTrash ? visible : visible.filter((source) => !source.mime_type.startsWith("image/"));
+  const hasQuery = Boolean(query.trim());
+  const hasExtraFilters = collectionId !== null || filters.origin !== "all" || effectiveFilters.knowledge !== "all";
+  const filterActive = hasQuery || fileType !== "all" || category === "recent" || category === "favorites" || hasExtraFilters;
+  const directoryLabel = unfiled ? "未分类" : folder?.name;
+  const scopeLabel = hasQuery
     ? "搜索结果"
-    : category === "trash"
+    : isTrash
       ? "已删除文件"
       : collection?.name || (effectiveFilters.knowledge === "ready" ? "长期使用的资料" : category === "all" ? ({ all: "全部文件", image: "图片库", document: "文档库", video: "视频库" }[fileType]) : categories.find(([key]) => key === category)?.[1] || "");
+  const previewHint = isTrash ? "恢复后可预览文件" : [
+    listItems.length > 0 && "单击文件行快速预览 · 双击完整打开",
+    imageItems.length > 0 && "单击图片打开大图"
+  ].filter(Boolean).join("；");
+  function changeDirectory(value: string) {
+    setFolderId(value === "all" || value === "unfiled" ? null : Number(value));
+    setUnfiled(value === "unfiled");
+    setSelected([]);
+    closePreview();
+  }
   function resetFilters() {
-    setFolderId(null);
-    setUnfiled(false);
+    setQuery("");
+    setFileType("all");
+    // 回收站是独立范围，清除条件不应切回未删除文件。
+    if (!isTrash) setCategory("all");
     setCollectionId(null);
     setFilters(emptyFileFilters);
     setSelected([]);
+    closePreview();
   }
   function showKnowledgeSources() {
     setToolsOpen(true);
-    choose("all");
     setArea("files");
+    setCategory("all");
+    setFileType("all");
+    setFolderId(null);
+    setUnfiled(false);
+    resetFilters();
     setFilters({ origin: "all", knowledge: "ready" });
+    setMenu(null);
   }
   async function run(action: () => void | Promise<unknown>) {
     if (lock.current) return false;
@@ -294,17 +318,6 @@ export function LibraryPage(props: Props) {
     setLoading(false);
     setFull(false);
     setDraft(null);
-  }
-  function choose(next: Category, id: number | null = null) {
-    setCategory(next);
-    setFolderId(id);
-    setCollectionId(null);
-    setUnfiled(false);
-    setFilters(emptyFileFilters);
-    setSelected([]);
-    setQuery("");
-    setMenu(null);
-    closePreview();
   }
   async function open(id: number, complete = false) {
     if (previewId === id && (preview || loading)) {
@@ -662,7 +675,7 @@ export function LibraryPage(props: Props) {
             <button type="button" className="fl-icon-button" aria-label="文件库更多选项" title="更多选项" aria-expanded={menu === "workspace"}
               onClick={(event) => { event.stopPropagation(); setMenu(menu === "workspace" ? null : "workspace"); }}><MoreHorizontal size={20} /></button>
             {menu === "workspace" && <div className="fl-menu">
-              <button type="button" onClick={() => { setArea("files"); setToolsOpen(!toolsOpen); if (toolsOpen) { setQuery(""); resetFilters(); setCategory("all"); } setMenu(null); }}><Search size={16} />{toolsOpen ? "收起搜索与筛选" : "搜索与筛选"}</button>
+              <button type="button" onClick={() => { setArea("files"); setToolsOpen(!toolsOpen); setMenu(null); }}><Search size={16} />{toolsOpen ? "收起搜索与筛选" : "搜索与筛选"}</button>
               <button type="button" onClick={() => { closePreview(); setArea("knowledge"); setSelected([]); setMenu(null); }}>知识</button>
                 {props.onOpenDocuments ? <button type="button" onClick={() => { setMenu(null); props.onOpenDocuments?.(); }}><FileText size={16} />文档成果</button> : null}
                 <button type="button" onClick={() => show("preferences")}><Settings size={16} />文件库设置</button>
@@ -734,14 +747,8 @@ export function LibraryPage(props: Props) {
                   <label className={`fl-scope-select${folderId !== null || unfiled ? " is-active" : ""}`} title="目录是存放位置，一份文件只属于一个目录">
                     <Folder size={14} />
                     <select aria-label="筛选目录" value={unfiled ? "unfiled" : folderId ?? "all"}
-                      onChange={(event) => {
-                        const value = event.target.value;
-                        setFolderId(value === "all" || value === "unfiled" ? null : Number(value));
-                        setUnfiled(value === "unfiled");
-                        setSelected([]);
-                        closePreview();
-                      }}>
-                      <option value="all">目录</option>
+                      onChange={(event) => changeDirectory(event.target.value)}>
+                      <option value="all">所有目录</option>
                       <option value="unfiled">未分类</option>
                       {folders.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                     </select>
@@ -766,14 +773,15 @@ export function LibraryPage(props: Props) {
               {selected.length > 8 && category !== "trash" && <p className="fl-use-warning" role="status">一次对话最多带入 8 个文件，请减少选择。</p>}
               {selected.some((id) => !hasReadableText(sources.find((source) => source.id === id)!)) && category !== "trash" &&
                 <p className="fl-use-warning" role="status">所选文件中有无可检索文字的文件。请先打开文件，补充文字或说明；图片与视频画面不会直接用于分析。</p>}
-              {toolsOpen && <div className="fl-files-heading">
+              {(toolsOpen || directoryLabel || isTrash || filterActive) && <div className="fl-files-heading">
                 <div className="fl-file-context">
                   <nav className="fl-breadcrumb" aria-label="文件路径">
-                    {folder || unfiled ? <>
-                      <button type="button" onClick={resetFilters}>全部文件</button>
-                      <span aria-hidden="true">/</span><strong>{unfiled ? "未分类" : folder?.name}</strong>
-                    </> : scopeLabel ? <strong>{scopeLabel}</strong> : null}
+                    {directoryLabel ? <>
+                      <button type="button" onClick={() => changeDirectory("all")}>所有目录</button>
+                      <span aria-hidden="true">/</span><strong>{directoryLabel}</strong>
+                    </> : <strong>{scopeLabel}</strong>}
                   </nav>
+                  {directoryLabel && (hasQuery || isTrash) && <span>{scopeLabel}</span>}
                   <span>{visible.length} 个文件</span>
                   {searching && <small role="status">搜索中…</small>}
                 </div>
@@ -783,9 +791,9 @@ export function LibraryPage(props: Props) {
                 <div className="fl-empty">
                   <Folder size={36} />
                   <h3>
-                    {query || filterActive
+                    {hasQuery || hasExtraFilters || (isTrash && fileType !== "all")
                       ? "没有找到匹配的文件"
-                      : category === "trash"
+                      : isTrash
                         ? "回收站是空的"
                         : category === "favorites"
                           ? "还没有收藏的文件"
@@ -794,14 +802,17 @@ export function LibraryPage(props: Props) {
                             : "这里还没有文件"}
                   </h3>
                   <p>
-                    {query || filterActive ? "试试其他关键词，或清除筛选扩大范围。" : category === "trash" ? "删除的文件会在这里保留，可以恢复。" : fileType === "video" ? "视频分类已准备好，当前暂不支持上传视频。" : "将文件拖入此处，开始整理资料。"}
+                    {hasQuery ? "试试其他关键词，或清除筛选扩大范围。"
+                      : hasExtraFilters || (isTrash && fileType !== "all") ? "清除筛选可扩大文件范围。"
+                        : isTrash ? "删除的文件会在这里保留，可以恢复。"
+                          : fileType === "video" ? "视频分类已准备好，当前暂不支持上传视频。"
+                            : "将文件拖入此处，开始整理资料。"}
                   </p>
-                  {(query || filterActive) && <button type="button" className="fl-button" onClick={() => { setQuery(""); resetFilters(); }}>清除搜索和筛选</button>}
                 </div>
               ) : (
                 <>{[
-                  { images: true, items: category === "trash" ? [] : visible.filter((source) => source.mime_type.startsWith("image/")) },
-                  { images: false, items: visible.filter((source) => category === "trash" || !source.mime_type.startsWith("image/")) }
+                  { images: true, items: imageItems },
+                  { images: false, items: listItems }
                 ].filter((group) => group.items.length).map(({ images, items }) => (
                 images ? <div key="images" className="fl-image-gallery" role="group" aria-label="图片列表">
                   {items.map((source) => <button key={source.id} type="button" className="fl-image-tile"
@@ -963,13 +974,10 @@ export function LibraryPage(props: Props) {
                   {actions(selected, category === "trash")}
                 </div>
               )}
-              <footer className="fl-browser-footer">
-                <span>{selected.length ? "用于对话仅带入副本，不会开启长期使用" : "支持拖入文件，或通过「添加」新建笔记"}</span>
-                <span>
-                  <Info size={16} />
-                  单击预览 · 双击完整打开
-                </span>
-              </footer>
+              {(!isTrash || listItems.length > 0) && <footer className="fl-browser-footer">
+                {!isTrash && <span>{selected.length ? "用于对话仅带入副本，不会开启长期使用" : "支持拖入文件，或通过「添加」新建笔记"}</span>}
+                {previewHint && <span><Info size={16} aria-hidden="true" />{previewHint}</span>}
+              </footer>}
               {dragging && (
                 <div className="fl-drop">
                   <Upload size={38} />

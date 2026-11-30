@@ -1,6 +1,11 @@
 .final-work-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 0 14px; }
 .studio .final-work-filters button[aria-pressed="true"] { border-color: currentColor; font-weight: 650; }
 .studio .studio-card-cover.final-work-cover { align-content: center; gap: 8px; color: var(--color-text-muted); }
+.studio .studio-gallery-open { display: block; width: 100%; padding: 0; text-align: start; border: 0; border-radius: 0; }
+.studio .studio-gallery-open:focus-visible { outline-offset: -2px; }
+.studio-gallery-open:hover strong, .studio-gallery-open:focus-visible strong { text-decoration: underline; }
+.studio-gallery-title { display: block; padding-bottom: 0; }
+.studio-gallery-meta { padding-top: 0; }
 .final-work-cover span, .final-work-detail p { font-size: 13px; color: var(--color-text-muted); }
 .final-work-detail { justify-items: start; }
 .final-work-detail h3, .final-work-detail p { margin: 0; }

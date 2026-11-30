@@ -13,6 +13,7 @@ import "./results.css";
 export function ResultDialog({ messageId, conversationId, selector = "answer", saving = false, editing = false, services, onClose }: {
   messageId: number; conversationId?: number; selector?: string; saving?: boolean; editing?: boolean; services: ResultServices; onClose: () => void;
 }) {
+  const savingImage = saving && selector.startsWith("asset:");
   const [manifest, setManifest] = useState<ArtifactManifest | null>(null);
   const [selected, setSelected] = useState(selector);
   const [filename, setFilename] = useState("");
@@ -56,7 +57,9 @@ export function ResultDialog({ messageId, conversationId, selector = "answer", s
     } catch (reason) { if (!signal?.aborted && serviceRef.current.documentService === documents) setError(reason instanceof Error ? reason.message : "文档创建失败，请重试"); }
     finally { creatingDocument.current = false; if (!signal?.aborted) setBusy(false); }
   }
-  const artifact = manifest?.artifacts.find(item => item.selector === selected);
+  const artifact = savingImage
+    ? manifest?.artifacts.find(item => item.selector === selector && item.kind === "image")
+    : manifest?.artifacts.find(item => item.selector === selected);
   const imageLoader = useCallback(async (src: string, signal: AbortSignal) => {
     const id = src.match(/^assets\/([a-f0-9]{32})\.(png|jpg|webp)$/)?.[1];
     const asset = artifact?.assets?.find(item => item.id === id) ?? artifact?.asset;
@@ -85,7 +88,9 @@ export function ResultDialog({ messageId, conversationId, selector = "answer", s
         const data = await serviceRef.current.onLoadResults(messageId, abort.signal);
         if (abort.signal.aborted) return;
         setManifest(data);
-        const first = data.artifacts.find(item => item.selector === selector) ?? data.artifacts[0];
+        // 图片保存必须使用所选资源，清单缺少该图片时不能回退到其他成果。
+        const first = data.artifacts.find(item => item.selector === selector && (!savingImage || item.kind === "image"))
+          ?? (savingImage ? undefined : data.artifacts[0]);
         setSelected(first?.selector ?? "");
         setFilename(first?.filename ?? "");
       } catch (reason) {
@@ -93,7 +98,7 @@ export function ResultDialog({ messageId, conversationId, selector = "answer", s
       }
     })();
     return () => abort.abort();
-  }, [messageId, selector, attempt]);
+  }, [messageId, selector, savingImage, attempt]);
 
   useEffect(() => {
     if (editing && manifest && services.documentService && conversationId && !documentId && attemptedEditing.current !== manifest.snapshot) {
@@ -123,12 +128,12 @@ export function ResultDialog({ messageId, conversationId, selector = "answer", s
   }}>
     <DialogContent className="chat-result-dialog" backdropClassName="chat-result-backdrop" aria-modal="true" initialFocus={closeButton}>
       <header>
-        <div><DialogTitle>{documentId ? "文档编辑" : "聊天成果"}</DialogTitle><DialogDescription>{manifest?.incomplete ? "未完成的执行 · 已保留现有内容" : "阅读、下载或保存到文件库"}</DialogDescription></div>
+        <div><DialogTitle>{savingImage ? "保存图片到文件库" : documentId ? "文档编辑" : "聊天成果"}</DialogTitle><DialogDescription>{savingImage ? "将所选图片的原文件存入文件库。" : manifest?.incomplete ? "未完成的执行 · 已保留现有内容" : "阅读、下载或保存到文件库"}</DialogDescription></div>
         <DialogClose ref={closeButton} type="button" aria-label="关闭成果"><X size={19} aria-hidden="true" /></DialogClose>
       </header>
       {documentId && services.documentService ? <><div className="chat-result-tools"><button type="button" onClick={() => requestExit("back")}>返回聊天成果</button></div><DocumentEditor key={documentId} documentId={documentId} service={services.documentService} folders={services.resultFolders} onDirtyChange={setDocumentDirty} onArchived={services.onDocumentArchived} onContinue={services.onContinueDocument ? async (document, signal) => { await services.onContinueDocument!(document, signal); requestExit("close"); } : undefined} /></>
-        : !manifest ? <div className="chat-result-empty">{error ? <><p role="alert">{error}</p><button type="button" onClick={() => setAttempt(value => value + 1)}>重新加载</button></> : <p role="status">正在读取成果…</p>}</div> : !artifact ? <p className="chat-result-empty">暂无可保存的成果。</p> : <>
-        <div className="chat-result-tools"><label>成果<select aria-label="选择成果" value={selected} disabled={busy} onChange={event => {
+        : !manifest ? <div className="chat-result-empty">{error ? <><p role="alert">{error}</p><button type="button" onClick={() => setAttempt(value => value + 1)}>重新加载</button></> : <p role="status">{savingImage ? "正在读取图片…" : "正在读取成果…"}</p>}</div> : !artifact ? <p className="chat-result-empty">{savingImage ? "所选图片已不可用。" : "暂无可保存的成果。"}</p> : <>
+        <div className="chat-result-tools">{!savingImage ? <><label>成果<select aria-label="选择成果" value={selected} disabled={busy} onChange={event => {
           const next = manifest.artifacts.find(item => item.selector === event.target.value)!;
           setSelected(next.selector); setFilename(next.filename); setEnabled(false); setSaved(null); setError("");
         }}>{manifest.artifacts.map(item => <option key={item.selector} value={item.selector}>{item.filename}</option>)}</select></label>
@@ -136,6 +141,7 @@ export function ResultDialog({ messageId, conversationId, selector = "answer", s
           {services.onSaveResult ? <button type="button" aria-expanded={saveOpen} onClick={() => setSaveOpen(value => !value)}><FolderPlus size={15} />保存到文件库</button> : null}
           {artifact.kind === "answer" && services.documentService && conversationId ? <button type="button" disabled={busy} onClick={() => void editDocument()}>编辑文档</button> : null}
           {artifact.asset && services.onLoadAttachment && artifact.mime_type !== "image/png" ? <PngExportButton key={artifact.asset.id} filename={artifact.filename} disabled={busy} load={async signal => (await services.onLoadAttachment!(artifact.asset!, signal)).file} /> : null}
+          </> : null}
           {artifact.asset && services.onLoadAttachment ? <button type="button" disabled={busy} onClick={() => void downloadImage()}><Download size={15} />下载原图</button> : null}
         </div>
         {artifact.assets?.length ? <p className="chat-result-notice">Markdown 下载保留图片引用；图片可分别下载。保存到文件库会同时保存文字与图片副本。</p> : null}
@@ -144,8 +150,10 @@ export function ResultDialog({ messageId, conversationId, selector = "answer", s
           {saved ? <div className="chat-result-saved" role="status"><span>{saved.reused ? "已保存，返回已有文件" : "已保存到文件库"}</span>{services.onOpenSavedResult ? <button type="button" onClick={() => { services.onOpenSavedResult?.(saved.id); onClose(); }}>打开文件</button> : null}</div> : <>
             <label>文件名<input aria-label="文件名" required maxLength={200} value={filename} disabled={busy} onChange={event => setFilename(event.target.value)} /></label>
             <label>文件夹<select aria-label="文件夹" value={folder} disabled={busy} onChange={event => setFolder(event.target.value)}><option value="">全部文件</option>{(manifest.folders ?? services.resultFolders)?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-            <label className="chat-result-knowledge"><input type="checkbox" checked={enabled} disabled={busy || !artifact.can_index} onChange={event => setEnabled(event.target.checked)} />作为知识依据使用</label>
-            <p>{artifact.can_index ? "默认只存档；勾选后，模型可检索脱敏文本。" : "该成果没有可检索文字，将完整保存原文件。"}</p>
+            {!savingImage ? <>
+              <label className="chat-result-knowledge"><input type="checkbox" checked={enabled} disabled={busy || !artifact.can_index} onChange={event => setEnabled(event.target.checked)} />作为知识依据使用</label>
+              <p>{artifact.can_index ? "默认只存档；勾选后，模型可检索脱敏文本。" : "该成果没有可检索文字，将完整保存原文件。"}</p>
+            </> : null}
             <button type="submit" disabled={busy || !filename.trim()}>{busy ? "正在保存…" : "确认保存"}</button>
           </>}
           {error ? <p role="alert">{error}</p> : null}

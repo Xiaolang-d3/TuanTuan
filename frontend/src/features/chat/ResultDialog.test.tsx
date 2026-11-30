@@ -7,8 +7,8 @@ import type { ArtifactManifest, ResultServices } from "./result-types";
 import type { LibrarySourceDetail } from "../../types";
 import type { DocumentService, SavedDocument } from "./document-service";
 
-const downloads = vi.hoisted(() => ({ downloadText: vi.fn() }));
-vi.mock("./result-files", async importOriginal => ({ ...await importOriginal<typeof import("./result-files")>(), downloadText: downloads.downloadText }));
+const downloads = vi.hoisted(() => ({ downloadText: vi.fn(), downloadBlob: vi.fn() }));
+vi.mock("./result-files", async importOriginal => ({ ...await importOriginal<typeof import("./result-files")>(), ...downloads }));
 const manifest: ArtifactManifest = { message_id: 12, snapshot: "a".repeat(64), incomplete: false, artifacts: [
   { selector: "answer", kind: "answer", filename: "回答.md", mime_type: "text/markdown", content: "# 报告\n\n|主题|状态|\n|---|---|\n|成果|完成|\n\n[官网](https://example.com)", can_index: true },
   { selector: "code:20", kind: "code", filename: "代码-1.py", mime_type: "text/plain", content: "print('你好')\n", can_index: true },
@@ -64,6 +64,46 @@ describe("chat result reader and archive", () => {
     fireEvent.click(screen.getByRole("button", { name: "打开文件" }));
     expect(api.onOpenSavedResult).toHaveBeenCalledWith(30);
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("confirms saving only the selected generated image from a mixed answer", async () => {
+    const first = { id: "b".repeat(32), kind: "image" as const, origin: "generated" as const, original_filename: "第一张.png", parse_status: "parsed" as const };
+    const clicked = { ...first, id: "c".repeat(32), original_filename: "第二张.webp" };
+    const selector = `asset:${clicked.id}`;
+    const imageManifest: ArtifactManifest = { ...manifest, artifacts: [...manifest.artifacts,
+      { selector: `asset:${first.id}`, kind: "image", filename: first.original_filename, mime_type: "image/png", asset: first, can_index: false },
+      { selector, kind: "image", filename: clicked.original_filename, mime_type: "image/webp", asset: clicked, can_index: false },
+    ] };
+    const file = new Blob(["original image"], { type: "image/webp" });
+    const api = services({ onLoadResults: vi.fn().mockResolvedValue(imageManifest), onLoadAttachment: vi.fn().mockResolvedValue({ file }) });
+    render(<ResultDialog messageId={12} selector={selector} services={api} saving onClose={vi.fn()} />);
+
+    expect(screen.getByRole("dialog", { name: "保存图片到文件库" })).toBeVisible();
+    expect(await screen.findByRole("textbox", { name: "文件名" })).toHaveValue(clicked.original_filename);
+    expect(screen.queryByRole("combobox", { name: "选择成果" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "报告" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Markdown|TXT|导出 PNG/ })).not.toBeInTheDocument();
+    expect(api.onSaveResult).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "下载原图" }));
+    await waitFor(() => expect(downloads.downloadBlob).toHaveBeenCalledWith(file, clicked.original_filename));
+    expect(api.onLoadAttachment).toHaveBeenCalledWith(clicked, expect.any(AbortSignal));
+    expect(api.onLoadAttachment).not.toHaveBeenCalledWith(first, expect.any(AbortSignal));
+    expect(api.onSaveResult).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "文件夹" }), { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认保存" }));
+    expect(await screen.findByText("已保存到文件库")).toBeVisible();
+    expect(api.onSaveResult).toHaveBeenCalledExactlyOnceWith(12, { selector, snapshot: manifest.snapshot, filename: clicked.original_filename, folder_id: 2, enabled: false }, expect.any(AbortSignal));
+  });
+
+  it("offers no save or download when the selected image has disappeared", async () => {
+    const api = services({ onLoadAttachment: vi.fn() });
+    render(<ResultDialog messageId={12} selector="asset:missing" services={api} saving onClose={vi.fn()} />);
+    expect(await screen.findByText("所选图片已不可用。")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /确认保存|下载原图|Markdown|TXT/ })).not.toBeInTheDocument();
+    expect(api.onSaveResult).not.toHaveBeenCalled();
+    expect(api.onLoadAttachment).not.toHaveBeenCalled();
   });
 
   it("preserves code content and prevents claiming image-only archives are searchable", async () => {

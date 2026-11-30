@@ -1,6 +1,12 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createApiClient } from "../../api/client";
+import { appRouteHash, parseAppHash } from "../../routing";
+import { ExtensionPreviewProvider } from "../extensions/ExtensionPreviewContext";
+import { ExtensionsPage } from "../extensions/ExtensionsPage";
 import { TaskCenter } from "./TaskCenter";
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 const uncertain = {
   kind: "image", id: "receipt", title: "图片生成", status: "outcome_unknown",
@@ -13,7 +19,7 @@ describe("TaskCenter", () => {
   it("uses the same read-only snapshot for tasks and deduplicated notifications", async () => {
     const fetchJson = vi.fn().mockResolvedValue({ items: [uncertain, running], has_more: false });
     const onOpenSource = vi.fn();
-    const props = { fetchJson, onOpenSource, onClose: vi.fn(), onChange: vi.fn() };
+    const props = { fetchJson, onOpenSource, onOpenConfirmation: vi.fn(), onClose: vi.fn(), onChange: vi.fn() };
     const view = render(<TaskCenter {...props} view="tasks" />);
     const tasks = screen.getByRole("dialog", { name: "任务中心" });
     expect(await within(tasks).findByText("结果待核实", { exact: false })).toBeVisible();
@@ -30,10 +36,67 @@ describe("TaskCenter", () => {
     expect(fetchJson).toHaveBeenCalledWith("/task-center", { signal: expect.any(AbortSignal) });
   });
 
+  it("opens the exact source-less job and submits only the explicit confirmation", async () => {
+    let job = {
+      id: "job-target", kind: "presentation", status: "waiting_user", request: { topic: "目标任务" },
+      cancel_requested: false, stage_id: "approval-stage", revision: 5, prompt: "确认制作目标演示文稿？",
+      answer_schema: { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] },
+    };
+    const decoy = { ...job, id: "job-other", request: { topic: "另一份演示文稿" } };
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/task-center") return Response.json({ items: [
+        { ...uncertain, kind: job.kind, id: job.id, title: job.request.topic, status: "awaiting_confirmation", source: null },
+      ], has_more: false });
+      if (url === "/api/extensions") return Response.json({ extensions: [], connections: [], execution: { available: true, reason: "就绪" } });
+      if (url === "/api/execution/status") return Response.json({ available: true, code: "ready", reason: "就绪" });
+      if (url === "/api/jobs") return Response.json({ jobs: [decoy] });
+      if (url === `/api/jobs/${job.id}`) return Response.json(job);
+      if (url === `/api/jobs/${job.id}/events`) return Response.json({ events: [] });
+      if (url === `/api/jobs/${job.id}/artifacts`) return Response.json({ artifacts: [] });
+      if (url === `/api/jobs/${job.id}/confirm` && init?.method === "POST") {
+        job = { ...job, revision: 6, status: "succeeded" };
+        return Response.json(job);
+      }
+      throw new Error(`Unexpected request ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const onOpenConfirmation = vi.fn();
+    const onOpenSource = vi.fn();
+    const view = render(<TaskCenter view="tasks" fetchJson={createApiClient("/api", "test-session")}
+      onOpenConfirmation={onOpenConfirmation} onOpenSource={onOpenSource} onClose={vi.fn()} onChange={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "处理确认：目标任务" }));
+    expect(onOpenConfirmation).toHaveBeenCalledExactlyOnceWith(job.id);
+    expect(onOpenSource).not.toHaveBeenCalled();
+
+    const hash = appRouteHash({ section: "settings", page: "extensions", activityJobId: onOpenConfirmation.mock.calls[0][0] });
+    expect(hash).toBe("#/settings/extensions?job=job-target");
+    const route = parseAppHash(hash);
+    if (route?.section !== "settings" || route.page !== "extensions") throw new Error("Expected extensions route");
+    view.rerender(<ExtensionPreviewProvider apiBase="/api" accessToken="test-session">
+      <ExtensionsPage activityJobId={route.activityJobId} />
+    </ExtensionPreviewProvider>);
+    const approve = await screen.findByRole("button", { name: "确认继续" });
+    const detail = screen.getByRole("group", { name: "任务详情" });
+    expect(detail).toHaveFocus();
+    expect(within(detail).getByText(job.prompt)).toBeVisible();
+    expect(screen.getByRole("button", { name: /目标任务/, pressed: true })).toBeVisible();
+    expect(screen.getByRole("button", { name: /另一份演示文稿/, pressed: false })).toBeVisible();
+    const writes = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(writes()).toHaveLength(0);
+    fireEvent.click(approve);
+    expect(approve).toBeDisabled();
+    fireEvent.click(approve);
+    expect(await within(screen.getByRole("group", { name: "任务详情" })).findByText("已完成")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "确认继续" })).not.toBeInTheDocument();
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0][0]).toBe(`/api/jobs/${job.id}/confirm`);
+    expect(JSON.parse(String(writes()[0][1]?.body))).toEqual({ stage_id: "approval-stage", revision: 5, answer: { approved: true } });
+  });
+
   it("does not display the previous session snapshot when the API client changes", async () => {
     const first = vi.fn().mockResolvedValue({ items: [uncertain, { ...uncertain, id: "duplicate" }], has_more: false });
     const next = vi.fn().mockResolvedValue({ items: [], has_more: false });
-    const props = { view: "notifications" as const, onOpenSource: vi.fn(), onClose: vi.fn(), onChange: vi.fn() };
+    const props = { view: "notifications" as const, onOpenSource: vi.fn(), onOpenConfirmation: vi.fn(), onClose: vi.fn(), onChange: vi.fn() };
     const view = render(<TaskCenter {...props} fetchJson={first} />);
     const panel = within(screen.getByRole("dialog", { name: "通知" }));
     await panel.findByText("图片生成");

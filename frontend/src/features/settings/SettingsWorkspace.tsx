@@ -8,13 +8,11 @@ import {
   ChevronRight,
   Cpu,
   Info,
-  Library,
   MessageCircle,
   Palette,
   ShieldCheck,
   TriangleAlert
 } from "lucide-react";
-import type { LibraryEditor } from "../../types";
 import { productIntroHash, type SettingsPage } from "../../routing";
 import "./settings-workspace.css";
 
@@ -29,7 +27,6 @@ const pageLabels: Record<Exclude<SettingsPage, "overview">, string> = {
   channels: "消息渠道",
   appearance: "外观",
   account: "账号与安全",
-  library: "文件库管理",
   model: "模型设置",
   agent: "智能体设置",
   memory: "记忆与个性化"
@@ -51,10 +48,6 @@ export function SettingsWorkspace({ page, children, onBack }: WorkspaceProps) {
 }
 
 type OverviewProps = {
-  library: LibraryEditor;
-  libraryReady: boolean | null;
-  sourceTitle?: string;
-  fileCount?: number;
   onOpen: (page: Exclude<SettingsPage, "overview">) => void;
   accountEmail?: string;
   accountName?: string;
@@ -89,14 +82,6 @@ export function SettingsOverview({
           <span className="settings-entry-copy">
             <span className="settings-entry-title"><strong>账号与安全</strong></span>
             <span className="settings-entry-primary" title={accountLabel}>{accountLabel}</span>
-          </span>
-          <ChevronRight size={17} aria-hidden="true" />
-        </button>
-        <button className="settings-entry-card library" type="button" onClick={() => onOpen("library")}>
-          <span className="settings-entry-icon"><Library size={20} aria-hidden="true" /></span>
-          <span className="settings-entry-copy">
-            <span className="settings-entry-title"><strong>文件库管理</strong></span>
-            <span className="settings-entry-primary">文件、主题集合与知识</span>
           </span>
           <ChevronRight size={17} aria-hidden="true" />
         </button>

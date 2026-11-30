@@ -56,7 +56,7 @@ import type { AgentCapabilities, Conversation, LibraryEditor, LibrarySourceDetai
 import { useAppRoute } from "./useAppRoute";
 import { useHomeCreation } from "./useHomeCreation";
 import { useWorkspaceConversations } from "./useWorkspaceConversations";
-import { Bell, CheckCircle2, ListTodo, Search, TriangleAlert, X } from "lucide-react";
+import { CheckCircle2, ListTodo, Search, TriangleAlert, X } from "lucide-react";
 import "../styles/foundations.css";
 import "../AppStyles";
 
@@ -175,13 +175,13 @@ export function App({
     renameConversation, removeConversation, composerDrafts, persistComposerDrafts, pinnedConversationIds, togglePinnedConversation,
     conversationFolders, conversationFolderAssignments, createConversationFolder, renameConversationFolder, removeConversationFolder, assignConversationFolder
   } = workspaceConversations;
-  const { libraryEditor, librarySources, libraryFolders, libraryCollections, createLibraryCollection, renameLibraryCollection, deleteLibraryCollection, updateLibraryCollectionSources, organizeLibrarySource, createLibraryFolder, loadLibraryOriginal, searchLibrarySources, confirmedKnowledge, confirmedKnowledgeCount, sourceCount, pendingKnowledge, libraryLoaded, libraryBusy, sourceImportBusy, enhancedDocumentParse, setLibraryEditor, setEnhancedDocumentParse, refreshLibrary, saveLibraryMetadata, importLibraryFiles, createPastedSource, updateLibrarySource, downloadLibrarySource, deleteLibrarySource } = useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, setNoticeMessage });
+  const { libraryEditor, librarySources, libraryFolders, libraryCollections, createLibraryCollection, renameLibraryCollection, deleteLibraryCollection, updateLibraryCollectionSources, organizeLibrarySource, createLibraryFolder, loadLibraryOriginal, searchLibrarySources, confirmedKnowledge, confirmedKnowledgeCount, pendingKnowledge, libraryBusy, sourceImportBusy, enhancedDocumentParse, setLibraryEditor, setEnhancedDocumentParse, refreshLibrary, saveLibraryMetadata, importLibraryFiles, createPastedSource, updateLibrarySource, downloadLibrarySource, deleteLibrarySource } = useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, setNoticeMessage });
   const [openLibraryResultId, setOpenLibraryResultId] = useState<number | null>(null);
   const [libraryAttachments, setLibraryAttachments] = useState<{ conversationId: number; attachments: ChatAttachment[] } | null>(null);
   const creationScope = JSON.stringify([apiBase, userEmail]);
   const [shortcutStates, setShortcutStates] = useState<Record<string, Partial<Record<WorkspaceShortcutGroup, boolean>>>>({});
   const shortcutState = shortcutStates[creationScope];
-  const [taskCenter, setTaskCenter] = useState<{ scope: string; view: TaskCenterView } | null>(null);
+  const [taskCenter, setTaskCenter] = useState<{ scope: string; view: TaskCenterView; focusId?: string } | null>(null);
   const [searchScope, setSearchScope] = useState<string | null>(null);
   const { migrateHomeTheme, resolved: resolvedTheme } = useTheme();
   useEffect(() => { migrateHomeTheme(userEmail); }, [migrateHomeTheme, userEmail]);
@@ -303,9 +303,6 @@ export function App({
   }
 
   const hasLibrarySources = librarySources.some((source) => source.enabled && !source.trashed_at && source.parse_status === "ready");
-  const libraryReady = libraryLoaded
-    ? hasLibrarySources
-    : null;
   const imageEdits = useImageEdits({ fetchJson, currentConversationId, currentConversationIdRef, refreshChat, refreshConversations, accountKey: userEmail });
   const displayedChatMessages = [...chatMessages, ...imageEdits.messages.filter(message => !chatMessages.some(saved => saved.id === message.id))];
   const hiddenMessageCount = Math.max(0, displayedChatMessages.length - visibleMessageCount);
@@ -321,7 +318,7 @@ export function App({
   }
 
   function handleNextStep() {
-    navigateRoute({ section: "settings", page: "library" });
+    navigateRoute({ section: "chat", page: "library" });
   }
 
   function handleSuggestedAction() {
@@ -422,7 +419,6 @@ export function App({
       channels: { title: "消息渠道", description: "连接微信，在手机上向团团派任务" },
       appearance: { title: "外观", description: "统一设置所有模块的主题" },
       account: { title: "账号与安全", description: "管理跟随登录账号的昵称、头像和密码" },
-      library: { title: "文件库管理", description: "整理文件、阅读原件，选取资料用于对话" },
       model: { title: "模型设置", description: "填写服务地址、API Key，选择使用的模型" },
       agent: { title: "智能体设置", description: "设置新对话的执行内核，查看 Agent 任务、工具使用和异常原因" },
       memory: { title: "记忆与个性化", description: "跨会话记住你的事实与偏好，仅存本地" }
@@ -460,13 +456,16 @@ export function App({
   }, [documentPageTitle]);
 
   const openTasks = databaseReady ? () => setTaskCenter({ scope: creationScope, view: "tasks" }) : undefined;
-  const openNotifications = databaseReady ? () => setTaskCenter({ scope: creationScope, view: "notifications" }) : undefined;
+  const openTask = databaseReady ? (jobId: string) => setTaskCenter({ scope: creationScope, view: "tasks", focusId: jobId }) : () => undefined;
+  const openLibrarySource = databaseReady ? (id: number) => {
+    setOpenLibraryResultId(id);
+    navigateRoute({ section: "chat", page: "library" });
+  } : () => undefined;
   const openSearch = databaseReady ? () => setSearchScope(creationScope) : undefined;
   const workspaceActions = databaseReady ? (
     <div className="workspace-actions" role="group" aria-label="工作区工具">
       <ActionButton variant="ghost" size="sm" aria-label="全局搜索" title="全局搜索" icon={<Search aria-hidden="true" size={17} />} onClick={openSearch}>搜索</ActionButton>
       <ActionButton variant="ghost" size="sm" aria-label="任务中心" title="任务中心" icon={<ListTodo aria-hidden="true" size={17} />} onClick={openTasks}>任务</ActionButton>
-      <ActionButton variant="ghost" size="sm" aria-label="通知" title="通知" icon={<Bell aria-hidden="true" size={17} />} onClick={openNotifications}>通知</ActionButton>
     </div>
   ) : null;
 
@@ -537,6 +536,11 @@ export function App({
       const conversationId = Number(source.id);
       if (Number.isSafeInteger(conversationId) && conversationId > 0) openCreationRecord({ kind: "chat", id: source.id, conversation_id: conversationId });
     }
+  }
+
+  function openTaskConfirmation(jobId: string) {
+    setTaskCenter(null);
+    navigateRoute({ section: "settings", page: "extensions", activityJobId: jobId });
   }
 
   function openSearchHit(hit: SearchHit) {
@@ -700,7 +704,7 @@ export function App({
         onOpenWeixin={openWeixinConversation}
       />
 
-      <section className={`content${activeView === "chat" ? " chat-content is-chat-focus" : ""}${activeView === "dashboard" ? " home-content" : ""}${appRoute.section === "settings" && appRoute.page === "library" ? " library-content" : ""}${appRoute.section === "images" || appRoute.section === "works" ? " image-studio-host" : ""}${topbarTitle ? "" : " is-titleless"}`}>
+      <section className={`content${activeView === "chat" ? " chat-content is-chat-focus" : ""}${activeView === "dashboard" ? " home-content" : ""}${appRoute.section === "images" || appRoute.section === "works" ? " image-studio-host" : ""}${topbarTitle ? "" : " is-titleless"}`}>
         {activeView !== "chat" && <AppTopBar section={topbarSection} title={topbarTitle}>
           {workspaceActions}
         </AppTopBar>}
@@ -750,6 +754,9 @@ export function App({
               />}
               onAnalyze={homeCreation.analyzeHomeItem}
               onLibraryChanged={refreshLibrary}
+              onOpenTask={openTask}
+              onOpenTaskCenter={() => openTasks?.()}
+              onOpenLibrarySource={openLibrarySource}
               weixinLive={weixinBot ? { connected: weixinBot.connected, unread_count: weixinBot.unread_count } : null}
             />
           </Suspense>
@@ -826,10 +833,6 @@ export function App({
             >
               {appRoute.page === "overview" ? (
                 <SettingsOverview
-                  library={libraryEditor}
-                  libraryReady={libraryReady}
-                  sourceTitle={librarySources.find(source => !source.trashed_at)?.title}
-                  fileCount={sourceCount}
                   accountEmail={user.qq_only ? "QQ 登录" : user.email}
                   accountName={user.display_name}
                   modelName={savedAgentSettings.model_name}
@@ -838,7 +841,7 @@ export function App({
                 />
               ) : null}
               {appRoute.page === "appearance" ? <AppearanceSettingsPage /> : null}
-              {appRoute.page === "extensions" ? <ExtensionsPage /> : null}
+              {appRoute.page === "extensions" ? <ExtensionsPage key={appRoute.activityJobId} activityJobId={appRoute.activityJobId} /> : null}
               {appRoute.page === "channels" ? <WeixinSettingsPage key={`${apiBase}:${user.id}`} apiBase={apiBase} accessToken={accessToken} channel={weixinChannel} /> : null}
               {appRoute.page === "account" ? (
                 <AccountSettingsPage
@@ -854,7 +857,6 @@ export function App({
                 />
               ) : null}
               {appRoute.page === "memory" ? <MemorySettingsPage fetchJson={fetchJson} /> : null}
-              {appRoute.page === "library" ? libraryModule : null}
               {appRoute.page === "model" ? (
                 <ModelSettingsRoute preferences={agentPreferences} fetchJson={fetchJson} userEmail={userEmail} purpose={appRoute.purpose} errorMessage={errorMessage} />
               ) : null}
@@ -1026,8 +1028,9 @@ export function App({
       {noticeMessage ? (
         <div className="feedback-banner notice-banner global-notice-toast" role="status" aria-live="polite"><CheckCircle2 size={16} /><span>{noticeMessage}</span></div>
       ) : null}
-      {databaseReady && taskCenter?.scope === creationScope && <TaskCenter key={creationScope} view={taskCenter.view} fetchJson={fetchJson}
-        onClose={() => setTaskCenter(null)} onChange={view => setTaskCenter({ scope: creationScope, view })} onOpenSource={openTaskSource} />}
+      {databaseReady && taskCenter?.scope === creationScope && <TaskCenter key={creationScope} view={taskCenter.view} focusKey={taskCenter.focusId} fetchJson={fetchJson}
+        onClose={() => setTaskCenter(null)} onChange={view => setTaskCenter({ scope: creationScope, view })}
+        onOpenSource={openTaskSource} onOpenConfirmation={openTaskConfirmation} />}
       {databaseReady && searchScope === creationScope && <GlobalSearch key={creationScope} fetchJson={fetchJson}
         onClose={() => setSearchScope(null)} onOpen={openSearchHit} />}
       {documentsOpen ? <DocumentLibraryDialog key={user.id ?? user.email} initialDocumentId={initialDocumentId} service={documentService} folders={libraryFolders} onClose={() => { setDocumentsOpen(false); setInitialDocumentId(null); }} onContinue={continueDocument} onArchived={() => { void refreshLibrary(); }} /> : null}

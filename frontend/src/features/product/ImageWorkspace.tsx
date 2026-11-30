@@ -3,7 +3,7 @@ import { ArrowUp, GalleryHorizontalEnd, Image as ImageIcon, RefreshCw, Settings2
 import type { ChatAttachment } from "../chat/types";
 import type { ImageCreationDraft, ImagePageActions } from "./ImageWorkspacePage";
 import type { StudioTask } from "./imageStudioApi";
-import { StudioModelPicker, studioPreviewReason, useStudioModelPreview } from "./StudioModelPicker";
+import { StudioModelPicker, useStudioModelPreview } from "./StudioModelPicker";
 import { StudioThumb } from "./StudioMedia";
 import { StudioTaskDetail, type StudioEditBinding } from "./StudioTaskDetail";
 import { failureMessage, sizeText, statusText, useImageWorkspace, useStudioHistory, type StudioApi, type StatusFilter } from "./useImageWorkspace";
@@ -131,8 +131,7 @@ function ImageWorkspaceForAccount({api,enabled,accountKey,onOpenSettings,onOpenW
   const matchesRecent=outstanding&&(!history.status||history.status===outstanding.status)&&(!history.query.trim()||outstanding.prompt.toLowerCase().includes(history.query.trim().toLowerCase()));
   const tasks=history.items.map(t=>outstanding?.id===t.id?outstanding:t).filter(t=>!history.status||history.status===t.status);
   const modelSetupNeeded = preview.data && !preview.data.eligible && !preview.data.candidates.some(model => model.eligible);
-  const modelNotConfigured = modelSetupNeeded && (preview.data?.reason_code === "not_configured" ||
-    (!preview.data?.reason_code && preview.data?.candidates.length === 0));
+  const modelNotConfigured = modelSetupNeeded && (preview.data?.reason_code ?? preview.data?.reason) === "not_configured";
   const hasHistoryFilter = Boolean(history.query || history.status);
   if(matchesRecent&&outstanding&&history.offset===0&&!tasks.some(t=>t.id===outstanding.id)&&(run.locked||run.receipt===outstanding.id))tasks.unshift(outstanding);
   const generation = enabled && outstanding?.id === generationId ? outstanding : null;
@@ -219,16 +218,13 @@ function ImageWorkspaceForAccount({api,enabled,accountKey,onOpenSettings,onOpenW
     <div className="studio-tools"><input type="search" role="textbox" aria-label="搜索创作记录" placeholder="搜索创作描述…" value={history.query} onChange={e=>history.search(e.target.value)}/><select value={history.status} aria-label="任务状态" onChange={e=>history.filter(e.target.value as StatusFilter)}><option value="">全部状态</option>{Object.entries(statusText).map(([key,value])=><option key={key} value={key}>{value}</option>)}</select><button onClick={()=>{refreshHistory();run.check();}} aria-label="刷新创作记录"><RefreshCw size={16}/></button></div>
     <div className="studio-scroll" aria-label="创作历史" aria-busy={history.loading}>
     {initialTaskError && <p className="studio-error" role="alert">{initialTaskError}</p>}
-    {modelSetupNeeded && <section className="studio-model-onboarding" aria-labelledby="studio-model-onboarding-title">
+    {modelNotConfigured && <section className="studio-model-onboarding" aria-labelledby="studio-model-onboarding-title">
       <div className="studio-model-onboarding-copy">
-        <h2 id="studio-model-onboarding-title">{modelNotConfigured ? "尚未配置模型" : "请检查图片模型配置"}</h2>
-        {modelNotConfigured ? <>
-          <p>还没有可用的图片模型</p>
-          <p>团团暂不提供免费图片模型，请配置自己的模型服务后开始创作。</p>
-        </> : <p>{studioPreviewReason(preview.data)}</p>}
+        <h2 id="studio-model-onboarding-title">尚未配置模型</h2>
+        <p>团团暂不提供免费图片模型，请配置自己的模型服务后开始创作。</p>
       </div>
       <div className="studio-model-onboarding-actions">
-        <button type="button" className="studio-primary" onClick={onOpenSettings}><Settings2 size={16} aria-hidden="true"/>{modelNotConfigured ? "配置图片模型" : "管理图片模型"}</button>
+        <button type="button" className="studio-primary" onClick={onOpenSettings}><Settings2 size={16} aria-hidden="true"/>配置图片模型</button>
         <details>
           <summary>模型接入说明和配置教程</summary>
           <ol>
@@ -279,11 +275,11 @@ function ImageWorkspaceForAccount({api,enabled,accountKey,onOpenSettings,onOpenW
       <details><summary>查看新草稿</summary><p>{incomingDraft.content}</p></details>
     </div>}
     <label htmlFor="studio-prompt">想生成什么图片？</label><textarea id="studio-prompt" ref={input} aria-label="画面描述" value={draft} maxLength={4000} rows={2} onChange={e=>setDraft(e.target.value)} placeholder="例如：紫色音乐节海报，顶部留出标题位置。" onKeyDown={e=>{if(!e.nativeEvent.isComposing&&e.nativeEvent.keyCode!==229&&e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();e.currentTarget.form?.requestSubmit();}}}/>
-    <StudioModelPicker label="图片模型" profileId={selection.profile} preview={preview} busy={run.locked}
-      onChange={profile => { preview.refresh(); setSelection({ profile, size: null }); }} />
+    {!modelNotConfigured && <StudioModelPicker label="图片模型" profileId={selection.profile} preview={preview} busy={run.locked}
+      onChange={profile => { preview.refresh(); setSelection({ profile, size: null }); }} />}
     <div className="studio-controls"><div className="studio-parameters">
     {selected && selection.profile !== undefined && <label>画幅 {sizes.length === 1 && sizes.includes(size) ? <span>{sizeText(size)}</span> : <select aria-label="生成画幅" value={sizes.includes(size) ? size : ""} onChange={event => setSelection(old => ({ ...old, size: event.target.value }))}><option value="" disabled>请选择画幅</option>{sizes.map(option => <option key={option} value={option}>{sizeText(option)}</option>)}</select>}</label>}
-    <button type="button" aria-label="设置图片模型" onClick={onOpenSettings}><Settings2 size={16}/></button></div>
+    {!modelNotConfigured && <button type="button" aria-label="设置图片模型" onClick={onOpenSettings}><Settings2 size={16} aria-hidden="true"/></button>}</div>
     <button className="studio-primary" disabled={!canGenerate} type="submit"><ArrowUp size={16}/>{run.receipt||run.locked?"任务处理中":"生成图片"}</button></div>{optionError&&<p role="alert">模型配置读取失败：{optionError} <button type="button" onClick={()=>setRetryOptions(n=>n+1)}>重新读取</button></p>}</form></footer></>}
     {current&&enabled&&<StudioTaskDetail key={current.id} {...detailProps} task={current} editInitially={editId===current.id} onClose={()=>{setFocusedTask(null);if(initialTaskId)onCloseInitialTask?.();}} onQuery={()=>{run.check();void queryDetail(current);}} issue={detailError||run.issue}/>}
     </section>;

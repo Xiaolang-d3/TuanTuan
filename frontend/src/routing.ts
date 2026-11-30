@@ -19,7 +19,7 @@ export function isPublicEntryHash(hash: string): boolean {
   return isProductIntroHash(hash) || isPrivacyPolicyHash(hash);
 }
 
-export type SettingsPage = "overview" | "account" | "library" | "model" | "agent" | "appearance" | "channels" | "extensions" | "memory";
+export type SettingsPage = "overview" | "account" | "model" | "agent" | "appearance" | "channels" | "extensions" | "memory";
 
 export type AppRoute =
   | { section: "dashboard" }
@@ -31,7 +31,8 @@ export type AppRoute =
   | { section: "video" }
   | { section: "works"; work?: string }
   | { section: "settings"; page: "model"; purpose?: "image" }
-  | { section: "settings"; page: Exclude<SettingsPage, "model"> };
+  | { section: "settings"; page: "extensions"; activityJobId?: string }
+  | { section: "settings"; page: Exclude<SettingsPage, "model" | "extensions"> };
 
 export function routeForSection(section: ViewKey): AppRoute {
   if (section === "settings") return { section, page: "overview" };
@@ -47,8 +48,7 @@ export function parseAppHash(hash: string): AppRoute | null {
   const [rawPath, query] = value.split("?", 2);
   const path = rawPath.replace(/^\//, "").replace(/\/$/, "");
   if (path === "home" || path === "dashboard") return { section: "dashboard" };
-  if (path === "library" || path === "chat/library") return { section: "chat", page: "library" };
-  if (path === "settings/library") return { section: "settings", page: "library" };
+  if (path === "library" || path === "chat/library" || path === "settings/library") return { section: "chat", page: "library" };
   if (path === "chat") return { section: "chat" };
   if (path === "history") return { section: "history" };
   if (path === "skills") return { section: "skills" };
@@ -78,7 +78,10 @@ export function parseAppHash(hash: string): AppRoute | null {
   if (path === "settings/agent") return { section: "settings", page: "agent" };
   if (path === "settings/account") return { section: "settings", page: "account" };
   if (path === "settings/channels") return { section: "settings", page: "channels" };
-  if (path === "settings/extensions") return { section: "settings", page: "extensions" };
+  if (path === "settings/extensions") {
+    const activityJobId = new URLSearchParams(query).get("job");
+    return activityJobId ? { section: "settings", page: "extensions", activityJobId } : { section: "settings", page: "extensions" };
+  }
   if (path === "settings/memory") return { section: "settings", page: "memory" };
   return null;
 }
@@ -98,5 +101,6 @@ export function appRouteHash(route: AppRoute): string {
   if (route.section === "works") return route.work ? `#/works?${new URLSearchParams({ work: route.work })}` : "#/works";
   if (route.page === "overview") return "#/settings";
   if (route.page === "model" && route.purpose === "image") return "#/settings/model?purpose=image";
+  if (route.page === "extensions" && route.activityJobId) return `#/settings/extensions?${new URLSearchParams({ job: route.activityJobId })}`;
   return `#/settings/${route.page}`;
 }
