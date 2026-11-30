@@ -1,3 +1,4 @@
+.home-content .workspace-actions { display: flex; align-items: center; gap: 4px; }
 .developer-home-shell {
   /* 窄屏保持 720px 的紧凑对话框宽度，宽屏按可用宽度（父容器 .home-content，已扣除侧边栏占用）比例放宽，
      避免超宽屏两侧留白过大；用 % 而非 vw，这样侧边栏展开/收起时也能按实际可用宽度算，不会按裸视口算出偏窄的值；
