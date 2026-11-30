@@ -1,3 +1,9 @@
+@property --creation-glow-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
 .creation-prompt-surface {
   --creation-background: var(--color-bg);
   --creation-accent: #356eb9;
@@ -10,12 +16,36 @@
 }
 
 .creation-entry-form {
+  position: relative;
   display: grid;
   gap: 4px;
   padding: 9px 10px;
   border: 1px solid var(--color-border);
   border-radius: 23px;
   background: color-mix(in srgb, var(--creation-background) 97%, var(--color-text));
+}
+.creation-entry-form::before {
+  position: absolute;
+  inset: -1px;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: conic-gradient(from var(--creation-glow-angle), transparent 0deg 245deg, var(--creation-accent-edge) 285deg, #b9a5ec 315deg, var(--creation-accent) 340deg, transparent 360deg);
+  content: "";
+  pointer-events: none;
+  opacity: .65;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: creation-border-glow 8s linear infinite;
+  transition: opacity .2s ease;
+}
+.creation-entry-form:is(:hover, :focus-within)::before { opacity: 1; }
+@keyframes creation-border-glow {
+  to { --creation-glow-angle: 360deg; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .creation-entry-form::before { animation: none; transition: none; }
 }
 .creation-entry-form:focus-within {
   border-color: var(--creation-accent-edge);

@@ -1486,6 +1486,27 @@ test("home and library use current sources and stay usable on narrow screens", a
 });
 
 
+test("composer glow preserves typing and respects reduced motion", async ({ page }, testInfo) => {
+  await mockCurrentProduct(page);
+  for (const theme of ["light", "dark"]) {
+    await page.addInitScript(value => localStorage.setItem("tuantuan-theme", value), theme);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.setViewportSize({ width: 855, height: 800 });
+    await page.goto("/#/home");
+    await page.reload();
+    const input = page.getByRole("textbox", { name: "工作台草稿" });
+    await input.fill("整理今天的创作灵感");
+    await expect(input).toHaveValue("整理今天的创作灵感");
+    const form = page.locator(".creation-entry-form").filter({ has: input });
+    await expect.poll(() => form.evaluate(element => getComputedStyle(element, "::before").animationName)).toBe("creation-border-glow");
+    expect(await form.evaluate(element => getComputedStyle(element, "::before").pointerEvents)).toBe("none");
+    await form.screenshot({ path: testInfo.outputPath(`composer-glow-${theme}.png`) });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect.poll(() => form.evaluate(element => getComputedStyle(element, "::before").animationName)).toBe("none");
+    await expect(input).toHaveValue("整理今天的创作灵感");
+  }
+});
+
 test("home toolbar stays in one row on a fresh page", async ({ page }, testInfo) => {
   await mockCurrentProduct(page);
   for (const width of [1338, 855, 821, 820, 768, 390]) {
