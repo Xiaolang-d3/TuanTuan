@@ -47,8 +47,8 @@ for (const theme of ["light", "dark"] as const) {
     await page.goto("/#/home");
     const more = page.getByRole("button", { name: `更多：${article.title}` });
     const menu = page.getByRole("menu", { name: `更多操作：${article.title}` });
-    const first = menu.getByRole("menuitem", { name: "取消收藏" });
-    const save = menu.getByRole("menuitem", { name: "存入文件库" });
+    const first = menu.getByRole("menuitem", { name: "存入文件库" });
+    const second = menu.getByRole("menuitem", { name: "交给 AI 分析" });
     const dialog = page.getByRole("dialog", { name: "存入文件库" });
     const close = dialog.getByRole("button", { name: "关闭", exact: true });
     const confirm = dialog.getByRole("button", { name: "确认存入" });
@@ -60,7 +60,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.keyboard.press("ArrowDown");
     await expect(first).toBeFocused();
     await page.keyboard.press("ArrowDown");
-    await expect(save).toBeFocused();
+    await expect(second).toBeFocused();
     await menu.screenshot({ path: testInfo.outputPath(`home-feed-menu-${theme}.png`), animations: "disabled" });
     await page.keyboard.press("Escape");
     await expect(menu).not.toBeVisible();
@@ -68,8 +68,6 @@ for (const theme of ["light", "dark"] as const) {
 
     await page.keyboard.press("ArrowDown");
     await expect(first).toBeFocused();
-    await page.keyboard.press("ArrowDown");
-    await expect(save).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(menu).not.toBeVisible();
     await expect(dialog.getByRole("textbox", { name: "标题" })).toHaveValue(article.title);
@@ -92,8 +90,6 @@ for (const theme of ["light", "dark"] as const) {
     await expect(favoriteMore).toBeFocused();
     await page.keyboard.press("ArrowDown");
     await expect(first).toBeFocused();
-    await page.keyboard.press("ArrowDown");
-    await expect(save).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(favorites).not.toBeVisible();
     await expect(close).toBeFocused();

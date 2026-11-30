@@ -27,7 +27,8 @@ function setup(items:StudioTask[]=[], models=[model], more=false, canEdit=true, 
       comparison_key: resolved ? `${operation}:${resolved.id}` : null,
       candidates,
       requires_confirmation: false,
-      reason: resolved ? undefined : "原模型已不可用",
+      reason_code: models.length === 0 ? "not_configured" : undefined,
+      reason: !resolved && models.length > 0 ? "原模型已不可用" : undefined,
     };
   });
   const api={preview,options:vi.fn().mockResolvedValue({models,default_profile_id:models[0]?.id,can_edit:canEdit}),history:vi.fn(async(query:{status?:string;q?:string;offset?:number}={})=>({items:items.filter(x=>(!query.status||x.status===query.status)&&(!query.q||x.prompt.includes(query.q))),has_more:more&&!query.offset})),
@@ -154,14 +155,41 @@ describe("图片工作台",()=>{
     const { api, props } = setup([], []);
     expect(await screen.findByRole("heading", { name: "尚未配置模型" })).toBeVisible();
     const guide = screen.getByRole("region", { name: "尚未配置模型" });
-    expect(within(guide).getByText("还没有可用的图片模型")).toBeVisible();
     expect(within(guide).getByText("团团暂不提供免费图片模型，请配置自己的模型服务后开始创作。")).toBeVisible();
+    expect(screen.queryByText("还没有可用的图片模型")).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "图片模型" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "设置图片模型" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重新确认模型" })).not.toBeInTheDocument();
     fireEvent.click(within(guide).getByText("模型接入说明和配置教程"));
     expect(within(guide).getByText(/测试连接，然后添加支持图片生成的模型/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "商品封面" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "配置图片模型" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "画面描述" }), { target: { value: "保留我的草稿" } });
+    expect(screen.getByRole("button", { name: "生成图片" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "我的作品" }));
+    expect(props.onOpenWorks).toHaveBeenCalledOnce();
+    expect(props.onOpenSettings).not.toHaveBeenCalled();
+    fireEvent.click(within(guide).getByRole("button", { name: "配置图片模型" }));
     expect(props.onOpenSettings).toHaveBeenCalledOnce();
     expect(api.generate).not.toHaveBeenCalled();
+  });
+  it("未确认、不可用和读取失败的模型不误显示未配置引导，并保留重试", async () => {
+    const { api } = setup([], [model], false, true, [model.id]);
+    const picker = screen.getByRole("combobox", { name: "图片模型" });
+    expect(picker).toHaveAttribute("aria-busy", "true");
+    expect(picker).toHaveDisplayValue("正在读取模型…");
+    expect(screen.queryByRole("region", { name: "尚未配置模型" })).not.toBeInTheDocument();
+
+    const retry = await screen.findByRole("button", { name: "重新确认模型" });
+    expect(screen.getByRole("alert")).toHaveTextContent("原模型已不可用");
+    expect(screen.getByRole("button", { name: /(?:配置|管理|设置)图片模型/ })).toHaveAccessibleName("设置图片模型");
+    api.preview.mockRejectedValueOnce(new Error("读取图片模型失败"));
+    fireEvent.click(retry);
+    expect(picker).toHaveAttribute("aria-busy", "true");
+    expect(await screen.findByText("读取图片模型失败")).toBeVisible();
+    expect(screen.queryByRole("region", { name: "尚未配置模型" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重新确认模型" }));
+    expect(await screen.findByText("原模型已不可用")).toBeVisible();
+    expect(api.preview).toHaveBeenCalledTimes(3);
   });
   it("存在可用图片模型时不显示未配置引导", async () => {
     setup();

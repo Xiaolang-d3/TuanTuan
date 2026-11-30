@@ -728,8 +728,9 @@ describe("ChatWorkspace", () => {
     fireEvent.click(trigger);
     expect(trigger.parentElement).toHaveAttribute("open");
     fireEvent.click(screen.getByRole("button", { name: "保存 第二张.webp 到文件库" }));
-    const dialog = await screen.findByRole("dialog", { name: "聊天成果" });
+    const dialog = await screen.findByRole("dialog", { name: "保存图片到文件库" });
     expect(await within(dialog).findByRole("textbox", { name: "文件名" })).toHaveValue(second.original_filename);
+    expect(within(dialog).queryByRole("combobox", { name: "选择成果" })).not.toBeInTheDocument();
   });
 
   it("shows the saved generation prompt for the matching image instead of reconstructing it from a repeat", () => {
@@ -806,7 +807,7 @@ describe("ChatWorkspace", () => {
     fireEvent.change(input, { target: { value: "未发送草稿" } });
     fireEvent.click(screen.getByLabelText("保存图片"));
     fireEvent.click(screen.getByRole("button", { name: "保存到文件库" }));
-    expect(await screen.findByRole("dialog", { name: "聊天成果" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "保存图片到文件库" })).toBeInTheDocument();
     expect(load).toHaveBeenCalledWith(12, expect.any(AbortSignal));
     fireEvent.click(screen.getByRole("button", { name: "关闭成果" }));
     expect(input).toHaveValue("未发送草稿");

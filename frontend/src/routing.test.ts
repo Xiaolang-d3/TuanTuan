@@ -58,10 +58,10 @@ describe("retired product routes", () => {
 });
 
 describe("conversation route", () => {
-  it("keeps workspace files separate from settings management and accepts legacy links", () => {
+  it("routes legacy settings library links to the workspace library", () => {
     expect(parseAppHash("#/chat/library")).toEqual({ section: "chat", page: "library" });
     expect(appRouteHash({ section: "chat", page: "library" })).toBe("#/chat/library");
-    expect(parseAppHash("#/settings/library")).toEqual({ section: "settings", page: "library" });
+    expect(parseAppHash("#/settings/library")).toEqual({ section: "chat", page: "library" });
   });
   it("keeps a specific conversation addressable", () => {
     expect(parseAppHash("#/chat/42")).toEqual({ section: "chat", conversationId: 42 });
@@ -74,7 +74,6 @@ describe("account settings route", () => {
     expect(parseAppHash("#/settings/account")).toEqual({ section: "settings", page: "account" });
     expect(appRouteHash({ section: "settings", page: "account" })).toBe("#/settings/account");
     expect(parseAppHash("#/library?return=workbench")).toEqual({ section: "chat", page: "library" });
-    expect(appRouteHash({ section: "settings", page: "library" })).toBe("#/settings/library");
   });
 });
 

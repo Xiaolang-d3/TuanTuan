@@ -13,5 +13,9 @@
 .task-center-controls [aria-pressed="true"] { border-color: currentColor; }
 .task-center-list { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
 .task-center-list li { padding: 10px; border: 1px solid var(--color-border); border-radius: 10px; overflow-wrap: anywhere; }
+.task-center-list li:focus { outline: none; }
+.task-center-list li:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.task-center-list .task-center-row-selected { border-color: currentColor; }
+.task-center-located { padding: 8px 10px; border: 1px solid currentColor; border-radius: 8px; font-weight: 600; }
 .task-center-list small { display: block; margin-top: 3px; }
 .task-center-list button, .task-center-header button { flex-shrink: 0; }

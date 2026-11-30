@@ -51,7 +51,7 @@ function setup(initial = fixtureFeed()) {
   });
   const onAnalyze = vi.fn(async () => {});
   const onLibraryChanged = vi.fn(async () => {});
-  const props = { fetchJson: request as FetchJson, accountName: "测试开发者", accountKey: "qa-account", onAnalyze, onLibraryChanged };
+  const props = { fetchJson: request as FetchJson, accountName: "测试开发者", accountKey: "qa-account", onAnalyze, onLibraryChanged, onOpenTask: vi.fn(), onOpenTaskCenter: vi.fn(), onOpenLibrarySource: vi.fn() };
   return { ...props, request, getSnapshot: () => snapshot, updateSnapshot: (value: HomeFeedResponse) => { snapshot = value; }, render: () => render(<HomePage {...props} />) };
 }
 async function load() { await screen.findByRole("link", { name: "测试 Agent 更新 1" }); }
@@ -250,7 +250,7 @@ describe("developer HomePage", () => {
     const updates = screen.getByRole("button", { name: "团团动态" });
     expect(updates).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("heading", { name: "更新日志精选" })).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "打开任务中心" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "打开任务中心" })).toBeVisible();
     expect(screen.getByRole("link", { name: "打开资料库" })).toBeVisible();
     expect(trending).toHaveAttribute("aria-selected", "true");
 
@@ -315,11 +315,11 @@ describe("developer HomePage", () => {
     opener.focus();
     fireEvent.keyDown(opener, { key: "ArrowDown" });
     const menu = await screen.findByRole("menu");
-    const bookmark = within(menu).getByRole("menuitem", { name: "收藏" });
     const save = within(menu).getByRole("menuitem", { name: "存入文件库" });
-    await waitFor(() => expect(bookmark).toHaveFocus());
-    fireEvent.keyDown(bookmark, { key: "ArrowDown" });
+    const analyze = within(menu).getByRole("menuitem", { name: "交给 AI 分析" });
     await waitFor(() => expect(save).toHaveFocus());
+    fireEvent.keyDown(save, { key: "ArrowDown" });
+    await waitFor(() => expect(analyze).toHaveFocus());
     fireEvent.keyDown(save, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
     await waitFor(() => expect(opener).toHaveFocus());
@@ -365,9 +365,9 @@ describe("developer HomePage", () => {
     const more = within(favorites).getByRole("button", { name: "更多：测试 Agent 更新 1" });
     more.focus();
     fireEvent.keyDown(more, { key: "ArrowDown" });
-    const unbookmark = screen.getByRole("menuitem", { name: "取消收藏" });
-    await waitFor(() => expect(unbookmark).toHaveFocus());
-    fireEvent.keyDown(unbookmark, { key: "Escape" });
+    const saveItem = screen.getByRole("menuitem", { name: "存入文件库" });
+    await waitFor(() => expect(saveItem).toHaveFocus());
+    fireEvent.keyDown(saveItem, { key: "Escape" });
     expect(screen.getByRole("dialog", { name: "我的收藏" })).toBe(favorites);
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     await waitFor(() => expect(more).toHaveFocus());

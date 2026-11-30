@@ -29,7 +29,7 @@ test("unconfigured image workspace guides users to image model settings", async 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`${origin}/#/images`);
   const guide = page.getByRole("region", { name: "尚未配置模型" });
-  await expect(guide.getByText("还没有可用的图片模型")).toBeVisible();
+  await expect(guide.getByText("团团暂不提供免费图片模型，请配置自己的模型服务后开始创作。", { exact: true })).toBeVisible();
   await page.screenshot({ path: resolve(output, "onboarding-desktop.png"), animations: "disabled" });
   await page.setViewportSize({ width: 390, height: 844 });
   const tutorial = guide.getByText("模型接入说明和配置教程");

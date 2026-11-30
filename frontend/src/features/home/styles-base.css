@@ -229,6 +229,7 @@
 .home-workspace-title { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; line-height: 22px; font-weight: 600; white-space: nowrap; }
 .home-workspace-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .home-workspace-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px; border-radius: 8px; font-size: 13px; line-height: 20px; }
+button.home-workspace-row { width: 100%; border: 0; background: transparent; text-align: start; cursor: pointer; }
 .home-workspace-row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .home-workspace-row time { flex: none; font-size: 12px; line-height: 16px; }
 .home-workspace-chip { flex: none; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 12px; line-height: 20px; }

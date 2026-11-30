@@ -1,0 +1,34 @@
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { createApiClient } from "../../api/client";
+import { WorksPage } from "./WorksPage";
+
+afterEach(cleanup);
+
+it("为每张作品卡片只保留一个可聚焦的打开入口，标题和封面共用它", async () => {
+  const fetchJson = vi.fn(async (endpoint: string) => {
+    if (endpoint === "/works/final") return { items: [{ id: "final", kind: "document", filename: "周报.md", created_at: "2026-11-20", size: 128 }] };
+    if (endpoint === "/documents") return { documents: [{ document_id: "original", title: "月报", conversation_id: 7, created_at: "2026-11-19" }] };
+    return { items: [], has_more: false };
+  });
+  const onOpenRecord = vi.fn();
+  render(<WorksPage apiBase="/api" accessToken="" ready fetchJson={fetchJson as ReturnType<typeof createApiClient>}
+    onOpenImages={vi.fn()} onOpenRecord={onOpenRecord}/>);
+
+  const finalized = await screen.findByRole("button", { name: "打开 周报.md" });
+  const original = await screen.findByRole("button", { name: "打开 月报" });
+  for (const card of screen.getAllByRole("article")) {
+    expect(within(card).getAllByRole("button")).toHaveLength(1);
+  }
+  expect(within(finalized).getByText("Markdown")).toBeVisible();
+  finalized.focus();
+  expect(finalized).toHaveFocus();
+  fireEvent.click(within(finalized).getByText("周报.md"));
+  const detail = screen.getByRole("dialog", { name: "作品详情" });
+  expect(within(detail).getByRole("button", { name: "下载定稿" })).toBeEnabled();
+  fireEvent.click(within(detail).getByRole("button", { name: "关闭详情" }));
+  expect(finalized).toHaveFocus();
+
+  fireEvent.click(original);
+  expect(onOpenRecord).toHaveBeenCalledExactlyOnceWith({ kind: "document", id: "original", conversation_id: 7 });
+});

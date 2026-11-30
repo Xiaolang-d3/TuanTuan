@@ -118,6 +118,9 @@ describe("file library", () => {
     expect(within(gallery).queryByRole("button", { name: "操作 海边照片" })).not.toBeInTheDocument();
     expect(within(gallery).queryByText("海边照片")).not.toBeInTheDocument();
     expect(gallery.querySelectorAll("button")).toHaveLength(1);
+    expect(screen.getByRole("contentinfo")).toHaveTextContent("单击文件行快速预览");
+    expect(screen.getByRole("contentinfo")).toHaveTextContent("双击完整打开");
+    expect(screen.getByRole("contentinfo")).toHaveTextContent("单击图片打开大图");
     fireEvent.click(screen.getByLabelText("选择当前全部文件"));
     expect(screen.getByText("已选 1 个文件")).toBeInTheDocument();
     expect(screen.getByLabelText("选择 读书笔记")).toBeChecked();
@@ -173,10 +176,10 @@ describe("file library", () => {
     expect(collection.closest("label")).toHaveClass("is-active");
     expect(directory).toHaveValue("3");
     expect(screen.getByText("没有找到匹配的文件")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
-    expect(directory).toHaveValue("all");
+    fireEvent.click(screen.getByRole("button", { name: "清除筛选"}));
+    expect(directory).toHaveValue("3");
     expect(collection).toHaveValue("all");
-    expect(directory.closest("label")).not.toHaveClass("is-active");
+    expect(directory.closest("label")).toHaveClass("is-active");
     expect(collection.closest("label")).not.toHaveClass("is-active");
   });
   it("shows the selected time order and sorts files accordingly", () => {
@@ -308,10 +311,10 @@ describe("file library", () => {
     fireEvent.click(screen.getByRole("button", { name: "图像" }));
     expect(screen.getByLabelText("筛选目录")).toHaveValue("3");
     expect(screen.getByLabelText("搜索文件名或内容")).toHaveValue("笔记");
-    fireEvent.click(screen.getByRole("button", { name: "清除搜索和筛选" }));
-    expect(screen.getByLabelText("筛选目录")).toHaveValue("all");
+    fireEvent.click(screen.getByRole("button", { name: "清除筛选"}));
+    expect(screen.getByLabelText("筛选目录")).toHaveValue("3");
     expect(screen.getByLabelText("搜索文件名或内容")).toHaveValue("");
-    expect(screen.getByRole("button", { name: "图像" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "全部" })).toHaveAttribute("aria-current", "page");
   });
   it("opens images in a large viewer instead of the document side panel", async () => {
     vi.stubGlobal("URL", { createObjectURL: vi.fn().mockReturnValue("blob:library-cat"), revokeObjectURL: vi.fn() });
@@ -361,6 +364,7 @@ describe("file library", () => {
     view.rerender(<LibraryPage {...p} sources={[{ ...source, trashed_at: "2026-10-06T08:00:00Z" }]} />);
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("文件范围"), { target: { value: "trash" } });
+    expect(screen.getByText("恢复后可预览文件")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "恢复 读书笔记" }));
     await waitFor(() => expect(p.onOrganizeSource).toHaveBeenCalledWith(7, { trashed: false }));
     await waitFor(() => expect(screen.getByRole("button", { name: "恢复 读书笔记" })).not.toBeDisabled());
@@ -476,9 +480,10 @@ describe("file library", () => {
     expect(await screen.findByText("对话纪要")).toBeInTheDocument();
     expect(screen.queryByText("读书笔记")).not.toBeInTheDocument();
     expect(screen.queryByText("其他目录")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+    fireEvent.click(screen.getByRole("button", { name: "清除筛选"}));
     expect(screen.getByText("读书笔记")).toBeInTheDocument();
-    expect(screen.getByLabelText("搜索文件名或内容")).toHaveValue("正文关键词");
+    expect(screen.getByLabelText("搜索文件名或内容")).toHaveValue("");
+    expect(screen.getByLabelText("筛选目录")).toHaveValue("3");
   });
   it("clears selections when a filter hides their files", () => {
     renderWithTools(<LibraryPage {...props()} />);

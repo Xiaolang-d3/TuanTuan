@@ -36,7 +36,7 @@ export function releaseReadable(item: HomeRelease): HomeReadableItem {
   return { kind: "release", id: item.id, title: `${item.name} ${item.version}`, summary: item.changes.join("\n"), url: item.url, source: item.repo, published_at: item.published_at };
 }
 
-export type FeedMenuAction = "bookmark" | "save" | "analyze" | "copy" | "hide";
+export type FeedMenuAction = "save" | "analyze" | "copy" | "hide";
 export type OnFeedMenuAction = (action: FeedMenuAction, item: HomeReadableItem, trigger: HTMLButtonElement) => void;
 
 type ActionsProps = {
@@ -51,7 +51,6 @@ export function FeedActions({ item, bookmarked, busy, onBookmark, onMenuAction }
   const trigger = useRef<HTMLButtonElement>(null);
   const openingSaveDialog = useRef(false);
   const actions = [
-    { id: "bookmark", label: bookmarked ? "取消收藏" : "收藏", icon: Bookmark },
     { id: "save", label: "存入文件库", icon: FolderPlus },
     { id: "analyze", label: "交给 AI 分析", icon: Sparkles },
     { id: "copy", label: "复制链接", icon: Copy },

@@ -131,7 +131,7 @@ describe("AppIdentityMenu", () => {
       <AppIdentityMenu
         userEmail="owner@example.com"
         activeView="settings"
-        settingsPage="library"
+        settingsPage="model"
         onOpenAccount={onOpenAccount}
         onOpenSettings={onOpenSettings}
         onLogout={vi.fn()}
@@ -157,7 +157,7 @@ describe("AppIdentityMenu", () => {
     expect(onOpenAccount).toHaveBeenCalledOnce();
   });
 
-  it.each<SettingsPage>(["overview", "account", "library", "model", "appearance", "agent"])(
+  it.each<SettingsPage>(["overview", "account", "model", "appearance", "agent"])(
     "indicates the active settings destination on %s",
     (settingsPage) => {
       render(<AppIdentityMenu userEmail="owner@example.com" activeView="settings" settingsPage={settingsPage}

@@ -17,24 +17,30 @@ function fixtureWorkspace(): HomeWorkspaceResponse {
   };
 }
 
+const noop = () => {};
+
+function view(props: Partial<Parameters<typeof HomeWorkspaceBar>[0]> = {}) {
+  return render(<HomeWorkspaceBar workspace={null} loading={false} error={null} now={now} onRefresh={noop} onOpenTask={noop} onOpenTaskCenter={noop} onOpenLibrarySource={noop} {...props} />);
+}
+
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("HomeWorkspaceBar", () => {
   it("shows skeletons while the first workspace response is loading", () => {
-    render(<HomeWorkspaceBar workspace={null} loading error={null} now={now} onRefresh={() => {}} />);
+    view({ loading: true });
     expect(screen.getByRole("status", { name: "工作区加载中" })).toBeInTheDocument();
     expect(screen.queryByRole("heading")).not.toBeInTheDocument();
   });
 
   it("reports a failed first load and retries on demand", () => {
     const onRefresh = vi.fn();
-    render(<HomeWorkspaceBar workspace={null} loading={false} error="工作区连接失败" now={now} onRefresh={onRefresh} />);
+    view({ error: "工作区连接失败", onRefresh });
     expect(screen.getByRole("alert")).toHaveTextContent("工作区连接失败");
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
-  it("links conversations to the chat, jobs to the task center, weixin to channels, and library rows to the library", () => {
+  it("opens the exact task and library row the user picked instead of a generic page", () => {
     const workspace = fixtureWorkspace();
     workspace.conversations.items = [
       { id: 1, title: "周报整理", last_message_at: "2026-10-08T01:00:00Z", task_status: "active" },
@@ -46,26 +52,30 @@ describe("HomeWorkspaceBar", () => {
     ];
     workspace.jobs.pending_confirmations = [{ id: "j3", kind: "task", display_title: "确认执行方案", status: "pending", created_at: "2026-10-08T00:20:00Z" }];
     workspace.weixin = { connected: true, unread_count: 3 };
-    workspace.library_recent.items = [{ id: 1, title: "架构笔记", kind: "note", created_at: "2026-10-07T02:00:00Z" }];
-    render(<HomeWorkspaceBar workspace={workspace} loading={false} error={null} now={now} onRefresh={() => {}} />);
+    workspace.library_recent.items = [{ id: 7, title: "架构笔记", kind: "note", created_at: "2026-10-07T02:00:00Z" }];
+    const onOpenTask = vi.fn();
+    const onOpenLibrarySource = vi.fn();
+    view({ workspace, onOpenTask, onOpenLibrarySource });
     expect(screen.getByRole("link", { name: /周报整理/ })).toHaveAttribute("href", "#/chat/1");
-    expect(screen.getByRole("link", { name: /整理资料/ })).toHaveAttribute("href", "#/settings/extensions");
-    expect(screen.getByRole("link", { name: /确认执行方案/ })).toHaveAttribute("href", "#/settings/extensions");
+    fireEvent.click(screen.getByRole("button", { name: /整理资料/ }));
+    expect(onOpenTask).toHaveBeenCalledWith("j1");
     expect(screen.getByText("待确认")).toBeInTheDocument();
     expect(screen.getByText("2 个进行中")).toBeInTheDocument();
     const weixinCard = screen.getByRole("heading", { name: "微信" }).closest("section")!;
     expect(weixinCard).toHaveTextContent("有 3 条未读消息");
     expect(within(weixinCard).getByRole("link", { name: "去查看" })).toHaveAttribute("href", "#/settings/channels");
-    expect(screen.getByRole("link", { name: /架构笔记/ })).toHaveAttribute("href", "#/chat/library");
+    fireEvent.click(screen.getByRole("button", { name: /架构笔记/ }));
+    expect(onOpenLibrarySource).toHaveBeenCalledWith(7);
+    expect(screen.queryByRole("link", { name: /架构笔记/ })).not.toBeInTheDocument();
   });
 
   it("caps conversations at three and jobs at five", () => {
     const workspace = fixtureWorkspace();
     workspace.conversations.items = Array.from({ length: 4 }, (_, index) => ({ id: index, title: `会话 ${index}`, last_message_at: null, task_status: "" }));
     workspace.jobs.running = Array.from({ length: 6 }, (_, index) => ({ id: `j${index}`, kind: "task", display_title: `任务 ${index}`, status: "running", created_at: null }));
-    render(<HomeWorkspaceBar workspace={workspace} loading={false} error={null} now={now} onRefresh={() => {}} />);
+    view({ workspace });
     expect(screen.getAllByRole("link", { name: /^会话 / })).toHaveLength(3);
-    expect(screen.getAllByRole("link", { name: /^任务 / })).toHaveLength(5);
+    expect(screen.getAllByRole("button", { name: /^任务 / })).toHaveLength(5);
   });
 
   it("shows block errors instead of broken lists", () => {
@@ -73,25 +83,33 @@ describe("HomeWorkspaceBar", () => {
     workspace.conversations.items = [{ id: 0, title: "会话 0", last_message_at: null, task_status: "" }];
     workspace.conversations.error = "会话加载失败";
     workspace.library_recent.error = "资料库加载失败";
-    render(<HomeWorkspaceBar workspace={workspace} loading={false} error={null} now={now} onRefresh={() => {}} />);
+    view({ workspace });
     expect(screen.getByText("会话加载失败")).toBeInTheDocument();
     expect(screen.getByText("资料库加载失败")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /^会话 / })).not.toBeInTheDocument();
   });
 
   it("guides empty states to the matching entry points", () => {
-    render(<HomeWorkspaceBar workspace={fixtureWorkspace()} loading={false} error={null} now={now} onRefresh={() => {}} />);
+    const onOpenTaskCenter = vi.fn();
+    view({ workspace: fixtureWorkspace(), onOpenTaskCenter });
     expect(screen.getByRole("heading", { name: "最近会话" }).querySelector(".lucide-message-circle")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "开始一个新会话" })).toHaveAttribute("href", "#/chat");
-    expect(screen.getByRole("link", { name: "打开任务中心" })).toHaveAttribute("href", "#/settings/extensions");
+    fireEvent.click(screen.getByRole("button", { name: "打开任务中心" }));
+    expect(onOpenTaskCenter).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("link", { name: "绑定微信" })).toHaveAttribute("href", "#/settings/channels");
     expect(screen.getByRole("link", { name: "打开资料库" })).toHaveAttribute("href", "#/chat/library");
+  });
+
+  it("does not promise always-on task syncing when the card only polls running jobs", () => {
+    view({ workspace: fixtureWorkspace() });
+    expect(screen.queryByText(/实时同步/)).not.toBeInTheDocument();
+    expect(screen.getByText(/新任务运行时会显示在这里/)).toBeInTheDocument();
   });
 
   it("shows a quiet weixin state without unread messages", () => {
     const workspace = fixtureWorkspace();
     workspace.weixin = { connected: true, unread_count: 0 };
-    render(<HomeWorkspaceBar workspace={workspace} loading={false} error={null} now={now} onRefresh={() => {}} />);
+    view({ workspace });
     expect(screen.getByText("暂无未读消息。")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "微信设置" })).toHaveAttribute("href", "#/settings/channels");
   });
@@ -99,7 +117,7 @@ describe("HomeWorkspaceBar", () => {
   it("prefers the live SSE weixin status over the workspace snapshot", () => {
     const workspace = fixtureWorkspace();
     workspace.weixin = { connected: true, unread_count: 3 };
-    render(<HomeWorkspaceBar workspace={workspace} loading={false} error={null} now={now} onRefresh={() => {}} weixinLive={{ connected: true, unread_count: 7 }} />);
+    view({ workspace, weixinLive: { connected: true, unread_count: 7 } });
     const weixinCard = screen.getByRole("heading", { name: "微信" }).closest("section")!;
     expect(weixinCard).toHaveTextContent("有 7 条未读消息");
   });
@@ -107,7 +125,7 @@ describe("HomeWorkspaceBar", () => {
   it("keeps cards visible during a background refresh", () => {
     const workspace = fixtureWorkspace();
     workspace.conversations.items = [{ id: 1, title: "周报整理", last_message_at: null, task_status: "" }];
-    render(<HomeWorkspaceBar workspace={workspace} loading error={null} now={now} onRefresh={() => {}} />);
+    view({ workspace, loading: true });
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /周报整理/ })).toBeInTheDocument();
   });

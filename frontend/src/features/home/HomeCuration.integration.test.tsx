@@ -28,7 +28,7 @@ function setup(enabled = true) {
     if (path === "/home/feed/curation") feed = { ...feed, curation: { ...feed.curation!, status: "generating" } };
     return structuredClone(feed) as never;
   }) as Mock<FetchJson> & FetchJson;
-  render(<HomePage fetchJson={client} accountName="开发者" accountKey="curation-account" onAnalyze={vi.fn()} onLibraryChanged={vi.fn()} />);
+  render(<HomePage fetchJson={client} accountName="开发者" accountKey="curation-account" onAnalyze={vi.fn()} onLibraryChanged={vi.fn()} onOpenTask={vi.fn()} onOpenTaskCenter={vi.fn()} onOpenLibrarySource={vi.fn()} />);
   return client;
 }
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });

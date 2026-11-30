@@ -32,7 +32,7 @@ describe("product pages", () => {
     const file=new Blob(["independent bytes"]);const api={works:vi.fn().mockResolvedValue({items:[{id:"work1",created_at:"2026-11-19",asset:{id:"source",original_filename:"定稿.png"}}]}),workFile:vi.fn().mockResolvedValue(file),workThumbnail:vi.fn().mockResolvedValue(new Blob())};
     vi.spyOn(imageApi,"createImageStudioApi").mockReturnValue(api as unknown as imageApi.ImageStudioApi);
     render(<WorksPage apiBase="/api" accessToken="" ready fetchJson={vi.fn().mockResolvedValue({items:[]}) as ReturnType<typeof createApiClient>} onOpenImages={vi.fn()}/>);
-    fireEvent.click(await screen.findByRole("button",{name:"查看作品"}));const dlg=screen.getByRole("dialog",{name:"作品详情"});
+    fireEvent.click(await screen.findByRole("button",{name:"打开 定稿.png"}));const dlg=screen.getByRole("dialog",{name:"作品详情"});
     await waitFor(()=>expect(within(dlg).getByText("下载原图")).toBeEnabled());fireEvent.click(within(dlg).getByText("下载原图"));expect(api.workFile).toHaveBeenCalledWith("work1",expect.any(AbortSignal));expect(downloadBlob).toHaveBeenCalledWith(file,"定稿.png");
   });
 
