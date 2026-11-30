@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from .. import qq_auth
 from ..config import get_settings
+from ..web_session import WEB_SESSION_TTL, request_authorization, set_web_session, wants_web_session, web_session_payload
 
 
 router = APIRouter()
@@ -45,7 +46,7 @@ def start(request: Request, response: Response) -> dict[str, str]:
 
 @router.post("/auth/qq/bind/start")
 def start_binding(request: Request, response: Response) -> dict[str, str]:
-    return _start(request, response, request.headers.get("Authorization", ""))
+    return _start(request, response, request_authorization(request) or "")
 
 
 @router.get("/api/auth/qq/callback", include_in_schema=False)
@@ -88,12 +89,17 @@ def callback(request: Request) -> RedirectResponse:
 @router.post("/auth/qq/finish")
 def finish(request: Request, response: Response, decision: QqDecision | None = None) -> dict:
     _origin(request, require_origin=True)
+    web = wants_web_session(request)
     result = qq_auth.finish_flow(
         get_settings(), request.cookies.get(_BROWSER_COOKIE, ""), request.cookies.get(_RESULT_COOKIE, ""),
-        request.headers.get("Authorization"),
+        request_authorization(request),
         action=decision.action if decision else None, confirmation=decision.confirmation if decision else "",
+        ttl_seconds=WEB_SESSION_TTL if web else None,
     )
     if "confirmation" not in result:
         response.delete_cookie(_BROWSER_COOKIE, **_COOKIE_OPTIONS)
         response.delete_cookie(_RESULT_COOKIE, **_COOKIE_OPTIONS)
+    if web and "access_token" in result:
+        set_web_session(request, response, result["access_token"])
+        return web_session_payload(result["access_token"], result["user"])
     return result

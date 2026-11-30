@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AgentSubscriber, HttpAgent as HttpAgentType } from "@ag-ui/client";
 import { createApiClient, fetchWithTimeout } from "../../api/client";
+import { sessionHeaders } from "../../api/sessionHeaders";
 import { createClientId } from "../../api/clientId";
 import { interruptedRunRetryDraft, type DurableAgentRunSummary } from "../../durable-agent-run";
 import type { AgentRunResult, ChatAttachment, ChatMessage, ChatRetryDraft, WebSearchSourcePreference, WebSearchTopic } from "../../features/chat/types";
@@ -93,7 +94,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       parsedText = details.parsed_text;
     }
     const response = await fetchWithTimeout(`${apiBase}/${attachment.origin === "generated" ? "chat-assets" : "attachments"}/${encodeURIComponent(attachment.id)}/file`, {
-      headers: { Authorization: `Bearer ${accessToken}` },
+      headers: sessionHeaders(apiBase, accessToken),
       signal
     });
     if (!response.ok) throw new Error(response.status === 404 ? "附件原文件不存在，可能已被移除" : "附件读取失败，请重试");
@@ -281,7 +282,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     const agent = new HttpAgent({
       url: `${apiBase}/ag-ui`,
       fetch: (url, requestInit) => fetchWithTimeout(url, requestInit, 600_000),
-      headers: { Authorization: `Bearer ${accessToken}` },
+      headers: sessionHeaders(apiBase, accessToken),
       agentId: "tuantuan",
       threadId: String(conversationId),
       initialMessages: [

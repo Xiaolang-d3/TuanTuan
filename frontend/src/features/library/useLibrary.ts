@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { createApiClient, fetchWithTimeout } from "../../api/client";
+import { sessionHeaders } from "../../api/sessionHeaders";
 import { emptyLibraryEditor } from "../../constants";
 import type {
   LibraryBundle,
@@ -207,7 +208,7 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
 
   async function loadLibraryOriginal(source: LibrarySourceDetail, signal?: AbortSignal) {
     const response = await fetchWithTimeout(`${apiBase}/library/sources/${source.id}/file`, {
-      headers: { Authorization: `Bearer ${accessToken}` },
+      headers: sessionHeaders(apiBase, accessToken),
       signal
     });
     if (!response.ok) throw new Error("原文件读取失败，请重试");

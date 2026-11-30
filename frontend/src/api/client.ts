@@ -1,4 +1,5 @@
 import { consumeEvents } from './events';
+import { requestSessionReference, sessionHeaders } from './sessionHeaders';
 
 const DEFAULT_API_TIMEOUT_MS = 30_000;
 
@@ -16,6 +17,10 @@ type DesktopInvoke = <T>(command: string, args?: Record<string, unknown>) => Pro
 type DesktopListen = (event: string, handler: (event: { payload: DesktopStreamEvent }) => void) => Promise<() => void>;
 
 export const SESSION_EXPIRED_EVENT = "tuantuan:session-expired";
+
+function notifySessionExpired(token?: string) {
+  if (token) window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT, { detail: { token } }));
+}
 
 export class ApiError extends Error {
   constructor(message: string, public readonly status: number, public readonly retryAfterSeconds = 0, public readonly details: Record<string, unknown> | null = null) {
@@ -303,10 +308,7 @@ export async function fetchWithTimeout(
   try {
     const response = await tauriAwareFetch(input, { ...options, signal: controller.signal }, timeoutMs, !!streamIdleTimeoutMs);
     if (controller.signal.aborted) throw abortReason(controller.signal);
-    const authorization = new Headers(options.headers).get("Authorization");
-    if (response.status === 401 && authorization?.startsWith("Bearer ")) {
-      window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT, { detail: { token: authorization.slice(7) } }));
-    }
+    if (response.status === 401) notifySessionExpired(requestSessionReference(new Headers(options.headers)));
     if (response.body && (response.headers.get("Content-Type") ?? "").toLowerCase().includes("text/event-stream")) {
       streaming = true;
       if (streamIdleTimeoutMs) armTimeout(streamIdleTimeoutMs);
@@ -363,7 +365,7 @@ type ApiClient = (<T>(path: string, options?: RequestInit, timeoutMs?: number) =
 export function createApiClient(apiBase: string, accessToken?: string): ApiClient {
   async function fetchJson<T>(path: string, options?: RequestInit, timeoutMs = DEFAULT_API_TIMEOUT_MS): Promise<T> {
     const headers = new Headers(options?.headers);
-    if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+    for (const [name, value] of Object.entries(sessionHeaders(apiBase, accessToken))) headers.set(name, value);
     const response = await fetchWithTimeout(`${apiBase}${path}`, { ...options, headers }, timeoutMs);
     if (!response.ok) {
       const body = await response.text().catch(() => "");
@@ -395,8 +397,8 @@ export function createApiClient(apiBase: string, accessToken?: string): ApiClien
     return response.json() as Promise<T>;
   }
   async function events(path: string, signal: AbortSignal, onEvent: (event: string, data: unknown) => void) {
-    const headers = new Headers({ Accept: 'text/event-stream' });
-    if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`);
+    const headers = new Headers({ Accept: 'text/event-stream', ...sessionHeaders(apiBase, accessToken) });
+    const requestToken = requestSessionReference(headers);
     const response = await fetchWithTimeout(`${apiBase}${path}`, { headers, signal, cache: 'no-store' }, DEFAULT_API_TIMEOUT_MS, 45_000);
     if (!response.ok) {
       await response.body?.cancel();
@@ -404,7 +406,7 @@ export function createApiClient(apiBase: string, accessToken?: string): ApiClien
     }
     await consumeEvents(response, (event, data) => {
       if (event === 'auth-expired') {
-        window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT, { detail: { token: accessToken } }));
+        notifySessionExpired(requestToken);
         throw new ApiError('登录已失效', 401);
       }
       onEvent(event, data);

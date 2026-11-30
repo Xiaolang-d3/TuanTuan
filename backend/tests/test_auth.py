@@ -338,6 +338,80 @@ def test_expired_session_is_rejected_and_cleaned_on_next_login(monkeypatch) -> N
         assert conn.execute("SELECT COUNT(*) FROM auth_sessions").fetchone()[0] == 1
 
 
+def test_web_login_expires_24_hours_after_sign_in_without_renewal(monkeypatch) -> None:
+    clock = [int(auth.time.time())]
+    monkeypatch.setattr(auth.time, "time", lambda: clock[0])
+    monkeypatch.setenv("AUTH_TOKEN_TTL_SECONDS", "300")
+    browser = TestClient(app, base_url="https://testserver")
+    credentials = {"email": "owner@example.com", "password": "a-long-test-password"}
+    desktop = browser.post("/auth/register", json=credentials)
+    assert "set-cookie" not in desktop.headers
+    bearer = {"Authorization": f"Bearer {desktop.json()['access_token']}"}
+    probe = {"X-Tuantuan-Session": "cookie"}
+    login = browser.post("/auth/login", json=credentials, headers=probe)
+    assert login.status_code == 200
+    session = login.json()
+    assert set(session) == {"user", "session_id", "expires_at"}
+    assert session["expires_at"] == clock[0] + 86400
+    cookie = login.headers["set-cookie"]
+    assert cookie.startswith("__Host-")
+    assert all(attribute in cookie for attribute in ("Max-Age=86400", "HttpOnly", "Secure", "Path=/", "SameSite=lax"))
+    assert "Domain=" not in cookie
+    assert browser.get("/auth/me", headers=bearer).json() == {"user": session["user"]}
+
+    clock[0] = session["expires_at"] - 1
+    assert browser.get("/auth/me", headers=bearer).status_code == 401
+    restored = browser.get("/auth/me", headers=probe)
+    assert restored.json() == session
+    assert "set-cookie" not in restored.headers
+    assert browser.get("/library", headers={"X-Tuantuan-Session": session["session_id"]}).status_code == 200
+
+    clock[0] += 1
+    assert browser.get("/auth/me", headers=probe).status_code == 401
+
+
+def test_web_password_rotation_and_logout_keep_session_scoped(monkeypatch) -> None:
+    clock = [int(auth.time.time())]
+    monkeypatch.setattr(auth.time, "time", lambda: clock[0])
+    browser = TestClient(app, base_url="http://localhost")
+    probe = {"X-Tuantuan-Session": "cookie"}
+    password = "a-long-test-password"
+    initial = browser.post("/auth/bootstrap", headers=probe, json={"email": "owner@example.com", "password": password})
+    assert initial.status_code == 200
+    assert initial.headers["set-cookie"].startswith("tuantuan_session=")
+    session = initial.json()
+    headers = {"X-Tuantuan-Session": session["session_id"]}
+    replay = TestClient(app, base_url="http://localhost", cookies=browser.cookies)
+    update = {"display_name": "网页用户"}
+    assert browser.patch("/auth/me", json=update).status_code == 401
+    assert browser.patch("/auth/me", headers=probe, json=update).status_code == 401
+    assert browser.patch("/auth/me", headers={**headers, "Sec-Fetch-Site": "same-site"}, json=update).status_code == 403
+    assert browser.patch("/auth/me", headers={**headers, "Origin": "http://other.test"}, json=update).status_code == 403
+    assert browser.patch("/auth/me", headers=headers, json=update).json()["user"]["display_name"] == update["display_name"]
+
+    clock[0] += 3600
+    changed = browser.post("/auth/me/password", headers=headers, json={
+        "current_password": password, "new_password": "a-new-test-password",
+    })
+    assert changed.status_code == 200
+    rotated = changed.json()
+    assert rotated["session_id"] != session["session_id"]
+    assert rotated["expires_at"] == session["expires_at"]
+    assert "Max-Age=82800" in changed.headers["set-cookie"]
+    assert replay.get("/auth/me", headers=probe).status_code == 401
+    stale_logout = browser.post("/auth/logout", headers=headers)
+    assert stale_logout.status_code == 401
+    assert "set-cookie" not in stale_logout.headers
+    assert browser.get("/auth/me", headers=probe).json() == rotated
+
+    replay = TestClient(app, base_url="http://localhost", cookies=browser.cookies)
+    logout = browser.post("/auth/logout", headers={"X-Tuantuan-Session": rotated["session_id"]})
+    assert logout.status_code == 204
+    assert "Max-Age=0" in logout.headers["set-cookie"]
+    assert not browser.cookies
+    assert replay.get("/auth/me", headers=probe).status_code == 401
+
+
 def test_lockout_exposes_retry_after_and_expires(monkeypatch) -> None:
     monkeypatch.setenv("LOGIN_MAX_ATTEMPTS", "2")
     clock = [1000]

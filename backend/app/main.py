@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from .config import get_settings
 from .auth import current_user
+from .web_session import request_authorization
 from .workspace import ensure_workspace, use_workspace
 from .version import APP_VERSION
 from .api import router as api_router
@@ -250,7 +251,7 @@ async def require_login(request: Request, call_next: Any) -> Any:
             response.headers["X-Content-Type-Options"] = "nosniff"
             return response
     try:
-        user = current_user(request.headers.get("Authorization"))
+        user = current_user(request_authorization(request))
     except HTTPException as exc:
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail},
                             headers={**(exc.headers or {}), "Cache-Control": "no-store"})

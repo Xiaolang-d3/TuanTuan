@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccountSettingsPage } from "./AccountSettingsPage";
+import { cookieSessionReference, SESSION_HEADER } from "../../api/sessionHeaders";
 import type { AuthUser } from "../../components/AuthGate";
 
 const raster = vi.hoisted(() => ({ presetAvatarFile: vi.fn<(preset: { id: string }) => Promise<File>>() }));
@@ -128,6 +129,26 @@ describe("AccountSettingsPage", () => {
 
     await waitFor(() => expect(onPasswordChanged).toHaveBeenCalledWith("token-2", nextUser));
     expect(await screen.findByText("密码已更新，当前登录仍然有效")).toBeInTheDocument();
+  });
+
+  it("replaces the Cookie session reference and keeps the server deadline after a password change", async () => {
+    const apiBase = window.location.origin;
+    const expiresAt = 1_800_000_000;
+    const onPasswordChanged = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe(`${apiBase}/auth/me/password`);
+      const headers = new Headers(init?.headers);
+      expect(headers.get(SESSION_HEADER)).toBe("old-session");
+      expect(headers.has("Authorization")).toBe(false);
+      return Response.json({ user: account, session_id: "rotated-session", expires_at: expiresAt });
+    }));
+    render(<AccountSettingsPage {...props({ apiBase, accessToken: cookieSessionReference("old-session"), onPasswordChanged })} />);
+    fireEvent.change(screen.getByLabelText("当前密码"), { target: { value: "old-password" } });
+    fireEvent.change(screen.getByLabelText("新密码"), { target: { value: "a long memorable phrase" } });
+    fireEvent.change(screen.getByLabelText("确认新密码"), { target: { value: "a long memorable phrase" } });
+    fireEvent.click(screen.getByRole("button", { name: "更新密码" }));
+
+    await waitFor(() => expect(onPasswordChanged).toHaveBeenCalledWith(cookieSessionReference("rotated-session"), account, expiresAt * 1000));
   });
 
   it("requires the new policy at password change and leaves the old password unrestricted", () => {

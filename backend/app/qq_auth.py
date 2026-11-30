@@ -125,8 +125,9 @@ def new_result(settings: Settings, browser: str, session_hash: str | None, subje
 
 def finish_flow(
     settings: Settings, browser: str, ticket: str, authorization: str | None,
-    *, action: Literal["create", "bind"] | None = None, confirmation: str = "",
+    *, action: Literal["create", "bind"] | None = None, confirmation: str = "", ttl_seconds: int | None = None,
 ) -> dict:
+    """消费 QQ 授权结果并完成绑定或登录，登录时可指定令牌有效期。"""
     if not _OPAQUE.fullmatch(ticket) or not _OPAQUE.fullmatch(browser):
         raise HTTPException(status_code=400, detail="QQ 授权已失效，请重新开始")
     ticket_hash = _token_hash(ticket)
@@ -178,4 +179,4 @@ def finish_flow(
     with _connect_auth() as conn:
         conn.execute("BEGIN IMMEDIATE")
         ensure_workspace(user_id)
-    return {"access_token": _issue_token(user_row), "token_type": "bearer", "user": get_account(user_id)}
+    return {"access_token": _issue_token(user_row, ttl_seconds=ttl_seconds), "token_type": "bearer", "user": get_account(user_id)}

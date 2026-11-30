@@ -116,6 +116,39 @@ def test_register_and_return_to_the_same_qq_account(client, qq):
     assert first["access_token"] != second["access_token"]
 
 
+def test_web_qq_creation_and_return_issue_persistent_cookie(client, qq):
+    probe = {"X-Tuantuan-Session": "cookie"}
+    authorise(client, begin(client))
+    choice = finish(client, probe)
+    assert set(choice.json()) == {"confirmation"}
+    assert "set-cookie" not in choice.headers
+
+    created = finish(client, probe, action="create", **choice.json())
+    assert created.status_code == 200
+    assert set(created.json()) == {"user", "session_id", "expires_at"}
+    assert any("Max-Age=86400" in cookie for cookie in created.headers.get_list("set-cookie"))
+    assert client.get("/auth/me", headers=probe).json() == created.json()
+
+    authorise(client, begin(client))
+    returned = finish(client, probe)
+    assert returned.json()["user"] == created.json()["user"]
+    assert returned.json()["session_id"] != created.json()["session_id"]
+    assert any("Max-Age=86400" in cookie for cookie in returned.headers.get_list("set-cookie"))
+    assert client.get("/auth/me", headers=probe).json() == returned.json()
+
+
+def test_web_qq_binding_keeps_original_session(client, qq):
+    probe = {"X-Tuantuan-Session": "cookie"}
+    session = client.post("/auth/register", headers=probe, json={"email": EMAIL, "password": LOCAL_CREDENTIAL}).json()
+    headers = {"X-Tuantuan-Session": session["session_id"]}
+    authorise(client, begin(client, headers))
+    bound = finish(client, headers)
+    assert set(bound.json()) == {"user"}
+    assert bound.json()["user"]["qq_bound"] is True
+    assert all("Max-Age=0" in cookie for cookie in bound.headers.get_list("set-cookie"))
+    assert client.get("/auth/me", headers=probe).json() == {**session, **bound.json()}
+
+
 def test_binding_preserves_account_and_both_login_methods(client, qq):
     old_account = register(client)
     headers = bearer(old_account)

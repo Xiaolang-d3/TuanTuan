@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render as renderComponent, screen, waitFor } f
 import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthGate } from "./AuthGate";
+import { createApiClient } from "../api/client";
+import { SESSION_HEADER } from "../api/sessionHeaders";
 import { tokenStorageKey } from "../features/auth/session";
 import { ThemeProvider, THEME_STORAGE_KEY } from "../features/appearance/ThemeProvider";
 
@@ -11,6 +13,24 @@ function render(element: ReactElement) {
 
 function authConfig(setupRequired = false) {
   return new Response(JSON.stringify({ enabled: true, setup_required: setupRequired, registration_open: true }), { status: 200 });
+}
+
+function cookieSession(sessionId: string, user = { email: "owner@example.com" }, expiresAt = Math.floor(Date.now() / 1000) + 60) {
+  return Response.json({ session_id: sessionId, user, expires_at: expiresAt });
+}
+
+function missingCookie() {
+  return Response.json({ detail: "登录状态已失效，请重新登录" }, { status: 401 });
+}
+
+function noCookieOnRestore(handler: (input: RequestInfo | URL, init?: RequestInit) => Response | Promise<Response>) {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/auth/me")) {
+      expect(new Headers(init?.headers).get(SESSION_HEADER)).toBe("cookie");
+      return missingCookie();
+    }
+    return handler(input, init);
+  });
 }
 
 describe("AuthGate", () => {
@@ -26,14 +46,14 @@ describe("AuthGate", () => {
   });
 
   it("keeps the QQ entry hidden when the server has no QQ configuration field", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => authConfig()));
+    vi.stubGlobal("fetch", noCookieOnRestore(() => authConfig()));
     render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
     await screen.findByLabelText("邮箱");
     expect(screen.queryByRole("button", { name: "使用 QQ 登录" })).not.toBeInTheDocument();
   });
 
   it("shows QQ login without starting authorization when QQ is disabled", async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ qq_enabled: false, setup_required: false })));
+    const fetchMock = noCookieOnRestore(() => Response.json({ qq_enabled: false, setup_required: false }));
     vi.stubGlobal("fetch", fetchMock);
     render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
     const button = await screen.findByRole("button", { name: "使用 QQ 登录" });
@@ -43,12 +63,12 @@ describe("AuthGate", () => {
     expect(screen.queryByText(/QQ 登录暂未开通/)).not.toBeInTheDocument();
     expect(screen.queryByText(/只保存在这台设备/)).not.toBeInTheDocument();
     fireEvent.click(button);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(screen.getByRole("button", { name: "登录" })).toBeEnabled();
   });
 
   it("enables QQ registration and login when authorized by the service", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ qq_enabled: true, setup_required: false }))));
+    vi.stubGlobal("fetch", noCookieOnRestore(() => Response.json({ qq_enabled: true, setup_required: false })));
     render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
     const qqButton = await screen.findByRole("button", { name: "使用 QQ 登录" });
     expect(qqButton).toBeEnabled();
@@ -62,17 +82,20 @@ describe("AuthGate", () => {
 
   it("exchanges the QQ return once and removes the return flag", async () => {
     window.history.replaceState(null, "", "/?qq_auth=login");
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const fetchMock = noCookieOnRestore((input, init) => {
       if (String(input).endsWith("/auth/qq/finish")) {
         expect(init?.method).toBe("POST");
-        return new Response(JSON.stringify({ access_token: "qq-session", user: { id: 2, email: "internal@qq.tuantuan.invalid", qq_only: true } }));
+        const headers = new Headers(init?.headers);
+        expect(headers.get(SESSION_HEADER)).toBe("cookie");
+        expect(headers.has("Authorization")).toBe(false);
+        return cookieSession("qq-session", { email: "internal@qq.tuantuan.invalid" });
       }
       return authConfig();
     });
     vi.stubGlobal("fetch", fetchMock);
     render(<AuthGate apiBase={window.location.origin}>{(token) => <div>{token}</div>}</AuthGate>);
-    await screen.findByText("qq-session");
-    expect(window.sessionStorage.getItem(tokenStorageKey)).toBe("qq-session");
+    await screen.findByText("cookie:qq-session");
+    expect(window.sessionStorage.getItem(tokenStorageKey)).toBeNull();
     expect(window.location.search).toBe("");
     expect(fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/auth/qq/finish"))).toHaveLength(1);
   });
@@ -80,13 +103,14 @@ describe("AuthGate", () => {
   it("creates a QQ account only after the user chooses to create one", async () => {
     window.history.replaceState(null, "", "/?qq_auth=login");
     const decisions: string[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    vi.stubGlobal("fetch", noCookieOnRestore((input, init) => {
       if (!String(input).endsWith("/auth/qq/finish")) return authConfig();
+      expect(new Headers(init?.headers).get(SESSION_HEADER)).toBe("cookie");
       if (!init?.body) return Response.json({ confirmation: "first-qq" });
       const { action, confirmation } = JSON.parse(String(init.body));
       expect(confirmation).toBe("first-qq");
       decisions.push(action);
-      return Response.json({ access_token: "new-qq-session", user: { id: 2, email: "internal@qq.tuantuan.invalid", qq_only: true } });
+      return cookieSession("new-qq-session", { email: "internal@qq.tuantuan.invalid" });
     }));
 
     render(<AuthGate apiBase={window.location.origin}>{(token) => <div>{token}</div>}</AuthGate>);
@@ -94,7 +118,8 @@ describe("AuthGate", () => {
     expect(decisions).toEqual([]);
     expect(window.sessionStorage.getItem(tokenStorageKey)).toBeNull();
     fireEvent.click(create);
-    await screen.findByText("new-qq-session");
+    await screen.findByText("cookie:new-qq-session");
+    expect(window.sessionStorage.getItem(tokenStorageKey)).toBeNull();
     expect(decisions).toEqual(["create"]);
     expect(window.location.search).toBe("");
   });
@@ -103,7 +128,7 @@ describe("AuthGate", () => {
     window.history.replaceState(null, "", "/?qq_auth=login");
     let finishRegistration: (response: Response) => void = () => {};
     const pending = new Promise<Response>(resolve => { finishRegistration = resolve; });
-    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+    vi.stubGlobal("fetch", noCookieOnRestore((_input, init) =>
       init?.body ? pending : Response.json({ confirmation: "first-qq" })
     ));
 
@@ -120,18 +145,21 @@ describe("AuthGate", () => {
   it("binds the authorized QQ only after signing in to an existing email account", async () => {
     window.history.replaceState(null, "", "/?qq_auth=login");
     const existing = { id: 1, email: "owner@example.com", qq_bound: false };
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const fetchMock = noCookieOnRestore((input, init) => {
       const path = new URL(String(input)).pathname;
       if (path === "/auth/config") return authConfig();
       if (path === "/auth/login") {
         if (JSON.parse(String(init?.body)).email === "unknown@example.com") {
           return Response.json({ detail: "该邮箱尚未注册" }, { status: 404 });
         }
-        return Response.json({ access_token: "existing-session", user: existing });
+        expect(new Headers(init?.headers).get(SESSION_HEADER)).toBe("cookie");
+        return cookieSession("existing-session", existing);
       }
       if (path === "/auth/qq/finish" && !init?.body) return Response.json({ confirmation: "first-qq" });
       if (path === "/auth/qq/finish") {
-        expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer existing-session");
+        const headers = new Headers(init?.headers);
+        expect(headers.get(SESSION_HEADER)).toBe("existing-session");
+        expect(headers.has("Authorization")).toBe(false);
         expect(JSON.parse(String(init?.body))).toEqual({ action: "bind", confirmation: "first-qq" });
         return Response.json({ user: { ...existing, qq_bound: true } });
       }
@@ -149,9 +177,114 @@ describe("AuthGate", () => {
     expect(window.sessionStorage.getItem(tokenStorageKey)).toBeNull();
     fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: existing.email } });
     fireEvent.click(screen.getByRole("button", { name: "登录并绑定 QQ" }));
-    await screen.findByText("existing-session 已绑定");
-    expect(window.sessionStorage.getItem(tokenStorageKey)).toBe("existing-session");
+    await screen.findByText("cookie:existing-session 已绑定");
+    expect(window.sessionStorage.getItem(tokenStorageKey)).toBeNull();
     expect(window.location.search).toBe("");
+  });
+
+  it.each(["login", "register"])("requests a Cookie session for email %s and restores it after reopening", async (action) => {
+    const apiBase = window.location.origin;
+    let signedIn = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/config") return authConfig();
+      const headers = new Headers(init?.headers);
+      expect(headers.get(SESSION_HEADER)).toBe("cookie");
+      expect(headers.has("Authorization")).toBe(false);
+      if (path === `/auth/${action}`) signedIn = true;
+      else expect(path).toBe("/auth/me");
+      return signedIn ? cookieSession("email-session") : missingCookie();
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const gate = () => <AuthGate apiBase={apiBase}>{(_token, _logout, user) => <div>{user.email}</div>}</AuthGate>;
+    const initial = render(gate());
+    const email = await screen.findByLabelText("邮箱");
+    expect(screen.queryByText("登录状态已失效，请重新登录")).not.toBeInTheDocument();
+    if (action === "register") fireEvent.click(screen.getByRole("button", { name: "切换到注册" }));
+    fireEvent.change(email, { target: { value: "owner@example.com" } });
+    fireEvent.change(screen.getByLabelText("密码"), { target: { value: "a memorable test phrase" } });
+    if (action === "register") fireEvent.change(screen.getByLabelText("确认密码"), { target: { value: "a memorable test phrase" } });
+    fireEvent.click(screen.getByRole("button", { name: action === "register" ? "创建账号" : "登录" }));
+    await screen.findByText("owner@example.com");
+    expect(window.sessionStorage.getItem(tokenStorageKey)).toBeNull();
+    expect(window.localStorage.getItem(tokenStorageKey)).toBeNull();
+
+    initial.unmount();
+    fetchMock.mockClear();
+    render(gate());
+    await screen.findByText("owner@example.com");
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(`${apiBase}/auth/me`, expect.objectContaining({ cache: "no-store" }));
+    expect(window.sessionStorage.getItem(tokenStorageKey)).toBeNull();
+  });
+
+  it.each(["bind", "login"])("waits for Cookie restore before handling the QQ %s callback", async (intent) => {
+    window.history.replaceState(null, "", `/?qq_auth=${intent}`);
+    let finishRestore!: (response: Response) => void;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/auth/me")) return new Promise<Response>((resolve) => { finishRestore = resolve; });
+      expect(String(input)).toMatch(/\/auth\/qq\/finish$/);
+      expect(new Headers(init?.headers).get(SESSION_HEADER)).toBe("restored-session");
+      return Response.json({ user: { email: "owner@example.com", qq_bound: true } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AuthGate apiBase={window.location.origin}>{(token, _logout, user) => <div>{token} {user.qq_bound ? "已绑定" : "未绑定"}</div>}</AuthGate>);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await act(async () => finishRestore(cookieSession("restored-session")));
+    if (intent === "bind") {
+      expect(await screen.findByText("cookie:restored-session 已绑定")).toBeInTheDocument();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } else {
+      expect(await screen.findByText("请先退出当前账户，再使用 QQ 登录。")).toBeInTheDocument();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+    expect(window.location.search).toBe("");
+  });
+
+  it("keeps a newer Cookie session when a public login or an old request returns 401", async () => {
+    const apiBase = window.location.origin;
+    let rejectOldRequest!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/me") return cookieSession("old-session");
+      if (path === "/auth/config") return authConfig();
+      const header = new Headers(init?.headers).get(SESSION_HEADER);
+      if (path === "/protected" && header === "old-session") return new Promise<Response>((resolve) => { rejectOldRequest = resolve; });
+      expect(header).toBe(path === "/auth/login" ? "cookie" : "new-session");
+      return missingCookie();
+    }));
+    render(<AuthGate apiBase={apiBase}>{(token, _logout, user, update) => <>
+      <div>{token}</div>
+      <button onClick={() => { void createApiClient(apiBase, token)("/protected").catch(() => {}); }}>加载资料</button>
+      <button onClick={() => update("cookie:new-session", user, Date.now() + 60_000)}>轮换会话</button>
+    </>}</AuthGate>);
+    fireEvent.click(await screen.findByRole("button", { name: "加载资料" }));
+    fireEvent.click(screen.getByRole("button", { name: "轮换会话" }));
+    await act(async () => {
+      rejectOldRequest(missingCookie());
+      await expect(createApiClient(apiBase)("/auth/login", { method: "POST", headers: { [SESSION_HEADER]: "cookie" } })).rejects.toMatchObject({ status: 401 });
+    });
+    expect(screen.getByText("cookie:new-session")).toBeInTheDocument();
+    expect(window.sessionStorage.getItem(tokenStorageKey)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "加载资料" }));
+    await screen.findByLabelText("邮箱");
+    expect(screen.getByRole("status")).toHaveTextContent("登录状态已失效，请重新登录");
+  });
+
+  it("expires a restored Cookie session at the server deadline after password rotation", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-30T00:00:00Z"));
+    const expiresAt = Date.now() + 2000;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/auth/me")
+      ? cookieSession("before-rotation", undefined, expiresAt / 1000) : authConfig()));
+    await act(async () => { render(<AuthGate apiBase={window.location.origin}>{(token, _logout, user, update) => (
+      <button onClick={() => update("cookie:after-rotation", user, expiresAt)}>{token}</button>
+    )}</AuthGate>); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    fireEvent.click(screen.getByRole("button", { name: "cookie:before-rotation" }));
+    expect(screen.getByRole("button", { name: "cookie:after-rotation" })).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(screen.getByLabelText("邮箱")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("登录已到期");
   });
 
   it.each(["light", "dark", "blue"] as const)("switches the saved %s theme from the public navigation and preserves it on remount", async initial => {

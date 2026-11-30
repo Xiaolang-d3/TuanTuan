@@ -1,4 +1,5 @@
 import { createApiClient, fetchWithTimeout } from "../../api/client";
+import { sessionHeaders } from "../../api/sessionHeaders";
 import { createFinalWorksApi } from "../product/finalWorksApi";
 import { createActivityService, type BackgroundJob, type FileArtifact } from "./activity-service";
 
@@ -89,7 +90,7 @@ export function createPresentationService(apiBase: string, accessToken: string) 
     },
     async preview(artifact: FileArtifact, signal?: AbortSignal) {
       const response = await fetchWithTimeout(`${apiBase}/artifacts/${encodeURIComponent(artifact.id)}/versions/${artifact.version}/file`, {
-        headers: { Authorization: `Bearer ${accessToken}` }, signal, cache: "no-store"
+        headers: sessionHeaders(apiBase, accessToken), signal, cache: "no-store"
       });
       if (!response.ok) throw new Error("页面预览读取失败，请重试。");
       return URL.createObjectURL(await response.blob());

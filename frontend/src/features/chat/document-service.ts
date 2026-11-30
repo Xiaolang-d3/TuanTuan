@@ -1,4 +1,5 @@
 import { createApiClient, fetchWithTimeout } from "../../api/client";
+import { sessionHeaders } from "../../api/sessionHeaders";
 import type { ChatAttachment } from "./types";
 import type { LibrarySourceDetail } from "../../types";
 import { createDocumentExportService, type DocumentExportService } from "./document-export-service";
@@ -41,7 +42,7 @@ export function createDocumentService(apiBase: string, accessToken: string): Doc
     attach: (id, version, conversationId, key, signal) => post(`${path(id)}/versions/${version}/attachments`, { conversation_id: conversationId, idempotency_key: key }, signal),
     delete: (id, signal) => request(path(id), { method: "DELETE", signal }),
     async resource(id, resourceId, signal) {
-      const response = await fetchWithTimeout(`${apiBase}${path(id)}/resources/${encodeURIComponent(resourceId)}/file`, { signal, cache: "no-store", headers: { Authorization: `Bearer ${accessToken}` } });
+      const response = await fetchWithTimeout(`${apiBase}${path(id)}/resources/${encodeURIComponent(resourceId)}/file`, { signal, cache: "no-store", headers: sessionHeaders(apiBase, accessToken) });
       if (!response.ok) throw new Error("文档图片无法读取，请核对该保存版本的资源");
       return response.blob();
     },
