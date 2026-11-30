@@ -1,4 +1,5 @@
 import { ApiError, createApiClient, fetchWithTimeout } from "../../api/client";
+import { sessionHeaders } from "../../api/sessionHeaders";
 import type { ImageEditRequest, ImageEditResult } from "../chat/ImageEditor";
 import type { ChatAttachment } from "../chat/types";
 
@@ -49,7 +50,7 @@ export function createImageStudioApi(apiBase: string, accessToken: string, fetch
   const assetPath = (id: string) => `/chat-assets/${encodeURIComponent(id)}`;
   async function blob(path: string, signal?: AbortSignal): Promise<Blob> {
     // Use the shared desktop/web transport; image URLs alone must never grant access.
-    const response = await fetchWithTimeout(`${apiBase}${path}`, { signal, headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" });
+    const response = await fetchWithTimeout(`${apiBase}${path}`, { signal, headers: sessionHeaders(apiBase, accessToken), cache: "no-store" });
     if (!response.ok) throw new ApiError(response.status === 404 ? "找不到这张图片" : `无法读取图片（${response.status}）`, response.status);
     return response.blob();
   }

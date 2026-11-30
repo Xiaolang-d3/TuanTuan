@@ -2,6 +2,7 @@ import { createContext, lazy, Suspense, useEffect, useId, useMemo, useRef, useSt
 import { Tooltip } from "@base-ui/react/tooltip";
 import { ArrowUpRight, FileText, Library, Paperclip, X } from "lucide-react";
 import { createApiClient, fetchWithTimeout } from "../../api/client";
+import { sessionHeaders } from "../../api/sessionHeaders";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "../../components/ui/Dialog";
 import { locatorLabel, type LocalEvidence, type LocalSourceOriginal, type LocalSourcePreview } from "./local-evidence";
 import "./results.css";
@@ -136,7 +137,7 @@ export function LocalCitationProvider({ apiBase, accessToken, children }: { apiB
       loadPreview: (evidence, signal) => api(localCitationPath(evidence), { signal, cache: "no-store" }),
       async loadOriginal(original, signal) {
         const path = original.source_kind === "library" ? `library/sources/${original.source_id}` : `attachments/${encodeURIComponent(original.attachment_id || "")}`;
-        const response = await fetchWithTimeout(`${apiBase}/${path}/file`, { signal, cache: "no-store", headers: { Authorization: `Bearer ${accessToken}` } });
+        const response = await fetchWithTimeout(`${apiBase}/${path}/file`, { signal, cache: "no-store", headers: sessionHeaders(apiBase, accessToken) });
         if (!response.ok) throw new Error("原文件不可读取，请检查来源是否仍可访问");
         return response.blob();
       }

@@ -1,28 +1,34 @@
-import { expect, test } from "./test-fixtures";
+import { randomUUID } from "node:crypto";
+import { tokenStorageKey } from "../src/features/auth/session";
+import { expect, seedFirstRunDone, test } from "./test-fixtures";
 
 test.use({ baseURL: "http://127.0.0.1:4184" });
 
 test("new account imports, corrects and reviews knowledge through the real backend", async ({ page }) => {
+  const email = `reader-${randomUUID()}@local.test`;
+  await seedFirstRunDone(page, email);
   await page.goto("/");
-  await page.getByLabel("邮箱", { exact: true }).fill("reader@local.test");
+  await expect(page.getByRole("heading", { name: /创建本地账户|欢迎登录/ })).toBeVisible();
+  if (await page.getByRole("button", { name: "切换到注册", exact: true }).isVisible()) {
+    await page.getByRole("button", { name: "切换到注册", exact: true }).click();
+  }
+  await page.getByLabel("邮箱", { exact: true }).fill(email);
   await page.getByLabel("密码", { exact: true }).fill("synthetic-test-password");
   await page.getByLabel("确认密码", { exact: true }).fill("synthetic-test-password");
   await page.getByRole("button", { name: "创建账号", exact: true }).click();
-  await expect(page.getByRole("heading", { name: /reader/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "账号菜单", exact: true })).toBeVisible();
   await page.goto("/#/settings");
-  // 安全修复后令牌只写 sessionStorage：初次登录后同一标签页内的应用内跳转必须保住它，
-  // 而 localStorage 作为可被脚本长期读取的持久层不得再出现令牌。
-  const token = await page.evaluate(() => sessionStorage.getItem("tuantuan-auth-token"));
-  expect(token).toBeTruthy();
-  expect(await page.evaluate(() => localStorage.getItem("tuantuan-auth-token"))).toBeNull();
+  // 进入公开页面再返回工作区时，浏览器应继续使用同一会话。
+  const session = (await page.context().cookies()).find(cookie => cookie.name === "tuantuan_session");
+  expect(session).toMatchObject({ httpOnly: true, sameSite: "Lax" });
   await page.getByRole("link", { name: "了解 团团" }).click();
   await expect(page).toHaveURL(/#\/about$/);
   await expect(page.getByRole("heading", { name: /理解你的想法/ })).toBeVisible();
   await page.getByRole("link", { name: "返回应用", exact: true }).click();
   await expect(page).toHaveURL(/#\/settings$/);
   await expect(page.getByRole("button", { name: /账号与安全/ })).toBeVisible();
-  expect(await page.evaluate(() => sessionStorage.getItem("tuantuan-auth-token"))).toBe(token);
-  expect(await page.evaluate(() => localStorage.getItem("tuantuan-auth-token"))).toBeNull();
+  expect((await page.context().cookies()).find(cookie => cookie.name === "tuantuan_session")).toEqual(session);
+  expect(await page.evaluate(key => [sessionStorage.getItem(key), localStorage.getItem(key)], tokenStorageKey)).toEqual([null, null]);
   await page.goto("/#/library");
   await page.getByLabel("选择上传文件").setInputFiles([
     { name: "reading.md", mimeType: "text/markdown", buffer: Buffer.from("阅读结论：每周整理问题，联系 reader@example.test。") },

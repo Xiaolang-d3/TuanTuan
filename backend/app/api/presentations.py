@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..branding import env
 from ..config import get_settings, LOOPBACK_HOSTS
+from ..web_session import request_authorization
 from ..extensions.contracts import ExtensionContext
 from ..jobs.repository import JobConflict, JobNotFound
 from ..presentations.confirmation_sessions import ConfirmationSessions
@@ -211,7 +212,7 @@ def retry_presentation(job_id: str, payload: PresentationRetryInput):
 @router.post("/presentations/{job_id}/confirmation-session")
 def issue_confirmation_session(job_id: str, request: Request):
     origin = _origin(request)
-    authorization = request.headers.get("Authorization")
+    authorization = request_authorization(request)
     return _execute(lambda context: confirmation_sessions.issue(job_id, context, authorization or "", origin=origin))
 
 

@@ -2,7 +2,10 @@ import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, test, seedFirstRunDone, type Page } from "./test-fixtures";
 import { defaultAgentSettings } from "../src/constants";
+import { COOKIE_SESSION_MARKER, SESSION_HEADER } from "../src/api/sessionHeaders";
 import { tokenStorageKey } from "../src/features/auth/session";
+
+const sessionHeader = SESSION_HEADER.toLowerCase();
 
 const localAccount = {
   id: 1, email: "owner@example.test", display_name: "测试用户",
@@ -173,11 +176,14 @@ test("a first QQ authorization opens an account after the user confirms creation
   await mockWorkspace(page, qqAccount);
   const token = "qq-session-fixture";
   let creations = 0;
+  await page.route("**/auth/me", route => route.fulfill({ status: 401, json: { detail: "请先登录" } }));
   await page.route("**/auth/qq/finish", route => {
+    expect(route.request().headers()[sessionHeader]).toBe(COOKIE_SESSION_MARKER);
+    expect(route.request().headers().authorization).toBeUndefined();
     if (!route.request().postData()) return route.fulfill({ json: { confirmation: "first-qq" } });
     expect(route.request().postDataJSON()).toEqual({ action: "create", confirmation: "first-qq" });
     creations += 1;
-    return route.fulfill({ json: { access_token: token, user: qqAccount } });
+    return route.fulfill({ json: { session_id: token, expires_at: Math.floor(Date.now() / 1000) + 86_400, user: qqAccount } });
   });
   await page.goto("/?qq_auth=login#/settings/account");
   const create = page.getByRole("button", { name: "创建新账号" });
@@ -202,7 +208,7 @@ test("a first QQ authorization opens an account after the user confirms creation
   await expect(page.getByText(qqAccount.email, { exact: true })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "修改密码" })).toHaveCount(0);
   await expect(page).not.toHaveURL(/qq_auth=/);
-  expect(await page.evaluate(key => sessionStorage.getItem(key), tokenStorageKey)).toBe(token);
+  expect(await page.evaluate(key => sessionStorage.getItem(key), tokenStorageKey)).toBeNull();
   expect(creations).toBe(1);
   await page.screenshot({ path: resolve(output, "qq-account.png"), fullPage: true });
 });

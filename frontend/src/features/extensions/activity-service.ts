@@ -1,4 +1,5 @@
 import { createApiClient, fetchWithTimeout } from "../../api/client";
+import { sessionHeaders } from "../../api/sessionHeaders";
 
 export type BackgroundJob = {
   id: string;
@@ -41,7 +42,7 @@ export function createActivityService(apiBase: string, accessToken: string): Act
     cancel: id => request(`${path(id)}/cancel`, { method: "POST" }),
     resume: id => request(`${path(id)}/resume`, { method: "POST" }),
     async download(artifact) {
-      const response = await fetchWithTimeout(`${apiBase}/artifacts/${encodeURIComponent(artifact.id)}/versions/${artifact.version}/file`, { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" });
+      const response = await fetchWithTimeout(`${apiBase}/artifacts/${encodeURIComponent(artifact.id)}/versions/${artifact.version}/file`, { headers: sessionHeaders(apiBase, accessToken), cache: "no-store" });
       if (!response.ok) throw new Error("文件下载失败，请刷新成果列表后重试");
       const url = URL.createObjectURL(await response.blob());
       try {
