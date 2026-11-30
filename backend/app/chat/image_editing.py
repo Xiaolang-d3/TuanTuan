@@ -19,6 +19,7 @@ from ..domain import ModelResponse
 from ..domain.agent import ModelImageOutput
 from ..models import ModelProviderError
 from ..models.image_adapters import connection_image_adapter
+from ..observability.model_context import model_call_scope
 from .image_assets import asset_file, asset_metadata, persist_images
 
 
@@ -232,10 +233,12 @@ async def _render_edit(path, request, connection, prompt, mark_submitted, *, siz
             response = ModelResponse(images=[ModelImageOutput(item_id="resize-0", base64_data=base64.b64encode(png_bytes(image)).decode())])
         else:
             adapter = connection_image_adapter(connection)
-            async with adapter.open_editor(connection) as provider:
-                image_data = png_bytes(image)
-                mask = selection_mask(image.size, request.strokes) if request.mode == 'erase' else None
-                mark_submitted()
-                response = await provider.edit_image(image_data, prompt, mask=mask,
-                                                     transparent=request.mode == "background", size=size)
+            image_data = png_bytes(image)
+            mask = selection_mask(image.size, request.strokes) if request.mode == 'erase' else None
+            with model_call_scope(connection, run_id=str(request.operation_id), stage="image.edit"):
+                async with adapter.open_editor(connection) as provider:
+                    mark_submitted()
+                    response = await provider.edit_image(
+                        image_data, prompt, mask=mask, transparent=request.mode == "background", size=size,
+                    )
     return response

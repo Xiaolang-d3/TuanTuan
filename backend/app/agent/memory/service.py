@@ -615,7 +615,7 @@ def _extract_from_conversation(
             async with asyncio.timeout(get_settings().model_timeout_seconds):
                 return await provider.generate(request)
 
-        with model_call_scope(selection, run_id=f"memory-extract-{conversation_id}", stage="memory_extract"):
+        with model_call_scope(selection, run_id=f"memory-extract-{conversation_id}-{last_message_id}", stage="memory_extract"):
             try:
                 response = asyncio.run(call())
             except Exception as error:

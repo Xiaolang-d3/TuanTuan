@@ -10,7 +10,9 @@ from fastapi.testclient import TestClient
 
 from app import workspace
 from app.api.home import router
+from app.domain import ModelResponse
 from app.feeds import digest, service, sources
+from app.observability.model_context import current_model_call
 
 
 NOW = datetime(2026, 10, 8, 12, tzinfo=timezone.utc)
@@ -50,7 +52,7 @@ def immediate_threads(monkeypatch):
 def model_calls(monkeypatch):
     calls: list[str] = []
 
-    def request(connection, prompt):
+    def request(connection, prompt, *, run_id):
         calls.append(prompt)
         return digest_json({"key": "news", "points": [{"text": "要点一", "ref": 1}]})
 
@@ -146,18 +148,36 @@ def test_changing_profile_marks_stale_and_regenerate_uses_new_profile(home_works
     assert service.get_feed(refresh_if_due=False)["digest"]["status"] == "ready"
 
 
-def test_model_failure_keeps_previous_digest_and_reports_error(home_workspace, immediate_threads, model_calls, monkeypatch):
+def test_model_failure_keeps_previous_digest_and_reports_error(home_workspace, immediate_threads, monkeypatch):
+    calls = []
+
+    class Provider:
+        async def generate(self, request):
+            calls.append(current_model_call())
+            if len(calls) == 2:
+                raise RuntimeError("upstream")
+            return ModelResponse(content=digest_json({"key": "news", "points": [{"text": "要点一", "ref": 1}]}))
+
+    monkeypatch.setattr("app.models.build_model_provider", lambda **kwargs: Provider())
     generated_feed()
-    monkeypatch.setattr(digest, "_request_model", lambda connection, prompt: (_ for _ in ()).throw(RuntimeError("upstream")))
-    digest.regenerate()
+    saved_run_id = service._load(home_workspace)["digest"]["cache"]["run_id"]
+    assert saved_run_id == calls[0]["run_id"]
+    assert saved_run_id
+    assert calls[0]["stage"] == "digest"
+
+    assert digest.regenerate() is True
     snapshot = service.get_feed(refresh_if_due=False)
     assert snapshot["digest"]["status"] == "error"
     assert snapshot["digest"]["overview"] == "今日总览"
     assert "日报生成失败" in snapshot["digest"]["error"]
+    cache = service._load(home_workspace)["digest"]["cache"]
+    assert cache["run_id"] == saved_run_id
+    assert cache["attempt_run_id"] == calls[1]["run_id"]
+    assert cache["attempt_run_id"] and cache["attempt_run_id"] != saved_run_id
 
 
 def test_invalid_model_output_is_rejected(home_workspace, immediate_threads, model_calls, monkeypatch):
-    monkeypatch.setattr(digest, "_request_model", lambda connection, prompt: "这不是 JSON")
+    monkeypatch.setattr(digest, "_request_model", lambda connection, prompt, *, run_id: "这不是 JSON")
     service.get_feed()
     configure()
     snapshot = service.get_feed(refresh_if_due=False)
@@ -168,12 +188,12 @@ def test_invalid_model_output_is_rejected(home_workspace, immediate_threads, mod
 
 def test_points_are_bounded_and_unknown_refs_have_no_link(home_workspace, immediate_threads, model_calls, monkeypatch):
     points = [{"text": f"要点 {index}", "ref": index} for index in range(1, 7)] + [{"text": "越界", "ref": 99}]
-    monkeypatch.setattr(digest, "_request_model", lambda connection, prompt: digest_json({"key": "news", "points": points}, {"key": "unknown", "points": [{"text": "忽略"}]}))
+    monkeypatch.setattr(digest, "_request_model", lambda connection, prompt, *, run_id: digest_json({"key": "news", "points": points}, {"key": "unknown", "points": [{"text": "忽略"}]}))
     snapshot = generated_feed()
     digest_sections = snapshot["digest"]["sections"]
     assert [section["key"] for section in digest_sections] == ["news"]
     assert len(digest_sections[0]["points"]) == 4
-    monkeypatch.setattr(digest, "_request_model", lambda connection, prompt: digest_json({"key": "news", "points": [{"text": "无链接", "ref": 99}]}))
+    monkeypatch.setattr(digest, "_request_model", lambda connection, prompt, *, run_id: digest_json({"key": "news", "points": [{"text": "无链接", "ref": 99}]}))
     digest.regenerate()
     assert service.get_feed(refresh_if_due=False)["digest"]["sections"][0]["points"] == [{"text": "无链接", "url": None}]
 

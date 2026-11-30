@@ -56,8 +56,8 @@ def _build_search_client():
     return build_public_search_client(settings)
 
 
-def _request_model(connection: dict[str, Any], prompt: str) -> str:
-    return digest._request_model(connection, prompt, stage="curation", selection_reason="home_curation", max_output_tokens=2800)
+def _request_model(connection: dict[str, Any], prompt: str, *, run_id: str) -> str:
+    return digest._request_model(connection, prompt, run_id=run_id, stage="curation", selection_reason="home_curation", max_output_tokens=2800)
 
 
 def _skill() -> str:
@@ -287,7 +287,7 @@ def _run(root: Path, token: str, profile_id: str, topics: list[str], contract: s
         candidates, warnings = asyncio.run(_discover(root, token, topics, rss, now, diagnostics=diagnostics))
         if not _active(root, token):
             return
-        picks = _parse(_request_model(connection, _prompt(guidance, candidates, topics, history, now)), candidates, history, now, diagnostics=diagnostics) if candidates else []
+        picks = _parse(_request_model(connection, _prompt(guidance, candidates, topics, history, now), run_id=token), candidates, history, now, diagnostics=diagnostics) if candidates else []
         diagnostics["selected_items"] = len(picks)
         empty_reason = "" if picks else "no_recent_candidates" if not candidates else "validation_filter" if diagnostics["proposed_items"] else "editorial_filter"
         with service._lock(root):

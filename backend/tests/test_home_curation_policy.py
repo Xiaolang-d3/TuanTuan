@@ -76,11 +76,11 @@ def test_real_worker_binds_workspace_and_only_one_run_is_reserved(home_workspace
     threads, roots = [], []
     original_model = curation._request_model
 
-    def model(connection, prompt):
+    def model(connection, prompt, *, run_id):
         roots.append(workspace.current_workspace_root())
         entered.set()
         assert release.wait(3)
-        return original_model(connection, prompt)
+        return original_model(connection, prompt, run_id=run_id)
 
     def spawn(*args, **kwargs):
         thread = original_spawn(*args, **kwargs)

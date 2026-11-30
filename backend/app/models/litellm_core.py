@@ -268,6 +268,10 @@ def lookup_model_info(protocol: str, model: str) -> dict[str, Any] | None:
     Gateways often expose vendor models under their bare id, so the provider
     prefixed name is tried first and the bare id second.
     """
+    from ..model_network import hosted_models
+
+    if protocol == "ollama" and hosted_models():
+        return None  # SDK 元数据查询不经过托管传输，能力以档案显式配置为准。
     litellm = get_litellm()
     name = (model or "").strip()
     if not name:

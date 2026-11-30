@@ -132,6 +132,33 @@ class KernelRoutingTest(unittest.TestCase):
         }).status_code)
         self.assertEqual(status, 409)
 
+    def test_hosted_dsh_flag_cannot_create_or_run_a_conversation(self) -> None:
+        self.enable_dsh()
+        save_agent_settings({"default_kernel": "dsh"})
+        local_catalog = self.client.get("/agent/kernels").json()
+        self.assertEqual(local_catalog["default_kernel"], "dsh")
+        self.assertTrue(next(choice for choice in local_catalog["choices"] if choice["id"] == "dsh")["available"])
+        conversation = create_conversation("旧 DSH 对话", kernel="dsh")
+        task_id = ensure_active_task(conversation["id"])
+        with connect() as conn:
+            conn.execute(
+                "INSERT INTO chat_messages (conversation_id, task_id, role, content) VALUES (?, ?, 'assistant', ?)",
+                (conversation["id"], task_id, "已有答复"),
+            )
+
+        with patch.dict(os.environ, {"TUANTUAN_DEPLOYMENT_MODE": "hosted"}):
+            catalog = self.client.get("/agent/kernels").json()
+            self.assertEqual([choice["id"] for choice in catalog["choices"]], ["tuantuan"])
+            self.assertEqual(catalog["default_kernel"], "tuantuan")
+            self.assertEqual(self.client.post("/conversations", json={"title": "新 DSH", "kernel": "dsh"}).status_code, 400)
+            with patch.object(main_module, "get_agent_runtime", side_effect=AssertionError("不应初始化运行时")):
+                status, _ = self.run_ag_ui(conversation["id"], "你好", "run-hosted-dsh")
+            self.assertEqual(status, 409)
+            self.assertIsNone(AgentRunStore().get_run("run-hosted-dsh"))
+            self.assertEqual(self.client.get("/conversations").json()[0]["kernel"], "dsh")
+            messages = self.client.get("/chat/messages", params={"conversation_id": conversation["id"]}).json()
+            self.assertEqual([message["content"] for message in messages], ["已有答复"])
+
     def test_dsh_conversation_streams_through_registered_kernel(self) -> None:
         self.enable_dsh()
         conversation = create_conversation("DSH 对话", kernel="dsh")

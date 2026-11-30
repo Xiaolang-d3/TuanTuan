@@ -17,9 +17,7 @@ type Props = {
 
 export function AgentKernelSettings({ choices, defaultKernel, busy, onChange }: Props) {
   const current = choices.find((choice) => choice.id === defaultKernel);
-  const options = choices.length
-    ? choices
-    : [{ id: defaultKernel, name: defaultKernel === "dsh" ? "DeepSeek Harness" : "团团内核", available: false, reason: "正在读取可用内核" }];
+  const displayedKernel = current?.id ?? choices[0]?.id ?? "";
 
   return (
     <section className="settings-card agent-kernel-settings" aria-labelledby="agent-kernel-settings-title">
@@ -31,14 +29,16 @@ export function AgentKernelSettings({ choices, defaultKernel, busy, onChange }: 
         </div>
       </div>
       <label htmlFor="default-agent-kernel">
-        <span>新对话默认内核</span>
+        <span id="default-agent-kernel-label">新对话默认内核</span>
         <select
           id="default-agent-kernel"
-          value={defaultKernel}
-          disabled={busy}
+          aria-labelledby="default-agent-kernel-label"
+          value={displayedKernel}
+          disabled={busy || choices.length === 0}
           onChange={(event) => onChange(event.target.value as "tuantuan" | "dsh")}
         >
-          {options.map((choice) => (
+          {choices.length === 0 && <option value="">正在读取可用内核</option>}
+          {choices.map((choice) => (
             <option key={choice.id} value={choice.id} disabled={!choice.available}>
               {choice.name}{choice.available ? "" : "（" + choice.reason + "）"}
             </option>

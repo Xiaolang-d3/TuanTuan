@@ -58,9 +58,10 @@ def test_outer_deadline_is_recorded_once_with_digest_identity(request_path, monk
     monkeypatch.setattr("app.models.build_model_provider", lambda **kwargs: SlowProvider())
     monkeypatch.setattr("app.observability.model_monitor.record_model_service_event", record)
     with pytest.raises(TimeoutError):
-        digest._request_model(CONNECTION, "公开资讯摘要")
+        digest._request_model(CONNECTION, "公开资讯摘要", run_id="digest-run")
     assert len(events) == 1
     assert events[0]["error_code"] == "request_timeout"
     assert events[0]["latency_ms"] >= 25
+    assert events[0]["identity"]["run_id"] == "digest-run"
     assert events[0]["identity"]["stage"] == "digest"
     assert events[0]["identity"]["profile_id"] == "editor-profile"

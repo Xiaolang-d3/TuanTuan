@@ -46,12 +46,13 @@ def test_editor_uses_real_model_request_path_with_curation_monitoring(monkeypatc
     monkeypatch.setattr("app.config.get_settings", lambda: SimpleNamespace(model_timeout_seconds=5))
     monkeypatch.setattr("app.models.build_model_provider", lambda **kwargs: TextProvider())
     monkeypatch.setattr("app.models.configured.configure_model_provider", lambda provider, parameters, effort: provider)
-    response = curation._request_model({"profile_id": "editor", "model_name": "fixture-model", "api_key": "fixture-only"}, "公开候选")
+    response = curation._request_model({"profile_id": "editor", "model_name": "fixture-model", "api_key": "fixture-only"}, "公开候选", run_id="curation-token")
     assert response == '{"items":[]}'
     request, metadata = seen[0]
     assert request.messages[0].content == "公开候选"
     assert request.parameters["max_output_tokens"] == 2800
     assert not request.tools
+    assert metadata["run_id"] == "curation-token"
     assert metadata["stage"] == "curation"
     assert metadata["selection_reason"] == "home_curation"
     assert metadata["profile_id"] == "editor"

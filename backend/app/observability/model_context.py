@@ -35,11 +35,16 @@ def model_call_scope(
     run_id: str = "",
     stage: str = "execute",
     selection_reason: str = "",
+    *,
+    call_id: str = "",
 ) -> Iterator[dict[str, Any]]:
+    """绑定业务运行、档案和逻辑调用；有持久账本时可以复用其请求编号。"""
     selection = model_selection or {}
     metadata = {
         "run_id": run_id,
-        "call_id": str(uuid4()),
+        "call_id": call_id or str(uuid4()),
+        "model_name": str(selection.get("model_name") or ""),
+        "attempt_no": 0,
         "profile_id": str(selection.get("profile_id") or ""),
         "connection_id": str(selection.get("connection_id") or ""),
         "connection_revision": int(selection.get("connection_revision") or 0),
@@ -52,6 +57,15 @@ def model_call_scope(
         yield metadata
     finally:
         _model_call.reset(token)
+
+
+def next_model_attempt() -> int:
+    """分配当前逻辑调用内的 HTTP 尝试序号；没有调用上下文时返回 0。"""
+    metadata = _model_call.get()
+    if not metadata:
+        return 0
+    metadata["attempt_no"] += 1
+    return metadata["attempt_no"]
 
 
 def current_model_call() -> dict[str, Any]:

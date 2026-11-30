@@ -131,9 +131,24 @@ def get_model_monitor_snapshot(
                    cost_usd, backend, fallback_from_profile_id
             FROM model_service_events
             WHERE created_at >= ? AND model_name = ? AND ({candidate_clause}){identity_clause}
+              AND request_kind != 'transport_attempt'
             ORDER BY id DESC
             """,
             (cutoff_text, model_name, *candidate_values, *identity_values),
+        ).fetchall()
+        attempts = conn.execute(
+            """
+            SELECT run_id, call_id, CAST(response_id AS INTEGER) AS attempt_no,
+                   profile_id AS selected_profile_id, connection_id AS selected_connection_id,
+                   stage, protocol, model_name AS request_model,
+                   base_url AS host, status, error_code AS outcome_code, latency_ms, created_at
+            FROM model_service_events
+            WHERE created_at >= ? AND request_kind = 'transport_attempt'
+              AND profile_id = ? AND connection_id = ? AND profile_revision = ? AND connection_revision = ?
+            ORDER BY id DESC LIMIT 24
+            """,
+            (cutoff_text, connection.get("profile_id", ""), connection.get("connection_id", ""),
+             connection.get("profile_revision", 0), connection.get("connection_revision", 0)),
         ).fetchall()
 
     events = [row_to_dict(row) for row in rows]
@@ -240,6 +255,7 @@ def get_model_monitor_snapshot(
         "last_success_at": last_success,
         "last_check_at": last_check,
         "recent_events": events[:12],
+        "recent_transport_attempts": [row_to_dict(row) for row in attempts],
     }
 
 
