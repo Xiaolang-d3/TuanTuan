@@ -18,7 +18,7 @@ export function useStudioBlob(id: string | undefined, load: BlobLoader) {
   },[id,load,attempt]);
   return { file:file?.id===id?file:null, error, retry:()=>setAttempt(v=>v+1), invalid:()=>setError("图片无法显示") };
 }
-export function StudioThumb({ id, load, width, height }: {id:string; load:BlobLoader; width?:number; height?:number}) {
+export function StudioThumb({ id, load, width, height, showPlaceholderText = true }: {id:string; load:BlobLoader; width?:number; height?:number; showPlaceholderText?:boolean}) {
   const ref=useRef<HTMLSpanElement>(null);
   const [visible,setVisible]=useState(()=>typeof IntersectionObserver==="undefined");
   useEffect(()=>{if(visible||!ref.current)return;const io=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting)){setVisible(true);io.disconnect();}},{rootMargin:"160px"});io.observe(ref.current);return()=>io.disconnect();},[visible]);
@@ -27,7 +27,7 @@ export function StudioThumb({ id, load, width, height }: {id:string; load:BlobLo
   return <span className="studio-thumb" ref={ref}>
     {image.file && !image.error ? <img src={image.file.url} alt="" width={hasDimensions ? width : undefined} height={hasDimensions ? height : undefined} onError={image.invalid} /> :
       <span className="studio-placeholder" style={hasDimensions ? { aspectRatio: `${width} / ${height}` } : undefined}>
-        <ImageIcon aria-hidden="true" />{image.error ? "预览不可用" : "加载预览…"}
+        <ImageIcon aria-hidden="true" />{showPlaceholderText && (image.error ? "预览不可用" : "加载预览…")}
       </span>}
   </span>;
 }

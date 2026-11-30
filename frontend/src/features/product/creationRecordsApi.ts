@@ -6,6 +6,7 @@ export type CreationRecord = {
   updated_at: string;
   conversation_id: number | null;
   status: string | null;
+  thumbnail_asset_id: string | null;
 };
 export type FetchCreationJson = <T>(path: string, init?: RequestInit) => Promise<T>;
 export type CreationPage = { items: CreationRecord[]; has_more: boolean };

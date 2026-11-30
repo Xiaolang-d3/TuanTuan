@@ -1,8 +1,7 @@
 import {
   BookOpen,
-  FolderKanban,
   GalleryThumbnails,
-  History,
+  MessageCircle,
   LibraryBig,
   PanelLeft,
   LayoutDashboard,
@@ -16,7 +15,7 @@ import { ThemeToggleButton } from "./ThemeToggleButton";
 import { WeixinBotEntry } from './WeixinBotEntry';
 import type { WeixinBotState } from '../features/chat/useWeixinBot';
 
-export type ProductNavKey = "dashboard" | "history" | "works" | "projects" | "library" | "skills" | "settings";
+export type ProductNavKey = "dashboard" | "chat" | "works" | "library" | "skills" | "settings";
 
 type PrefetchPage = "chat" | "library" | "dashboard" | "settings";
 
@@ -43,7 +42,6 @@ type AppSidebarProps = {
   libraryOpen?: boolean;
   onSelectNav: (key: ProductNavKey) => void;
   identity?: ReactNode;
-  shortcuts?: ReactNode;
   weixinBot?: WeixinBotState | null;
   weixinActive?: boolean;
   onOpenWeixin?: () => void;
@@ -59,7 +57,6 @@ export function AppSidebar({
   libraryOpen,
   onSelectNav,
   identity,
-  shortcuts,
   weixinBot,
   weixinActive = false,
   onOpenWeixin
@@ -75,20 +72,17 @@ export function AppSidebar({
     current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [highlighted, weixinActive]);
 
-  // A chat opened from the creation records sits inside that section, but the
-  // history link itself leads to the list, so it must not claim to be this page.
-  const inHistorySection = isActive("chat") && !weixinActive;
+  const inChat = isActive("chat") && !weixinActive;
   const primaryItems: SidebarItem[] = [
     { key: "dashboard", label: "工作台", mobileLabel: "工作台", icon: <LayoutDashboard size={18} />, href: appRouteHash({ section: "dashboard" }), active: isActive("dashboard"), current: isActive("dashboard") ? "page" : undefined, prefetch: "dashboard", onClick: () => onSelectNav("dashboard") },
-    { key: "history", label: "创作记录", mobileLabel: "记录", icon: <History size={18} />, href: appRouteHash({ section: "history" }), active: isActive("history") || inHistorySection, current: isActive("history") ? "page" : inHistorySection ? "true" : undefined, onClick: () => onSelectNav("history") },
+    { key: "chat", label: "对话", icon: <MessageCircle size={18} />, href: appRouteHash({ section: "chat" }), active: inChat, current: inChat ? "page" : undefined, prefetch: "chat", onClick: () => onSelectNav("chat") },
     { key: "works", label: "我的作品", mobileLabel: "作品", icon: <GalleryThumbnails size={18} />, href: appRouteHash({ section: "works" }), active: isActive("works"), current: isActive("works") ? "page" : undefined, onClick: () => onSelectNav("works") },
     { key: "library", label: "知识库", icon: <LibraryBig size={18} />, href: appRouteHash({ section: "chat", page: "library" }), active: isActive("library"), current: isActive("library") ? "page" : undefined, prefetch: "library", onClick: () => onSelectNav("library") },
-    { key: "projects", label: "我的项目", mobileLabel: "项目", icon: <FolderKanban size={18} />, href: appRouteHash({ section: "projects" }), active: isActive("projects"), current: isActive("projects") ? "page" : undefined, onClick: () => onSelectNav("projects") },
     { key: "skills", label: "技能中心", mobileLabel: "技能", icon: <BookOpen size={18} />, href: appRouteHash({ section: "skills" }), active: isActive("skills"), current: isActive("skills") ? "page" : undefined, onClick: () => onSelectNav("skills") },
     { key: "settings", label: "设置", icon: <Settings size={18} />, href: appRouteHash({ section: "settings", page: "overview" }), active: isActive("settings"), current: isActive("settings") ? "page" : undefined, prefetch: "settings", onClick: () => onSelectNav("settings") }
   ];
-  const [create, history, works, library, projects, skills, settings] = primaryItems;
-  const desktopItems = [create, history, works, skills, library];
+  const [create, chat, works, library, skills, settings] = primaryItems;
+  const desktopItems = [create, chat, works, skills, library];
 
   // Destinations are real links so they can be opened in a new tab or copied.
   // A plain click still routes inside the app; modified clicks are left to the browser.
@@ -149,15 +143,12 @@ export function AppSidebar({
 
       <nav className="nav nav-desktop" id="app-primary-navigation" aria-label="主导航">
         {desktopItems.map((item) => renderItem(item))}
-        {(collapsed || !shortcuts) && renderItem(projects)}
         {collapsed && renderItem(settings)}
       </nav>
 
       <nav className="nav nav-mobile" aria-label="移动端主导航" ref={mobileNavRef}>
         {primaryItems.map((item) => renderItem(item, "mobile-nav-item"))}
       </nav>
-
-      {!collapsed && shortcuts}
 
       <div className="sidebar-identity-slot">
         {!collapsed && renderItem(settings, "sidebar-footer-settings")}

@@ -181,6 +181,30 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
             <AttachmentPreviewDialog attachment={expandedPreview} localFile={localFiles[expandedPreview.id]} loadOriginal={props.onLoadAttachment} onEditGeneratedImage={props.onEditGeneratedImage} gallery={gallery} onNavigate={setExpandedPreview} onClose={() => setExpandedPreview(null)} />
           ) : null}
         />
+        <ConversationHistoryPanel
+          conversations={props.conversations}
+          currentConversationId={conversationId}
+          busy={props.conversationBusy}
+          open={conversationListOpen}
+          onClose={() => setConversationListOpen(false)}
+          onSelect={props.onSelectConversation}
+          onCreate={props.onCreateConversation}
+          onRename={props.onRenameConversation}
+          onArchive={props.onArchiveConversation}
+          onRemove={props.onRemoveConversation}
+          onSearch={props.onSearchConversations}
+          projects={props.projects}
+          onOpenProjects={props.onOpenProjects}
+          pinnedIds={props.pinnedConversationIds}
+          onTogglePin={props.onTogglePinConversation}
+          folders={props.conversationFolders}
+          folderAssignments={props.conversationFolderAssignments}
+          onCreateFolder={props.onCreateConversationFolder}
+          onRenameFolder={props.onRenameConversationFolder}
+          onRemoveFolder={props.onRemoveConversationFolder}
+          onAssignFolder={props.onAssignConversationFolder}
+        />
+        {conversationListOpen ? <button className="conversation-history-backdrop" type="button" tabIndex={-1} aria-label="关闭对话记录" onClick={() => setConversationListOpen(false)} /> : null}
       </ThreadPrimitive.Root>
       <ResearchPanel
         open={researchPanelOpen}
@@ -200,28 +224,6 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       </DeleteTurnContext.Provider>
       </QuoteSelectionContext.Provider>
       </ResearchPanelActionsContext.Provider>
-      <ConversationHistoryPanel
-        conversations={props.conversations}
-        currentConversationId={conversationId}
-        busy={props.conversationBusy}
-        open={conversationListOpen}
-        onClose={() => setConversationListOpen(false)}
-        onSelect={props.onSelectConversation}
-        onCreate={props.onCreateConversation}
-        onRename={props.onRenameConversation}
-        onArchive={props.onArchiveConversation}
-        onRemove={props.onRemoveConversation}
-        onSearch={props.onSearchConversations}
-        pinnedIds={props.pinnedConversationIds}
-        onTogglePin={props.onTogglePinConversation}
-        folders={props.conversationFolders}
-        folderAssignments={props.conversationFolderAssignments}
-        onCreateFolder={props.onCreateConversationFolder}
-        onRenameFolder={props.onRenameConversationFolder}
-        onRemoveFolder={props.onRemoveConversationFolder}
-        onAssignFolder={props.onAssignConversationFolder}
-      />
-      {conversationListOpen ? <button className="conversation-history-backdrop" type="button" tabIndex={-1} aria-label="关闭对话记录" onClick={() => setConversationListOpen(false)} /> : null}
       {researchPanelOpen ? <button className="research-panel-backdrop" type="button" aria-label="关闭来源详情" onClick={() => closeResearchDetails()} /> : null}
     </section>
   );

@@ -18,6 +18,7 @@ class CreationRecord(BaseModel):
     updated_at: str
     conversation_id: int | None
     status: str | None
+    thumbnail_asset_id: str | None
 
 
 class CreationPage(BaseModel):
@@ -33,7 +34,7 @@ _SOURCES = {
         SELECT 'chat' AS kind, CAST(c.id AS TEXT) AS id, c.title AS title,
                MAX(strftime('{_UTC}', c.updated_at),
                    COALESCE(MAX(strftime('{_UTC}', m.created_at)), '')) AS updated_at,
-               c.id AS conversation_id, c.status AS status
+               c.id AS conversation_id, c.status AS status, NULL AS thumbnail_asset_id
         FROM conversations c
         JOIN chat_messages m ON m.conversation_id = c.id AND m.role IN ('user', 'assistant')
         WHERE NOT EXISTS (
@@ -52,14 +53,15 @@ _SOURCES = {
                strftime('{_UTC}', t.created_at) AS updated_at, t.conversation_id,
                CASE WHEN EXISTS (SELECT 1 FROM chat_image_assets a WHERE a.operation_id = t.id) THEN 'done'
                     WHEN t.status = 'running' AND t.id IS NOT ? THEN 'uncertain'
-                    ELSE t.status END AS status
+                    ELSE t.status END AS status,
+               (SELECT a.id FROM chat_image_assets a WHERE a.operation_id = t.id ORDER BY a.rowid LIMIT 1) AS thumbnail_asset_id
         FROM image_studio_tasks t
         WHERE t.status <> 'done' OR EXISTS (SELECT 1 FROM chat_image_assets a WHERE a.operation_id = t.id)
     """,
     "document": f"""
         SELECT 'document' AS kind, d.id, COALESCE(NULLIF(d.title, ''), '文档') AS title,
                strftime('{_UTC}', COALESCE(v.created_at, d.created_at)) AS updated_at,
-               d.conversation_id, NULL AS status
+               d.conversation_id, NULL AS status, NULL AS thumbnail_asset_id
         FROM authored_documents d
         LEFT JOIN authored_document_versions v ON v.document_id = d.id AND v.version = d.latest_version
     """,
@@ -67,7 +69,7 @@ _SOURCES = {
         SELECT 'presentation' AS kind, j.id,
                COALESCE(NULLIF(substr(trim(json_extract(j.request_json, '$.topic')), 1, 120), ''), '演示文稿') AS title,
                strftime('{_UTC}', j.updated_at) AS updated_at,
-               json_extract(j.request_json, '$.conversation_id') AS conversation_id, j.status
+               json_extract(j.request_json, '$.conversation_id') AS conversation_id, j.status, NULL AS thumbnail_asset_id
         FROM background_jobs j
         WHERE j.kind IN ('ppt.generate', 'ppt.quick_generate')
     """,
