@@ -183,6 +183,8 @@ describe("AppSidebar", () => {
     expect(navigation.getByRole("link", { name: "对话" })).toHaveAttribute("href", "#/chat");
     expect(navigation.getByRole("link", { name: "我的作品" })).toHaveAttribute("href", "#/works");
     expect(navigation.getByRole("link", { name: "知识库" })).toHaveAttribute("href", "#/chat/library");
+    expect(screen.queryByText("我的项目", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText("最近记录", { exact: true })).not.toBeInTheDocument();
     expect(navigation.getByRole("link", { name: "技能中心" })).toHaveAttribute("href", "#/skills");
     expect(within(document.querySelector(".sidebar-identity-slot")!).getByRole("link", { name: "设置" })).toHaveAttribute("href", "#/settings");
   });

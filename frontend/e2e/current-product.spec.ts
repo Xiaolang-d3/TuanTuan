@@ -408,6 +408,21 @@ test("desktop sidebar keeps its layout across module navigation", async ({ page 
   }
 });
 
+test("sidebar omits project and recent shortcut blocks", async ({ page }, testInfo) => {
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/#/works");
+    const sidebar = page.locator("aside.sidebar");
+    await expect(sidebar).toBeVisible();
+    await expect(sidebar.getByRole("navigation", { name: "工作区快捷入口" })).toHaveCount(0);
+    await expect(sidebar.getByText("我的项目", { exact: true })).toHaveCount(0);
+    await expect(sidebar.getByText("最近记录", { exact: true })).toHaveCount(0);
+    const shot = testInfo.outputPath(`sidebar-without-shortcuts-${width}.png`);
+    await page.screenshot({ path: shot, animations: "disabled" });
+    await testInfo.attach(`侧栏无快捷分组-${width}`, { path: shot, contentType: "image/png" });
+  }
+});
+
 test("conversation history groups projects and creates a project conversation", async ({ page }, testInfo) => {
   const project = { id: "press", name: "发布项目", description: "整理资料", status: "active", created_at: conversation.updated_at, updated_at: conversation.updated_at };
   const projectContext = { id: project.id, name: project.name, sources: [] };
