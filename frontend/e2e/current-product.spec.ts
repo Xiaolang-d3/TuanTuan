@@ -1488,8 +1488,8 @@ test("home and library use current sources and stay usable on narrow screens", a
 
 test("home toolbar stays in one row on a fresh page", async ({ page }, testInfo) => {
   await mockCurrentProduct(page);
-  for (const width of [1338, 768, 390]) {
-    await page.setViewportSize({ width, height: 1200 });
+  for (const width of [1338, 855, 821, 820, 768, 390]) {
+    await page.setViewportSize({ width, height: 600 });
     await page.goto("/#/home");
     await page.reload();
     const toolbar = page.locator(".home-content > .app-topbar");
@@ -1504,6 +1504,9 @@ test("home toolbar stays in one row on a fresh page", async ({ page }, testInfo)
       expect(box).not.toBeNull();
       return box!;
     });
+    const content = await page.locator(".home-content").boundingBox();
+    expect(header.y).toBeGreaterThanOrEqual(content!.y + 12);
+    expect(header.x + header.width).toBeLessThanOrEqual(width - 16);
     for (const button of buttons) {
       expect(button.y).toBeGreaterThanOrEqual(Math.max(0, header.y));
       expect(button.y + button.height).toBeLessThanOrEqual(header.y + header.height + 1);
@@ -1511,6 +1514,11 @@ test("home toolbar stays in one row on a fresh page", async ({ page }, testInfo)
     }
     expect(buttons[0].x + buttons[0].width).toBeLessThanOrEqual(buttons[1].x);
     expect(buttons[1].x + buttons[1].width).toBeLessThanOrEqual(buttons[2].x);
+    await page.evaluate(() => window.scrollTo(0, 120));
+    await expect.poll(async () => (await toolbar.boundingBox())!.y).toBeLessThan(header.y);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect.poll(async () => (await toolbar.boundingBox())!.y).toBe(header.y);
+    if (width === 855) await page.screenshot({ path: testInfo.outputPath("home-toolbar-narrow.png") });
     if (width === 1338) await toolbar.screenshot({ path: testInfo.outputPath("home-toolbar.png") });
   }
 });

@@ -24,10 +24,14 @@
 .home-page--creation > :is(.home-news-summary, .home-overview) { margin-top: 32px; }
 
 .developer-home-shell .home-content > .app-topbar {
+  position: static;
+  width: 100%;
   max-width: var(--creation-content-width);
-  margin-inline: auto;
+  margin: 0 auto;
+  padding-inline: 0;
   border: 0;
   background: transparent;
+  backdrop-filter: none;
 }
 .home-content .app-topbar-actions { gap: 4px; }
 .home-content .workspace-actions > button {
