@@ -82,7 +82,7 @@ export function ProductDemo({ returnHash }: { returnHash: string }) {
   return (
     <div className="intro-demo">
       <aside className="intro-demo-sidebar">
-        <div className="intro-demo-brand"><img src="/tuantuan-logo.png" alt="" width="30" height="30" draggable={false} /><span>团团</span></div>
+        <div className="intro-demo-brand"><img src="/tuantuan-mark.svg" alt="" width="30" height="30" draggable={false} /><span>团团</span></div>
         <nav className="intro-demo-nav" aria-label="演示视图">
           <button type="button" aria-pressed={view === "chat"} onClick={() => setView("chat")}><MessageCircle size={18} aria-hidden="true" /><span>对话</span></button>
           <button type="button" aria-pressed={view === "library"} onClick={() => setView("library")}><BookOpen size={18} aria-hidden="true" /><span>资料库</span></button>
@@ -99,7 +99,7 @@ export function ProductDemo({ returnHash }: { returnHash: string }) {
         {view === "chat" ? <>
           <div className="intro-demo-question" ref={questionRef} tabIndex={-1} aria-label="示例问题"><UserRound className="intro-demo-avatar" size={28} aria-hidden="true" /><p>{scenario.prompt}</p></div>
           <div className="intro-demo-response">
-            <img className="intro-demo-assistant" src="/tuantuan-logo.png" alt="团团" width="28" height="28" draggable={false} />
+            <img className="intro-demo-assistant" src="/tuantuan-mark.svg" alt="团团" width="28" height="28" draggable={false} />
             <div className="intro-demo-answer">
               <p>{scenario.introduction}</p>
               <ol>{scenario.points.map((point) => <li key={point.title}><strong>{point.title}</strong><p>{point.text}</p></li>)}</ol>

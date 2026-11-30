@@ -41,7 +41,7 @@ export function FirstRunGuide({ onDismiss, onOpenModelSettings, onOpenLibrary }:
         </button>
 
         <header className="first-run-head">
-          <img className="first-run-logo" src="/tuantuan-logo.png" alt="" width="44" height="44" draggable={false} />
+          <img className="first-run-logo" src="/tuantuan-mark.svg" alt="" width="44" height="44" draggable={false} />
           <p className="first-run-eyebrow">团团 · 智能工作伙伴</p>
           <h1 id="first-run-title">先接上模型，再让它开始干活</h1>
           <p className="first-run-subtitle" id="first-run-subtitle">

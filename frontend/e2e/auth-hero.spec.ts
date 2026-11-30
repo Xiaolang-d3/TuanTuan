@@ -5,6 +5,7 @@ import { hostedHome, icpNumber, mockHostedSite } from "./hosted-site";
 const evidenceDir = resolve(import.meta.dirname, "../../output/playwright/login-orbit");
 
 async function checkLayout(page: Page, width: number) {
+  await expect(page.locator(".auth-wordmark img")).toHaveAttribute("src", "/tuantuan-mark.svg");
   const art = page.locator(".auth-artwork");
   const form = page.getByRole("form", { name: "欢迎登录" });
   await expect(art.locator(".tt-robot")).toHaveAttribute("src", /\/assets\/auth-orbit-robot-[\w-]+\.webp/);

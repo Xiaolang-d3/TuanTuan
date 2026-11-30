@@ -65,19 +65,7 @@ export function AuthScene() {
 /** 登录页标志。 */
 export function AuthBrandIcon() {
   return (
-    <svg className="final-brand-icon" viewBox="0 0 52 52" aria-hidden="true">
-      <defs>
-        <linearGradient id="brand-blue" x1="0" y1="0" x2="1" y2="1">
-          <stop stopColor="#57cfff" />
-          <stop offset="1" stopColor="#0866f7" />
-        </linearGradient>
-      </defs>
-      <circle cx="26" cy="5.8" r="4.2" fill="url(#brand-blue)" />
-      <rect x="2" y="13" width="48" height="37" rx="20" fill="url(#brand-blue)" />
-      <rect x="10" y="21" width="32" height="21" rx="11" fill="#effaff" />
-      <circle cx="20" cy="31.5" r="3.3" fill="#0879fb" />
-      <circle cx="32" cy="31.5" r="3.3" fill="#0879fb" />
-    </svg>
+    <img className="final-brand-icon" src="/tuantuan-mark.svg" alt="" aria-hidden="true" />
   );
 }
 
