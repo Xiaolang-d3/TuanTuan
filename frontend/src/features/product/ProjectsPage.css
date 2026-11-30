@@ -1,3 +1,5 @@
+.projects-dialog { width: min(760px, 100%); max-height: calc(100dvh - 40px); overflow: auto; color: var(--color-text); background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 16px; }
+.projects-dialog-toolbar { display: flex; justify-content: flex-end; padding: 10px 16px 0; }
 .projects-page { display: grid; align-content: start; justify-items: start; gap: 16px; padding: clamp(16px, 4vw, 28px); min-width: 0; }
 .projects-page > :not(button) { width: 100%; }
 .projects-page h1, .projects-page h2, .projects-page p { margin: 0; }

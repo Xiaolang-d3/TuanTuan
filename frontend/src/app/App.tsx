@@ -35,17 +35,18 @@ import { useFirstRun } from "../features/onboarding/useFirstRun";
 import { AppIdentityMenu } from "../components/AppIdentityMenu";
 import { AppTopBar } from "../components/AppTopBar";
 import { ActionButton } from "../components/ui/ActionButton";
+import { Dialog, DialogContent, DialogClose } from "../components/ui/Dialog";
 import { ConversationDialog } from "../components/ConversationDialog";
 import type { AttachmentConfig, ChatAttachment } from "../features/chat/types";
 import type { ArtifactManifest } from "../features/chat/result-types";
 import { CreationEntry } from "../features/home/CreationEntry";
 import { ComposerModelPicker } from "../features/chat/ComposerModelPicker";
-import { CreationRecords } from "../features/product/CreationRecords";
+import { CreationRecordsPopover } from "../features/product/CreationRecords";
 import { TaskCenter, type TaskCenterView, type TaskSource } from "../features/product/TaskCenter";
 import { GlobalSearch, type SearchHit } from "../features/product/GlobalSearch";
 import type { CreationRecord } from "../features/product/creationRecordsApi";
 import { ProjectsPage } from "../features/product/ProjectsPage";
-import type { ProjectItem } from "../features/product/projectsApi";
+import { createProjectsApi, type Project, type ProjectItem } from "../features/product/projectsApi";
 import { pageMeta, topbarSectionForPage } from "../constants";
 import { createPagePrefetcher } from "../page-prefetch";
 import { createRouteDataCache, requiredDataForRoute, type RouteDataKey } from "../route-data";
@@ -158,6 +159,7 @@ export function App({
   const [avatarEpoch, setAvatarEpoch] = useState(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readPreference("tuantuan-sidebar", userEmail) === "collapsed");
   const { appRoute, navigateRoute, navigationIntent, setActiveView } = useAppRoute();
+  const [projectsRevision, setProjectsRevision] = useState(0);
   const [visitedImageWorkspace, setVisitedImageWorkspace] = useState(appRoute.section === "images");
   useEffect(() => { if (appRoute.section === "images") setVisitedImageWorkspace(true); }, [appRoute.section]);
   const activeView = appRoute.section;
@@ -177,6 +179,8 @@ export function App({
   const [openLibraryResultId, setOpenLibraryResultId] = useState<number | null>(null);
   const [libraryAttachments, setLibraryAttachments] = useState<{ conversationId: number; attachments: ChatAttachment[] } | null>(null);
   const creationScope = JSON.stringify([apiBase, userEmail]);
+  const [projectCatalog, setProjectCatalog] = useState<{ scope: string; items: Project[] }>();
+  const projects = projectCatalog?.scope === creationScope ? projectCatalog.items : undefined;
   const [taskCenter, setTaskCenter] = useState<{ scope: string; view: TaskCenterView; focusId?: string } | null>(null);
   const [searchScope, setSearchScope] = useState<string | null>(null);
   const { migrateHomeTheme, resolved: resolvedTheme } = useTheme();
@@ -195,12 +199,20 @@ export function App({
   const [assistantOpen, setAssistantOpen] = useState(false);
   const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [databaseReady, setDatabaseReady] = useState(false);
+  useEffect(() => {
+    if (!databaseReady || activeView !== "chat" || workspaceLibraryOpen) return;
+    const controller = new AbortController();
+    void createProjectsApi(fetchJson).list(controller.signal).then(({ items }) => {
+      if (!controller.signal.aborted) setProjectCatalog({ scope: creationScope, items });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [activeView, creationScope, databaseReady, fetchJson, projectsRevision, workspaceLibraryOpen]);
   const databaseInitializationRef = useRef<Promise<void> | null>(null);
   const routeDataCache = useMemo(() => createRouteDataCache<RouteDataKey>(30_000), [fetchJson, userEmail]);
   const agentPreferences = useAgentPreferences({
     fetchJson, userEmail, invalidateRouteData: routeDataCache.invalidate, setCapabilities, setModelUnavailable, setErrorMessage, setNoticeMessage,
     modelCatalogEnabled: databaseReady && (appRoute.section === "dashboard" || (appRoute.section === "chat" && !workspaceLibraryOpen)
-      || (appRoute.section === "settings" && appRoute.page === "model") || (appRoute.section === "projects" && Boolean(appRoute.projectId)))
+      || (appRoute.section === "settings" && appRoute.page === "model"))
   });
   const {
     modelSettingsScope, modelSettingsReady, modelSettingsLoadError, modelSettingsEditing, modelSaveUnknown,
@@ -479,12 +491,14 @@ export function App({
   );
 
   function selectProductNav(key: ProductNavKey) {
-    if (key === "dashboard") navigateRoute({ section: "dashboard" });
-    else if (key === "history") navigateRoute({ section: "history" });
-    else if (key === "skills") navigateRoute({ section: "skills" });
-    else if (key === "works") navigateRoute({ section: "works" });
-    else if (key === "library") navigateRoute({ section: "chat", page: "library" });
-    else if (key === "settings") navigateRoute({ section: "settings", page: "overview" });
+    if (key === "chat") return navigateRoute({ section: "chat", conversationId: currentConversationId ?? undefined });
+    if (key === "library") return navigateRoute({ section: "chat", page: "library" });
+    if (key === "settings") return navigateRoute({ section: "settings", page: "overview" });
+    navigateRoute({ section: key });
+  }
+
+  function openProjects(projectId?: string, startProjectChat?: boolean) {
+    navigateRoute({ section: "chat", page: "projects", projectId, startProjectChat });
   }
 
   const recordNavigation = useRef(0);
@@ -540,7 +554,7 @@ export function App({
 
   function openSearchHit(hit: SearchHit) {
     setSearchScope(null);
-    if (hit.kind === "project") navigateRoute({ section: "projects", projectId: hit.id });
+    if (hit.kind === "project") openProjects(hit.id);
     else if (hit.kind === "image_work" || hit.kind === "final_work") {
       navigateRoute({ section: "works", work: `${hit.kind}:${hit.id}` });
     } else if (hit.kind === "knowledge") {
@@ -691,6 +705,9 @@ export function App({
       <section className={`content${activeView === "chat" ? " chat-content is-chat-focus" : ""}${activeView === "dashboard" ? " home-content" : ""}${appRoute.section === "images" || appRoute.section === "works" ? " image-studio-host" : ""}${topbarTitle ? "" : " is-titleless"}`}>
         {activeView !== "chat" && <AppTopBar section={topbarSection} title={topbarTitle}>
           {workspaceActions}
+          {appRoute.section === "dashboard" && databaseReady && <CreationRecordsPopover
+            key={`${creationScope}:${appRoute.page ?? "home"}`} defaultOpen={appRoute.page === "records"}
+            apiBase={apiBase} accessToken={accessToken} fetchJson={fetchJson} onOpen={openCreationRecord} />}
         </AppTopBar>}
 
         {activeView === "dashboard" ? (
@@ -746,20 +763,21 @@ export function App({
           </Suspense>
         ) : null}
 
-        {appRoute.section === "history" ? (databaseReady
-          ? <CreationRecords key={creationScope} fetchJson={fetchJson} onOpen={openCreationRecord} onCreate={() => navigateRoute({ section: "dashboard" })} />
-          : <PageLoading label="正在连接创作记录…" />) : null}
-
-        {appRoute.section === "projects" ? (databaseReady
-          ? <ProjectsPage key={creationScope} id={appRoute.projectId} fetchJson={fetchJson}
+        {appRoute.section === "chat" && appRoute.page === "projects" && <Dialog open onOpenChange={open => { if (!open) selectProductNav("chat"); }}>
+          <DialogContent className="projects-dialog" backdropClassName="action-dialog-backdrop" aria-label="管理项目">
+            <div className="projects-dialog-toolbar"><DialogClose render={<ActionButton size="sm" variant="ghost" aria-label="关闭项目" />}><X size={16} aria-hidden="true" /></DialogClose></div>
+            {databaseReady ? <ProjectsPage key={creationScope} id={appRoute.projectId} startChat={appRoute.startProjectChat} fetchJson={fetchJson}
             modelOptions={activeModelProfiles.filter(profile => profile.supported_purposes?.includes("chat")).map(profile => ({
               id: profile.id, label: `${profile.model_name} · ${modelCatalog.catalog.connections.find(connection => connection.id === profile.connection_id)?.name ?? "模型连接"}`,
             }))}
             modelLoading={modelCatalog.loading || (!modelCatalog.loaded && !modelCatalog.error)} modelError={modelCatalog.error}
             onRetryModels={() => { void modelCatalog.reload(); }} conversationBusy={conversationBusy || chatBusy}
-            onSelect={projectId => navigateRoute({ section: "projects", projectId })} onOpen={openProjectItem}
+            onProjectsChanged={() => { setProjectsRevision(revision => revision + 1); void refreshConversations(); }}
+            onSelect={projectId => openProjects(projectId)} onOpen={openProjectItem}
             onOpenConversation={(create, signal) => homeCreation.openHomeConversation(create, "", "已新建项目对话", { ownerSignal: signal })} />
-          : <PageLoading label="正在连接项目…" />) : null}
+          : <PageLoading label="正在连接项目…" />}
+          </DialogContent>
+        </Dialog>}
 
         {appRoute.section === "skills" ? (databaseReady ? (
           <Suspense fallback={<PageLoading label="正在加载技能中心…" />}>
@@ -935,6 +953,8 @@ export function App({
             composerDrafts={composerDrafts}
             onComposerDraftConsumed={homeCreation.consumeConversationDraft}
             conversations={conversations}
+            projects={projects}
+            onOpenProjects={openProjects}
             conversationBusy={conversationBusy}
             waitingForUser={waitingForUser}
             latestAgent={latestAgent}

@@ -22,11 +22,9 @@ export function isPublicEntryHash(hash: string): boolean {
 export type SettingsPage = "overview" | "account" | "model" | "agent" | "appearance" | "channels" | "extensions" | "memory";
 
 export type AppRoute =
-  | { section: "dashboard" }
-  | { section: "chat"; conversationId?: number; page?: "library" }
-  | { section: "history" }
+  | { section: "dashboard"; page?: "records" }
+  | { section: "chat"; conversationId?: number; page?: "library" | "projects"; projectId?: string; startProjectChat?: boolean }
   | { section: "skills" }
-  | { section: "projects"; projectId?: string }
   | { section: "images"; taskId?: string }
   | { section: "video" }
   | { section: "works"; work?: string }
@@ -37,7 +35,9 @@ export type AppRoute =
 export function routeForSection(section: ViewKey): AppRoute {
   if (section === "settings") return { section, page: "overview" };
   if (section === "chat") return { section };
-  if (section === "images" || section === "history" || section === "projects" || section === "skills") return { section };
+  if (section === "history") return { section: "dashboard", page: "records" };
+  if (section === "projects") return { section: "chat", page: "projects" };
+  if (section === "images" || section === "skills") return { section };
   if (section === "video") return { section };
   if (section === "works") return { section };
   return { section: "dashboard" };
@@ -47,14 +47,17 @@ export function parseAppHash(hash: string): AppRoute | null {
   const value = hash.replace(/^#/, "");
   const [rawPath, query] = value.split("?", 2);
   const path = rawPath.replace(/^\//, "").replace(/\/$/, "");
+  if (path === "history" || path === "home/records") return { section: "dashboard", page: "records" };
   if (path === "home" || path === "dashboard") return { section: "dashboard" };
   if (path === "library" || path === "chat/library" || path === "settings/library") return { section: "chat", page: "library" };
   if (path === "chat") return { section: "chat" };
-  if (path === "history") return { section: "history" };
   if (path === "skills") return { section: "skills" };
-  if (path === "projects") {
-    const projectId = new URLSearchParams(query).get("id");
-    return projectId ? { section: "projects", projectId } : { section: "projects" };
+  if (path === "projects" || path === "chat/projects") {
+    const params = new URLSearchParams(query);
+    const projectId = params.get("id");
+    return projectId
+      ? { section: "chat", page: "projects", projectId, ...(params.get("new") === "1" ? { startProjectChat: true } : {}) }
+      : { section: "chat", page: "projects" };
   }
   if (path === "images") {
     const taskId = new URLSearchParams(query).get("task");
@@ -91,11 +94,15 @@ export function initialAppRoute(hash: string): AppRoute {
 }
 
 export function appRouteHash(route: AppRoute): string {
-  if (route.section === "dashboard") return "#/home";
-  if (route.section === "chat") return route.page === "library" ? "#/chat/library" : route.conversationId ? `#/chat/${route.conversationId}` : "#/chat";
-  if (route.section === "history") return "#/history";
+  if (route.section === "dashboard") return route.page === "records" ? "#/home/records" : "#/home";
+  if (route.section === "chat") {
+    if (route.page === "library") return "#/chat/library";
+    if (route.page === "projects") return route.projectId
+      ? `#/chat/projects?${new URLSearchParams({ id: route.projectId, ...(route.startProjectChat ? { new: "1" } : {}) })}`
+      : "#/chat/projects";
+    return route.conversationId ? `#/chat/${route.conversationId}` : "#/chat";
+  }
   if (route.section === "skills") return "#/skills";
-  if (route.section === "projects") return route.projectId ? `#/projects?${new URLSearchParams({ id: route.projectId })}` : "#/projects";
   if (route.section === "images") return route.taskId ? `#/images?${new URLSearchParams({ task: route.taskId })}` : "#/images";
   if (route.section === "video") return "#/video";
   if (route.section === "works") return route.work ? `#/works?${new URLSearchParams({ work: route.work })}` : "#/works";

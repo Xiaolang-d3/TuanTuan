@@ -60,9 +60,20 @@ def test_records_join_sources_with_stable_pages_and_safe_fields(accounts):
     ]
     second = owner.get("/creation-records", params={"limit": 2, "offset": 2}).json()
     assert second == {"items": [
-        {"kind": "image", "id": "orphan", "title": "图片提示词", "updated_at": "2026-01-03T00:00:00.125Z", "conversation_id": 102, "status": "uncertain"},
-        {"kind": "chat", "id": "101", "title": "有内容的对话", "updated_at": "2026-01-02T00:00:00.000Z", "conversation_id": 101, "status": "active"},
+        {"kind": "image", "id": "orphan", "title": "图片提示词", "updated_at": "2026-01-03T00:00:00.125Z", "conversation_id": 102, "status": "uncertain", "thumbnail_asset_id": None},
+        {"kind": "chat", "id": "101", "title": "有内容的对话", "updated_at": "2026-01-02T00:00:00.000Z", "conversation_id": 101, "status": "active", "thumbnail_asset_id": None},
     ], "has_more": False}
     assert owner.get("/creation-records", params={"kind": "image"}).json()["items"] == second["items"][:1]
+    with use_workspace(user_id), db.connect() as conn:
+        conn.execute("INSERT INTO chat_image_operations (id, conversation_id) VALUES ('orphan', 102)")
+        conn.executemany(
+            "INSERT INTO chat_image_assets (id, operation_id, conversation_id, provider_item_id, stored_path, metadata_json) "
+            "VALUES (?, 'orphan', 102, ?, 'private-path', '{}')",
+            [("first-preview", "2"), ("second-preview", "1")],
+        )
+    result = owner.get("/creation-records", params={"kind": "image"})
+    assert result.json()["items"] == [{**second["items"][0], "status": "done", "thumbnail_asset_id": "first-preview"}]
+    assert "private-path" not in result.text
+    assert other.get("/creation-records").json() == {"items": [], "has_more": False}
     for params in ({"kind": "video"}, {"limit": 51}, {"offset": -1}):
         assert owner.get("/creation-records", params=params).status_code == 422

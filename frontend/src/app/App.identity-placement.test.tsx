@@ -41,7 +41,7 @@ vi.mock("../components/AssistantSurface", () => ({
   AssistantSurface: ({ page, children }: { page: boolean; children: ReactNode }) => <section hidden={!page}>{children}</section>
 }));
 vi.mock("../components/ChatWorkspace", () => ({ ChatWorkspace: () => <><h2>测试工作区</h2><textarea aria-label="测试对话草稿" defaultValue="" /></> }));
-vi.mock("../features/home/HomePage", () => ({ HomePage: () => <h2>测试首页</h2> }));
+vi.mock("../features/home/HomePage", () => ({ HomePage: ({ creationEntry }: { creationEntry: ReactNode }) => <><h2>测试首页</h2>{creationEntry}</> }));
 vi.mock("../features/library/LibraryPage", () => ({ LibraryPage: () => <h2>测试文件库</h2> }));
 vi.mock("../features/settings/AccountSettingsPage", () => ({ AccountSettingsPage: () => <h2>测试账号设置</h2> }));
 vi.mock("../features/settings/ModelSettingsPage", () => ({ ModelSettingsPage: () => <h2>测试模型设置</h2> }));
@@ -156,7 +156,7 @@ describe("App project conversations", () => {
     expect(await screen.findByRole("button", { name: "新建项目对话" })).toBeEnabled();
     expect(request?.signal?.aborted).toBe(true);
     await act(async () => { resolve(created); });
-    expect(window.location.hash).toBe("#/projects?id=p1");
+    expect(window.location.hash).toBe("#/chat/projects?id=p1");
     expect(conversations.setConversations).not.toHaveBeenCalled();
   });
 });
@@ -312,6 +312,9 @@ describe("App identity placement", () => {
     fireEvent.change(draft, { target: { value: "尚未发送的计划" } });
     const navigation = within(screen.getByRole("navigation", { name: "主导航" }));
     expect(screen.queryByRole("navigation", { name: "AI 工作区模块" })).not.toBeInTheDocument();
+    const sidebar = within(screen.getByRole("navigation", { name: "主导航" }).closest("aside")!);
+    expect(sidebar.queryByText("我的项目", { exact: true })).not.toBeInTheDocument();
+    expect(sidebar.queryByText("最近记录", { exact: true })).not.toBeInTheDocument();
     expect(within(document.querySelector(".sidebar-identity-slot")!).getByRole("link", { name: "设置" })).toBeInTheDocument();
     fireEvent.click(navigation.getByRole("link", { name: "我的作品" }));
     await screen.findByRole("heading", { name: "我的作品" });
@@ -322,8 +325,9 @@ describe("App identity placement", () => {
     expect(draft).toBeInTheDocument();
     expect(draft).not.toBeVisible();
     expect(navigation.getByRole("link", { name: "我的作品" })).not.toHaveAttribute("aria-current");
-    expect(navigation.getByRole("link", { name: "创作记录" })).not.toHaveAttribute("aria-current");
-    fireEvent.click(navigation.getByRole("link", { name: "创作记录" }));
+    expect(navigation.getByRole("link", { name: "工作台" })).not.toHaveAttribute("aria-current");
+    fireEvent.click(navigation.getByRole("link", { name: "工作台" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^记录$/ }));
     fireEvent.click(await screen.findByRole("button", { name: /原有对话/ }));
     expect(await screen.findByRole("textbox", { name: "测试对话草稿" })).toBe(draft);
     expect(draft).toHaveValue("尚未发送的计划");
