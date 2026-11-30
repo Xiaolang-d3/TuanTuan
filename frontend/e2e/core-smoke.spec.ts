@@ -14,6 +14,12 @@ test("core smoke: login artwork loads before authentication", async ({ page }) =
   await page.goto("/");
   const response = await artworkResponse;
   expect(response.status()).toBe(200);
+  const brand = page.locator(".auth-wordmark img");
+  await expect(brand).toHaveAttribute("src", "/tuantuan-mark.svg");
+  expect(await brand.evaluate(async image => {
+    await (image as HTMLImageElement).decode();
+    return (image as HTMLImageElement).naturalWidth;
+  })).toBeGreaterThan(0);
   expect(await page.evaluate(async src => {
     const image = new Image();
     image.src = src;

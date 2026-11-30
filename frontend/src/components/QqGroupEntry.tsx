@@ -62,7 +62,7 @@ export function QqGroupEntry() {
       {open && (
         <section className="qq-group-panel" id={panelId} role="dialog" aria-label="团团交流群">
           <header className="qq-group-panel-header">
-            <img src="/tuantuan-logo.png" alt="" />
+            <img src="/tuantuan-mark.svg" alt="" />
             <div>
               <h2>
                 <a className="qq-group-join" href={qqGroupLink} target="_blank" rel="noopener noreferrer"

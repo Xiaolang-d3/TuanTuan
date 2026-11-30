@@ -33,7 +33,7 @@ export function ProductIntroPage({ returnHash, signedIn = false }: { returnHash:
       <header className="product-intro-header">
         <div className="product-intro-header-inner">
           <a className="product-intro-brand" href={returnHash} aria-label="团团 入口">
-            <img src="/tuantuan-logo.png" alt="" width="36" height="36" draggable={false} />
+            <img src="/tuantuan-mark.svg" alt="" width="36" height="36" draggable={false} />
             <span>团团</span>
           </a>
           <nav className="product-intro-nav" aria-label="产品介绍导航">
