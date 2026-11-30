@@ -117,7 +117,7 @@ class PptModelRunner:
         for attempt_no in range(1, total_attempts + 1):
             request_id = self.ledger.reserve(job_id, attempt, stage, self.context)
             try:
-                with model_call_scope(selection, run_id=job_id, stage=f"ppt.{stage}"):
+                with model_call_scope(selection, run_id=job_id, stage=f"ppt.{stage}", call_id=request_id):
                     try:
                         response = await asyncio.wait_for(provider.generate(request), timeout=timeout + 30)
                     except TimeoutError as exc:

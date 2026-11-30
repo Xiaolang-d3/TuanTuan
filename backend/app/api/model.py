@@ -107,7 +107,9 @@ def agent_settings_get() -> dict[str, Any]:
 
 @router.get("/agent/kernels")
 def agent_kernels_get() -> dict[str, Any]:
+    """返回当前部署可展示的内核和新会话默认值，不修改已保存的设置。"""
     from ..agent.kernels.base import KERNEL_CHOICES, dsh_feature_enabled, has_deepseek_connection
+    from ..model_network import hosted_models
 
     def describe(kernel: str) -> dict[str, Any]:
         if kernel == "tuantuan":
@@ -117,6 +119,9 @@ def agent_kernels_get() -> dict[str, Any]:
         if not has_deepseek_connection():
             return {"id": kernel, "name": "DeepSeek Harness", "available": False, "reason": "需要先添加并启用 DeepSeek 模型档案"}
         return {"id": kernel, "name": "DeepSeek Harness", "available": True, "reason": ""}
+
+    if hosted_models():
+        return {"choices": [describe("tuantuan")], "default_kernel": "tuantuan"}
 
     default_kernel = str(get_agent_settings().get("default_kernel") or "tuantuan")
     return {

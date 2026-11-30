@@ -128,7 +128,7 @@ def get_agent_operations_snapshot(
             """
             SELECT status, latency_ms, total_tokens, created_at
             FROM model_service_events
-            WHERE created_at >= ? AND created_at < ?
+            WHERE created_at >= ? AND created_at < ? AND request_kind != 'transport_attempt'
             ORDER BY created_at DESC, id DESC
             """,
             window,

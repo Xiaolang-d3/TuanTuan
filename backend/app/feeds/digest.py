@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import json
 import threading
+import uuid
 from datetime import datetime, timezone
 from time import perf_counter
 from typing import Any
@@ -191,7 +192,7 @@ def validate_profile(profile_id: str) -> None:
         raise ValueError("日报需要文本模型，请在模型设置中选择文本档案")
 
 
-def _request_model(connection: dict[str, Any], prompt: str, *, stage: str = "digest", selection_reason: str = "home_digest", max_output_tokens: int = 1200) -> str:
+def _request_model(connection: dict[str, Any], prompt: str, *, run_id: str = "", stage: str = "digest", selection_reason: str = "home_digest", max_output_tokens: int = 1200) -> str:
     """One blocking model call, monitored like other provider calls."""
     _require_background_model(connection)
     from ..config import get_settings
@@ -221,7 +222,7 @@ def _request_model(connection: dict[str, Any], prompt: str, *, stage: str = "dig
             response = await configured.generate(request)
         return response.content or ""
 
-    with model_call_scope(connection, stage=stage, selection_reason=selection_reason):
+    with model_call_scope(connection, run_id=run_id, stage=stage, selection_reason=selection_reason):
         started_at = perf_counter()
         try:
             return asyncio.run(call())
@@ -262,26 +263,28 @@ def _store(root, cache: dict[str, Any]) -> None:
         service._save(root, payload)
 
 
-def _store_error(root, message: str) -> None:
+def _store_error(root, message: str, *, run_id: str) -> None:
     with service._lock(root):
         payload = service._load(root)
         state = payload.setdefault("digest", {"profile_id": "", "cache": None})
         previous = state.get("cache") if isinstance(state.get("cache"), dict) else {}
-        state["cache"] = {**previous, "date": _local_date(), "error": message}
+        # 旧日报和本次错误分别保留各自的运行 ID。
+        state["cache"] = {**previous, "date": _local_date(), "error": message, "attempt_run_id": run_id}
         service._save(root, payload)
 
 
-def _run(profile_id: str) -> None:
+def _run(profile_id: str, run_id: str) -> None:
     root = service._root()
     try:
         connection = _resolve_connection(profile_id)
         snapshot = service.get_feed(refresh_if_due=False)
         sections_input = sections(snapshot)
         if not _has_content(sections_input):
-            _store_error(root, "现在没有可总结的公开内容")
+            _store_error(root, "现在没有可总结的公开内容", run_id=run_id)
             return
-        parsed = _parse(_request_model(connection, _build_prompt(sections_input)), sections_input)
+        parsed = _parse(_request_model(connection, _build_prompt(sections_input), run_id=run_id), sections_input)
         _store(root, {
+            "run_id": run_id,
             "date": _local_date(),
             "generated_at": _timestamp(),
             "fingerprint": _fingerprint(sections_input),
@@ -292,7 +295,7 @@ def _run(profile_id: str) -> None:
             "error": "",
         })
     except Exception as exc:  # The digest never breaks the home snapshot itself.
-        _store_error(root, _friendly_error(exc))
+        _store_error(root, _friendly_error(exc), run_id=run_id)
     finally:
         with _running_guard:
             _running.discard(_key(root))
@@ -301,7 +304,7 @@ def _run(profile_id: str) -> None:
 def start(profile_id: str) -> bool:
     root = service._root()
     try:
-        workspace.spawn_thread(_run, args=(profile_id,), name="home-digest")
+        workspace.spawn_thread(_run, args=(profile_id, uuid.uuid4().hex), name="home-digest")
         return True
     except Exception:
         with _running_guard:

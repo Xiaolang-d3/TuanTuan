@@ -48,7 +48,7 @@ EVIDENCE = "Agent SDK added resumable workflows."
 
 @pytest.fixture
 def pipeline(monkeypatch):
-    calls = {"search": [], "model": [], "results": [dict(ARTICLE)]}
+    calls = {"search": [], "model": [], "model_run_ids": [], "results": [dict(ARTICLE)]}
 
     class SearchClient:
         async def search(self, request):
@@ -62,8 +62,9 @@ def pipeline(monkeypatch):
                 return [{**item, "content": ""} for item in items], [{"message": "private diagnostic"}]
             return items, []
 
-    def model(connection, prompt):
+    def model(connection, prompt, *, run_id):
         calls["model"].append(prompt)
+        calls["model_run_ids"].append(run_id)
         if calls.get("fail_model"):
             raise RuntimeError("secret provider message")
         if "model_result" in calls:
@@ -98,6 +99,9 @@ def test_opt_in_discovers_without_rss_and_returns_grounded_picks_cached_for_day(
     assert pick["source"] == "openai.com"
     assert pick["published_at"] == ARTICLE["published_at"]
     assert pick["event_date"] == "2026-10-18"
+    state = service._load(home_workspace)["curation"]
+    assert state["attempt_revision"]
+    assert pipeline["model_run_ids"] == [state["cache"]["revision"]] == [state["attempt_revision"]]
     assert 1 <= len(pipeline["search"]) <= 3
     assert len(pipeline["model"]) == 1
     for request in pipeline["search"]:

@@ -20,6 +20,7 @@ from app.domain import ModelResponse
 from app.domain.agent import ModelImageOutput
 from app.models import ModelProviderError
 from app.models.openai_images import OpenAIImagesProvider
+from app.observability.model_context import current_model_call
 from app.workspace import use_workspace
 
 
@@ -66,6 +67,7 @@ def test_resize_endpoint_preserves_source_and_replay_does_not_add_messages(works
     assert asset_file(source['id'])[0].read_bytes() == original
     with connect() as conn:
         assert conn.execute('select count(*) from chat_messages').fetchone()[0] == 2
+        assert conn.execute('select count(*) from model_service_events').fetchone()[0] == 0
 
 
 def test_another_workspace_cannot_edit_source(workspace, tmp_path):
@@ -80,15 +82,30 @@ def test_another_workspace_cannot_edit_source(workspace, tmp_path):
 
 def test_ai_edit_forwards_mask_comments_and_prevents_repeat_after_timeout(workspace, monkeypatch):
     _, source = workspace
-    monkeypatch.setattr('app.chat.image_editing._image_connection', lambda: dict(profile_id='p', profile_revision=1,
-        connection_id='c', connection_revision=1, model_name='gpt-image-2', model_protocol='images', api_key='test', model_base_url='https://example.invalid'))
-    edit = AsyncMock(return_value=image_response())
+    monkeypatch.setattr('app.chat.image_editing._image_connection', lambda: dict(profile_id='p', profile_revision=2,
+        connection_id='c', connection_revision=3, model_name='gpt-image-2', model_protocol='images', api_key='test',
+        model_base_url='https://example.invalid', selection_reason='image-purpose'))
+    contexts = []
+
+    async def capture_edit(*args, **kwargs):
+        contexts.append(current_model_call())
+        return image_response()
+
+    edit = AsyncMock(side_effect=capture_edit)
     monkeypatch.setattr(OpenAIImagesProvider, 'edit_image', edit)
     request = ImageEditIn(operation_id=uuid4(), mode='erase', strokes=[Stroke(points=[{'x': .5, 'y': .5}], width=.1)], comments=[{'x': .4, 'y': .2, 'text': '补全天空'}])
     result = asyncio.run(edit_generated_image(source['id'], request))
     assert result['assets'][0]['id'] != source['id']
     assert edit.call_args.kwargs['mask']
     assert '补全天空' in edit.call_args.args[1]
+    assert len(contexts) == 1
+    identity = contexts[0]
+    assert identity['run_id'] == str(request.operation_id)
+    assert identity['call_id']
+    assert identity['stage'] == 'image.edit'
+    assert (identity['profile_id'], identity['profile_revision']) == ('p', 2)
+    assert (identity['connection_id'], identity['connection_revision']) == ('c', 3)
+    assert identity['selection_reason'] == 'image-purpose'
     asyncio.run(edit_generated_image(source['id'], request))
     assert edit.await_count == 1
     edit.side_effect = ModelProviderError('timeout', '请求超时')

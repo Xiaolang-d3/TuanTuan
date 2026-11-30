@@ -272,6 +272,11 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
     recovery = load_run_recovery(run_store, run_id, conversation_id)
     cached_execution = recovery.cached_execution
     persisted_run = recovery.persisted_run
+    if cached_execution is None and not recovery.recovering_terminal_result:
+        try:
+            validate_kernel_selection(conversation_kernel)
+        except KernelUnavailable as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
     resume = resolve_run_resume(payload, conversation_id, conversation_kernel, run_store, recovery)
     resume_snapshot = resume.snapshot
     search_options = resume.search_options
@@ -369,8 +374,7 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
     kernel_runtime = None
     if uses_runtime:
         try:
-            validated_kernel = validate_kernel_selection(conversation_kernel)
-            kernel_runtime = resolve_kernel_runtime(validated_kernel, runtime)
+            kernel_runtime = resolve_kernel_runtime(conversation_kernel, runtime)
         except KernelUnavailable as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
