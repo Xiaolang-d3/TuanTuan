@@ -298,16 +298,15 @@ for (const theme of ["light", "dark", "blue"] as const) {
   });
 }
 
-test("recent records link to filtered creation history and open image results read-only", async ({ page }, testInfo) => {
+test("creation history navigation filters records and opens image results read-only", async ({ page }, testInfo) => {
   const writes: string[] = [];
   page.on("request", request => {
     const path = new URL(request.url()).pathname;
     if (request.method() !== "GET" && path !== "/agent/model-selection/preview") writes.push(path);
   });
   await page.goto("/#/home");
-  const recent = page.getByRole("navigation", { name: "工作区快捷入口" });
-  await expect(recent.getByRole("button", { name: /资料研究/ })).toBeVisible();
-  await recent.getByRole("button", { name: "查看全部创作记录" }).click();
+  await page.locator("aside.sidebar").getByRole("navigation", { name: "主导航", exact: true })
+    .getByRole("link", { name: "创作记录", exact: true }).click();
   await expect(page).toHaveURL(/#\/history$/);
   const records = page.getByRole("region", { name: "创作记录" });
   const filters = records.getByRole("group", { name: "创作类型" });
@@ -329,27 +328,24 @@ test("recent records link to filtered creation history and open image results re
   expect(writes).toEqual([]);
 });
 
-test("desktop sidebar keeps its layout and shortcut groups across module navigation", async ({ page }) => {
+test("desktop sidebar keeps its layout without shortcut groups across module navigation", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/#/home");
   const sidebar = page.locator("aside.sidebar");
   const navigation = sidebar.getByRole("navigation", { name: "主导航", exact: true });
   const shortcuts = sidebar.getByRole("navigation", { name: "工作区快捷入口" });
-  const projects = shortcuts.getByRole("button", { name: "我的项目", exact: true });
-  const recent = shortcuts.getByRole("button", { name: "最近记录" });
   const settings = sidebar.getByRole("link", { name: "设置", exact: true });
-  await recent.click();
 
   for (const collapsed of [false, true]) {
     const toggle = sidebar.getByRole("button", { name: collapsed ? "展开侧边栏" : "收起侧边栏" });
     const buttons = ["工作台", "创作记录", "我的作品", "技能中心", "知识库"];
-    if (collapsed) buttons.push("我的项目", "设置");
+    if (collapsed) buttons.push("设置");
 
     for (const [button, route] of [
       [navigation.getByRole("link", { name: "我的作品" }), /#\/works$/],
       [navigation.getByRole("link", { name: "技能中心" }), /#\/skills$/],
       [navigation.getByRole("link", { name: "知识库" }), /#\/chat\/library$/],
-      [collapsed ? navigation.getByRole("link", { name: "我的项目" }) : shortcuts.getByRole("button", { name: "查看全部项目" }), /#\/projects$/],
+      [navigation.getByRole("link", { name: "创作记录", exact: true }), /#\/history$/],
       [settings, /#\/settings$/],
       [navigation.getByRole("link", { name: "工作台" }), /#\/home$/],
     ] as const) {
@@ -359,52 +355,37 @@ test("desktop sidebar keeps its layout and shortcut groups across module navigat
       await expect(toggle).toHaveAttribute("aria-expanded", String(!collapsed));
       await expect.poll(async () => (await sidebar.boundingBox())?.width).toBe(collapsed ? 72 : 176);
       await expect(navigation.getByRole("link")).toHaveText(buttons);
-      if (collapsed) await expect(shortcuts).toBeHidden();
-      else {
-        await expect(projects).toHaveAttribute("aria-expanded", "true");
-        await expect(recent).toHaveAttribute("aria-expanded", "false");
-      }
+      await expect(shortcuts).toHaveCount(0);
+      await expect(sidebar.getByRole("link", { name: "我的项目", exact: true })).toHaveCount(0);
     }
 
     await toggle.click();
   }
-  await expect(projects).toHaveAttribute("aria-expanded", "true");
-  await expect(recent).toHaveAttribute("aria-expanded", "false");
+  await expect(shortcuts).toHaveCount(0);
 });
 
-test("desktop shortcuts reuse the original project and creation lists", async ({ page }, testInfo) => {
+test("sidebar omits project and recent shortcut blocks while original routes remain available", async ({ page }, testInfo) => {
   const project = { id: "press", name: "发布项目", description: "整理资料", status: "active", created_at: conversation.updated_at, updated_at: conversation.updated_at };
-  await page.route("**/projects", route => {
-    return route.fulfill({ json: { items: [{ ...project, id: "archived", name: "已归档项目", status: "archived" }, project] } });
-  });
   await page.route("**/projects/press", route => route.fulfill({ json: { ...project, items: [] } }));
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/#/works");
-  const shortcuts = page.getByRole("navigation", { name: "工作区快捷入口" });
-  const projects = shortcuts.getByRole("button", { name: "我的项目", exact: true });
-  const records = shortcuts.getByRole("button", { name: "最近记录" });
-  await expect(shortcuts).toBeVisible();
-  await expect(projects).toHaveAttribute("aria-expanded", "true");
-  await projects.press("Enter");
-  await expect(projects).toHaveAttribute("aria-expanded", "false");
-  await projects.press("Enter");
-  await expect(projects).toHaveAttribute("aria-expanded", "true");
-  await expect(shortcuts.getByRole("button", { name: "发布项目", exact: true })).toBeVisible();
-  await expect(shortcuts.getByRole("button", { name: "已归档项目", exact: true })).toHaveCount(0);
-  await expect(records).toHaveAttribute("aria-expanded", "true");
-  await projects.click();
-  await expect(projects).toHaveAttribute("aria-expanded", "false");
-  await expect(shortcuts.getByRole("button", { name: "发布项目", exact: true })).toBeHidden();
-  await expect(shortcuts.getByRole("button", { name: "图片：海边海报" })).toBeVisible();
-  await projects.click();
-  await expect(shortcuts.getByRole("button", { name: "发布项目", exact: true })).toBeVisible();
-  const shot = testInfo.outputPath("workspace-shortcuts.png");
-  await page.screenshot({ path: shot, animations: "disabled" });
-  await testInfo.attach("工作区快捷入口", { path: shot, contentType: "image/png" });
-  await shortcuts.getByRole("button", { name: "发布项目", exact: true }).click();
-  await expect(page).toHaveURL(/#\/projects\?id=press$/);
-  await shortcuts.getByRole("button", { name: "图片：海边海报" }).click();
-  await expect(page).toHaveURL(/#\/images\?task=previous-image$/);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/#/works");
+    const sidebar = page.locator("aside.sidebar");
+    await expect(sidebar).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "工作区快捷入口" })).toHaveCount(0);
+    await expect(sidebar.getByRole("button", { name: "我的项目", exact: true })).toHaveCount(0);
+    await expect(sidebar.getByRole("button", { name: "最近记录", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "我的项目", exact: true })).toHaveCount(0);
+    const shot = testInfo.outputPath(`sidebar-without-shortcuts-${width}.png`);
+    await page.screenshot({ path: shot, animations: "disabled" });
+    await testInfo.attach(`侧栏无快捷分组-${width}`, { path: shot, contentType: "image/png" });
+  }
+  await page.goto("/#/projects?id=press");
+  await expect(page.getByRole("heading", { name: "发布项目", exact: true })).toBeVisible();
+  await page.goto("/#/history");
+  await expect(page.getByRole("region", { name: "创作记录" })).toBeVisible();
+  await page.goto("/#/images?task=previous-image");
+  await expect(page.getByRole("dialog", { name: "图片详情" }).getByText("海边海报", { exact: true })).toBeVisible();
 });
 
 test("global search opens a source without starting a task", async ({ page }, testInfo) => {
@@ -493,13 +474,13 @@ test("mobile navigation keeps settings reachable through the account menu", asyn
     await page.goto("/#/chat/1");
     const navigation = page.getByRole("navigation", { name: "移动端主导航" });
     await expect(navigation.getByRole("link")).toHaveText([
-      "工作台", "记录", "作品", "知识库", "项目", "技能", "设置"
+      "工作台", "记录", "作品", "知识库", "技能", "设置"
     ]);
     const labels = await navigation.locator(".mobile-nav-item span").evaluateAll(elements => elements.map(element => {
       const rect = element.getBoundingClientRect();
       return { left: rect.left, right: rect.right };
     }));
-    expect(labels).toHaveLength(7);
+    expect(labels).toHaveLength(6);
     for (let index = 1; index < labels.length; index += 1) {
       expect(labels[index].left).toBeGreaterThanOrEqual(labels[index - 1].right - 1);
     }
@@ -1094,10 +1075,6 @@ test("retired career routes are not recognized and open home", async ({ page }) 
 test("the creation homepage fills inspiration into the single workbench draft", async ({ page }, testInfo) => {
   const sizes = ["auto", "1536x1024", "768x512", "1024x1536"];
   await page.addInitScript(() => localStorage.setItem("tuantuan-theme", "dark"));
-  await page.route("**/projects", route => route.fulfill({ json: { items: [
-    { id: "game-ui", name: "游戏 UI 设计", status: "active" },
-    { id: "archived", name: "已归档项目", status: "archived" },
-  ] } }));
   await page.route("**/image-studio/options", route => route.fulfill({ json: {
     default_profile_id: "skill-image", models: [{ id: "skill-image", name: "Fixture Image", sizes }],
   } }));
@@ -1114,13 +1091,8 @@ test("the creation homepage fills inspiration into the single workbench draft", 
   await page.goto("/#/home");
   const entry = page.getByRole("region", { name: "工作台" });
   const inspiration = entry.getByRole("region", { name: "探索创作灵感" });
-  const projects = page.getByRole("navigation", { name: "工作区快捷入口" });
   await expect(entry.getByRole("group", { name: "创作方式" })).toHaveCount(0);
   const shortcuts = entry.getByRole("group", { name: "创作快捷入口" });
-  await expect(projects.getByRole("button", { name: "我的项目" })).toHaveAttribute("aria-expanded", "true");
-  await expect(projects.getByRole("button", { name: "最近记录" })).toHaveAttribute("aria-expanded", "true");
-  await expect(projects.getByRole("button", { name: "游戏 UI 设计" })).toBeVisible();
-  await expect(projects.getByText("已归档项目")).toHaveCount(0);
   await expect(inspiration.locator("img")).toHaveCount(3);
   await expect.poll(() => inspiration.locator("img").evaluateAll(images =>
     images.every(image => (image as HTMLImageElement).naturalWidth > 0))).toBe(true);
@@ -1143,9 +1115,6 @@ test("the creation homepage fills inspiration into the single workbench draft", 
   await entry.locator("form").screenshot({ path: testInfo.outputPath("creation-composer.png"), animations: "disabled" });
   await page.screenshot({ path: testInfo.outputPath("creation-home-dark.png"), animations: "disabled" });
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(projects).toBeHidden();
-  await expect(page.getByRole("navigation", { name: "移动端主导航" })
-    .getByRole("link", { name: "我的项目", exact: true })).toBeInViewport();
   await expect(entry.getByRole("button", { name: "添加资料", exact: true })).toBeInViewport();
   await expect(entry.getByRole("button", { name: "发送" })).toBeInViewport();
   await expect(inspiration.getByRole("button", { name: "游戏道具创作" })).toBeInViewport({ ratio: 1 });
@@ -1153,30 +1122,19 @@ test("the creation homepage fills inspiration into the single workbench draft", 
   await page.setViewportSize({ width: 1440, height: 900 });
 
   const sidebar = page.locator("aside.sidebar");
-  const recentRecords = projects.getByRole("button", { name: "最近记录" });
-  await recentRecords.click();
-  await expect(recentRecords).toHaveAttribute("aria-expanded", "false");
-  await expect(projects.getByRole("button", { name: "游戏 UI 设计" })).toBeVisible();
   await sidebar.getByRole("button", { name: "收起侧边栏" }).click();
   const expand = sidebar.getByRole("button", { name: "展开侧边栏" });
   await expect(expand).toHaveAttribute("aria-expanded", "false");
   await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(72);
-  await expect(projects).toBeHidden();
-  await expect(sidebar.getByRole("link", { name: "我的项目", exact: true })).toBeInViewport();
   await expect(sidebar.getByRole("link", { name: "设置", exact: true })).toBeInViewport();
   await expect(entry.getByRole("button", { name: "语音输入", exact: true })).toBeInViewport();
   await page.screenshot({ path: testInfo.outputPath("creation-home-sidebar-collapsed.png"), animations: "disabled" });
   await expand.press("Enter");
   await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(176);
-  await expect(recentRecords).toHaveAttribute("aria-expanded", "false");
   await sidebar.getByRole("link", { name: "我的作品", exact: true }).click();
   await expect(page).toHaveURL(/#\/works$/);
   await page.goBack();
-  await expect(recentRecords).toHaveAttribute("aria-expanded", "false");
-  await expect(projects.getByRole("button", { name: "游戏 UI 设计" })).toBeVisible();
-  await recentRecords.press("Space");
-  await expect(recentRecords).toHaveAttribute("aria-expanded", "true");
-  await expect(projects.getByRole("button", { name: "图片：海边海报" })).toBeVisible();
+  await expect(entry).toBeVisible();
 
   await shortcuts.getByRole("button", { name: "文档" }).click();
   const documents = page.getByRole("dialog", { name: "文档成果" });

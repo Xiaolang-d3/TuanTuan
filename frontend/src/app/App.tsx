@@ -35,7 +35,6 @@ import { useFirstRun } from "../features/onboarding/useFirstRun";
 import { AppIdentityMenu } from "../components/AppIdentityMenu";
 import { AppTopBar } from "../components/AppTopBar";
 import { ActionButton } from "../components/ui/ActionButton";
-import { WorkspaceShortcuts, type WorkspaceShortcutGroup } from "../features/product/WorkspaceShortcuts";
 import { ConversationDialog } from "../components/ConversationDialog";
 import type { AttachmentConfig, ChatAttachment } from "../features/chat/types";
 import type { ArtifactManifest } from "../features/chat/result-types";
@@ -159,7 +158,6 @@ export function App({
   const [avatarEpoch, setAvatarEpoch] = useState(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readPreference("tuantuan-sidebar", userEmail) === "collapsed");
   const { appRoute, navigateRoute, navigationIntent, setActiveView } = useAppRoute();
-  const [projectsRevision, setProjectsRevision] = useState(0);
   const [visitedImageWorkspace, setVisitedImageWorkspace] = useState(appRoute.section === "images");
   useEffect(() => { if (appRoute.section === "images") setVisitedImageWorkspace(true); }, [appRoute.section]);
   const activeView = appRoute.section;
@@ -179,8 +177,6 @@ export function App({
   const [openLibraryResultId, setOpenLibraryResultId] = useState<number | null>(null);
   const [libraryAttachments, setLibraryAttachments] = useState<{ conversationId: number; attachments: ChatAttachment[] } | null>(null);
   const creationScope = JSON.stringify([apiBase, userEmail]);
-  const [shortcutStates, setShortcutStates] = useState<Record<string, Partial<Record<WorkspaceShortcutGroup, boolean>>>>({});
-  const shortcutState = shortcutStates[creationScope];
   const [taskCenter, setTaskCenter] = useState<{ scope: string; view: TaskCenterView; focusId?: string } | null>(null);
   const [searchScope, setSearchScope] = useState<string | null>(null);
   const { migrateHomeTheme, resolved: resolvedTheme } = useTheme();
@@ -485,7 +481,6 @@ export function App({
   function selectProductNav(key: ProductNavKey) {
     if (key === "dashboard") navigateRoute({ section: "dashboard" });
     else if (key === "history") navigateRoute({ section: "history" });
-    else if (key === "projects") navigateRoute({ section: "projects" });
     else if (key === "skills") navigateRoute({ section: "skills" });
     else if (key === "works") navigateRoute({ section: "works" });
     else if (key === "library") navigateRoute({ section: "chat", page: "library" });
@@ -688,17 +683,6 @@ export function App({
         libraryOpen={workspaceLibraryOpen}
         onSelectNav={selectProductNav}
         identity={identityMenu}
-        shortcuts={databaseReady && <WorkspaceShortcuts key={creationScope} fetchJson={fetchJson}
-          projectsOpen={shortcutState?.projects ?? true}
-          recordsOpen={shortcutState?.records ?? true}
-          onOpenChange={(group, open) => setShortcutStates(previous => ({
-            ...previous, [creationScope]: { ...previous[creationScope], [group]: open },
-          }))}
-          projectsActive={activeView === "projects"}
-          projectsRevision={projectsRevision}
-          onViewProjects={() => selectProductNav("projects")}
-          onViewRecords={() => selectProductNav("history")}
-          onProject={projectId => navigateRoute({ section: "projects", projectId })} onRecord={openCreationRecord} />}
         weixinBot={weixinBot}
         weixinActive={weixinActive}
         onOpenWeixin={openWeixinConversation}
@@ -773,7 +757,6 @@ export function App({
             }))}
             modelLoading={modelCatalog.loading || (!modelCatalog.loaded && !modelCatalog.error)} modelError={modelCatalog.error}
             onRetryModels={() => { void modelCatalog.reload(); }} conversationBusy={conversationBusy || chatBusy}
-            onProjectsChanged={() => setProjectsRevision(revision => revision + 1)}
             onSelect={projectId => navigateRoute({ section: "projects", projectId })} onOpen={openProjectItem}
             onOpenConversation={(create, signal) => homeCreation.openHomeConversation(create, "", "已新建项目对话", { ownerSignal: signal })} />
           : <PageLoading label="正在连接项目…" />) : null}
