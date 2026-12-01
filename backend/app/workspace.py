@@ -82,6 +82,10 @@ def init_auth_db() -> None:
             conn.execute("ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
         if "avatar_relpath" not in columns:
             conn.execute("ALTER TABLE users ADD COLUMN avatar_relpath TEXT NOT NULL DEFAULT ''")
+        if "role" not in columns:
+            conn.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+        # 升级前没有角色：最早创建的账户视为管理员，保证旧部署仍有人能进管理端。
+        conn.execute("UPDATE users SET role = 'admin' WHERE id = (SELECT MIN(id) FROM users) AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')")
 
 
 def list_user_ids() -> list[int]:
