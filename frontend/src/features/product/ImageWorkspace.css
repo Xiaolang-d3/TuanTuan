@@ -10,7 +10,16 @@
 }
 .content.image-studio-host > .app-topbar { width: 100%; margin: 0; }
 .content.image-studio-host > :is(div:not([hidden]),.studio) { flex: 1; min-height: 0; overflow: hidden; }
-@media(max-width:820px){.app-shell.has-chat-dock .content.image-studio-host{height:calc(100dvh - 62px)}}
+@media(max-width:820px){
+  html:has(.content.image-studio-host) { scrollbar-gutter: auto; }
+  .app-shell.has-chat-dock .content.image-studio-host,
+  .app-shell.has-chat-dock .sidebar.collapsed + .content.image-studio-host {
+    width: 100%;
+    margin-left: 0;
+    padding: 0;
+  }
+  .app-shell.has-chat-dock .content.image-studio-host { height: calc(100dvh - 62px); }
+}
 @media(max-width:600px){.app-shell.has-chat-dock .content.image-studio-host{height:calc(100dvh - 58px)}}
 .studio, .studio-dialog { color: var(--color-text); background: var(--color-bg); font-family: inherit; }
 .studio { display: flex; flex-direction: column; height: 100%; min-height: 0; position: relative; overflow: hidden; }
