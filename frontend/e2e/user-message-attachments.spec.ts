@@ -5,7 +5,7 @@ import { expect, test } from "./test-fixtures";
 for (const [theme, hasTouch] of [["light", false], ["dark", false], ["light", true]] as const) test.describe(`${theme} / ${hasTouch ? "touch" : "mouse"}`, () => {
   test.use({ hasTouch });
 
-  test("user message actions stay aligned and reachable", async ({ page }) => {
+  test("user message actions stay aligned and reachable", async ({ page, baseURL }) => {
     // Synthetic thumbnail and mocked APIs keep this regression independent of private files and models.
     const image = await page.evaluate(() => {
       const canvas = document.createElement("canvas");
@@ -45,7 +45,7 @@ for (const [theme, hasTouch] of [["light", false], ["dark", false], ["light", tr
       sessionStorage.setItem("tuantuan-auth-token", "image-message-test-token");
       localStorage.setItem("tuantuan-theme", value);
     }, theme);
-    await page.route("http://127.0.0.1:4173/**", route => {
+    await page.route(`${baseURL}/**`, route => {
       const path = new URL(route.request().url()).pathname;
       if (route.request().method() !== "GET") writes.push(path);
       if (path.startsWith("/attachments/") && /\/(thumbnail|file)$/.test(path)) return route.fulfill({ contentType: "image/png", body: bytes });
