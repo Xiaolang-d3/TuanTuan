@@ -7,7 +7,7 @@ import type { DocumentReviewService } from "../features/chat/document-review-ser
 import type { DocumentService, SavedDocument } from "../features/chat/document-service";
 import { ExtensionPreviewProvider } from "../features/extensions/ExtensionPreviewContext";
 import { ApiError, type createApiClient } from "../api/client";
-import { createImageStudioApi, type StudioTask } from "../features/product/imageStudioApi";
+import { createImageStudioApi, type StudioPreview, type StudioTask } from "../features/product/imageStudioApi";
 
 it("edits a text answer as a document while retaining the composer draft", async () => {
   const mixed = assistantMessage("整体回答");
@@ -206,6 +206,29 @@ describe("ChatWorkspace image proposals", () => {
   };
   const taskPath = `/image-studio/tasks/${requestId}`;
   const submitPath = `/image-studio/chat-proposals/${answer.id}/submit`;
+  const previewPath = "/agent/model-selection/preview";
+  const modelPreview: StudioPreview = {
+    eligible: true,
+    selection: { profile_id: "profile-1", model_name: "Images", service_name: "测试服务", reason: "默认模型", sizes: ["auto"] },
+    comparison_key: "k".repeat(64),
+    requires_confirmation: false,
+    candidates: [{ profile_id: "profile-1", model_name: "Images", service_name: "测试服务", eligible: true }],
+  };
+  const previewCall: [string, RequestInit] = [previewPath, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ operation: "image.generate", profile_id: null }), signal: expect.any(AbortSignal),
+  }];
+  const submitBody = JSON.stringify({
+    request_id: requestId, profile_id: "profile-1", size: "auto", comparison_key: modelPreview.comparison_key,
+  });
+  // Every proposal now previews a model before the button is enabled; tests that
+  // only care about the GET/submit sequence filter this preview call back out.
+  function calls(mock: { mock: { calls: [string, RequestInit?][] } }) {
+    return mock.mock.calls.filter(entry => entry[0] !== previewPath);
+  }
+  function withPreview(handler: (path: string, init?: RequestInit) => Promise<unknown>) {
+    return vi.fn(async (path: string, init?: RequestInit) => path === previewPath ? modelPreview : handler(path, init));
+  }
 
   const attemptKey = `tuantuan:chat-image-proposal:${JSON.stringify(["proposal-test", answer.id, requestId])}`;
   const originalIndexedDB = Object.getOwnPropertyDescriptor(window, "indexedDB");
@@ -273,7 +296,7 @@ describe("ChatWorkspace image proposals", () => {
     let accept!: (receipt: { id: string }) => void;
     const submit = new Promise<{ id: string }>(resolve => { accept = resolve; });
     let recordAtPost: unknown;
-    const fetchJson = vi.fn(async (_path: string, init?: RequestInit) => {
+    const fetchJson = withPreview(async (_path, init) => {
       if (init?.method === "POST") {
         recordAtPost = records.get(attemptKey);
         return submit;
@@ -292,12 +315,13 @@ describe("ChatWorkspace image proposals", () => {
     expect(promptElement?.textContent).toBe(prompt);
     expect(promptElement?.children).toHaveLength(0);
     expect(screen.getByText("保留这一段普通回答").closest(".message-dialog")).toBeVisible();
-    expect(fetchJson.mock.calls).toEqual([[taskPath, { signal: expect.any(AbortSignal) }]]);
+    await waitFor(() => expect(confirm).toBeEnabled());
+    expect(calls(fetchJson)).toEqual([[taskPath, { signal: expect.any(AbortSignal) }]]);
 
     act(() => { confirm.click(); confirm.click(); });
-    const posts = () => fetchJson.mock.calls.filter(([, init]) => init?.method === "POST");
+    const posts = () => calls(fetchJson).filter(([, init]) => init?.method === "POST");
     await waitFor(() => expect(posts()).toEqual([[submitPath, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ request_id: requestId }),
+      method: "POST", headers: { "Content-Type": "application/json" }, body: submitBody,
     }]]));
     expect(recordAtPost).toEqual({ kind: "attempted", revision: 1 });
     expect(screen.getByText("正在提交图片任务…")).toBeVisible();
@@ -320,7 +344,7 @@ describe("ChatWorkspace image proposals", () => {
   it("allows only a manual retry with the original request after the studio rejects a busy submission", async () => {
     const busyMessage = "工作台正忙，本次未提交。请在当前图片任务结束后重新确认。";
     let attempts = 0;
-    const fetchJson = vi.fn(async (_path: string, init?: RequestInit) => {
+    const fetchJson = withPreview(async (_path, init) => {
       if (init?.method === "POST") {
         attempts++;
         if (attempts === 1) throw new ApiError(busyMessage, 409, 0, { code: "image_studio_busy" });
@@ -334,7 +358,9 @@ describe("ChatWorkspace image proposals", () => {
       scope: "proposal-test", onOpenHistory: vi.fn(),
     };
     const { view } = renderChat([message, answer], { imageProposals });
-    fireEvent.click(await screen.findByRole("button", { name: "确认生成图片" }));
+    const firstConfirm = await screen.findByRole("button", { name: "确认生成图片" });
+    await waitFor(() => expect(firstConfirm).toBeEnabled());
+    fireEvent.click(firstConfirm);
     expect(await screen.findByRole("alert")).toHaveTextContent(busyMessage);
     expect(await screen.findByRole("button", { name: "确认生成图片" })).toBeVisible();
     expect(attempts).toBe(1);
@@ -342,14 +368,15 @@ describe("ChatWorkspace image proposals", () => {
     view.unmount();
     renderChat([message, answer], { imageProposals });
     const retry = await screen.findByRole("button", { name: "确认生成图片" });
+    await waitFor(() => expect(retry).toBeEnabled());
     expect(attempts).toBe(1);
     act(() => { retry.click(); retry.click(); });
     expect(await screen.findByText("图片已完成")).toBeVisible();
-    const posts = fetchJson.mock.calls.filter(([, init]) => init?.method === "POST");
+    const posts = calls(fetchJson).filter(([, init]) => init?.method === "POST");
     expect(posts).toHaveLength(2);
     expect(posts[1]).toEqual(posts[0]);
     expect(posts[0][0]).toBe(submitPath);
-    expect(posts[0][1]?.body).toBe(JSON.stringify({ request_id: requestId }));
+    expect(posts[0][1]?.body).toBe(submitBody);
   });
 
   it.each([
@@ -362,7 +389,7 @@ describe("ChatWorkspace image proposals", () => {
     ["a validation failure", new ApiError("校验失败", 422)],
     ["a busy code with a different HTTP status", new ApiError("繁忙", 503, 0, { code: "image_studio_busy" })],
   ])("uses the same task GET after %s, remount and manual check without resending", async (_reason, failure) => {
-    const fetchJson = vi.fn(async (_path: string, init?: RequestInit) => {
+    const fetchJson = withPreview(async (_path, init) => {
       if (init?.method === "POST") throw failure;
       throw new ApiError("无此任务", 404);
     });
@@ -371,7 +398,9 @@ describe("ChatWorkspace image proposals", () => {
       scope: "proposal-test", onOpenHistory: vi.fn(),
     };
     const { view } = renderChat([message, answer], { imageProposals });
-    fireEvent.click(await screen.findByRole("button", { name: "确认生成图片" }));
+    const confirm = await screen.findByRole("button", { name: "确认生成图片" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
     expect(await screen.findByText("未能确认提交结果。请查询原任务，系统不会自动重发。")).toBeVisible();
     expect(await screen.findByText("暂未查到原任务，无法确认是否已受理。")).toBeVisible();
     view.unmount();
@@ -379,13 +408,13 @@ describe("ChatWorkspace image proposals", () => {
     expect(screen.queryByRole("button", { name: "确认生成图片" })).not.toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "查询原任务" }));
     expect(await screen.findByText("暂未查到原任务，无法确认是否已受理。")).toBeVisible();
-    expect(fetchJson.mock.calls.map(([path, init]) => [path, init?.method ?? "GET"])).toEqual([
+    expect(calls(fetchJson).map(([path, init]) => [path, init?.method ?? "GET"])).toEqual([
       [taskPath, "GET"], [submitPath, "POST"], [taskPath, "GET"], [taskPath, "GET"], [taskPath, "GET"],
     ]);
   });
 
   it("shares one reservation across simultaneous confirmations and an independent mount", async () => {
-    const fetchJson = vi.fn(async (_path: string, init?: RequestInit) => {
+    const fetchJson = withPreview(async (_path, init) => {
       if (init?.method === "POST") throw new Error("请求超时");
       throw new ApiError("无此任务", 404);
     });
@@ -397,6 +426,8 @@ describe("ChatWorkspace image proposals", () => {
     const second = within(renderChat([message, answer], { imageProposals }).view.container);
     const firstConfirm = await first.findByRole("button", { name: "确认生成图片" });
     const secondConfirm = await second.findByRole("button", { name: "确认生成图片" });
+    await waitFor(() => expect(firstConfirm).toBeEnabled());
+    await waitFor(() => expect(secondConfirm).toBeEnabled());
     act(() => { firstConfirm.click(); secondConfirm.click(); });
     await first.findByRole("button", { name: "查询原任务" });
     await second.findByRole("button", { name: "查询原任务" });
@@ -406,11 +437,11 @@ describe("ChatWorkspace image proposals", () => {
     fireEvent.click(await independent.findByRole("button", { name: "查询原任务" }));
     await independent.findByRole("button", { name: "查询原任务" });
     expect(independent.queryByRole("button", { name: "确认生成图片" })).not.toBeInTheDocument();
-    expect(fetchJson.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    expect(calls(fetchJson).filter(([, init]) => init?.method === "POST")).toHaveLength(1);
   });
 
   it("requires a fresh confirmation after a busy response in another tab", async () => {
-    const fetchJson = vi.fn(async (_path: string, init?: RequestInit) => {
+    const fetchJson = withPreview(async (_path, init) => {
       if (init?.method === "POST") throw new ApiError("工作台正忙", 409, 0, { code: "image_studio_busy" });
       throw new ApiError("无此任务", 404);
     });
@@ -421,14 +452,18 @@ describe("ChatWorkspace image proposals", () => {
     const first = within(renderChat([message, answer], { imageProposals }).view.container);
     const second = within(renderChat([message, answer], { imageProposals }).view.container);
     const stale = await second.findByRole("button", { name: "确认生成图片" });
-    fireEvent.click(await first.findByRole("button", { name: "确认生成图片" }));
+    const firstConfirm = await first.findByRole("button", { name: "确认生成图片" });
+    await waitFor(() => expect(firstConfirm).toBeEnabled());
+    await waitFor(() => expect(stale).toBeEnabled());
+    fireEvent.click(firstConfirm);
     await first.findByRole("alert");
     await first.findByRole("button", { name: "确认生成图片" });
     fireEvent.click(stale);
     const fresh = await second.findByRole("button", { name: "确认生成图片" });
     expect(fresh).not.toBe(stale);
-    const posts = () => fetchJson.mock.calls.filter(([, init]) => init?.method === "POST");
+    const posts = () => calls(fetchJson).filter(([, init]) => init?.method === "POST");
     expect(posts()).toHaveLength(1);
+    await waitFor(() => expect(fresh).toBeEnabled());
     fireEvent.click(fresh);
     await second.findByRole("alert");
     expect(posts()).toHaveLength(2);
@@ -475,7 +510,7 @@ describe("ChatWorkspace image proposals", () => {
     await otherScope.findByRole("button", { name: "确认生成图片" });
     await otherMessage.findByRole("button", { name: "确认生成图片" });
     await otherRequest.findByRole("button", { name: "确认生成图片" });
-    expect(fetchJson.mock.calls.every(([, init]) => init?.method !== "POST")).toBe(true);
+    expect(calls(fetchJson).every(([, init]) => init?.method !== "POST")).toBe(true);
   });
 
   it("keeps GET available when browser storage is unavailable", async () => {
@@ -495,22 +530,23 @@ describe("ChatWorkspace image proposals", () => {
   });
 
   it("skips POST if the durable reservation fails to commit after confirmation", async () => {
-    const fetchJson = vi.fn(async (_path: string, _init?: RequestInit) => { throw new ApiError("无此任务", 404); });
+    const fetchJson = withPreview(async () => { throw new ApiError("无此任务", 404); });
     const imageProposals = {
       api: createImageStudioApi("/api", "test-token", fetchJson as ReturnType<typeof createApiClient>),
       scope: "proposal-test", onOpenHistory: vi.fn(),
     };
     renderChat([message, answer], { imageProposals });
     const confirm = await screen.findByRole("button", { name: "确认生成图片" });
+    await waitFor(() => expect(confirm).toBeEnabled());
     rejectWrites = true;
     fireEvent.click(confirm);
     const check = await screen.findByRole("button", { name: "查询原任务" });
     expect(screen.queryByRole("button", { name: "确认生成图片" })).not.toBeInTheDocument();
-    expect(fetchJson.mock.calls.map(([path]) => path)).toEqual([taskPath]);
+    expect(calls(fetchJson).map(([path]) => path)).toEqual([taskPath]);
     rejectWrites = false;
     fireEvent.click(check);
     await screen.findByRole("button", { name: "确认生成图片" });
-    expect(fetchJson.mock.calls.map(([path]) => path)).toEqual([taskPath, taskPath]);
+    expect(calls(fetchJson).map(([path]) => path)).toEqual([taskPath, taskPath]);
     expect(records.has(attemptKey)).toBe(false);
   });
 });

@@ -186,7 +186,7 @@ def test_chat_image_requires_explicit_confirmation_and_server_owned_proposal(cli
     expected_prompt = f'{IMAGE_REPEAT_PREFIX}生成一张猫咪海报{IMAGE_REPEAT_SUFFIX}'
     with use_workspace(1), connect() as conn:
         studio_task = conn.execute('SELECT conversation_id,request_hash FROM image_studio_tasks WHERE id=?', (rid,)).fetchone()
-        assert studio_task['conversation_id'] != cid
+        assert studio_task['conversation_id'] == cid
         conn.execute('UPDATE image_studio_tasks SET request_hash=? WHERE id=?', ('unrelated-task', rid))
     with use_workspace(1):
         assert resolve_image_followup(repeat, cid) == repeat
@@ -217,6 +217,78 @@ def test_chat_image_requires_explicit_confirmation_and_server_owned_proposal(cli
         assert conn.execute('SELECT COUNT(*) FROM chat_image_proposals').fetchone()[0] == 0
         assert conn.execute('SELECT COUNT(*) FROM chat_image_operations').fetchone()[0] == 1
     assert len(provider_calls) == 1
+
+
+def test_chat_proposal_confirmation_accepts_chosen_model_and_size(clients, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from app.agent.model_catalog import create_model_connection, get_model_catalog
+    from app.chat import studio_generate as studio
+
+    owner, _ = clients
+    with use_workspace(1):
+        cid = create_conversation('聊天建议')['id']
+        create_model_connection({'name': '图片服务 A', 'api_key': 'fixture', 'model_name': 'gpt-image-2',
+                                 'model_protocol': 'images', 'model_base_url': 'https://test.invalid'})
+        create_model_connection({'name': '图片服务 B', 'api_key': 'fixture', 'model_name': 'gpt-image-3',
+                                 'model_protocol': 'images', 'model_base_url': 'https://test.invalid'})
+        chosen = next(p['id'] for p in get_model_catalog()['profiles'] if p['model_name'] == 'gpt-image-3')
+        with connect() as conn:
+            uid = conn.execute("INSERT INTO chat_messages(role,content,conversation_id) VALUES ('user',?,?)",
+                               ('画一只猫', cid)).lastrowid
+            aid = conn.execute("INSERT INTO chat_messages(role,content,conversation_id) VALUES ('assistant','图片建议已准备',?)",
+                               (cid,)).lastrowid
+            rid = str(uuid4())
+            conn.execute("INSERT INTO chat_image_proposals(request_id,user_message_id,assistant_message_id,prompt) VALUES (?,?,?,?)",
+                         (rid, uid, aid, '画一只猫'))
+            conversations_before = conn.execute('SELECT COUNT(*) FROM conversations').fetchone()[0]
+
+    class Adapter:
+        name = 'test'
+
+        def size_for_wire(self, action, size):
+            return None
+
+        @asynccontextmanager
+        async def open(self, connection):
+            yield self
+
+        async def generate(self, request):
+            buf = BytesIO()
+            Image.new('RGB', (4, 4)).save(buf, 'PNG')
+            return ModelResponse(images=[ModelImageOutput(item_id='output', base64_data=base64.b64encode(buf.getvalue()).decode())])
+
+    monkeypatch.setattr(studio, 'connection_image_adapter', lambda _: Adapter())
+
+    url = f'/image-studio/chat-proposals/{aid}/submit'
+    with owner:
+        submitted = owner.post(url, json={'request_id': rid, 'profile_id': chosen, 'size': '1024x1024'})
+        assert submitted.status_code == 202, submitted.text
+        assert submitted.json() == {'id': rid}
+
+        async def wait_done():
+            import asyncio
+            with use_workspace(1):
+                for _ in range(100):
+                    with connect() as conn:
+                        status = conn.execute('SELECT status FROM image_studio_tasks WHERE id=?', (rid,)).fetchone()[0]
+                    if status != 'running':
+                        return status
+                    await asyncio.sleep(0.01)
+            pytest.fail('图片任务没有结束')
+
+        assert owner.portal.call(wait_done) == 'done'
+    with use_workspace(1), connect() as conn:
+        # Chat confirmation must reuse the chat's own conversation, not open a new one.
+        assert conn.execute('SELECT COUNT(*) FROM conversations').fetchone()[0] == conversations_before
+        task = conn.execute('SELECT conversation_id,profile_id,size FROM image_studio_tasks WHERE id=?', (rid,)).fetchone()
+        assert task['conversation_id'] == cid
+        assert task['profile_id'] == chosen and task['size'] == '1024x1024'
+        messages = [dict(row) for row in conn.execute(
+            "SELECT role,content FROM chat_messages WHERE conversation_id=? ORDER BY id", (cid,))]
+    # The confirmed turn echoes a short confirmation, not the full repeated prompt.
+    assert messages[2] == {'role': 'user', 'content': '确认生成图片'}
+    assert messages[3]['role'] == 'assistant'
 
 
 def test_studio_history_edit_archive_and_isolation(clients):

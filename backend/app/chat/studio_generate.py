@@ -49,6 +49,9 @@ class StudioProposalNotFound(ValueError):
 class SubmitChatProposalIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
+    profile_id: str | None = Field(default=None, min_length=1, max_length=120)
+    size: ImageSize = "auto"
+    comparison_key: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class GenerateIn(BaseModel):
@@ -175,15 +178,18 @@ def _request_digest(prompt: str, profile_id: str | None, size: ImageSize, source
 def confirmed_chat_proposal_prompt(conn: Connection, assistant_message_id: int, proposal: Row) -> str | None:
     """Recover the prompt only after its exact Chat confirmation produced a Studio image."""
     prompt = proposal["prompt"]
-    # Chat confirmation uses the default profile and automatic size. The task's
-    # stored profile is the resolved profile, whereas its digest binds the inputs.
-    digest = _request_digest(prompt, None, "auto", assistant_message_id)
+    task = conn.execute("SELECT profile_id,size FROM image_studio_tasks WHERE id=?", (proposal["request_id"],)).fetchone()
+    if task is None:
+        return None
+    # The task's stored profile/size are exactly the values submitted (None when
+    # left to automatic selection), reproducing the exact digest bound at submit time.
+    digest = _request_digest(prompt, task["profile_id"], task["size"], assistant_message_id)
     success = conn.execute(
         """SELECT 1 FROM image_studio_tasks t
            JOIN chat_image_operations o ON o.id=t.id AND o.conversation_id=t.conversation_id
            JOIN chat_image_assets a ON a.operation_id=o.id AND a.conversation_id=o.conversation_id
            JOIN chat_messages m ON m.id=a.message_id AND m.conversation_id=a.conversation_id AND m.role='assistant'
-           WHERE t.id=? AND t.request_hash=? AND t.prompt=? AND t.size='auto'
+           WHERE t.id=? AND t.request_hash=? AND t.prompt=?
              AND t.source_asset_id IS NULL AND t.status='done' AND o.status='done'
            LIMIT 1""",
         (proposal["request_id"], digest, prompt),
@@ -194,10 +200,13 @@ def confirmed_chat_proposal_prompt(conn: Connection, assistant_message_id: int, 
 async def submit_chat_proposal(message_id: int, confirmation: SubmitChatProposalIn) -> str:
     with connect() as conn:
         prompt = _proposal_prompt(conn, message_id, str(confirmation.request_id))
-    return await submit(GenerateIn(request_id=confirmation.request_id, prompt=prompt, size="auto"), source_message_id=message_id)
+        conversation_id = conn.execute("SELECT conversation_id FROM chat_messages WHERE id=?", (message_id,)).fetchone()[0]
+    request = GenerateIn(request_id=confirmation.request_id, prompt=prompt, profile_id=confirmation.profile_id,
+                          size=confirmation.size, comparison_key=confirmation.comparison_key)
+    return await submit(request, source_message_id=message_id, conversation_id=conversation_id)
 
 
-async def submit(request: GenerateIn, *, source_message_id: int | None = None) -> str:
+async def submit(request: GenerateIn, *, source_message_id: int | None = None, conversation_id: int | None = None) -> str:
     workspace = resolve_db_path()
     task_id = str(request.request_id)
     # Do not re-resolve the image model during replay. Chat confirmation also
@@ -222,17 +231,24 @@ async def submit(request: GenerateIn, *, source_message_id: int | None = None) -
             if conn.execute("SELECT 1 FROM chat_image_operations WHERE id=?", (task_id,)).fetchone():
                 raise StudioConflict("此请求编号已用于其他图片操作")
             # Make creation of the conversation, user turn and receipt atomic.
-            cid = conn.execute("INSERT INTO conversations(title,kernel) VALUES ('图片创作','tuantuan')").lastrowid
+            # A Chat confirmation reuses its own conversation; only the standalone
+            # Studio workspace creates a dedicated one.
+            cid = conversation_id if conversation_id is not None else \
+                conn.execute("INSERT INTO conversations(title,kernel) VALUES ('图片创作','tuantuan')").lastrowid
             # Never acquire SQLite locks with the in-memory reservation lock held.
             reserved = _reserve(workspace, task_id, cid)
             if not reserved:
                 raise StudioBusy("工作台正忙，本次未提交。请在当前图片任务结束后重新确认。")
-            conn.execute("INSERT INTO conversation_tasks(conversation_id,title) VALUES (?,'当前任务')", (cid,))
+            if conversation_id is None:
+                conn.execute("INSERT INTO conversation_tasks(conversation_id,title) VALUES (?,'当前任务')", (cid,))
+            # Chat confirmation already shows the full prompt in the proposal card
+            # above; the echoed turn only needs to record that it was confirmed.
+            echo = "确认生成图片" if conversation_id is not None else request.prompt
             conn.execute("INSERT INTO chat_messages(conversation_id,role,content,payload_json) VALUES (?,'user',?,'{}')",
-                         (cid, request.prompt))
+                         (cid, echo))
             conn.execute("INSERT INTO image_studio_tasks(id,request_hash,conversation_id,prompt,profile_id,model_name,size,status) "
                          "VALUES (?,?,?,?,?,?,?,'running')", (task_id, digest, cid, request.prompt,
-                         connection["profile_id"], connection["model_name"], request.size))
+                         request.profile_id, connection["model_name"], request.size))
         # create_task copies contextvars, including the authenticated workspace.
         task = asyncio.create_task(
             _execute(task_id, cid, request, connection, adapter, wire_size, exact_prompt=source_message_id is not None),

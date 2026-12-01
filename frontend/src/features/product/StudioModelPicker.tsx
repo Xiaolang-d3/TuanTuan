@@ -22,9 +22,9 @@ export function studioPreviewReason(data?: StudioPreview) {
   return (code && Object.hasOwn(reasons, code) ? reasons[code] : undefined) || data?.reason || "没有可用的图片模型服务";
 }
 
-export function useStudioModelPreview(api: ImageStudioApi, enabled: boolean, { operation, profile_id, asset_id }: StudioPreviewRequest) {
+export function useStudioModelPreview(api: Pick<ImageStudioApi, "preview">, enabled: boolean, { operation, profile_id, asset_id }: StudioPreviewRequest) {
   const [revision, setRevision] = useState(0);
-  const [result, setResult] = useState<{ api: ImageStudioApi; scope: string; data?: StudioPreview; error?: string } | null>(null);
+  const [result, setResult] = useState<{ api: Pick<ImageStudioApi, "preview">; scope: string; data?: StudioPreview; error?: string } | null>(null);
   const [notice, setNotice] = useState("");
   const scope = JSON.stringify([operation, profile_id, asset_id, revision]);
   const current = enabled && result?.api === api && result.scope === scope ? result : null;
