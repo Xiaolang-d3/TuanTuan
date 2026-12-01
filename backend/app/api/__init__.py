@@ -3,7 +3,8 @@ from fastapi import APIRouter
 from . import authentication, attachments, chat, conversations, home, library, memory, model, qq_login, speech, system, weixin
 
 router = APIRouter()
-from . import extensions
+from . import admin, extensions
+router.include_router(admin.router)
 router.include_router(extensions.router)
 from . import artifacts, creation_records, final_works, global_search, jobs, model_selection, presentations, projects, studio_generate, studio_library, task_center
 router.include_router(creation_records.router)

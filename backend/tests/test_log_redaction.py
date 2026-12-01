@@ -41,6 +41,14 @@ def test_message_args_and_exception_chain_are_redacted(capture):
     assert "upstream said" in output and "Traceback" in output and "***" in output
 
 
+def test_cookie_headers_are_removed_from_logs(capture):
+    logger, stream = capture
+    logger.warning("Cookie: preferences=dark; session=fixture-cookie-value")
+    logger.warning("headers %r", {"Set-Cookie": "session=fixture-response-value; HttpOnly"})
+    assert "fixture-cookie-value" not in stream.getvalue()
+    assert "fixture-response-value" not in stream.getvalue()
+
+
 def test_args_keep_their_shape_for_formatters(capture):
     # uvicorn's access formatter unpacks record.args.
     logger, stream = capture

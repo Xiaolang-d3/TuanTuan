@@ -57,6 +57,17 @@ describe("UnifiedModelManager", () => {
     expect(screen.queryByRole("button", { name: "模型列表" })).not.toBeInTheDocument();
   });
 
+  it("shows platform services as a read-only group", () => {
+    const platform = { ...catalog, connections: [...catalog.connections, { id: "platform:1", name: "平台服务", model_base_url: "", model_protocol: "auto" as const, api_key_configured: false, enabled: true, revision: 1, scope: "platform" as const }] };
+    render(<UnifiedModelManager {...props({ catalog: platform })} />);
+    fireEvent.click(screen.getByRole("button", { name: "基础配置" }));
+    const group = screen.getByRole("region", { name: "平台提供的服务" });
+    expect(within(group).getByText("平台服务")).toBeVisible();
+    expect(within(group).queryByRole("button", { name: /编辑|删除/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "编辑平台服务" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "编辑服务甲" })).toBeVisible();
+  });
+
   it("saves an independent image understanding default from eligible models", async () => {
     const p = props({ catalog: {
       ...catalog,

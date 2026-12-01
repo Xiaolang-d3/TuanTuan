@@ -21,6 +21,9 @@ def public_model_selection(selection: dict[str, Any] | None) -> dict[str, Any]:
     if not selection:
         return {}
     result = {key: value for key, value in selection.items() if key in _PUBLIC_SELECTION_FIELDS}
+    # 平台模型的上游地址不向用户暴露。
+    if str(selection.get("profile_id") or "").startswith("platform:"):
+        result.pop("model_base_url", None)
     stages = selection.get("stage_selections")
     if isinstance(stages, dict):
         result["stage_selections"] = {

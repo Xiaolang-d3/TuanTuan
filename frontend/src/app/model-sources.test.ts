@@ -15,4 +15,8 @@ describe("composer model sources", () => {
     expect(composerModelSources(catalog, "p2").connection?.id).toBe("pictures");
     expect(composerModelSources(catalog, "missing").connection?.id).toBe("text");
   });
+  it("keeps platform connections out of directory discovery", () => {
+    const withPlatform = { ...catalog, connections: [...catalog.connections, { ...catalog.connections[0], id: "platform:1", scope: "platform" as const }] };
+    expect(composerModelSources(withPlatform).connections.map(item => item.id)).toEqual(["text", "pictures"]);
+  });
 });
