@@ -46,6 +46,7 @@ export function CreationEntry({
   const fileInput = useRef<HTMLInputElement>(null);
   const draftInput = useRef<HTMLTextAreaElement>(null);
   const [fileIssue, setFileIssue] = useState("");
+  const [draftIssue, setDraftIssue] = useState("");
   const voiceDraft = useRef(new VoiceDraftEditor());
   const voice = useVoiceAnswer(update => {
     const input = draftInput.current;
@@ -78,6 +79,10 @@ export function CreationEntry({
   async function openWorkspace() {
     const input = draftInput.current;
     if (!input || controlsDisabled) return;
+    if (!input.value.trim() && files.length === 0) {
+      setDraftIssue("请先输入内容");
+      return;
+    }
     if (voice.listening && !await voice.finishListening()) return;
     if (draftInput.current === input) onOpen(input.value);
   }
@@ -114,7 +119,7 @@ export function CreationEntry({
         <input ref={fileInput} type="file" hidden multiple accept={CHAT_ATTACHMENT_ACCEPT} aria-label="选择对话附件"
           onChange={event => { addFiles(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ""; }} />
         <CreationPromptLayout input={<textarea ref={draftInput} aria-label="工作台草稿" rows={2} maxLength={MAX_CREATION_DRAFT_LENGTH} value={draft}
-          placeholder={PLACEHOLDER} onChange={event => onDraft(event.target.value)} />}
+          placeholder={PLACEHOLDER} onChange={event => { if (draftIssue) setDraftIssue(""); onDraft(event.target.value); }} />}
           tools={<>
             <button className="creation-file-button" type="button" aria-label="添加资料" title="添加资料"
               disabled={controlsDisabled} onClick={() => fileInput.current?.click()}>
@@ -138,6 +143,7 @@ export function CreationEntry({
             </button>
           </>}>
         {modelIssue && <p role="alert">{modelIssue}</p>}
+        {draftIssue && <p role="alert">{draftIssue}</p>}
         {fileIssue && <p role="alert">{fileIssue}</p>}
         {files.length > 0 && <ul className="creation-entry-files" aria-label="对话草稿附件">
           {files.map((file, index) => <li key={index}>
