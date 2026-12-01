@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createApiClient, fetchWithTimeout } from "../../api/client";
 import { sessionHeaders } from "../../api/sessionHeaders";
+import type { HomePendingFact } from "../home/home-metrics";
 import { emptyLibraryEditor } from "../../constants";
 import type {
   LibraryBundle,
@@ -31,16 +32,7 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
 
   const [sourceCount, setSourceCount] = useState(0);
 
-  const [pendingKnowledge, setPendingKnowledge] = useState<
-    Array<{
-      id: number;
-      statement: string;
-      category?: string;
-      value?: { name?: string };
-      sourceKind?: string;
-      evidence?: Array<{ excerpt?: string; source_title?: string }>;
-    }>
-  >([]);
+  const [pendingKnowledge, setPendingKnowledge] = useState<HomePendingFact[]>([]);
 
   const [libraryLoaded, setLibraryLoaded] = useState(false);
 
@@ -50,9 +42,14 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
 
   const [enhancedDocumentParse, setEnhancedDocumentParse] = useState(false);
 
-  async function refreshLibrary() {
+  const reviewRevision = useRef(0);
+
+  async function refreshLibrary(): Promise<void> {
+    const revision = reviewRevision.current;
     try {
       const bundle = await fetchJson<LibraryBundle>("/library");
+      // 读取期间有审核完成时，重新获取包含该审核及其他更新的快照。
+      if (revision !== reviewRevision.current) return await refreshLibrary();
       const confirmedFacts = bundle.facts.filter((fact) => fact.status === "confirmed");
       const pendingFacts = bundle.facts.filter((fact) => fact.status === "pending");
       setConfirmedKnowledge(confirmedFacts);
@@ -78,6 +75,21 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
     } finally {
       setLibraryLoaded(true);
     }
+  }
+
+  async function reviewFact(id: number, action: "confirm" | "reject") {
+    const fact = await fetchJson<LibraryBundle["facts"][number]>(`/library/facts/${id}/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action })
+    });
+    // 审核响应已包含持久化后的条目，直接同步两个列表。
+    reviewRevision.current += 1;
+    setPendingKnowledge((current) => current.filter((item) => item.id !== fact.id));
+    setConfirmedKnowledge((current) => {
+      const rest = current.filter((item) => item.id !== fact.id);
+      return fact.status === "confirmed" ? [...rest, fact].sort((a, b) => b.id - a.id) : rest;
+    });
   }
 
   async function saveLibraryMetadata(): Promise<boolean> {
@@ -300,6 +312,7 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
     setLibraryEditor,
     setEnhancedDocumentParse,
     refreshLibrary,
+    reviewFact,
     saveLibraryMetadata,
     importLibraryFiles,
     createPastedSource,

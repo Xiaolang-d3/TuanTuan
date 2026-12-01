@@ -1,3 +1,5 @@
+import type { LibraryBundle } from "../../types";
+
 export const HOME_INBOX_LIMIT = 3;
 
 export type HomePendingFact = {
@@ -6,7 +8,7 @@ export type HomePendingFact = {
   category?: string;
   value?: { name?: string };
   sourceKind?: string;
-  evidence?: Array<{ excerpt?: string; source_title?: string }>;
+  evidence?: LibraryBundle["facts"][number]["evidence"];
 };
 
 export type HomeInboxItem = {

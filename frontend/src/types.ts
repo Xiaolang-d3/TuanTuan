@@ -27,7 +27,7 @@ export type LibraryBundle = {
     status: "pending" | "confirmed" | "disputed" | "retracted";
     value?: Record<string, unknown>;
     source_kind?: string;
-    evidence?: Array<{ excerpt?: string; source_title?: string }>;
+    evidence?: Array<{ source_id?: number | null; source_title?: string; locator?: string; excerpt?: string }>;
   }>;
   sources: LibrarySource[];
   folders?: LibraryFolder[];
