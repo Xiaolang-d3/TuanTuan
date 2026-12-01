@@ -28,7 +28,46 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  validate-ref:
+    name: validate-ref
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Restrict explicit SHA overrides to their release context
+        env:
+          REQUESTED_REF: ${{ inputs.ref }}
+          RELEASE_TAG: ${{ github.event.inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SHA: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          import subprocess
+
+          requested = os.environ["REQUESTED_REF"]
+          if not requested:
+              raise SystemExit(0)
+          if not re.fullmatch(r"[0-9a-f]{40}", requested):
+              raise SystemExit("CI ref must be a full immutable commit SHA")
+          if requested == os.environ["EVENT_SHA"]:
+              raise SystemExit(0)
+          tag = os.environ["RELEASE_TAG"]
+          number = r"(?:0|[1-9][0-9]*)"
+          identifier = rf"(?:{number}|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
+          version = rf"v{number}\.{number}\.{number}(?:-{identifier}(?:\.{identifier})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+          if os.environ["EVENT_NAME"] != "workflow_dispatch" or not re.fullmatch(version, tag):
+              raise SystemExit("A different CI SHA is only allowed for an existing manual release tag")
+          url = f"https://github.com/{os.environ['REPOSITORY']}.git"
+          refs = [f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"]
+          result = subprocess.run(["git", "ls-remote", "--exit-code", url, *refs], check=True, capture_output=True, text=True, timeout=60)
+          remote = dict(line.split()[::-1] for line in result.stdout.splitlines())
+          if remote.get(refs[1], remote.get(refs[0])) != requested:
+              raise SystemExit("CI SHA does not match the release tag")
+          PY
   backend-tests:
+    needs: validate-ref
     name: backend-tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -92,6 +131,7 @@ jobs:
           retention-days: 7
 
   frontend-unit:
+    needs: validate-ref
     name: frontend-unit
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -205,6 +245,7 @@ jobs:
     runs-on: ubuntu-latest
     if: always()
     needs:
+      - validate-ref
       - backend-tests
       - frontend-unit
       - frontend-e2e
@@ -214,6 +255,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          test "${{ needs.validate-ref.result }}" = success
           test "${{ needs.backend-tests.result }}" = success
           test "${{ needs.frontend-unit.result }}" = success
           if [ "$EVENT_NAME" = pull_request ]; then
