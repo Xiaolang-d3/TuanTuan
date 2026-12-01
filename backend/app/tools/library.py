@@ -219,4 +219,8 @@ class ProposeLibraryKnowledgeTool:
             )
             for item in statements
         ]
+        # 提议权限只允许写入待确认知识，不能通过工具回执获取关联资料的标题。
+        for proposal in proposals:
+            for evidence in proposal["evidence"]:
+                evidence["source_title"] = "来源资料"
         return ToolResult(ok=True, status="done", data={"proposals": proposals}, message="已加入待确认内容，请在知识库中确认")

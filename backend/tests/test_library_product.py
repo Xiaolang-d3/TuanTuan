@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import contextmanager
 
 import pytest
 
@@ -7,12 +8,12 @@ from app.agent.orchestration import ROUTE_LABELS, route_task
 from app.agent.runtime import AgentRuntime
 from app.agent.settings import DEFAULT_AGENT_SETTINGS, save_agent_settings
 from app.config import get_settings
-from app.db import init_db
+from app.db import connect, init_db
 from app.domain import AgentRunSnapshot, ModelResponse, ToolCall
 from app.main import app
 from app.models import ModelProviderRegistry
 from app.library.repository import save_metadata
-from app.library.knowledge import get_knowledge, merge_knowledge, propose_knowledge, review_knowledge
+from app.library.knowledge import get_knowledge, list_knowledge, merge_knowledge, propose_knowledge, review_knowledge
 from app.library.service import get_library, model_context
 from app.library.sources import create_text_source, update_source
 from app.documents.service import parse_document_upload
@@ -60,12 +61,16 @@ def test_source_and_privacy_survive_library_read(library_db):
 
 
 def test_general_knowledge_stays_pending_until_review(library_db):
+    source = create_text_source(title="私人读书笔记", content="每周整理一次", enabled=False, db_path=library_db)
     result = asyncio.run(ProposeLibraryKnowledgeTool(library_db).execute(
-        {"statements": ["每周整理一次读书笔记"]}, ToolContext(platform_name="manual")
+        {"statements": ["每周整理一次读书笔记"], "source_id": source["id"]},
+        ToolContext(platform_name="manual", library_read_allowed=False),
     ))
     assert result.ok
     fact = result.data["proposals"][0]
     assert fact["status"] == "pending"
+    assert fact["evidence"][0]["source_title"] == "来源资料"
+    assert get_library(library_db)["facts"][0]["evidence"][0]["source_title"] == "私人读书笔记"
     assert not model_context(library_db)["confirmed_facts"]
     review_knowledge(fact["id"], action="confirm", db_path=library_db)
     assert any(item["statement"] == "每周整理一次读书笔记" for item in model_context(library_db)["confirmed_facts"])
@@ -85,6 +90,42 @@ def test_review_edit_retract_and_merge_have_stable_ids_without_document_writes(l
     assert get_knowledge(first["id"], library_db)["status"] == "superseded"
     assert get_knowledge(second["id"], library_db)["status"] == "pending"
     assert not (library_db.parent / "career-profile.md").exists()
+
+
+def test_panel_reads_ordered_facts_and_historical_evidence_in_batches(library_db, monkeypatch):
+    with connect(library_db) as conn:
+        conn.executemany("""
+            INSERT INTO library_knowledge (id, library_id, category, statement, status)
+            VALUES (?, ?, ?, '一条结论', ?)
+        """, [
+            (1, 1, "knowledge", "pending"), (2, 1, "knowledge", "confirmed"),
+            (3, 1, "preference", "pending"), (4, 1, "knowledge", "disputed"),
+            (5, 1, "career_goal", "confirmed"), (6, 2, "knowledge", "pending"),
+            (7, 1, "knowledge", "retracted"), (8, 1, "knowledge", "superseded"),
+        ])
+        conn.executemany("""
+            INSERT INTO library_evidence (knowledge_id, source_id, excerpt, locator) VALUES (2, ?, ?, ?)
+        """, [(None, "历史摘录", "历史来源:12"), (999, "原摘录", "第 2 页")])
+
+    statements = []
+
+    @contextmanager
+    def traced_connect(path):
+        with connect(path) as conn:
+            conn.set_trace_callback(statements.append)
+            yield conn
+
+    monkeypatch.setattr("app.library.knowledge.connect", traced_connect)
+    facts = get_library(library_db)["facts"]
+    assert len([sql for sql in statements if sql.lstrip().startswith("SELECT")]) == 2
+    assert [fact["id"] for fact in facts] == [3, 1, 2]
+    assert facts[0]["evidence"] == facts[1]["evidence"] == []
+    assert [(e["source_id"], e["source_title"], e["excerpt"], e["locator"]) for e in facts[2]["evidence"]] == [
+        (None, "来源资料", "历史摘录", "历史来源:12"), (999, "来源资料", "原摘录", "第 2 页"),
+    ]
+    assert list_knowledge(status="confirmed", category="knowledge", db_path=library_db) == [facts[2]]
+    assert [fact["id"] for fact in list_knowledge(db_path=library_db)] == [3, 1, 8, 7, 5, 4, 2]
+    assert list_knowledge(category="不存在", db_path=library_db) == []
 
 
 def test_document_parser_does_not_infer_career_fields():
@@ -127,6 +168,22 @@ def test_library_api_round_trip_without_career_strategy(tmp_path, monkeypatch):
         assert bundle["sources"][0]["title"] == "学习笔记"
         assert "active_strategy" not in bundle
         assert bundle["facts"] == []
+
+        source_id = bundle["sources"][0]["id"]
+        fact = client.post("/library/facts", json={
+            "category": "knowledge", "statement": "每天回顾问题", "source_id": source_id,
+            "excerpt": "每天记录一个问题", "locator": "第 1 段",
+        }).json()
+        evidence = fact["evidence"][0]
+        assert evidence["created_at"]
+        assert {key: value for key, value in evidence.items() if key != "created_at"} == {
+            "source_id": source_id, "source_title": "学习笔记", "excerpt": "每天记录一个问题",
+            "locator": "第 1 段",
+        }
+        assert client.get("/library").json()["facts"] == [fact]
+        reviewed = client.post(f"/library/facts/{fact['id']}/review", json={"action": "confirm"}).json()
+        assert reviewed["status"] == "confirmed" and reviewed["evidence"] == [evidence]
+        assert client.get("/library").json()["facts"] == [reviewed]
 
 
 class LibraryModel:

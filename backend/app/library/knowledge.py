@@ -22,7 +22,7 @@ def _loads(value: str | None, fallback: Any) -> Any:
         return fallback
 
 
-def _response(row: Any, evidence: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def _response(row: Any) -> dict[str, Any]:
     item = row_to_dict(row) or {}
     if not item:
         return item
@@ -35,7 +35,7 @@ def _response(row: Any, evidence: list[dict[str, Any]] | None = None) -> dict[st
         item["value"] = _loads(item.pop("value_json", None), {})
     if not isinstance(item.get("metadata"), dict):
         item["metadata"] = _loads(item.pop("metadata_json", None), {})
-    item["evidence"] = evidence or []
+    item["evidence"] = []
     return item
 
 
@@ -132,32 +132,32 @@ def propose_knowledge(
     return get_knowledge(item_id, db_path=db_path) or {}
 
 
-def get_knowledge(item_id: int, db_path: str | Path | None = None) -> dict[str, Any] | None:
-    internal_id = _validated_id(item_id)
+def _read_knowledge(where: str, values: list[str | int], db_path: str | Path | None) -> list[dict[str, Any]]:
     with connect(db_path) as conn:
-        item_row = conn.execute(
-            "SELECT * FROM library_knowledge WHERE id = ?", (internal_id,)
-        ).fetchone()
-        if item_row is None:
-            return None
-        evidence_rows = conn.execute(
-            """
-            SELECT source_id, excerpt, locator, created_at
-            FROM library_evidence WHERE knowledge_id = ? ORDER BY id
-            """,
-            (internal_id,),
-        ).fetchall()
-    evidence = [
-        {
-            "source_id": row["source_id"],
-            "source_title": "来源资料",
-            "excerpt": row["excerpt"],
-            "locator": row["locator"],
-            "created_at": row["created_at"],
-        }
-        for row in evidence_rows
-    ]
-    return _response(item_row, evidence)
+        # 两次批量查询读取同一快照，避免并发审核使条目与证据不一致。
+        conn.execute("BEGIN")
+        items = {row["id"]: _response(row) for row in conn.execute(
+            f"SELECT * FROM library_knowledge WHERE {where} "
+            "ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, id DESC",
+            values,
+        )}
+        if items:
+            for row in conn.execute(f"""
+                SELECT e.knowledge_id, e.source_id, COALESCE(NULLIF(s.title, ''), '来源资料') AS source_title,
+                       e.excerpt, e.locator, e.created_at
+                FROM library_evidence e LEFT JOIN library_sources s ON s.id = e.source_id
+                WHERE e.knowledge_id IN (SELECT id FROM library_knowledge WHERE {where})
+                ORDER BY e.knowledge_id, e.id
+            """, values):
+                evidence = dict(row)
+                items[evidence.pop("knowledge_id")]["evidence"].append(evidence)
+    return list(items.values())
+
+
+def get_knowledge(item_id: int, db_path: str | Path | None = None) -> dict[str, Any] | None:
+    """按正整数 ID 读取知识及证据，未找到返回 None，无效 ID 抛出 ValueError。"""
+    items = _read_knowledge("id = ?", [_validated_id(item_id)], db_path)
+    return items[0] if items else None
 
 
 def list_knowledge(
@@ -167,37 +167,27 @@ def list_knowledge(
     category: str | None = None,
     db_path: str | Path | None = None,
 ) -> list[dict[str, Any]]:
+    """按资料库、状态和类别返回知识及证据；未知状态抛出 ValueError。"""
     if status is not None and status not in KNOWLEDGE_STATUSES:
         raise ValueError("知识状态不合法")
     clauses = ["library_id = ?"]
-    values: list[Any] = [library_id]
+    values: list[str | int] = [library_id]
     if status is not None:
         clauses.append("status = ?")
         values.append(status)
     if category:
         clauses.append("category = ?")
         values.append(category)
-    with connect(db_path) as conn:
-        rows = conn.execute(
-            f"SELECT * FROM library_knowledge WHERE {' AND '.join(clauses)} "
-            "ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, id DESC",
-            values,
-        ).fetchall()
-        evidence_rows = conn.execute(
-            "SELECT * FROM library_evidence ORDER BY id"
-        ).fetchall()
-    by_item: dict[int, list[dict[str, Any]]] = {}
-    for evidence in evidence_rows:
-        by_item.setdefault(int(evidence["knowledge_id"]), []).append(
-            {
-                "source_id": evidence["source_id"],
-                "source_title": "来源资料",
-                "excerpt": evidence["excerpt"],
-                "locator": evidence["locator"],
-                "created_at": evidence["created_at"],
-            }
-        )
-    return [_response(row, by_item.get(int(row["id"]), [])) for row in rows]
+    return _read_knowledge(" AND ".join(clauses), values, db_path)
+
+
+def list_panel_knowledge(db_path: str | Path | None = None) -> list[dict[str, Any]]:
+    """读取指定工作区面板展示的待确认和已确认知识，排除历史求职分类。"""
+    return _read_knowledge(
+        "library_id = 1 AND status IN ('pending', 'confirmed') "
+        "AND category NOT IN ('career_goal', 'career_strategy', 'job_preference')",
+        [], db_path,
+    )
 
 
 def review_knowledge(

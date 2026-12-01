@@ -1505,7 +1505,7 @@ test("home and library use current sources and stay usable on narrow screens", a
     await page.goto("/#/library");
     await expect(page.getByRole("table", { name: "文件列表" })).toBeVisible();
     await expect(page.getByRole("button", { name: "操作 读书笔记" })).toBeVisible();
-    await expect(page.getByRole("navigation", { name: "文件类型" })).toHaveText("全部图像文档视频");
+    await expect(page.getByRole("navigation", { name: "资料库导航" })).toHaveText("全部图像文档视频知识");
     await expect(page.getByRole("textbox", { name: "搜索文件名或内容" })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await page.screenshot({ path: resolve("..", "..", "output", "playwright", `library-${width}.png`), fullPage: true });

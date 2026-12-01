@@ -136,7 +136,7 @@ test("audit #3 library filter and preview hints reflect the active view", async 
   await page.getByRole("button", { name: "搜索与筛选", exact: true }).click();
   const directory = page.getByRole("combobox", { name: "筛选目录" });
   await directory.selectOption("3");
-  const types = page.getByRole("navigation", { name: "文件类型" });
+  const types = page.getByRole("navigation", { name: before ? "文件类型" : "资料库导航" });
   await types.getByRole("button", { name: "图像", exact: true }).click();
   const tile = page.getByRole("button", { name: `预览 ${image.title}` });
   await expect(tile.getByRole("img")).toBeVisible();

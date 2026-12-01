@@ -67,8 +67,7 @@ test("new account imports, corrects and reviews knowledge through the real backe
   await expect(log).toContainText("等待你确认");
   await expect(page.getByRole("button", { name: "发送" })).toBeVisible();
   await page.goto("/#/library");
-  await page.getByRole("button", { name: "文件库更多选项" }).click();
-  await page.getByRole("button", { name: "知识", exact: true }).click();
+  await page.getByRole("navigation", { name: "资料库导航" }).getByRole("button", { name: "知识", exact: true }).click();
   await expect(page.getByRole("region", { name: "待确认内容" })).toContainText("每周整理一次阅读笔记");
   await page.getByRole("button", { name: "确认", exact: true }).click();
   await expect(page.getByRole("region", { name: "待确认内容" })).toContainText("暂无待确认知识");

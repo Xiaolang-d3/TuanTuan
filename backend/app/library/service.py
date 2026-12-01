@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from .repository import get_metadata
-from .knowledge import list_knowledge
+from .knowledge import list_panel_knowledge
 from .sources import enabled_source_details, list_sources
 from .organization import list_folders
 from .collections import list_collections
@@ -17,8 +17,7 @@ def get_library(db_path: str | Path | None = None) -> dict[str, Any]:
     stored = get_metadata(db_path)
     return {
         "profile": {key: stored[key] for key in ("name", "privacy_mode", "knowledge_revision")} if stored else None,
-        "facts": [fact for fact in list_knowledge(db_path=db_path) if fact["status"] in {"pending", "confirmed"}
-                  and fact["category"] not in {"career_goal", "career_strategy", "job_preference"}],
+        "facts": list_panel_knowledge(db_path),
         "sources": list_sources(db_path),
         "folders": list_folders(db_path),
         "collections": list_collections(db_path),
