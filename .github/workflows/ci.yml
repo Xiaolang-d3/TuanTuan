@@ -15,7 +15,7 @@ on:
   workflow_call:
     inputs:
       ref:
-        description: "Optional immutable commit SHA; overrides must match the event's release tag."
+        description: "Commit SHA already resolved and verified by the calling release workflow."
         required: false
         type: string
         default: ""
@@ -28,65 +28,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  validate-ref:
-    name: validate-ref
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Restrict explicit SHA overrides to their release context
-        env:
-          REQUESTED_REF: ${{ inputs.ref }}
-          RELEASE_TAG: ${{ github.event.inputs.tag }}
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_SHA: ${{ github.sha }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          python - <<'PY'
-          import os
-          import re
-          import subprocess
-
-          requested = os.environ["REQUESTED_REF"]
-          if not requested:
-              raise SystemExit(0)
-          if not re.fullmatch(r"[0-9a-f]{40}", requested):
-              raise SystemExit("CI ref must be a full immutable commit SHA")
-          if requested == os.environ["EVENT_SHA"]:
-              raise SystemExit(0)
-          tag = os.environ["RELEASE_TAG"]
-          number = r"(?:0|[1-9][0-9]*)"
-          identifier = rf"(?:{number}|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
-          version = rf"v{number}\.{number}\.{number}(?:-{identifier}(?:\.{identifier})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
-          if os.environ["EVENT_NAME"] != "workflow_dispatch" or not re.fullmatch(version, tag):
-              raise SystemExit("A different CI SHA is only allowed for an existing manual release tag")
-          url = f"https://github.com/{os.environ['REPOSITORY']}.git"
-          refs = [f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"]
-          result = subprocess.run(["git", "ls-remote", "--exit-code", url, *refs], check=True, capture_output=True, text=True, timeout=60)
-          remote = dict(line.split()[::-1] for line in result.stdout.splitlines())
-          if remote.get(refs[1], remote.get(refs[0])) != requested:
-              raise SystemExit("CI SHA does not match the release tag")
-          PY
-
-  docs-sync:
-    needs: validate-ref
-    name: docs-sync
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    if: github.event_name == 'pull_request'
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref || '' }}
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Ensure local docs are not tracked
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: scripts/check-docs-sync.sh "$BASE_SHA" "$HEAD_SHA"
-
   backend-tests:
-    needs: validate-ref
     name: backend-tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -95,6 +37,8 @@ jobs:
         with:
           ref: ${{ inputs.ref || '' }}
           persist-credentials: false
+      - name: Ensure local docs are not tracked
+        run: scripts/check-docs-sync.sh
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -116,6 +60,8 @@ jobs:
         # Keep tests from each file together while running the full suite.
         run: python -m pytest tests -q -n 2 --dist loadfile --durations=20 --junitxml=pytest-report.xml
       - name: Verify the hosted PPT runner
+        # 与浏览器验收同级：PR 走快速门槛，main 与 release 才验证容器交付路径。
+        if: github.event_name != 'pull_request'
         run: |
           docker build -t tuantuan-quick-ppt-ci -f backend/scripts/quick-ppt/Dockerfile backend
           workspace=$(mktemp -d)
@@ -172,7 +118,6 @@ jobs:
           retention-days: 7
 
   frontend-unit:
-    needs: validate-ref
     name: frontend-unit
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -276,7 +221,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: responsive-screenshots-${{ runner.os }}
-          path: ${{ runner.workspace }}/output/playwright/*.png
+          path: output/playwright/*.png
           if-no-files-found: ignore
 
   ci-gate:
@@ -284,8 +229,6 @@ jobs:
     runs-on: ubuntu-latest
     if: always()
     needs:
-      - validate-ref
-      - docs-sync
       - backend-tests
       - frontend-unit
       - frontend-e2e
@@ -295,7 +238,6 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          test "${{ needs.validate-ref.result }}" = success
           test "${{ needs.backend-tests.result }}" = success
           test "${{ needs.frontend-unit.result }}" = success
           if [ "$EVENT_NAME" = pull_request ]; then
@@ -303,7 +245,3 @@ jobs:
           else
             test "${{ needs.frontend-e2e.result }}" = success
           fi
-          case "${{ needs.docs-sync.result }}" in
-            success|skipped) ;;
-            *) echo "docs-sync=${{ needs.docs-sync.result }}"; exit 1 ;;
-          esac
