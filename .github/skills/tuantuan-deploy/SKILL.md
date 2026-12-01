@@ -7,11 +7,13 @@ description: 核实和维护团团的 GitHub CI/CD 与生产部署（xiaocheng.o
 
 > **现状与本文档不一致，2026-12-01 核实**：线上实测为腾讯云轻量应用服务器（实例 `damhh1d8`）+ Ubuntu + nginx 1.28.3 反向代理，域名 NS 为 `gym.dnspod.net` / `cracker.dnspod.net`（DNSPod），响应头无 `cf-ray`，未经 Cloudflare 代理。`/health` 的 `instance_id` 形如 `tencent-lhins-<实例>-ci-<40 位 SHA>-<时间戳>-<随机>`，而 `scripts/deployment.py:161` 注入的是纯 40 位 SHA、`:205` 的健康检查要求 `instance_id` 与该 SHA 精确相等——若生产真在跑这段逻辑，每次部署都会判定失败并回滚，可见线上切换由本仓库之外的机制执行。
 >
-> 该机制的实测行为（2026-12-01，均从 GitHub Releases 侧观察）：会自行拉取候选包，先读 `release.json`、再下载 `app.tar.gz`，不需要人工触发；但**拉取不等于激活成功**。`deploy-8400430` 19:51:51 发布、20:00:11 线上生效（约 8 分钟）；`deploy-9ba5f18` 20:24:24 发布，附件下载计数已增长，而 20:46 线上仍停留在 `8400430`，即该候选包被取走却没有切换。轮询间隔、激活条件、失败后的回滚判定都看不到，脚本位置也仍未记录。因此合入 `main` 会触发自动拉取，但不能据此认定已经上线——必须查 `/health` 的 `instance_id` 确认。
+> **线上切换是人工触发的，候选包不会自动上线**（2026-12-01 查本机发布记录核实）。运维在自己电脑上打开独立的部署工具（桌面「团团 · 部署中心」，项目不在本仓库），它通过 SSH 连生产服务器，查当前线上版本与 GitHub `main`，下载并校验该提交的候选包，经确认后提交给服务器上的发布程序，由后者执行备份、解包、切换与健康检查。合入 `main` 只是让候选包就绪，不代表已上线——必须查 `/health` 的 `instance_id`。
+>
+> 服务器上的发布程序 `/opt/tuantuan/admin/` 是 `scripts/deployment.py` 的独立旧副本（含 systemd 分支、`nginx` 取代隧道的适配层），**不随本仓库更新**。因此改动 `bundle` 打包的路径集合时，必须同步它的解包白名单，否则部署会失败回滚：2026-12-01 `0da5fe7` 往包里加了 `admin/dist`，服务器那份白名单不认，连续两次部署都以 `RuntimeError: Unexpected release file` 失败（线上回滚保持 `8400430`），已在服务器上补齐白名单后恢复。
 >
 > 下文的 Mac + launchd + Cloudflare 固定隧道流程，以及 `scripts/deployment.py` 的 `once` / `install-service` / `activate`（`:521` 处 `sys.platform != "darwin"` 直接拒绝运行）均不反映线上，不要照其操作生产；CD 使用的 `bundle` 子命令平台无关，不受此限。补齐实际部署实现的位置后再更新本文档。
 
-以下为历史实现：GitHub main 推送通过 CI 后，由 GitHub 托管 runner 打包，Mac 每分钟拉取对应提交的发布包并切换服务。其中 Mac + launchd 已停用，但「CD 发布候选包、生产主机定时拉取并切换」这一机制仍在运行，只是执行方换成了腾讯云服务器上的另一份实现。技能负责配置和运维；后台更新由部署服务执行，不依赖聊天持续运行。
+以下为历史实现：GitHub main 推送通过 CI 后，由 GitHub 托管 runner 打包，Mac 每分钟拉取对应提交的发布包并切换服务。其中 Mac、launchd 和「定时自动拉取」都已停用；现在仍在运行的只有「CD 发布候选包」这一半，取包与切换改由运维用独立的桌面部署工具手动完成。
 
 ## 定位与约定
 
