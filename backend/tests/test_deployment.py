@@ -35,7 +35,7 @@ def deployment_root(tmp_path, monkeypatch):
 def test_bundle_excludes_runtime_directories_and_retains_built_frontend(tmp_path):
     source = tmp_path / "source"
     for filename in ("backend/app/main.py", "backend/scripts/install_deps.sh",
-                     "backend/requirements-lock.txt", "frontend/dist/index.html"):
+                     "backend/requirements-lock.txt", "frontend/dist/index.html", "admin/dist/index.html"):
         path = source / filename
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("fixture")
@@ -46,9 +46,54 @@ def test_bundle_excludes_runtime_directories_and_retains_built_frontend(tmp_path
     release = tmp_path / "release"
     deployment.extract_bundle(tmp_path / "output/app.tar.gz", release)
     assert (release / "frontend/dist/index.html").read_text() == "fixture"
+    assert (release / "admin/dist/index.html").read_text() == "fixture"
     assert not (release / "backend/.env").exists()
     assert not (release / "backend/data").exists()
     assert json.loads((tmp_path / "output/release.json").read_text())["revision"] == NEW
+
+
+def test_bundle_requires_built_admin_console(tmp_path):
+    source = tmp_path / "source"
+    for filename in ("backend/app/main.py", "backend/scripts/install_deps.sh",
+                     "backend/requirements-lock.txt", "frontend/dist/index.html"):
+        path = source / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture")
+    with pytest.raises(RuntimeError, match="admin/dist"):
+        deployment.bundle(source, tmp_path / "output", NEW)
+
+
+@pytest.mark.parametrize("failure", [None, "missing", "wrong-body"])
+def test_admin_console_smoke_downloads_every_built_file(tmp_path, monkeypatch, failure):
+    from urllib.error import HTTPError
+
+    expected = {"/console/": b"index", "/console/index.html": b"index",
+                "/console/assets/app-hash.js": b"script", "/console/assets/app-hash.css": b"style"}
+    for path, body in expected.items():
+        if path != "/console/":
+            file = tmp_path / "admin/dist" / path.removeprefix("/console/")
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(body)
+
+    def open_asset(url, timeout):
+        path = url.removeprefix("http://127.0.0.1:18000")
+        if path.endswith("app-hash.js"):
+            if failure == "missing":
+                raise HTTPError(url, 404, "Not Found", {}, None)
+            if failure == "wrong-body":
+                response = io.BytesIO(b"<html>fallback</html>")
+                response.status = 200
+                return response
+        response = io.BytesIO(expected[path])
+        response.status = 200
+        return response
+
+    monkeypatch.setattr(deployment.LOCAL_HTTP, "open", open_asset)
+    if failure:
+        with pytest.raises((HTTPError, RuntimeError)):
+            deployment.check_admin_console(tmp_path, 18000)
+    else:
+        deployment.check_admin_console(tmp_path, 18000)
 
 
 @pytest.mark.parametrize("name,kind", [("../escape", "file"), ("/absolute", "file"),

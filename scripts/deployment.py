@@ -95,7 +95,7 @@ def bundle(source: Path, output: Path, revision: str) -> None:
         raise ValueError("A full commit SHA is required")
     output.mkdir(parents=True, exist_ok=True)
     archive = output / "app.tar.gz"
-    includes = ["backend/app", "backend/scripts", "backend/requirements-lock.txt", "frontend/dist"]
+    includes = ["backend/app", "backend/scripts", "backend/requirements-lock.txt", "frontend/dist", "admin/dist"]
     with tarfile.open(archive, "w:gz") as tar:
         for name in includes:
             path = source / name
@@ -135,7 +135,7 @@ def extract_bundle(archive: Path, destination: Path) -> None:
             path = PurePosixPath(member.name)
             if path.is_absolute() or ".." in path.parts or not path.parts:
                 raise RuntimeError("Unsafe release path")
-            allowed = path.parts[:2] in {("backend", "app"), ("backend", "scripts"), ("frontend", "dist")}
+            allowed = path.parts[:2] in {("backend", "app"), ("backend", "scripts"), ("frontend", "dist"), ("admin", "dist")}
             if not allowed and str(path) != "backend/requirements-lock.txt":
                 raise RuntimeError("Unexpected release file")
             if not member.isfile():
@@ -230,6 +230,19 @@ def check_frontend_assets(release: Path, port: int) -> None:
                 raise RuntimeError(f"Public asset smoke check failed: {path}")
 
 
+def check_admin_console(release: Path, port: int) -> None:
+    """The console is mounted only when admin/dist exists, so request every built file."""
+    dist = release / "admin" / "dist"
+    with LOCAL_HTTP.open(f"http://127.0.0.1:{port}/console/", timeout=5) as response:
+        if response.status != 200 or response.read() != (dist / "index.html").read_bytes():
+            raise RuntimeError("Admin console smoke check failed: /console/")
+    for file in sorted(path for path in dist.rglob("*") if path.is_file()):
+        path = "/console/" + file.relative_to(dist).as_posix()
+        with LOCAL_HTTP.open(f"http://127.0.0.1:{port}{path}", timeout=5) as response:
+            if response.status != 200 or response.read() != file.read_bytes():
+                raise RuntimeError(f"Admin console smoke check failed: {path}")
+
+
 def smoke(release: Path, root: Path, config: dict, revision: str) -> None:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -248,6 +261,7 @@ def smoke(release: Path, root: Path, config: dict, revision: str) -> None:
                         if response.status != 200:
                             raise RuntimeError("Public page/asset smoke check failed")
                 check_frontend_assets(release, port)
+                check_admin_console(release, port)
                 try:
                     LOCAL_HTTP.open(f"http://127.0.0.1:{port}/library", timeout=5)
                 except HTTPError as error:
