@@ -200,9 +200,10 @@ describe("ChatWorkspace image proposals", () => {
     ...assistantMessage("保留这一段普通回答"),
     payload: { image_proposal: { request_id: requestId, prompt } },
   };
+  const generatedAsset: ChatAttachment = { id: "generated", origin: "generated", kind: "image", original_filename: "生成图片.png", parse_status: "parsed" };
   const receipt: StudioTask = {
     id: requestId, prompt, size: "auto", profile_id: null, model_name: "Images",
-    status: "done", created_at: "2026-11-29T10:00:00Z", conversation_id: 42, assets: [],
+    status: "done", created_at: "2026-11-29T10:00:00Z", conversation_id: 42, assets: [generatedAsset],
   };
   const taskPath = `/image-studio/tasks/${requestId}`;
   const submitPath = `/image-studio/chat-proposals/${answer.id}/submit`;
@@ -317,6 +318,8 @@ describe("ChatWorkspace image proposals", () => {
     expect(screen.getByText("保留这一段普通回答").closest(".message-dialog")).toBeVisible();
     await waitFor(() => expect(confirm).toBeEnabled());
     expect(calls(fetchJson)).toEqual([[taskPath, { signal: expect.any(AbortSignal) }]]);
+    fireEvent.click(screen.getByRole("button", { name: "查看图片创作历史" }));
+    expect(onOpenHistory).toHaveBeenCalledTimes(1);
 
     act(() => { confirm.click(); confirm.click(); });
     const posts = () => calls(fetchJson).filter(([, init]) => init?.method === "POST");
@@ -327,15 +330,13 @@ describe("ChatWorkspace image proposals", () => {
     expect(screen.getByText("正在提交图片任务…")).toBeVisible();
     fetchJson.mockResolvedValue(receipt);
     await act(async () => { accept({ id: requestId }); });
-    expect(await screen.findByText("图片已完成")).toBeVisible();
+    expect(await screen.findByRole("figure", { name: "模型生成图片" })).toBeVisible();
     expect(fetchJson).toHaveBeenLastCalledWith(taskPath, { signal: expect.any(AbortSignal) });
-    fireEvent.click(screen.getByRole("button", { name: "查看图片创作历史" }));
-    expect(onOpenHistory).toHaveBeenCalledTimes(1);
 
     view.unmount();
     const remountStart = fetchJson.mock.calls.length;
     renderChat([message, answer], { imageProposals });
-    expect(await screen.findByText("图片已完成")).toBeVisible();
+    expect(await screen.findByRole("figure", { name: "模型生成图片" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "确认生成图片" })).not.toBeInTheDocument();
     expect(fetchJson.mock.calls.slice(remountStart)).toEqual([[taskPath, { signal: expect.any(AbortSignal) }]]);
     expect(posts()).toHaveLength(1);
@@ -371,7 +372,7 @@ describe("ChatWorkspace image proposals", () => {
     await waitFor(() => expect(retry).toBeEnabled());
     expect(attempts).toBe(1);
     act(() => { retry.click(); retry.click(); });
-    expect(await screen.findByText("图片已完成")).toBeVisible();
+    expect(await screen.findByRole("figure", { name: "模型生成图片" })).toBeVisible();
     const posts = calls(fetchJson).filter(([, init]) => init?.method === "POST");
     expect(posts).toHaveLength(2);
     expect(posts[1]).toEqual(posts[0]);
@@ -525,7 +526,7 @@ describe("ChatWorkspace image proposals", () => {
     expect(screen.queryByRole("button", { name: "确认生成图片" })).not.toBeInTheDocument();
     fetchJson.mockResolvedValue(receipt);
     fireEvent.click(check);
-    expect(await screen.findByText("图片已完成")).toBeVisible();
+    expect(await screen.findByRole("figure", { name: "模型生成图片" })).toBeVisible();
     expect(fetchJson.mock.calls.map(([path]) => path)).toEqual([taskPath, taskPath]);
   });
 

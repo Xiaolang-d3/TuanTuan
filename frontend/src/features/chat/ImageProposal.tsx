@@ -133,6 +133,9 @@ export function ImageProposal({ messageId, proposal, scope, api, onOpenHistory }
   }
 
   const task = status.kind === "task" ? status.task : null;
+  // 选择阶段已经结束：进行中只展示点阵动画，完成后只展示结果图，不再保留提案卡片的标题/提示词/选择控件。
+  if (task?.status === "running") return <section className="message-image-output" aria-label="图片生成提案"><ImageGenerationProgress /></section>;
+  if (task?.status === "done") return <section className="message-image-output" aria-label="图片生成提案">{task.assets.map(asset => <GeneratedImage key={asset.id} asset={asset} prompt={task.prompt} />)}</section>;
   const canCheck = status.kind === "missing" || status.kind === "readError" || status.kind === "storageUnavailable" || task?.status === "uncertain";
   return (
     <section className="chat-image-proposal" aria-label="图片生成提案">
@@ -155,9 +158,7 @@ export function ImageProposal({ messageId, proposal, scope, api, onOpenHistory }
       {status.kind === "readError" && <p role="alert">无法查询图片任务，请稍后查询原任务。</p>}
       {status.kind === "storageUnavailable" && <p role="status">无法访问安全的提交记录。可以继续查询原任务。</p>}
       {submitError && <p role="alert">{submitError}</p>}
-      {task && <p role="status">图片{statusText[task.status]}{task.error && (task.status === "failed" || task.status === "uncertain") ? `：${task.error}` : ""}</p>}
-      {task?.status === "running" && <ImageGenerationProgress />}
-      {task?.status === "done" && task.assets.map(asset => <GeneratedImage key={asset.id} asset={asset} prompt={task.prompt} />)}
+      {task && <p role="status">图片{statusText[task.status]}{task.error ? `：${task.error}` : ""}</p>}
       <div className="chat-image-proposal-actions">
         {status.kind === "available" && <button className="primary-button" type="button" disabled={!canConfirm} onClick={() => void confirm()}>确认生成图片</button>}
         {canCheck && <button className="secondary-button" type="button" onClick={checkStatus}>查询原任务</button>}
