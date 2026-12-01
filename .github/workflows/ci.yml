@@ -154,12 +154,28 @@ jobs:
       - name: Build frontend
         working-directory: frontend
         run: npm run build
+      - name: Install admin console dependencies
+        working-directory: admin
+        run: npm ci
+      - name: Run admin console unit tests
+        working-directory: admin
+        run: npm run test
+      - name: Build admin console
+        working-directory: admin
+        run: npm run build
       - name: Upload frontend dist
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: frontend-dist
           path: frontend/dist
+          retention-days: 14
+      - name: Upload admin console dist
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: admin-dist
+          path: admin/dist
           retention-days: 14
 
   frontend-e2e:
