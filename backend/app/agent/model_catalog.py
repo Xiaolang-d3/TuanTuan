@@ -16,6 +16,7 @@ from ..workspace import resolve_db_path
 from ..model_connection import normalize_api_root, resolve_model_connection
 from ..model_protocol import model_protocol_for_profile, PROTOCOL_LABELS, connection_protocol_label, normalize_detected_protocol, normalize_model_protocol, resolve_model_protocol
 from ..secret_store import secret_backend_name, secret_storage_writable, secret_reference_backend, SecretStoreUnavailable
+from .. import platform_models
 from . import settings
 
 
@@ -212,7 +213,8 @@ def get_model_catalog(db_path: str | Path | None = None) -> dict[str, Any]:
         types, origin = model_output_types(profile, source)
         purpose_profile = profile_with_vision_status(profile, source, vision_records.get(profile["id"], {}))
         profile.update(output_types=types, output_types_source=origin, supported_purposes=supported_purposes(purpose_profile, source))
-    return {"connections": [_public_connection(item, db_path) for item in connections], "profiles": profiles, "default_profile_id": row["default_model_profile_id"], "effective_execution_profile_id": execution_profile, "config_revision": row["config_revision"], "purpose_defaults": defaults, "purpose_version": purpose_version, "service_connection_id": service["id"] if service else None}
+    catalog = {"connections": [_public_connection(item, db_path) for item in connections], "profiles": profiles, "default_profile_id": row["default_model_profile_id"], "effective_execution_profile_id": execution_profile, "config_revision": row["config_revision"], "purpose_defaults": defaults, "purpose_version": purpose_version, "service_connection_id": service["id"] if service else None}
+    return catalog if platform_models.is_platform_db(db_path) else platform_models.merge_platform_catalog(catalog)
 
 
 def _subscription_fields(connection: dict[str, Any], db_path, *, required: bool) -> dict[str, Any]:
@@ -226,6 +228,8 @@ def _subscription_fields(connection: dict[str, Any], db_path, *, required: bool)
 
 
 def get_service_connection(connection_id: str, db_path: str | Path | None = None) -> dict[str, Any]:
+    if platform_models.is_platform_id(connection_id):
+        return platform_models.resolve_platform_service(connection_id)
     _ensure_catalog(db_path)
     with connect(db_path) as conn:
         connection = _connection(conn, connection_id)
@@ -246,6 +250,10 @@ def get_profile_connection(profile_id: str | None = None, db_path: str | Path | 
     requested = dict(selection or {})
     with connect(db_path) as conn:
         profile_id = str(requested.get("profile_id") or profile_id or conn.execute("SELECT default_model_profile_id FROM agent_settings WHERE id = 1").fetchone()[0])
+        # 用户没有自己的默认模型时回落到平台默认；平台档案 id 带前缀，回平台库解析。
+        profile_id = profile_id or platform_models.platform_default_profile_id() or ""
+        if platform_models.is_platform_id(profile_id):
+            return platform_models.resolve_platform_profile(profile_id, selection, resolve_credentials)
         profile = _profile(conn, profile_id)
         connection = _connection(conn, profile["connection_id"])
         if not profile["enabled"] or not connection["enabled"]:
@@ -487,7 +495,7 @@ def _updated_connection(conn, connection_id, values, db_path, candidates, model_
         from .model_purposes import catalog_vision_statuses, profile_with_vision_status, purpose_defaults, supported_purposes
         defaults, _ = purpose_defaults(conn)
         for kind, profile_id in defaults.items():
-            if profile_id:
+            if profile_id and not profile_id.startswith("platform:"):
                 profile = _profile(conn, profile_id)
                 if kind == "vision":
                     profile = profile_with_vision_status(profile, updated, catalog_vision_statuses(conn, profile_id).get(profile_id, {}), load_model_metadata=True)

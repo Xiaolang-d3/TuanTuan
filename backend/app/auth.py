@@ -207,7 +207,7 @@ def register_user(
             raise HTTPException(status_code=409, detail="已完成首次设置，请登录或创建普通本地账户")
         try:
             cursor = conn.execute(
-                "INSERT INTO users (email, password_hash) VALUES (?, ?)",
+                "INSERT INTO users (email, password_hash, role) VALUES (?, ?, CASE WHEN EXISTS (SELECT 1 FROM users) THEN 'user' ELSE 'admin' END)",
                 (normalized_email, password_hash),
             )
         except sqlite3.IntegrityError as exc:
@@ -243,7 +243,7 @@ def current_user(authorization: str | None) -> dict[str, Any]:
             raise ValueError("invalid payload")
         with _connect_auth() as conn:
             user = conn.execute(
-                "SELECT id, email, password_hash FROM users WHERE id = ?", (data["id"],),
+                "SELECT id, email, password_hash, role FROM users WHERE id = ?", (data["id"],),
             ).fetchone()
             if user is None or data["email"].lower() != user["email"].lower():
                 raise ValueError("unexpected user")
@@ -264,7 +264,7 @@ def current_user(authorization: str | None) -> dict[str, Any]:
                 raise ValueError("revoked or unknown session")
     except (ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
         raise HTTPException(status_code=401, detail="登录状态已失效，请重新登录", headers={"WWW-Authenticate": "Bearer"}) from None
-    return {"id": user["id"], "email": user["email"]}
+    return {"id": user["id"], "email": user["email"], "role": user["role"]}
 
 
 def revoke_session(authorization: str | None) -> None:
@@ -280,7 +280,7 @@ def revoke_session(authorization: str | None) -> None:
 _AVATAR_MAX_BYTES = 2 * 1024 * 1024
 _AVATAR_SIZE = 256
 _AVATAR_MAX_PIXELS = 16_000_000
-_ACCOUNT_COLUMNS = "id, email, display_name, avatar_relpath"
+_ACCOUNT_COLUMNS = "id, email, display_name, avatar_relpath, role"
 
 
 def _safe_avatar_path(user_id: int, relpath: str) -> Path | None:
@@ -299,6 +299,7 @@ def _account_from_row(row: Any) -> dict[str, Any]:
         "id": int(row["id"]),
         "email": str(row["email"]),
         "display_name": str(row["display_name"] or ""),
+        "role": str(row["role"]),
         "has_avatar": _safe_avatar_path(int(row["id"]), relpath) is not None,
     }
     if get_settings().qq_origin or row["qq_only"] is not None:

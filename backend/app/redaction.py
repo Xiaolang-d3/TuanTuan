@@ -19,6 +19,8 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)([?&](?:client_secret|code)=)[^&\s\"']+"), r"\1" + MASK),
     (re.compile(r'''(?i)\b(qrcode|verify_code|context_token|bot_token)(["']?\s*[:=]\s*["']?)[^\s"'&,;}\]]+'''), r"\1\2" + MASK),
     (re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{4,}"), r"\1 " + MASK),
+    # Cookie 可能含多个会话值，整段遮盖，覆盖请求头和 Set-Cookie 响应头。
+    (re.compile(r'''(?i)\b((?:set-)?cookie)(["']?\s*[:=]\s*["']?)[^\r\n"']+'''), r"\1\2" + MASK),
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{6,}"), "sk-" + MASK),
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}"), "AIza" + MASK),
     (
@@ -106,7 +108,7 @@ def redact_record(record: logging.LogRecord) -> logging.LogRecord:
     if isinstance(record.args, tuple):
         record.args = tuple(_redact_value(value, secrets) for value in record.args)
     elif isinstance(record.args, dict):
-        record.args = {key: _redact_value(value, secrets) for key, value in record.args.items()}
+        record.args = {key: MASK if str(key).lower() in {"cookie", "set-cookie", "authorization", "api_key", "x-api-key", "password"} else _redact_value(value, secrets) for key, value in record.args.items()}
     if record.exc_info and record.exc_info[1] is not None:
         rendered = "".join(traceback.format_exception(*record.exc_info)).rstrip("\n")
         record.exc_text = redact_secrets(rendered, secrets)

@@ -85,8 +85,8 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
   const [inspectorSaving, setInspectorSaving] = useState(false);
   const [pendingInspectorAction, setPendingInspectorAction] = useState<(() => void) | null>(null);
   const running = useRef<object | null>(null);
-  const discovery = useComposerModelDiscovery({ fetchJson, scope: owner, connections: catalog.connections.filter(item => !isSubscriptionConnection(item) || connectionAvailable(item)) });
-  const manualConnections = catalog.connections.filter(item => item.enabled && !isSubscriptionConnection(item));
+  const discovery = useComposerModelDiscovery({ fetchJson, scope: owner, connections: catalog.connections.filter(item => item.scope !== "platform" && (!isSubscriptionConnection(item) || connectionAvailable(item))) });
+  const manualConnections = catalog.connections.filter(item => item.enabled && item.scope !== "platform" && !isSubscriptionConnection(item));
   const locked = busy || working || inspectorSaving;
   useEffect(() => {
     owner.active = true;
@@ -397,7 +397,7 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
     {tab === "services" && <section className="unified-services" aria-label="已连接服务">
       {loading && !hasServices ? <p role="status">正在读取服务…</p> : null}
       {!loading && !hasServices && editor?.owner !== owner ? <p className="unified-empty">还没有连接服务。添加服务后即可获取模型。</p> : null}
-      {catalog.connections.map(connection => <article className="unified-service-item" key={connection.id}>
+      {catalog.connections.filter(item => item.scope !== "platform").map(connection => <article className="unified-service-item" key={connection.id}>
         <div className="unified-service-copy">
           <h3>{connection.name || "模型服务"}</h3>
           {isSubscriptionConnection(connection) ? <small>{connectionAvailable(connection) ? "当前 ChatGPT 订阅可用" : "当前不可用，请在 ChatGPT 订阅登录中管理账号"}</small> : <>
@@ -423,6 +423,13 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
           </div> : <button type="button" disabled={locked} onClick={() => connection.enabled ? setArchiveId(connection.id) : void run(async () => { await onMutate(`/agent/model-connections/${encodeURIComponent(connection.id)}`, "PATCH", { enabled: true, expected_revision: connection.revision }); })}>{connection.enabled ? "停用此服务" : "启用此服务"}</button>}
         </div>}
       </article>)}
+      {catalog.connections.some(item => item.scope === "platform") && <section className="unified-platform-services" aria-label="平台提供的服务">
+        <h3>平台提供</h3>
+        {catalog.connections.filter(item => item.scope === "platform").map(connection => <article className="unified-service-item" key={connection.id}>
+          <div className="unified-service-copy"><h4>{connection.name || "平台模型服务"}</h4><small>由平台统一配置，不可编辑</small></div>
+          <div className="unified-actions"><button type="button" onClick={() => { resetFilters(); setServiceId(connection.id); changeTab("models"); }}>查看模型</button></div>
+        </article>)}
+      </section>}
     </section>}
     {advancedMode && tab === "models" && (visible.length > 0 || managedModel) && <section className="unified-model-management" aria-label="管理单个模型">
       <label>管理单个模型
@@ -436,7 +443,7 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
         }}>
           <option value="">选择要管理的模型</option>
           {managedModel && !visible.includes(managedModel) && <option value={modelKey(managedModel)}>{modelOptionName(managedModel)}</option>}
-          {visible.map(row => <option key={modelKey(row)} value={modelKey(row)}>{modelOptionName(row)}</option>)}
+          {visible.filter(row => row.connection.scope !== "platform").map(row => <option key={modelKey(row)} value={modelKey(row)}>{modelOptionName(row)}</option>)}
         </select>
       </label>
       {managedModel && <ManagedModelActions row={managedModel} defaults={defaults} locked={locked} ready={ready}
