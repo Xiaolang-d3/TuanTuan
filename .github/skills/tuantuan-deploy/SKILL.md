@@ -1,11 +1,15 @@
 ---
 name: tuantuan-deploy
-description: 配置、检查和维护团团 的 GitHub CI/CD 与 Mac + Cloudflare 自动部署；适用于推送后更新 xiaocheng.online、发布失败排查、部署状态和恢复，不用于普通功能开发或桌面应用打包。
+description: 核实和维护团团的 GitHub CI/CD 与生产部署（xiaocheng.online）；适用于发布失败排查、部署状态核对与恢复，不用于普通功能开发或桌面应用打包。本文档记录的 Mac + Cloudflare 流程已失效，使用前先核实线上实际形态。
 ---
 
 # 团团持续部署
 
-目标：GitHub main 推送通过 CI 后，由 GitHub 托管 runner 打包，Mac 每分钟拉取对应提交的发布包并切换服务。技能负责配置和运维；后台更新由部署服务执行，不依赖聊天持续运行。
+> **现状与本文档不一致，2026-12-01 核实**：线上实测为腾讯云轻量应用服务器（实例 `damhh1d8`）+ Ubuntu + nginx 1.28.3 反向代理，域名 NS 为 `gym.dnspod.net` / `cracker.dnspod.net`（DNSPod），响应头无 `cf-ray`，未经 Cloudflare 代理。`/health` 的 `instance_id` 形如 `tencent-lhins-<实例>-ci-<40 位 SHA>-<时间戳>-<随机>`，而 `scripts/deployment.py:156` 注入的是纯 40 位 SHA，说明线上切换由本仓库之外的机制执行，该机制的位置尚未记录。
+>
+> 因此下文的 Mac + launchd + Cloudflare 固定隧道流程，以及 `scripts/deployment.py`（`:502` 处 `sys.platform != "darwin"` 直接拒绝运行）均不反映线上，不要照其操作生产。补齐实际部署实现的位置后再更新本文档。
+
+以下为历史实现（已停用）：GitHub main 推送通过 CI 后，由 GitHub 托管 runner 打包，Mac 每分钟拉取对应提交的发布包并切换服务。技能负责配置和运维；后台更新由部署服务执行，不依赖聊天持续运行。
 
 ## 定位与约定
 
@@ -14,7 +18,7 @@ description: 配置、检查和维护团团 的 GitHub CI/CD 与 Mac + Cloudflar
 - 公网：`https://xiaocheng.online`；沿用当前已配置的固定隧道，按实际状态核实回源地址，不重建健康隧道。
 - 实现入口：`scripts/deployment.py`、`.github/workflows/cd.yml`。首次启用、恢复或迁移前读取应用仓库的 `docs/continuous-deployment.md`；项目不在当前工作区时先定位，不猜测脚本内容。
 - 用户已选择用户自带模型密钥。部署不创建新模型密钥、不导入运营者 .env、GitHub 令牌或个人凭证；保持用户数据目录和凭证引用稳定。
-- 用户要求网页操作在前台可见，涉及 Cloudflare/GitHub 网页设置时遵守此偏好。
+- 用户要求网页操作在前台可见，涉及云服务商控制台、DNS 或 GitHub 网页设置时遵守此偏好。
 
 ## 首次配置
 

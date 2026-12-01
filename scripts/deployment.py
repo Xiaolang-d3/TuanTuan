@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""GitHub builds verified release bundles; a Mac pulls and activates them.
+"""GitHub builds verified release bundles; a macOS host pulls and activates them.
+
+The `bundle` subcommand runs in CD and is platform-neutral. Everything else
+(`once`, `install-service`, `activate`) targets macOS launchd and does not match
+the current production host, which no longer runs macOS; see
+`.github/skills/tuantuan-deploy/SKILL.md`.
 
 No credentials or working-tree resets are needed. Installing the launch agents
 is a separate, explicit one-time operation; creating a skill does not install them.

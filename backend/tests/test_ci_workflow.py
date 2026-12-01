@@ -37,7 +37,7 @@ def test_main_candidates_require_core_e2e_but_prs_only_need_fast_checks():
     assert not any("npm run build" in step.get("run", "") for step in e2e["steps"])
     assert jobs["ci-gate"]["if"] == "always()"
     assert set(jobs["ci-gate"]["needs"]) == {
-        "validate-ref", "docs-sync", "backend-tests", "frontend-unit", "frontend-e2e",
+        "validate-ref", "backend-tests", "frontend-unit", "frontend-e2e",
     }
 
 
@@ -51,25 +51,24 @@ def bash_executable():
     return None
 
 
-@pytest.mark.parametrize("event,backend,frontend,e2e,docs,valid", [
-    ("pull_request", "success", "success", "skipped", "success", True),
-    ("push", "success", "success", "success", "skipped", True),
-    ("workflow_dispatch", "success", "success", "success", "skipped", True),
-    ("pull_request", "failure", "success", "skipped", "success", False),
-    ("pull_request", "success", "skipped", "skipped", "success", False),
-    ("pull_request", "success", "success", "skipped", "failure", False),
-    ("push", "success", "success", "skipped", "skipped", False),
-    ("push", "success", "success", "failure", "skipped", False),
-    ("push", "success", "success", "cancelled", "skipped", False),
+@pytest.mark.parametrize("event,backend,frontend,e2e,valid", [
+    ("pull_request", "success", "success", "skipped", True),
+    ("push", "success", "success", "success", True),
+    ("workflow_dispatch", "success", "success", "success", True),
+    ("pull_request", "failure", "success", "skipped", False),
+    ("pull_request", "success", "skipped", "skipped", False),
+    ("push", "success", "success", "skipped", False),
+    ("push", "success", "success", "failure", False),
+    ("push", "success", "success", "cancelled", False),
 ])
-def test_gate_does_not_accept_failed_checks_or_skipped_candidate_acceptance(event, backend, frontend, e2e, docs, valid):
+def test_gate_does_not_accept_failed_checks_or_skipped_candidate_acceptance(event, backend, frontend, e2e, valid):
     bash = bash_executable()
     if not bash:
         pytest.skip("requires Bash")
     step = workflow("ci")["jobs"]["ci-gate"]["steps"][0]
     script = step["run"]
     for job, result in {"validate-ref": "success", "backend-tests": backend,
-                        "frontend-unit": frontend, "frontend-e2e": e2e, "docs-sync": docs}.items():
+                        "frontend-unit": frontend, "frontend-e2e": e2e}.items():
         script = script.replace("${{ needs." + job + ".result }}", result)
     result = subprocess.run([bash, "-c", script], env={**os.environ, "EVENT_NAME": event}, capture_output=True, text=True)
     assert (result.returncode == 0) is valid, result.stderr
