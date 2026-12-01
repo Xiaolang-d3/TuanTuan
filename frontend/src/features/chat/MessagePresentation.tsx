@@ -17,7 +17,7 @@ import { ImageGenerationProgress } from "./ImageGenerationProgress";
 import { copyMessageText, MessageCopyInProgressError } from "./messageCopy";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { ActionBarPrimitive, ComposerPrimitive, MessagePrimitive, type AppendMessage, type MessageState } from "@assistant-ui/react";
-import { BookOpen, Check, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, Copy, ListChecks, Pencil, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { BookOpen, Check, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, Copy, FolderPlus, ListChecks, Pencil, RefreshCw, Search, Trash2, X } from "lucide-react";
 import "./approval-card.css";
 
 function resultOnlyContent(content: string, hasThoughtSummary: boolean): string {
@@ -665,6 +665,7 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
   const [quoted, setQuoted] = useState("");
   useEffect(() => { setQuoted(""); }, [source?.id]);
   if (!source) return null;
+  const attachments = source.payload?.attachments ?? [];
   const modelSelection = source.payload?.agent?.model_selection ?? source.payload?.model_selection;
   const answerModelName = modelSelection?.answered_model_name?.trim()
     || modelSelection?.stage_selections?.execute?.model_name?.trim()
@@ -752,14 +753,17 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
         ) : (
           <>
             {source.content.trim() ? <UserMessageContent content={source.content} /> : null}
-            {source.payload?.attachments?.length ? (
+            {attachments.length ? (
               <div className="message-attachments" aria-label="本轮已附加资料">
-                {source.payload.attachments.map((attachment) => (
-                  <HistoryAttachment key={attachment.id} attachment={attachment} onPreview={() => openAttachment?.(attachment)} onSave={openResult && source.id > 0 ? () => openResult(source.id, `attachment:${attachment.id}`, true) : undefined} />
+                {attachments.map((attachment) => (
+                  <HistoryAttachment key={attachment.id} attachment={attachment} onPreview={() => openAttachment?.(attachment)} />
                 ))}
               </div>
             ) : null}
             <ActionBarPrimitive.Root className="message-actions user-message-actions" hideWhenRunning>
+              {openResult && source.id > 0 && attachments.length > 0 ? (
+                <button type="button" className="message-icon-action" aria-label="保存到文件库" title="保存到文件库" onClick={() => openResult(source.id, `attachment:${attachments[0].id}`, true)}><FolderPlus size={14} aria-hidden="true" /></button>
+              ) : null}
               <MessageCopyButton content={source.content} label="复制消息" />
               <ActionBarPrimitive.Edit className="message-icon-action" aria-label="编辑消息" title="编辑消息"><Pencil size={14} aria-hidden="true" /></ActionBarPrimitive.Edit>
               {deleteTurn && source.id > 0 ? (

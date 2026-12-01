@@ -1,12 +1,12 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { FileText, FolderPlus, ImagePlus } from "lucide-react";
+import { FileText, ImagePlus } from "lucide-react";
 import type { ChatAttachment, ChatWorkspaceProps } from "./types";
 import "./results.css";
 
 export const AttachmentThumbnailContext = createContext<ChatWorkspaceProps["onLoadAttachmentThumbnail"]>(undefined);
 
-export function HistoryAttachment({ attachment, onPreview, onSave, variant = "attachment" }: {
-  attachment: ChatAttachment; onPreview: () => void; onSave?: () => void; variant?: "attachment" | "generated";
+export function HistoryAttachment({ attachment, onPreview, variant = "attachment" }: {
+  attachment: ChatAttachment; onPreview: () => void; variant?: "attachment" | "generated";
 }) {
   const loader = useContext(AttachmentThumbnailContext);
   const loaderRef = useRef(loader);
@@ -45,6 +45,5 @@ export function HistoryAttachment({ attachment, onPreview, onSave, variant = "at
       {attachment.vision_status === "consented" ? <em>模型看图</em> : null}
     </div> : null}
     {failed ? <button type="button" onClick={() => setAttempt(value => value + 1)}>缩略图加载失败，重试</button> : null}
-    {onSave ? <button type="button" className="chat-history-attachment-save" onClick={onSave} aria-label={`保存 ${attachment.original_filename} 到文件库`}><FolderPlus size={13} aria-hidden="true" />保存到文件库</button> : null}
   </div>;
 }

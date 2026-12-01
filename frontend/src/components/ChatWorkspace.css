@@ -408,12 +408,16 @@
 }
 
 .chat-workspace .chat-thread .message.user .user-message-actions {
-  position: relative;
-  justify-self: start;
-  justify-content: flex-start;
+  justify-self: end;
+  justify-content: flex-end;
   margin: 4px 0 0;
-  visibility: visible;
-  transform: none;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .chat-workspace .chat-thread .message.user .user-message-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .chat-workspace.is-running .thinking-indicator {

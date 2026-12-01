@@ -2,8 +2,10 @@ import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, test } from "./test-fixtures";
 
-for (const theme of ["light", "dark"] as const) {
-  test(`image messages keep their lower-left actions reachable in ${theme}`, async ({ page }) => {
+for (const [theme, hasTouch] of [["light", false], ["dark", false], ["light", true]] as const) test.describe(`${theme} / ${hasTouch ? "touch" : "mouse"}`, () => {
+  test.use({ hasTouch });
+
+  test("user message actions stay aligned and reachable", async ({ page, baseURL }) => {
     // Synthetic thumbnail and mocked APIs keep this regression independent of private files and models.
     const image = await page.evaluate(() => {
       const canvas = document.createElement("canvas");
@@ -16,15 +18,21 @@ for (const theme of ["light", "dark"] as const) {
     });
     const bytes = Buffer.from(image, "base64");
     const attachment = { id: "a".repeat(32), kind: "image", original_filename: "用于检查图片消息排版和长文件名显示的示意图.png", parse_status: "parsed", content_type: "image/png", vision_status: "consented" };
+    const documentAttachment = { id: "c".repeat(32), kind: "document", original_filename: "说明.txt", parse_status: "parsed", content_type: "text/plain" };
     const responses: Record<string, unknown> = {
+      "/chat/messages/1/artifacts": {
+        message_id: 1, snapshot: "a".repeat(64), incomplete: false,
+        artifacts: [attachment, documentAttachment].map(file => ({ selector: `attachment:${file.id}`, kind: "attachment", filename: file.original_filename, mime_type: file.content_type, attachment_id: file.id, can_index: false }))
+      },
       "/auth/me": { user: { id: 1, email: "reader@local.test", display_name: "测试读者", has_avatar: false } },
       "/system/database-status": { status: "ready", schema_version: 31, required_schema_version: 31 },
-      "/conversations": [{ id: 1, title: "图片消息排版", status: "active", summary: "", message_count: 4, task_status: "active", updated_at: "2026-10-27T00:00:00Z" }],
+      "/conversations": [{ id: 1, title: "图片消息排版", status: "active", summary: "", message_count: 5, task_status: "active", updated_at: "2026-10-27T00:00:00Z" }],
       "/chat/messages": [
-        { id: 1, role: "user", content: "这是什么图片？", created_at: "2026-10-27T00:00:00Z", payload: { attachments: [attachment] } },
+        { id: 1, role: "user", content: "这是什么图片？", created_at: "2026-10-27T00:00:00Z", payload: { attachments: [attachment, documentAttachment] } },
         { id: 2, role: "assistant", content: "这是一张用于检查显示效果的示意图。", created_at: "2026-10-27T00:00:01Z" },
         { id: 3, role: "user", content: "", created_at: "2026-10-27T00:00:02Z", payload: { attachments: [{ ...attachment, id: "b".repeat(32), original_filename: "纯图片.png" }] } },
-        { id: 4, role: "user", content: "这是一条普通文字消息。", created_at: "2026-10-27T00:00:03Z" }
+        { id: 4, role: "user", content: "这是一条用于验证多行排版的普通文字消息。".repeat(4), created_at: "2026-10-27T00:00:03Z" },
+        { id: 5, role: "user", content: "你好", created_at: "2026-10-27T00:00:04Z" }
       ],
       "/agent/runs/current": { run: null },
       "/presentations": { jobs: [], next_cursor: null },
@@ -37,7 +45,7 @@ for (const theme of ["light", "dark"] as const) {
       sessionStorage.setItem("tuantuan-auth-token", "image-message-test-token");
       localStorage.setItem("tuantuan-theme", value);
     }, theme);
-    await page.route("http://127.0.0.1:4173/**", route => {
+    await page.route(`${baseURL}/**`, route => {
       const path = new URL(route.request().url()).pathname;
       if (route.request().method() !== "GET") writes.push(path);
       if (path.startsWith("/attachments/") && /\/(thumbnail|file)$/.test(path)) return route.fulfill({ contentType: "image/png", body: bytes });
@@ -63,16 +71,22 @@ for (const theme of ["light", "dark"] as const) {
         const content = message.locator(".message-content");
         const actions = message.locator(".user-message-actions");
         const latest = await message.evaluate(el => el.classList.contains("is-latest"));
-        await expect(actions).toHaveCSS("opacity", latest ? "1" : "0");
-        await expect(actions).toHaveCSS("pointer-events", latest ? "auto" : "none");
-        await expect(actions).toHaveCSS("position", "static");
+        await expect(actions).toHaveCSS("opacity", latest || hasTouch ? "1" : "0");
+        await expect(actions).toHaveCSS("pointer-events", latest || hasTouch ? "auto" : "none");
         const contentBox = (await content.boundingBox())!;
         const actionBox = (await actions.boundingBox())!;
-        expect(Math.abs(actionBox.x - contentBox.x)).toBeLessThan(2);
-        expect(actionBox.y + actionBox.height).toBeLessThanOrEqual(contentBox.y + contentBox.height + 1);
         const body = message.locator(".message-attachments, .message-dialog").last();
         const bodyBox = (await body.boundingBox())!;
-        expect(actionBox.y).toBeGreaterThanOrEqual(bodyBox.y + bodyBox.height);
+        expect(Math.abs(actionBox.x + actionBox.width - bodyBox.x - bodyBox.width)).toBeLessThan(1);
+        expect(Math.abs(actionBox.y - bodyBox.y - bodyBox.height - 4)).toBeLessThan(1);
+        expect(actionBox.y + actionBox.height).toBeLessThanOrEqual(contentBox.y + contentBox.height + 1);
+        if (hasTouch) {
+          for (const button of await actions.getByRole("button").filter({ visible: true }).all()) {
+            const hitTarget = (await button.boundingBox())!;
+            expect(hitTarget.width).toBeGreaterThanOrEqual(44);
+            expect(hitTarget.height).toBeGreaterThanOrEqual(44);
+          }
+        }
 
         // Hovering the message reveals its toolbar, and the toolbar must stay clickable.
         // A synthetic cursor walk is font-metric dependent across platforms, so assert
@@ -81,6 +95,17 @@ for (const theme of ["light", "dark"] as const) {
         await message.hover();
         await expect(actions).toHaveCSS("opacity", "1");
         await expect(edit).toBeVisible();
+        const save = actions.getByRole("button", { name: "保存到文件库", exact: true });
+        if (await message.locator(".message-attachments").count()) {
+          await expect(save).toHaveText("");
+          const saveBox = (await save.boundingBox())!;
+          const editBox = (await edit.boundingBox())!;
+          expect(Math.abs(saveBox.y - editBox.y)).toBeLessThan(1);
+          expect(saveBox.width).toBe(editBox.width);
+          expect(saveBox.height).toBe(editBox.height);
+        } else {
+          await expect(save).toHaveCount(0);
+        }
         await edit.click({ trial: true });
       }
       await mixed.scrollIntoViewIfNeeded();
@@ -105,11 +130,24 @@ for (const theme of ["light", "dark"] as const) {
     await mixed.getByRole("button", { name: `预览 ${attachment.original_filename}`, exact: true }).click();
     await expect(page.getByRole("dialog", { name: `${attachment.original_filename} 预览`, exact: true })).toBeVisible();
     await page.getByRole("button", { name: "关闭附件预览", exact: true }).click();
-    (responses["/chat/messages"] as unknown[]).push({ id: 5, role: "assistant", content: "这是最新一条回答。", created_at: "2026-10-27T00:00:04Z" });
+    const save = mixed.getByRole("button", { name: "保存到文件库", exact: true });
+    if (hasTouch) {
+      await save.tap();
+    } else {
+      await save.focus();
+      await save.press("Enter");
+    }
+    const result = page.getByRole("dialog", { name: "聊天成果", exact: true });
+    const filename = result.getByRole("textbox", { name: "文件名", exact: true });
+    await expect(filename).toHaveValue(attachment.original_filename);
+    await result.getByRole("combobox", { name: "选择成果" }).selectOption(`attachment:${documentAttachment.id}`);
+    await expect(filename).toHaveValue(documentAttachment.original_filename);
+    await result.getByRole("button", { name: "关闭成果", exact: true }).click();
+    (responses["/chat/messages"] as unknown[]).push({ id: 6, role: "assistant", content: "这是最新一条回答。", created_at: "2026-10-27T00:00:05Z" });
     await page.reload();
     await page.mouse.move(4, 70);
     await expect(page.locator(".message.assistant").last().locator(".message-actions")).toHaveCSS("opacity", "1");
-    await expect(page.locator(".message.user").last().locator(".message-actions")).toHaveCSS("opacity", "0");
+    await expect(page.locator(".message.user").last().locator(".message-actions")).toHaveCSS("opacity", hasTouch ? "1" : "0");
     expect(writes).toEqual([]);
   });
-}
+});

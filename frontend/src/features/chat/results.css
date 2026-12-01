@@ -45,9 +45,6 @@
 .chat-workspace .chat-history-attachment-meta { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 0 2px; }
 .chat-workspace .message-attachments .chat-history-attachment-name { display: block; flex: 1; min-width: 0; padding: 0; overflow: hidden; border: 0; border-radius: 0; color: var(--color-text-muted); background: transparent; font-size: 11px; line-height: 1.6; text-overflow: ellipsis; white-space: nowrap; }
 .chat-workspace .chat-history-attachment-meta em { flex: none; padding: 2px 6px; border-radius: 5px; color: var(--color-success); background: var(--color-success-soft); font-size: 10px; font-style: normal; font-weight: 500; line-height: 1.5; }
-.chat-workspace .message-attachments .chat-history-attachment > .chat-history-attachment-save { min-height: 30px; padding: 3px 5px; border-radius: 6px; }
-.chat-workspace .message-attachments .chat-history-attachment > .chat-history-attachment-save:hover { color: var(--color-brand-strong); background: var(--color-brand-soft); }
-@media (pointer: coarse) { .chat-workspace .message-attachments .chat-history-attachment > .chat-history-attachment-save { min-height: 40px; } }
 
 .chat-generated-image { margin: 0; width: min(100%, 400px); min-width: 0; }
 .chat-workspace .message-image-output { display: grid; justify-items: start; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
