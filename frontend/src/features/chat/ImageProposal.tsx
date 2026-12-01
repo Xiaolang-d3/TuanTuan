@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ApiError } from "../../api/client";
 import { sizeText, statusText, type StudioApi } from "../product/useImageWorkspace";
 import { isImageStudioBusy, isImageStudioModelUnavailable, type StudioTask } from "../product/imageStudioApi";
@@ -8,6 +9,9 @@ import { ImageGenerationProgress } from "./ImageGenerationProgress";
 import { GeneratedImage } from "./GeneratedImage";
 import type { ChatImageProposal } from "./types";
 import "./results.css";
+
+/** 确认前的模型/画幅选择卡片要投射到的输入框上方插槽；为空时不渲染选择卡片。 */
+export const ImageProposalSlotContext = createContext<HTMLDivElement | null>(null);
 
 type ProposalStatus =
   | { kind: "checking" | "submitting" | "missing" | "readError" | "storageUnavailable" }
@@ -25,6 +29,7 @@ export function ImageProposal({ messageId, proposal, scope, api, onOpenHistory }
 }) {
   const requestId = proposal.request_id;
   const receiptKey = `tuantuan:chat-image-proposal:${JSON.stringify([scope, messageId, requestId])}`;
+  const slot = useContext(ImageProposalSlotContext);
   const taskSeen = useRef(false);
   const submitting = useRef(false);
   const mounted = useRef(false);
@@ -137,7 +142,7 @@ export function ImageProposal({ messageId, proposal, scope, api, onOpenHistory }
   if (task?.status === "running") return <section className="message-image-output" aria-label="图片生成提案"><ImageGenerationProgress /></section>;
   if (task?.status === "done") return <section className="message-image-output" aria-label="图片生成提案">{task.assets.map(asset => <GeneratedImage key={asset.id} asset={asset} prompt={task.prompt} />)}</section>;
   const canCheck = status.kind === "missing" || status.kind === "readError" || status.kind === "storageUnavailable" || task?.status === "uncertain";
-  return (
+  const card = (
     <section className="chat-image-proposal" aria-label="图片生成提案">
       <strong>图片生成提案</strong>
       <p className="chat-image-proposal-prompt">{proposal.prompt}</p>
@@ -166,4 +171,8 @@ export function ImageProposal({ messageId, proposal, scope, api, onOpenHistory }
       </div>
     </section>
   );
+  // 任务已存在（失败/结果不确定）：仍在消息气泡原位置展示状态，不走选择阶段的输入框插槽。
+  if (task) return card;
+  // 选择阶段：像智能体的澄清交互一样，投射到输入框上方，不在消息列表里单独起一条会话。
+  return slot ? createPortal(card, slot) : null;
 }

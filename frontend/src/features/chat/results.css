@@ -52,6 +52,8 @@
 .chat-image-proposal > p { margin: 0; line-height: 1.55; }
 .chat-image-proposal-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-image-proposal-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.chat-image-proposal-size { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.chat-image-proposal-size select { max-width: 100%; min-height: 32px; border: 1px solid var(--color-border); border-radius: 8px; padding: 3px 6px; background: var(--color-surface); font: inherit; }
 .chat-generated-image .generated-image-preview { display: flex; flex-direction: column; align-items: flex-start; width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
 .chat-workspace .chat-generated-image .generated-image-preview > button:first-child { position: relative; display: grid; place-items: center; box-sizing: border-box; width: 100%; min-width: 0; gap: 0; padding: 0; overflow: hidden; border: 0; border-radius: 12px; background: transparent; box-shadow: none; color: var(--color-text-muted); cursor: zoom-in; }
 .chat-workspace .chat-generated-image .generated-image-preview > button:first-child > span { display: none; }
