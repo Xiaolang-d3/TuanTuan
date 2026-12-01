@@ -111,8 +111,9 @@ test("image preview preserves the conversation draft and downloads original byte
   await expect(page.getByRole("dialog", { name: "banner-a.png 预览", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "关闭附件预览", exact: true }).click();
   await expect(composer).toHaveValue("还没发送的另一个想法");
+  await page.getByLabel("保存图片", { exact: true }).click();
   const downloading = page.waitForEvent("download");
-  await image.getByRole("button", { name: "下载原图", exact: true }).click();
+  await page.getByRole("button", { name: "下载原图", exact: true }).click();
   const stream = await (await downloading).createReadStream();
   const chunks = [];
   for await (const chunk of stream) chunks.push(chunk);

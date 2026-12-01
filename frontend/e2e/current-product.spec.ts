@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, test, type Page } from "./test-fixtures";
+import { defaultAgentSettings } from "../src/constants";
 
 const conversation = {
   id: 1,
@@ -547,7 +548,13 @@ test("task notifications open the original receipt without resubmitting", async 
   expect(writes).toEqual([]);
 });
 
-test("mobile navigation keeps settings reachable through the account menu", async ({ page }) => {
+test("mobile navigation keeps settings reachable through the account menu", async ({ page }, testInfo) => {
+  await page.route("**/agent/settings", route => route.fulfill({ json: defaultAgentSettings }));
+  await page.route("**/documents", route => route.fulfill({ json: { documents: [] } }));
+  await page.route("**/works/final", route => route.fulfill({ json: { items: [{
+    id: "mobile-work", kind: "document", filename: "活动方案.md", created_at: conversation.updated_at,
+    media_type: "text/markdown", size: 18
+  }] } }));
   await page.addInitScript(() => localStorage.setItem("tuantuan-sidebar:e2e@local.test", "collapsed"));
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 770 });
@@ -570,9 +577,29 @@ test("mobile navigation keeps settings reachable through the account menu", asyn
     await entry.getByRole("button", { name: "查看视频工作区" }).click();
     await expect(page.getByText("视频生成尚未接入。")).toBeVisible();
     await navigation.getByRole("link", { name: "我的作品", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "我的作品", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "去图片创作", exact: true }).click();
-    await expect(page).toHaveURL(/#\/images$/);
+    await expect(page).toHaveURL(/#\/works$/);
+    const works = page.getByRole("region", { name: "我的作品" });
+    await expect(page.locator(".works-page-host > .app-topbar")).toBeHidden();
+    await expect(works.getByText("创作空间", { exact: true })).toBeHidden();
+    await expect(works.getByRole("heading", { name: "我的作品", exact: true })).toBeHidden();
+    await expect(works.getByText(/生成的图片、文档和演示文稿都在这里/)).toBeHidden();
+    await expect(works.getByRole("button", { name: "去图片创作", exact: true })).toBeHidden();
+    const documents = works.getByRole("button", { name: "文档", exact: true });
+    await documents.click();
+    await expect(documents).toHaveAttribute("aria-pressed", "true");
+    await expect(documents).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+    const work = works.getByRole("button", { name: "打开 活动方案.md", exact: true });
+    await expect(work).toBeInViewport();
+    await expect.poll(async () => {
+      const grid = (await works.locator(".studio-grid").boundingBox())!;
+      return [Math.round(grid.x), Math.round(width - grid.x - grid.width)];
+    }).toEqual([16, 16]);
+    await page.screenshot({ path: testInfo.outputPath(`mobile-works-${width}.png`), animations: "disabled" });
+    await work.click();
+    const detail = page.getByRole("dialog", { name: "作品详情" });
+    await expect(detail.getByRole("heading", { name: "活动方案.md" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(detail).toBeHidden();
     await navigation.getByRole("link", { name: "工作台", exact: true }).click();
     await expect(page).toHaveURL(/#\/home$/);
     await page.getByRole("button", { name: "记录", exact: true }).click();

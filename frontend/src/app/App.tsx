@@ -702,7 +702,7 @@ export function App({
         onOpenWeixin={openWeixinConversation}
       />
 
-      <section className={`content${activeView === "chat" ? " chat-content is-chat-focus" : ""}${activeView === "dashboard" ? " home-content" : ""}${appRoute.section === "images" || appRoute.section === "works" ? " image-studio-host" : ""}${topbarTitle ? "" : " is-titleless"}`}>
+      <section className={`content${activeView === "chat" ? " chat-content is-chat-focus" : ""}${activeView === "dashboard" ? " home-content" : ""}${appRoute.section === "images" || appRoute.section === "works" ? " image-studio-host" : ""}${appRoute.section === "works" ? " works-page-host" : ""}${topbarTitle ? "" : " is-titleless"}`}>
         {activeView !== "chat" && <AppTopBar section={topbarSection} title={topbarTitle}>
           {workspaceActions}
           {appRoute.section === "dashboard" && databaseReady && <CreationRecordsPopover

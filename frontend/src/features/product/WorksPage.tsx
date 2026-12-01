@@ -140,7 +140,7 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
   const settled = sources.every(key => !loading[key] && !errors[key]);
 
   return <section className="studio" aria-label="我的作品">
-    <header className="studio-head"><div><p className="studio-kicker">创作空间</p><h1>我的作品</h1><p>生成的图片、文档和演示文稿都在这里；存档的定稿独立于来源保存。</p></div><button onClick={onOpenImages}>去图片创作<ArrowRight size={15}/></button></header>
+    <header className="studio-head works-page-head"><div><p className="studio-kicker">创作空间</p><h1>我的作品</h1><p>生成的图片、文档和演示文稿都在这里；存档的定稿独立于来源保存。</p></div><button onClick={onOpenImages}>去图片创作<ArrowRight size={15}/></button></header>
     <div className="studio-scroll" aria-busy={pending}>
       <div className="final-work-filters" role="group" aria-label="作品类型">
         {(Object.keys(filters) as WorkFilter[]).map(value => <ActionButton key={value} variant="secondary" aria-pressed={filter === value} onClick={() => { setFilter(value); setCount(24); }}>{filters[value]}</ActionButton>)}
