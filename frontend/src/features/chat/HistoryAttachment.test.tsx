@@ -7,13 +7,11 @@ const image: ChatAttachment = { id: "image", kind: "image", original_filename: "
 beforeEach(() => vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: vi.fn().mockReturnValue("blob:thumb"), revokeObjectURL: vi.fn() })));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-it("fetches a private thumbnail, previews and archives independently, and releases the URL", async () => {
+it("fetches a private thumbnail, opens the preview, and releases the URL", async () => {
   const load = vi.fn().mockResolvedValue(new Blob(["thumbnail"], { type: "image/webp" }));
-  const preview = vi.fn(), save = vi.fn();
-  const view = render(<AttachmentThumbnailContext.Provider value={load}><HistoryAttachment attachment={image} onPreview={preview} onSave={save} /></AttachmentThumbnailContext.Provider>);
+  const preview = vi.fn();
+  const view = render(<AttachmentThumbnailContext.Provider value={load}><HistoryAttachment attachment={image} onPreview={preview} /></AttachmentThumbnailContext.Provider>);
   await waitFor(() => expect(view.container.querySelector("img")).toHaveAttribute("src", "blob:thumb"));
-  fireEvent.click(screen.getByRole("button", { name: "保存 示意图.png 到文件库" }));
-  expect(save).toHaveBeenCalledOnce(); expect(preview).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "预览 示意图.png" }));
   expect(preview).toHaveBeenCalledOnce();
   const signal = load.mock.calls[0][1] as AbortSignal;

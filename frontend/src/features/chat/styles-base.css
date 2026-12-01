@@ -646,10 +646,6 @@
   justify-content: flex-end;
 }
 .chat-thread .message.user .user-message-actions {
-  position: absolute;
-  top: calc(100% + 2px);
-  right: 0;
-  z-index: 2;
   min-height: 24px;
   margin: 0;
   opacity: 0;
