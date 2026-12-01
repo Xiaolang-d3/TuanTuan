@@ -42,7 +42,7 @@ def resolve_image_followup(content: str, conversation_id: int, db_path=None) -> 
                 prompt = confirmed_chat_proposal_prompt(conn, assistant["id"], proposal)
             else:
                 image = conn.execute(
-                    "SELECT 1 FROM chat_image_assets WHERE conversation_id=? AND message_id=? LIMIT 1",
+                    "SELECT operation_id FROM chat_image_assets WHERE conversation_id=? AND message_id=? LIMIT 1",
                     (conversation_id, assistant["id"]),
                 ).fetchone()
                 if image is None:
@@ -51,14 +51,25 @@ def resolve_image_followup(content: str, conversation_id: int, db_path=None) -> 
                     if _REPEAT.fullmatch(user["content"].strip()):
                         continue
                     return content
-                run = conn.execute(
-                    "SELECT user_content FROM agent_execution_runs WHERE conversation_id=? "
-                    "AND assistant_message_id=? AND user_message_id=? AND status='completed' LIMIT 1",
-                    (conversation_id, assistant["id"], user["id"]),
+                # A Chat confirmation now replies in this same conversation, so the
+                # paired user turn here may just be the short confirmation echo, not
+                # the original description. Recover it through the proposal that
+                # this image's operation was submitted for, wherever it was asked.
+                own_proposal = conn.execute(
+                    "SELECT request_id,prompt,assistant_message_id FROM chat_image_proposals WHERE request_id=?",
+                    (image["operation_id"],),
                 ).fetchone()
-                # Durable input retains the subject across consecutive repeats.
-                # Legacy images fall back to their paired user instruction.
-                prompt = run["user_content"] if run else user["content"]
+                if own_proposal is not None:
+                    prompt = confirmed_chat_proposal_prompt(conn, own_proposal["assistant_message_id"], own_proposal)
+                else:
+                    run = conn.execute(
+                        "SELECT user_content FROM agent_execution_runs WHERE conversation_id=? "
+                        "AND assistant_message_id=? AND user_message_id=? AND status='completed' LIMIT 1",
+                        (conversation_id, assistant["id"], user["id"]),
+                    ).fetchone()
+                    # Durable input retains the subject across consecutive repeats.
+                    # Legacy images fall back to their paired user instruction.
+                    prompt = run["user_content"] if run else user["content"]
             if not prompt or not image_generation_intent(prompt, image_model_selected=True):
                 return content
             if prompt.startswith(IMAGE_REPEAT_PREFIX) and prompt.endswith(IMAGE_REPEAT_SUFFIX):

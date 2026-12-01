@@ -5,6 +5,7 @@ import { AttachmentPreviewContext, AttachmentPreviewDialog } from "../features/c
 import { DocumentReviewPanel } from "../features/chat/DocumentReviewPanel";
 import { AssetOriginalContext, LatestGeneratedImageContext } from "../features/chat/GeneratedImage";
 import { AttachmentThumbnailContext } from "../features/chat/HistoryAttachment";
+import { ImageProposalSlotContext } from "../features/chat/ImageProposal";
 import { DeleteTurnContext, QuoteSelectionContext, ResearchPanel, ResearchPanelActionsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
 import { ResultDialog } from "../features/chat/ResultDialog";
 import { DocumentActionsContext, ResultActionsContext } from "../features/chat/result-types";
@@ -65,6 +66,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
   const conversationId = props.currentConversationId;
   const [presentationContent, setPresentationContent] = useState<{ conversationId: number; hasContent: boolean } | null>(null);
   const [reviewContent, setReviewContent] = useState<{ conversationId: number | null; hasContent: boolean } | null>(null);
+  const [proposalSlot, setProposalSlot] = useState<HTMLDivElement | null>(null);
   const handleReviewContentChange = useCallback((hasContent: boolean) => {
     setReviewContent(previous => previous?.conversationId === conversationId && previous.hasContent === hasContent ? previous : { conversationId, hasContent });
   }, [conversationId]);
@@ -102,6 +104,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       <AttachmentThumbnailContext.Provider value={props.onLoadAttachmentThumbnail}>
       <ResultActionsContext.Provider value={props.onLoadResults ? (messageId, selector, saving) => setResultSelection({ messageId, selector, saving }) : null}>
       <DocumentActionsContext.Provider value={props.onEditDocument ?? (props.documentService && conversationId && props.onLoadResults ? messageId => setResultSelection({ messageId, selector: "answer", editing: true }) : null)}>
+      <ImageProposalSlotContext.Provider value={proposalSlot}>
       <ThreadPrimitive.Root className="chat-main">
         <header className="chat-session-header" aria-label="对话操作栏">
           {projectContext && <details key={conversationId} className="chat-project-scope">
@@ -176,7 +179,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           hasClarification={Boolean(clarification)}
           webSearchActive={webSearchActive}
           modelFeedback={hasConversationContent ? null : modelFeedback}
-          notices={<ChatComposerStatus {...props} clarification={clarification} webSearchActive={webSearchActive} />}
+          notices={<ChatComposerStatus {...props} clarification={clarification} webSearchActive={webSearchActive} onProposalSlotRef={setProposalSlot} />}
           attachmentPreview={expandedPreview ? (
             <AttachmentPreviewDialog attachment={expandedPreview} localFile={localFiles[expandedPreview.id]} loadOriginal={props.onLoadAttachment} onEditGeneratedImage={props.onEditGeneratedImage} gallery={gallery} onNavigate={setExpandedPreview} onClose={() => setExpandedPreview(null)} />
           ) : null}
@@ -215,6 +218,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
         onClose={() => closeResearchDetails()}
       />
       {resultSelection ? <ResultDialog key={resultSelection.messageId} {...resultSelection} conversationId={conversationId ?? undefined} services={props} onClose={() => setResultSelection(null)} /> : null}
+      </ImageProposalSlotContext.Provider>
       </DocumentActionsContext.Provider>
       </ResultActionsContext.Provider>
       </AttachmentThumbnailContext.Provider>

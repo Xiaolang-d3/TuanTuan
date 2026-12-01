@@ -3,6 +3,16 @@ import { expect, test } from "./test-fixtures";
 const requestId = "32fe22a6-d99b-4cc0-b8fd-ee16800dece7";
 const prompt = "生成一张星空海报";
 const createdAt = "2026-11-29T12:00:00Z";
+const previewProfileId = "image-profile";
+const previewComparisonKey = "p".repeat(64);
+const previewResponse = {
+  eligible: true,
+  selection: { profile_id: previewProfileId, model_name: "sample-image", service_name: "示例图片服务", reason: "默认模型", sizes: ["auto"] },
+  comparison_key: previewComparisonKey,
+  requires_confirmation: false,
+  candidates: [{ profile_id: previewProfileId, model_name: "sample-image", service_name: "示例图片服务", eligible: true }],
+};
+const submittedBody = { request_id: requestId, profile_id: previewProfileId, size: "auto", comparison_key: previewComparisonKey };
 const fixtures: Record<string, unknown> = {
   "/auth/me": { user: { id: 1, email: "release@local.test", display_name: "验收用户", has_avatar: false } },
   "/system/database-status": { status: "ready", schema_version: 46, required_schema_version: 46 },
@@ -15,6 +25,7 @@ const fixtures: Record<string, unknown> = {
   "/agent/kernels": { default_kernel: "tuantuan", choices: [] },
   "/agent/capabilities": { configured: true, active_model_name: "test", tools: [] },
   "/attachments/config": { storage: "local", vision_enabled: false, checks: [] },
+  "/agent/model-selection/preview": previewResponse,
 };
 
 test("home sends an image prompt to a fresh chat without a configured text model", async ({ page, context, baseURL }) => {
@@ -68,7 +79,7 @@ test("home sends an image prompt to a fresh chat without a configured text model
   await home.getByRole("button", { name: "发送", exact: true }).click();
   await expect(page).toHaveURL(/#\/chat\/9$/);
   await expect(page.getByRole("region", { name: "图片生成提案" })).toContainText(prompt);
-  await expect(page.getByRole("button", { name: "确认生成图片" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "确认生成图片" })).toBeEnabled();
   expect(chatPrompts).toEqual([prompt]);
   expect(confirmations).toEqual([]);
 });
@@ -118,7 +129,8 @@ for (const mode of ["lost-response", "generic-rejection", "busy", "model-unconfi
     const other = await context.newPage();
     await other.goto("/#/chat/9");
     const otherConfirm = other.getByRole("button", { name: "确认生成图片" });
-    await expect(otherConfirm).toBeVisible();
+    await expect(otherConfirm).toBeEnabled();
+    await expect(confirm).toBeEnabled();
     if (mode === "lost-response") {
       await Promise.all([confirm.click(), otherConfirm.click()]);
       await expect(other.getByText(/无法确认是否已受理/)).toBeVisible();
@@ -132,16 +144,16 @@ for (const mode of ["lost-response", "generic-rejection", "busy", "model-unconfi
     await other.reload();
 
     if (retryable) {
-      await expect(otherConfirm).toBeVisible();
-      expect(submissions).toEqual([{ request_id: requestId }]);
+      await expect(otherConfirm).toBeEnabled();
+      expect(submissions).toEqual([submittedBody]);
       await otherConfirm.click();
       await expect.poll(() => submissions.length).toBe(2);
-      expect(submissions[1]).toEqual({ request_id: requestId });
+      expect(submissions[1]).toEqual(submittedBody);
     }
     await expect(other.getByText(/无法确认是否已受理/)).toBeVisible();
     await expect(otherConfirm).toHaveCount(0);
     await other.getByRole("button", { name: "查询原任务" }).click();
     await expect(other.getByText(/无法确认是否已受理/)).toBeVisible();
-    expect(submissions).toEqual(Array.from({ length: retryable ? 2 : 1 }, () => ({ request_id: requestId })));
+    expect(submissions).toEqual(Array.from({ length: retryable ? 2 : 1 }, () => submittedBody));
   });
 }

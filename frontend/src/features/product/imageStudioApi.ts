@@ -73,8 +73,8 @@ export function createImageStudioApi(apiBase: string, accessToken: string, fetch
       return fetchJson<{ items: StudioTask[]; has_more: boolean }>(`/image-studio/history${params.size ? `?${params}` : ""}`, { signal });
     },
     task: (id: string, signal?: AbortSignal) => fetchJson<StudioTask>(`/image-studio/tasks/${encodeURIComponent(id)}`, { signal }),
-    submitChatProposal: (messageId: number, requestId: string) =>
-      fetchJson<{ id: string }>(`/image-studio/chat-proposals/${messageId}/submit`, jsonBody({ request_id: requestId })),
+    submitChatProposal: (messageId: number, requestId: string, extra?: { profile_id?: string | null; size?: string; comparison_key?: string }) =>
+      fetchJson<{ id: string }>(`/image-studio/chat-proposals/${messageId}/submit`, jsonBody({ request_id: requestId, ...extra })),
     generate: (body: StudioRequest) => fetchJson<{ id: string }>("/image-studio/generate", jsonBody(body), GENERATION_TIMEOUT),
     works: (signal?: AbortSignal) => fetchJson<{ items: StudioWork[] }>("/image-studio/works", { signal }),
     archive: (assetId: string) => fetchJson<StudioWork>(`/image-studio/works/${encodeURIComponent(assetId)}`, { method: "POST" }),
