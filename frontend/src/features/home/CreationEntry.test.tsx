@@ -51,3 +51,23 @@ it("keeps an accessible icon-only attachment action and the model picker inside 
   const input = screen.getByRole("textbox", { name: "工作台草稿" });
   expect(input.closest("form")).toContainElement(screen.getByRole("button", { name: "选择模型" }));
 });
+
+it("blocks sending an empty draft and prompts the user instead of opening a new conversation", () => {
+  const options = props();
+  render(<CreationEntry {...options} />);
+  const form = screen.getByRole("textbox", { name: "工作台草稿" }).closest("form")!;
+  fireEvent.submit(form);
+  expect(options.onOpen).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert")).toHaveTextContent("请先输入内容");
+  fireEvent.change(screen.getByRole("textbox", { name: "工作台草稿" }), { target: { value: "你好" } });
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("sends a non-empty draft without showing the empty-draft prompt", () => {
+  const options = props();
+  render(<CreationEntry {...options} draft="写一份周报" />);
+  const form = screen.getByRole("textbox", { name: "工作台草稿" }).closest("form")!;
+  fireEvent.submit(form);
+  expect(options.onOpen).toHaveBeenCalledWith("写一份周报");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
