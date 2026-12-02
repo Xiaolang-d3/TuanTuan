@@ -8,7 +8,6 @@ type ChatComposerStatusProps = Pick<ChatWorkspaceProps,
   | "replacementUndo" | "retryDraft" | "sendError" | "taskCancelBusy" | "waitingForUser"
 > & {
   clarification: ChatClarification | null;
-  onProposalSlotRef: (node: HTMLDivElement | null) => void;
   webSearchActive: boolean;
 };
 
@@ -17,7 +16,6 @@ export function ChatComposerStatus(props: ChatComposerStatusProps) {
   const { clarification, webSearchActive } = props;
   return (
     <>
-      <div className="composer-image-proposal-slot" ref={props.onProposalSlotRef} />
       {clarification && !props.chatBusy ? (
         <ComposerClarification
           clarification={clarification}

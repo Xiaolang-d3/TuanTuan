@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
 from typing import Any
+from uuid import uuid4
 from ag_ui.core import RunAgentInput
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse, FileResponse, Response
@@ -28,6 +30,20 @@ from ..models import ModelProviderError
 from ..secret_store import SecretStoreUnavailable
 
 router = APIRouter()
+
+
+@contextmanager
+def _protect_image_mutation(conversation_id: int):
+    from ..chat.studio_generate import release_edit, try_reserve_edit
+
+    reservation_id = f"delete-{uuid4()}"
+    # 预约内部仅短暂持锁，不能持锁进入后续 SQLite 操作。
+    if not try_reserve_edit(reservation_id, conversation_id):
+        raise HTTPException(status_code=409, detail="图片任务正在进行，请在完成后再试")
+    try:
+        yield
+    finally:
+        release_edit(reservation_id)
 
 
 @router.get("/chat-assets/{asset_id}/file")
@@ -84,6 +100,11 @@ def list_chat_messages(conversation_id: int | None = None) -> list[dict[str, Any
 def rewind_chat_messages(message_id: int, conversation_id: int | None = None) -> dict[str, Any]:
     """Remove a user turn and everything after it before editing or regenerating."""
     resolved_id = conversation_id or _default_conversation_id()
+    with _protect_image_mutation(resolved_id):
+        return _rewind_chat_messages(message_id, resolved_id)
+
+
+def _rewind_chat_messages(message_id: int, resolved_id: int) -> dict[str, Any]:
     require_conversation(resolved_id)
     if is_chat_running(resolved_id):
         raise HTTPException(status_code=409, detail="请先停止当前生成任务")
@@ -131,6 +152,11 @@ def rewind_chat_messages(message_id: int, conversation_id: int | None = None) ->
 def delete_chat_turn(message_id: int, conversation_id: int | None = None) -> dict[str, Any]:
     """Delete one user question and the assistant replies before the next user message."""
     resolved_id = conversation_id or _default_conversation_id()
+    with _protect_image_mutation(resolved_id):
+        return _delete_chat_turn(message_id, resolved_id)
+
+
+def _delete_chat_turn(message_id: int, resolved_id: int) -> dict[str, Any]:
     require_conversation(resolved_id)
     if is_chat_running(resolved_id):
         raise HTTPException(status_code=409, detail="请先停止当前生成任务")
@@ -181,6 +207,11 @@ def delete_chat_turn(message_id: int, conversation_id: int | None = None) -> dic
 @router.post("/chat/messages/restore")
 def restore_chat_messages(payload: RestoreChatMessagesIn) -> dict[str, Any]:
     """Write previously rewound text rows back by their original ids."""
+    with _protect_image_mutation(payload.conversation_id):
+        return _restore_chat_messages(payload)
+
+
+def _restore_chat_messages(payload: RestoreChatMessagesIn) -> dict[str, Any]:
     require_conversation(payload.conversation_id)
     if is_chat_running(payload.conversation_id):
         raise HTTPException(status_code=409, detail="请先停止当前生成任务")

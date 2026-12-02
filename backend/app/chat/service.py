@@ -49,6 +49,16 @@ def save_chat_message(
         return message
 
 
+def fail_image_proposal(message: dict[str, Any], reason: str) -> dict[str, Any]:
+    """图片任务没能提交时，把这条回复改成带原因的说明，并撤下图片请求标记。"""
+    content = "\n\n".join(part for part in (message["content"], f"图片未生成：{reason}") if part)
+    payload = {key: value for key, value in message["payload"].items() if key != "image_proposal"}
+    payload["agent"] = {**payload["agent"], "content": content}
+    with connect() as conn:
+        conn.execute("UPDATE chat_messages SET content=?,payload_json=? WHERE id=?", (content, json_dump(payload), message["id"]))
+    return {**message, "content": content, "payload": payload}
+
+
 def _insert_chat_message(
     conn: sqlite3.Connection,
     role: str,

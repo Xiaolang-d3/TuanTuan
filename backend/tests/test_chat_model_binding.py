@@ -114,7 +114,9 @@ class ChatModelBindingTest(unittest.TestCase):
         resolve.assert_not_called()
         messages = self.client.get(f"/chat/messages?conversation_id={self.conversation['id']}").json()
         self.assertEqual(messages[0]["content"], prompt)
-        self.assertEqual(messages[1]["payload"]["image_proposal"]["prompt"], prompt)
+        # 自动提交失败（本测试未配置图片模型）时，原因写回原回复。
+        self.assertIn("图片未生成", messages[1]["content"])
+        self.assertNotIn("image_proposal", messages[1]["payload"])
         self.assertEqual(messages[1]["payload"]["agent"]["rounds"], 0)
         self.assertNotIn("profile_id", messages[1]["payload"]["agent"]["model_selection"])
 
@@ -137,7 +139,8 @@ class ChatModelBindingTest(unittest.TestCase):
         messages = self.client.get(f"/chat/messages?conversation_id={cid}").json()
         self.assertEqual(len(messages), 2)
         self.assertEqual(messages[0]["content"], prompt)
-        self.assertEqual(messages[1]["payload"]["image_proposal"], {"request_id": request_id, "prompt": prompt})
+        self.assertIn("图片未生成", messages[1]["content"])
+        self.assertNotIn("image_proposal", messages[1]["payload"])
         with use_workspace(1), connect() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM chat_image_operations").fetchone()[0], 0)
 
@@ -167,7 +170,9 @@ class ChatModelBindingTest(unittest.TestCase):
         messages = self.client.get(f"/chat/messages?conversation_id={cid}").json()
         self.assertEqual(len(messages), 3)
         self.assertEqual(messages[1]["content"], original)
-        self.assertEqual(messages[2]["payload"]["image_proposal"], proposal)
+        self.assertTrue(messages[2]["content"].startswith("完成回答"))
+        self.assertIn("图片未生成", messages[2]["content"])
+        self.assertNotIn("image_proposal", messages[2]["payload"])
         with use_workspace(1), connect() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM chat_image_operations").fetchone()[0], 0)
 
@@ -190,7 +195,8 @@ class ChatModelBindingTest(unittest.TestCase):
         self.assertEqual(self.stream(run_id, content=prompt).status_code, 200)
         messages = self.client.get(f"/chat/messages?conversation_id={cid}").json()
         self.assertEqual(len(messages), 2)
-        self.assertEqual(messages[1]["payload"]["image_proposal"]["prompt"], prompt)
+        self.assertIn("图片未生成", messages[1]["content"])
+        self.assertNotIn("image_proposal", messages[1]["payload"])
 
     def test_v45_missing_grok_image_receipt_cannot_fall_into_text(self):
         cid = self.conversation["id"]
@@ -273,7 +279,11 @@ class ChatModelBindingTest(unittest.TestCase):
             resolve.assert_not_called()
         messages = self.client.get(f"/chat/messages?conversation_id={self.conversation['id']}").json()
         self.assertEqual(messages[0]["content"], "再生成一张")
-        self.assertEqual(messages[1]["payload"]["image_proposal"]["prompt"], prompt)
+        self.assertIn("图片未生成", messages[1]["content"])
+        self.assertNotIn("image_proposal", messages[1]["payload"])
+        with use_workspace(1), connect() as conn:
+            row = conn.execute("SELECT prompt FROM chat_image_proposals ORDER BY user_message_id DESC LIMIT 1").fetchone()
+            self.assertEqual(row[0], prompt)
         self.assertEqual(len(messages), 2)
 
     def test_waiting_resume_uses_original_versions_despite_explicit_new_model(self):

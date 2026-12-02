@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -114,14 +115,98 @@ class KernelRoutingTest(unittest.TestCase):
             for index, prompt in enumerate(("生成一张猫咪海报", "写一句文案，再生成一张猫咪海报", "再生成一张")):
                 status, _ = self.run_ag_ui(conversation["id"], prompt, f"preview-{index}")
                 self.assertEqual(status, 200)
-            self.assertEqual([call["user_content"] for call in runtime.calls], ["写一句文案", "再生成一张"])
-            self.assertEqual(get_runtime.call_count, 2)
+            self.assertEqual([call["user_content"] for call in runtime.calls], ["写一句文案"])
+            self.assertEqual(get_runtime.call_count, 1)
             self.assertTrue(all(call.kwargs.get("user_content") == "" for call in get_runtime.call_args_list))
         with connect() as conn:
             proposals = conn.execute("SELECT prompt,assistant_message_id FROM chat_image_proposals ORDER BY user_message_id").fetchall()
-            self.assertEqual([row["prompt"] for row in proposals], ["生成一张猫咪海报", "生成一张猫咪海报"])
+            self.assertEqual(len(proposals), 3)
+            self.assertEqual([row["prompt"] for row in proposals[:2]], ["生成一张猫咪海报", "生成一张猫咪海报"])
+            self.assertIn("生成一张猫咪海报", proposals[2]["prompt"])
             self.assertTrue(all(row["assistant_message_id"] for row in proposals))
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM chat_image_operations").fetchone()[0], 0)
+
+    def test_image_result_backfill_records_unsubmitted_request_without_generating(self) -> None:
+        conversation = create_conversation("图片回复补写")
+        run_id = "image-binding-fault"
+        bind = AgentRunStore.bind_messages
+
+        def fail_assistant_bind(store, current_run_id, **kwargs):
+            if kwargs.get("assistant_message_id") is not None:
+                raise sqlite3.OperationalError("injected assistant binding failure")
+            return bind(store, current_run_id, **kwargs)
+
+        with patch.object(main_module, "submit_chat_proposal") as submit:
+            with patch.object(AgentRunStore, "bind_messages", fail_assistant_bind):
+                status, events = self.run_ag_ui(conversation["id"], "生成一张猫咪海报", run_id)
+            self.assertEqual(status, 200)
+            self.assertEqual(events[-1]["type"], "RUN_ERROR")
+            self.assertEqual(events[-1]["code"], "run_result_persist_failed")
+            for _ in range(2):
+                status, events = self.run_ag_ui(conversation["id"], "生成一张猫咪海报", run_id)
+                self.assertEqual(status, 200)
+                self.assertEqual(events[-1]["type"], "RUN_FINISHED")
+            submit.assert_not_called()
+
+        with connect() as conn:
+            task = conn.execute("SELECT status,error FROM image_studio_tasks").fetchone()
+            assistant = conn.execute("SELECT content FROM chat_messages WHERE role='assistant'").fetchone()
+            self.assertEqual(task["status"], "failed")
+            self.assertIn("未提交", task["error"])
+            self.assertIn("未提交", assistant["content"])
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM image_studio_tasks").fetchone()[0], 1)
+
+    def test_image_replay_records_missing_receipt_only_when_run_replayed(self) -> None:
+        conversation = create_conversation("图片提交前中断")
+        run_id = "image-missing-receipt"
+        with patch.object(main_module, "submit_chat_proposal") as submit:
+            status, events = self.run_ag_ui(conversation["id"], "生成一张猫咪海报", run_id)
+            self.assertEqual(status, 200)
+            self.assertEqual(events[-1]["type"], "RUN_FINISHED")
+            message_id, request_id = submit.await_args.args
+            self.assertEqual(self.client.get("/chat/messages", params={"conversation_id": conversation["id"]}).status_code, 200)
+            self.assertEqual(self.client.get(f"/image-studio/tasks/{request_id}").status_code, 404)
+            with connect() as conn:
+                self.assertIsNotNone(conn.execute("SELECT id FROM chat_messages WHERE id=?", (message_id,)).fetchone())
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM image_studio_tasks").fetchone()[0], 0)
+            for _ in range(2):
+                status, events = self.run_ag_ui(conversation["id"], "生成一张猫咪海报", run_id)
+                self.assertEqual(status, 200)
+                self.assertEqual(events[-1]["type"], "RUN_FINISHED")
+            self.assertEqual(submit.await_count, 1)
+        with connect() as conn:
+            task = conn.execute("SELECT status,error FROM image_studio_tasks WHERE id=?", (request_id,)).fetchone()
+            assistant = conn.execute("SELECT content FROM chat_messages WHERE id=?", (message_id,)).fetchone()
+            self.assertEqual(task["status"], "failed")
+            self.assertIn("未提交", task["error"])
+            self.assertIn("未提交", assistant["content"])
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM image_studio_tasks").fetchone()[0], 1)
+
+    def test_image_replay_does_not_resubmit_existing_receipt(self) -> None:
+        from app.chat.studio_generate import _request_digest
+
+        conversation = create_conversation("图片结果重放")
+        run_id = "image-existing-receipt"
+
+        async def submit(message_id, request_id):
+            with connect() as conn:
+                proposal = conn.execute(
+                    "SELECT prompt FROM chat_image_proposals WHERE assistant_message_id=?", (message_id,),
+                ).fetchone()
+                conn.execute(
+                    "INSERT INTO image_studio_tasks(id,conversation_id,request_hash,prompt,status) VALUES (?,?,?,?,'running')",
+                    (request_id, conversation["id"], _request_digest(proposal["prompt"], None, "auto", message_id), proposal["prompt"]),
+                )
+            return request_id
+
+        with patch.object(main_module, "submit_chat_proposal", side_effect=submit) as submit_mock:
+            for _ in range(2):
+                status, events = self.run_ag_ui(conversation["id"], "生成一张猫咪海报", run_id)
+                self.assertEqual(status, 200)
+                self.assertEqual(events[-1]["type"], "RUN_FINISHED")
+            self.assertEqual(submit_mock.await_count, 1)
+        with connect() as conn:
+            self.assertEqual(conn.execute("SELECT status FROM image_studio_tasks").fetchone()[0], "running")
 
     def test_dsh_conversation_rejected_when_feature_disabled(self) -> None:
         conversation = create_conversation("DSH 对话", kernel="dsh")

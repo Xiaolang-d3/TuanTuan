@@ -13,7 +13,7 @@ from openai import APIError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..agent.image_design_skill import image_design_prompt
-from ..agent.image_selection import bind_image_selection
+from ..agent.image_selection import ImageModelCredentialsUnavailable, bind_image_selection
 from ..agent.model_purposes import resolve_purpose_connection, selection_catalog
 from ..db import connect, json_dump
 from ..domain import AgentMessage, ModelRequest
@@ -23,10 +23,12 @@ from ..models.image_adapters import ImageAdapter, ImageSize, connection_image_ad
 from ..models.image_errors import ImageRequestError, image_request_error
 from ..models.selection import select_model_for_purpose
 from ..observability.model_context import model_call_scope
+from ..secret_store import SecretStoreUnavailable
 from ..workspace import resolve_db_path
 from .image_assets import begin_generation, persist_images
 
 log = logging.getLogger(__name__)
+_CREDENTIALS_ERROR = "模型凭证不可用，请检查图片模型设置"
 _UNCERTAIN = "暂未确认生成结果。请先检查所属对话或服务记录，不会自动重新生成。"
 _active: dict[Path, tuple[str, int, asyncio.Task]] = {}
 # Short-lived generation reservations (until scheduled) and in-flight edits.
@@ -46,12 +48,11 @@ class StudioProposalNotFound(ValueError):
     pass
 
 
-class SubmitChatProposalIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    request_id: UUID
-    profile_id: str | None = Field(default=None, min_length=1, max_length=120)
-    size: ImageSize = "auto"
-    comparison_key: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+def submission_error_message(exc: Exception) -> str:
+    """提交图片任务失败时给用户看的原因；对话内直接提交与工作台接口共用。"""
+    if isinstance(exc, (ImageModelCredentialsUnavailable, SecretStoreUnavailable)):
+        return _CREDENTIALS_ERROR
+    return str(exc)
 
 
 class GenerateIn(BaseModel):
@@ -197,20 +198,63 @@ def confirmed_chat_proposal_prompt(conn: Connection, assistant_message_id: int, 
     return prompt if success else None
 
 
-async def submit_chat_proposal(message_id: int, confirmation: SubmitChatProposalIn) -> str:
+def record_chat_submission_failure(message_id: int, request_id: str, reason: str) -> bool:
+    """为尚未提交的对话生图保存失败回执；返回是否新建了回执。"""
     with connect() as conn:
-        prompt = _proposal_prompt(conn, message_id, str(confirmation.request_id))
+        conn.execute("BEGIN IMMEDIATE")
+        proposal = conn.execute(
+            "SELECT p.prompt,m.conversation_id FROM chat_image_proposals p "
+            "JOIN chat_messages m ON m.id=p.assistant_message_id "
+            "WHERE p.assistant_message_id=? AND p.request_id=?", (message_id, request_id),
+        ).fetchone()
+        if proposal is None or conn.execute(
+            "SELECT 1 FROM image_studio_tasks WHERE id=? UNION ALL "
+            "SELECT 1 FROM chat_image_operations WHERE id=? UNION ALL "
+            "SELECT 1 FROM image_studio_deleted_requests WHERE id=?", (request_id, request_id, request_id),
+        ).fetchone():
+            return False
+        conn.execute(
+            "INSERT INTO image_studio_tasks(id,request_hash,conversation_id,prompt,size,status,error) "
+            "VALUES (?,?,?,?,'auto','failed',?)",
+            (request_id, _request_digest(proposal["prompt"], None, "auto", message_id),
+             proposal["conversation_id"], proposal["prompt"], reason),
+        )
+        return True
+
+
+def retryable_chat_proposal_prompt(conn: Connection, assistant_message_id: int, proposal: Row) -> str | None:
+    """仅对身份匹配且确定失败的图片任务返回原提示词。"""
+    task = conn.execute(
+        "SELECT t.* FROM image_studio_tasks t JOIN chat_messages m ON m.id=? "
+        "WHERE t.id=? AND t.conversation_id=m.conversation_id AND t.prompt=? "
+        "AND t.status='failed' AND t.source_asset_id IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM image_studio_deleted_requests d WHERE d.id=t.id)",
+        (assistant_message_id, proposal["request_id"], proposal["prompt"]),
+    ).fetchone()
+    if task is None or task["request_hash"] != _request_digest(
+        proposal["prompt"], task["profile_id"], task["size"], assistant_message_id,
+    ):
+        return None
+    return proposal["prompt"]
+
+
+async def submit_chat_proposal(message_id: int, request_id: str) -> str:
+    """把对话里已落库的图片请求直接提交到所属会话，使用默认图片模型和自动画幅。
+
+    返回图片任务编号；模型未配置、工作台正忙等情况抛出 ``ValueError`` 或 ``SecretStoreUnavailable``。
+    """
+    with connect() as conn:
+        prompt = _proposal_prompt(conn, message_id, request_id)
         conversation_id = conn.execute("SELECT conversation_id FROM chat_messages WHERE id=?", (message_id,)).fetchone()[0]
-    request = GenerateIn(request_id=confirmation.request_id, prompt=prompt, profile_id=confirmation.profile_id,
-                          size=confirmation.size, comparison_key=confirmation.comparison_key)
+    request = GenerateIn(request_id=request_id, prompt=prompt)
     return await submit(request, source_message_id=message_id, conversation_id=conversation_id)
 
 
 async def submit(request: GenerateIn, *, source_message_id: int | None = None, conversation_id: int | None = None) -> str:
     workspace = resolve_db_path()
     task_id = str(request.request_id)
-    # Do not re-resolve the image model during replay. Chat confirmation also
-    # binds the idempotency key to the exact saved proposal and its source turn.
+    # Do not re-resolve the image model during replay. A Chat image turn also
+    # binds the idempotency key to the exact saved request and its source reply.
     digest = _request_digest(request.prompt, request.profile_id, request.size, source_message_id)
     with connect() as conn:
         if _existing(conn, task_id, digest):
@@ -231,27 +275,24 @@ async def submit(request: GenerateIn, *, source_message_id: int | None = None, c
             if conn.execute("SELECT 1 FROM chat_image_operations WHERE id=?", (task_id,)).fetchone():
                 raise StudioConflict("此请求编号已用于其他图片操作")
             # Make creation of the conversation, user turn and receipt atomic.
-            # A Chat confirmation reuses its own conversation; only the standalone
+            # A Chat image turn reuses its own conversation; only the standalone
             # Studio workspace creates a dedicated one.
             cid = conversation_id if conversation_id is not None else \
                 conn.execute("INSERT INTO conversations(title,kernel) VALUES ('图片创作','tuantuan')").lastrowid
             # Never acquire SQLite locks with the in-memory reservation lock held.
             reserved = _reserve(workspace, task_id, cid)
             if not reserved:
-                raise StudioBusy("工作台正忙，本次未提交。请在当前图片任务结束后重新确认。")
+                raise StudioBusy("工作台正忙，本次图片未提交。请在当前图片任务结束后重试。")
             if conversation_id is None:
                 conn.execute("INSERT INTO conversation_tasks(conversation_id,title) VALUES (?,'当前任务')", (cid,))
-            # Chat confirmation already shows the full prompt in the proposal card
-            # above; the echoed turn only needs to record that it was confirmed.
-            echo = "确认生成图片" if conversation_id is not None else request.prompt
-            conn.execute("INSERT INTO chat_messages(conversation_id,role,content,payload_json) VALUES (?,'user',?,'{}')",
-                         (cid, echo))
+                conn.execute("INSERT INTO chat_messages(conversation_id,role,content,payload_json) VALUES (?,'user',?,'{}')",
+                             (cid, request.prompt))
             conn.execute("INSERT INTO image_studio_tasks(id,request_hash,conversation_id,prompt,profile_id,model_name,size,status) "
                          "VALUES (?,?,?,?,?,?,?,'running')", (task_id, digest, cid, request.prompt,
                          request.profile_id, connection["model_name"], request.size))
         # create_task copies contextvars, including the authenticated workspace.
         task = asyncio.create_task(
-            _execute(task_id, cid, request, connection, adapter, wire_size, exact_prompt=source_message_id is not None),
+            _execute(task_id, cid, request, connection, adapter, wire_size, source_message_id=source_message_id),
             name=f"image-studio-{task_id}",
         )
         with _lock:
@@ -274,12 +315,13 @@ def _retire(workspace: Path, task: asyncio.Task) -> None:
         log.error("图片任务未能写入最终状态")
 
 
-def _set_error(task_id: str, status: str, message: str) -> None:
+def _set_error(task_id: str, status: str, message: str, source_message_id: int | None = None) -> None:
     with connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         changed = conn.execute("UPDATE image_studio_tasks SET status=?,error=? WHERE id=? AND status='running'",
                                (status, message, task_id))
-        if changed.rowcount:
+        # 对话里的图片请求由原回复展示任务状态，不再另插一条说明消息。
+        if changed.rowcount and source_message_id is None:
             # The linked conversation must not look unanswered, but an unknown
             # outcome is not proof of failure. Publish the same safe explanation.
             conn.execute("INSERT INTO chat_messages(conversation_id,role,content,payload_json) "
@@ -287,22 +329,26 @@ def _set_error(task_id: str, status: str, message: str) -> None:
                          (message, task_id))
 
 
-def _publish(task_id: str, cid: int, result: dict, provider: str) -> None:
+def _publish(task_id: str, cid: int, result: dict, provider: str, source_message_id: int | None = None) -> None:
     with connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         agent = {**result, "provider": provider, "platform": "local", "rounds": 1, "status": "done", "events": []}
-        message_id = conn.execute("INSERT INTO chat_messages(conversation_id,role,content,payload_json) VALUES (?,'assistant',?,?)",
-                                  (cid, result["content"], json_dump({"agent": agent}))).lastrowid
+        # 对话里的图片直接归属原回复，不另插结果消息；仅独立工作台任务需要新回复。
+        message_id = source_message_id or conn.execute(
+            "INSERT INTO chat_messages(conversation_id,role,content,payload_json) VALUES (?,'assistant',?,?)",
+            (cid, result["content"], json_dump({"agent": agent})),
+        ).lastrowid
         conn.execute("UPDATE chat_image_assets SET message_id=? WHERE operation_id=?", (message_id, task_id))
         conn.execute("UPDATE conversations SET updated_at=CURRENT_TIMESTAMP WHERE id=?", (cid,))
         conn.execute("UPDATE image_studio_tasks SET status='done',error='' WHERE id=?", (task_id,))
 
 
 async def _execute(task_id: str, cid: int, request: GenerateIn, connection: dict,
-                   adapter: ImageAdapter, wire_size: str | None, *, exact_prompt: bool = False) -> None:
+                   adapter: ImageAdapter, wire_size: str | None, *, source_message_id: int | None = None) -> None:
     sent = False
     try:
-        effective_prompt = request.prompt if exact_prompt else image_design_prompt(request.prompt)
+        # 对话里的图片请求使用已落库的原样提示词；工作台输入会先经过画面设计提示词。
+        effective_prompt = request.prompt if source_message_id is not None else image_design_prompt(request.prompt)
         call = ModelRequest(messages=[AgentMessage(role="user", content=effective_prompt)], image_generation=True,
                             image_size=wire_size, allow_option_fallback=False)
         async with adapter.open(connection) as provider:
@@ -318,16 +364,16 @@ async def _execute(task_id: str, cid: int, request: GenerateIn, connection: dict
                             raise image_request_error(upstream) from None
                         raise
                 cached = persist_images(task_id, response, connection["model_name"], prompt=effective_prompt)
-            _publish(task_id, cid, cached, provider.name)
+            _publish(task_id, cid, cached, provider.name, source_message_id)
     except asyncio.CancelledError:
-        _set_error(task_id, "uncertain" if sent else "failed", _UNCERTAIN if sent else "任务已在调用前停止。")
+        _set_error(task_id, "uncertain" if sent else "failed", _UNCERTAIN if sent else "任务已在调用前停止。", source_message_id)
         raise
     except Exception as exc:
         # Downstream storage/decoding failures, timeout, disconnect and 5xx do
         # not prove non-execution. Never store arbitrary upstream error strings.
         if isinstance(exc, ImageRequestError):
-            _set_error(task_id, "failed" if exc.definitely_rejected else "uncertain", str(exc))
+            _set_error(task_id, "failed" if exc.definitely_rejected else "uncertain", str(exc), source_message_id)
         elif not sent:
-            _set_error(task_id, "failed", "尚未调用生图服务，请检查模型配置。")
+            _set_error(task_id, "failed", "尚未调用生图服务，请检查模型配置。", source_message_id)
         else:
-            _set_error(task_id, "uncertain", _UNCERTAIN)
+            _set_error(task_id, "uncertain", _UNCERTAIN, source_message_id)

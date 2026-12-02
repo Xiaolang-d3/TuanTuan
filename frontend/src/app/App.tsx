@@ -978,7 +978,7 @@ export function App({
             onUploadAttachment={uploadChatAttachment}
             voiceInput={voiceInput}
             onEditGeneratedImage={imageEdits.editImage}
-            imageProposals={{ api: imageStudioApi, scope: `${apiBase}:${userEmail}`, onOpenHistory: () => {
+            imageProposals={{ api: imageStudioApi, onOpenHistory: () => {
               setAssistantOpen(false);
               navigateRoute({ section: "images" });
             } }}

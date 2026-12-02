@@ -727,8 +727,7 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
             </>}
             {source.id > 0 && !isActiveAssistant && (!agent || agent.status === "done") && source.payload?.image_proposal && imageProposals ? (
               <ImageProposal
-                key={JSON.stringify([imageProposals.scope, source.id, source.payload.image_proposal.request_id])}
-                messageId={source.id}
+                key={JSON.stringify([source.id, source.payload.image_proposal.request_id])}
                 proposal={source.payload.image_proposal}
                 {...imageProposals}
               />

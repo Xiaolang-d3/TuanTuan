@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from unittest.mock import AsyncMock
@@ -47,7 +48,7 @@ def clients(tmp_path, monkeypatch):
         other.close()
 
 
-def test_chat_image_requires_explicit_confirmation_and_server_owned_proposal(clients, monkeypatch):
+def test_chat_image_generates_directly_and_stays_server_owned(clients, monkeypatch):
     from contextlib import asynccontextmanager
 
     import app.chat.execution as execution
@@ -58,7 +59,7 @@ def test_chat_image_requires_explicit_confirmation_and_server_owned_proposal(cli
     from app.agent.model_catalog import create_model_connection
     from app.secret_store import SecretStoreUnavailable
 
-    owner, other = clients
+    owner, _ = clients
     text_calls = []
     provider_calls = []
     with use_workspace(1):
@@ -92,31 +93,47 @@ def test_chat_image_requires_explicit_confirmation_and_server_owned_proposal(cli
     monkeypatch.setattr(studio, 'image_design_prompt', lambda *_: pytest.fail('confirmed prompt must not be expanded'))
 
     turn = '写一句文案，再生成一张猫咪海报'
-    event_input = {'threadId': str(cid), 'runId': 'proposal-run', 'state': {},
-                   'messages': [{'id': 'input', 'role': 'user', 'content': turn}],
-                   'tools': [], 'context': [], 'forwardedProps': {}}
-    assert owner.post('/ag-ui', json=event_input).status_code == 200
-    with use_workspace(1), connect() as conn:
-        row = conn.execute('SELECT * FROM chat_image_proposals').fetchone()
-        aid, rid = row['assistant_message_id'], row['request_id']
-        assert row['prompt'] == '生成一张猫咪海报'
-        assert conn.execute('SELECT content FROM chat_messages WHERE id=?', (aid,)).fetchone()[0] == '保留这句文案'
-        assert conn.execute('SELECT COUNT(*) FROM chat_image_operations').fetchone()[0] == 0
+
+    def event_input(run_id):
+        return {'threadId': str(cid), 'runId': run_id, 'state': {},
+                'messages': [{'id': f'in-{run_id}', 'role': 'user', 'content': turn}],
+                'tools': [], 'context': [], 'forwardedProps': {}}
+
+    def latest_proposal():
+        with use_workspace(1), connect() as conn:
+            row = conn.execute('SELECT * FROM chat_image_proposals '
+                               'ORDER BY user_message_id DESC LIMIT 1').fetchone()
+        return row['assistant_message_id'], row['request_id']
+
+    def assistant_row(message_id):
+        with use_workspace(1), connect() as conn:
+            return conn.execute('SELECT content,payload_json FROM chat_messages WHERE id=?',
+                                (message_id,)).fetchone()
+
+    async def wait_for_status(task_id):
+        import asyncio
+        with use_workspace(1):
+            for _ in range(100):
+                with connect() as conn:
+                    row = conn.execute('SELECT status FROM image_studio_tasks WHERE id=?', (task_id,)).fetchone()
+                if row is not None and row[0] != 'running':
+                    return row[0]
+                await asyncio.sleep(0.01)
+        pytest.fail('图片任务没有结束')
+
+    # 图片请求在回复落库后自动提交；模型与画幅参数只保留在图片工作台。
+    assert owner.post('/ag-ui', json=event_input('first-run')).status_code == 200
+    aid, rid = latest_proposal()
+    row = assistant_row(aid)
+    assert row['content'].startswith('保留这句文案') and '图片未生成：' in row['content']
+    assert 'image_proposal' not in json.loads(row['payload_json'])
     assert text_calls == ['写一句文案'] and not provider_calls
+    with use_workspace(1), connect() as conn:
+        assert conn.execute('SELECT status FROM image_studio_tasks WHERE id=?', (rid,)).fetchone()[0] == 'failed'
+        assert conn.execute('SELECT COUNT(*) FROM chat_image_operations').fetchone()[0] == 0
+    with use_workspace(1):
+        assert resolve_image_followup('再生成一张', cid) == f'{IMAGE_REPEAT_PREFIX}生成一张猫咪海报{IMAGE_REPEAT_SUFFIX}'
 
-    url = f'/image-studio/chat-proposals/{aid}/submit'
-    body = {'request_id': rid}
-    assert owner.get(f'/image-studio/tasks/{rid}').status_code == 404
-    assert other.post(url, json=body).status_code == 404
-    assert owner.post(url, json={**body, 'prompt': '替换描述'}).status_code == 422
-    wrong_id = owner.post(url, json={'request_id': str(uuid4())})
-    assert wrong_id.status_code == 409
-    assert isinstance(wrong_id.json()['detail'], str)
-    assert not provider_calls
-
-    unconfigured = owner.post(url, json=body)
-    assert unconfigured.status_code == 400, unconfigured.text
-    assert unconfigured.json()['detail']['code'] == 'image_studio_model_unavailable'
     with use_workspace(1):
         create_model_connection({'name': 'Image model', 'api_key': 'offline-test-key',
                                  'model_base_url': 'https://studio.example.test/v1',
@@ -127,80 +144,83 @@ def test_chat_image_requires_explicit_confirmation_and_server_owned_proposal(cli
 
     with monkeypatch.context() as patch:
         patch.setattr(studio, 'resolve_purpose_connection', missing_credentials)
-        unavailable = owner.post(url, json=body)
-        assert unavailable.status_code == 503, unavailable.text
-        assert unavailable.json()['detail']['code'] == 'image_studio_model_unavailable'
-        assert 'private credential diagnostic' not in unavailable.text
-    assert owner.get(f'/image-studio/tasks/{rid}').status_code == 404
-    with use_workspace(1), connect() as conn:
-        assert conn.execute('SELECT COUNT(*) FROM image_studio_tasks').fetchone()[0] == 0
-        assert conn.execute('SELECT COUNT(*) FROM chat_image_operations').fetchone()[0] == 0
-    assert not provider_calls
-    with use_workspace(1):
-        assert resolve_image_followup('再生成一张', cid) == '再生成一张'
+        assert owner.post('/ag-ui', json=event_input('credential-run')).status_code == 200
+    aid, _ = latest_proposal()
+    row = assistant_row(aid)
+    assert '模型凭证不可用' in row['content'] and '图片未生成：' in row['content']
+    assert 'private credential diagnostic' not in row['content']
+    assert 'image_proposal' not in json.loads(row['payload_json'])
 
-    # The busy response is only issued before admitting this request. Hold
+    # The busy rejection is only issued before admitting this request. Hold
     # the real workspace reservation with a different image operation.
     with use_workspace(1):
         assert studio.try_reserve_edit('other-image-operation', cid)
         with connect() as conn:
             conversations_before = conn.execute('SELECT COUNT(*) FROM conversations').fetchone()[0]
     try:
-        busy = owner.post(url, json=body)
-        assert busy.status_code == 409
-        assert busy.json()['detail']['code'] == 'image_studio_busy'
-        assert owner.get(f'/image-studio/tasks/{rid}').status_code == 404
+        assert owner.post('/ag-ui', json=event_input('busy-run')).status_code == 200
+        aid, busy_id = latest_proposal()
+        assert '工作台正忙' in assistant_row(aid)['content']
         with use_workspace(1), connect() as conn:
             assert conn.execute('SELECT COUNT(*) FROM conversations').fetchone()[0] == conversations_before
-            assert conn.execute('SELECT COUNT(*) FROM image_studio_tasks').fetchone()[0] == 0
-            assert conn.execute('SELECT COUNT(*) FROM chat_image_operations').fetchone()[0] == 0
-        assert not provider_calls
+            assert conn.execute("SELECT COUNT(*) FROM image_studio_tasks WHERE status='failed'").fetchone()[0] == 3
     finally:
         with use_workspace(1):
             studio.release_edit('other-image-operation')
 
-    with owner:
-        submitted = owner.post(url, json=body)
-        assert submitted.status_code == 202, submitted.text
-        assert submitted.json() == {'id': rid}
-        async def wait_for_saved_image():
-            import asyncio
-            with use_workspace(1):
-                for _ in range(100):
-                    with connect() as conn:
-                        status = conn.execute('SELECT status FROM image_studio_tasks WHERE id=?', (rid,)).fetchone()[0]
-                    if status != 'running':
-                        return status
-                    await asyncio.sleep(0.01)
-            pytest.fail('图片任务没有结束')
-
-        assert owner.portal.call(wait_for_saved_image) == 'done'
-        assert owner.get(f'/image-studio/tasks/{rid}').status_code == 200
-        assert owner.post(url, json=body).json() == {'id': rid}
-        assert owner.post('/ag-ui', json=event_input).status_code == 200
-    assert len(provider_calls) == 1
-    assert provider_calls[0].image_generation is True
-    assert [message.content for message in provider_calls[0].messages if message.role == 'user'] == ['生成一张猫咪海报']
-
     repeat = '再生成一张'
     expected_prompt = f'{IMAGE_REPEAT_PREFIX}生成一张猫咪海报{IMAGE_REPEAT_SUFFIX}'
+    retry_input = event_input('uncertain-repeat')
+    retry_input['messages'][0]['content'] = repeat
+    with use_workspace(1), connect() as conn:
+        conn.execute("UPDATE image_studio_tasks SET status='uncertain' WHERE id=?", (busy_id,))
+    assert owner.post('/ag-ui', json=retry_input).status_code == 200
+    messages = owner.get(f'/chat/messages?conversation_id={cid}').json()
+    assert '结果尚未确认' in messages[-1]['content']
+    assert not provider_calls and text_calls == ['写一句文案'] * 3
+    with use_workspace(1), connect() as conn:
+        conn.execute("UPDATE image_studio_tasks SET status='failed' WHERE id=?", (busy_id,))
+    retry_input['runId'] = 'image-run'
+    assert owner.post('/ag-ui', json=retry_input).status_code == 200
+    aid, rid = latest_proposal()
+    with owner:
+        assert owner.portal.call(wait_for_status, rid) == 'done'
+        assert owner.get(f'/image-studio/tasks/{rid}').status_code == 200
+        # 重连已完成的结果只回放保存的回复，不会重新提交图片任务。
+        assert owner.post('/ag-ui', json=retry_input).status_code == 200
+    assert len(provider_calls) == 1
+    assert provider_calls[0].image_generation is True
+    assert [message.content for message in provider_calls[0].messages if message.role == 'user'] == [expected_prompt]
+    row = assistant_row(aid)
+    assert row['content'] == ''
+    assert json.loads(row['payload_json'])['image_proposal'] == {'request_id': rid, 'prompt': expected_prompt}
+    with use_workspace(1), connect() as conn:
+        task = conn.execute('SELECT conversation_id,profile_id,size FROM image_studio_tasks WHERE id=?', (rid,)).fetchone()
+        assert task['conversation_id'] == cid and task['profile_id'] is None and task['size'] == 'auto'
+        assert conn.execute('SELECT message_id FROM chat_image_assets WHERE operation_id=?', (rid,)).fetchone()[0] == aid
+
     with use_workspace(1), connect() as conn:
         studio_task = conn.execute('SELECT conversation_id,request_hash FROM image_studio_tasks WHERE id=?', (rid,)).fetchone()
         assert studio_task['conversation_id'] == cid
         conn.execute('UPDATE image_studio_tasks SET request_hash=? WHERE id=?', ('unrelated-task', rid))
     with use_workspace(1):
-        assert resolve_image_followup(repeat, cid) == repeat
+        assert resolve_image_followup(repeat, cid) is None
         with connect() as conn:
             conn.execute('UPDATE image_studio_tasks SET request_hash=? WHERE id=?', (studio_task['request_hash'], rid))
         assert resolve_image_followup(repeat, cid) == expected_prompt
-    repeat_input = {**event_input, 'runId': 'follow-up',
-                    'messages': [{'id': 'repeat', 'role': 'user', 'content': repeat}]}
+    repeat_input = {'threadId': str(cid), 'runId': 'follow-up', 'state': {},
+                    'messages': [{'id': 'repeat', 'role': 'user', 'content': repeat}],
+                    'tools': [], 'context': [], 'forwardedProps': {}}
     assert owner.post('/ag-ui', json=repeat_input).status_code == 200
+    _, rid2 = latest_proposal()
+    with owner:
+        assert owner.portal.call(wait_for_status, rid2) == 'done'
+        assert owner.get(f'/image-studio/tasks/{rid2}').status_code == 200
+    assert len(provider_calls) == 2
+    assert [message.content for message in provider_calls[1].messages if message.role == 'user'] == [expected_prompt]
     messages = owner.get(f'/chat/messages?conversation_id={cid}').json()
-    followup = messages[-1]['payload']['image_proposal']
-    assert followup['prompt'] == expected_prompt and followup['request_id'] != rid
-    assert owner.get(f"/image-studio/tasks/{followup['request_id']}").status_code == 404
-    assert text_calls == ['写一句文案'] and len(provider_calls) == 1
+    assert messages[-1]['payload']['image_proposal'] == {'request_id': rid2, 'prompt': expected_prompt}
+    assert text_calls == ['写一句文案'] * 3
 
     # Restore is allowed to recreate chat text and arbitrary presentation payloads,
     # but it cannot recreate the server-owned binding (even with the old IDs).
@@ -211,84 +231,13 @@ def test_chat_image_requires_explicit_confirmation_and_server_owned_proposal(cli
         }},
     ]})
     assert restored.status_code == 200, restored.text
-    assert owner.post(url, json={'request_id': forged_id}).status_code == 404
-    assert owner.post(url, json=body).status_code == 404
-    with use_workspace(1), connect() as conn:
-        assert conn.execute('SELECT COUNT(*) FROM chat_image_proposals').fetchone()[0] == 0
-        assert conn.execute('SELECT COUNT(*) FROM chat_image_operations').fetchone()[0] == 1
-    assert len(provider_calls) == 1
-
-
-def test_chat_proposal_confirmation_accepts_chosen_model_and_size(clients, monkeypatch):
-    from contextlib import asynccontextmanager
-
-    from app.agent.model_catalog import create_model_connection, get_model_catalog
-    from app.chat import studio_generate as studio
-
-    owner, _ = clients
     with use_workspace(1):
-        cid = create_conversation('聊天建议')['id']
-        create_model_connection({'name': '图片服务 A', 'api_key': 'fixture', 'model_name': 'gpt-image-2',
-                                 'model_protocol': 'images', 'model_base_url': 'https://test.invalid'})
-        create_model_connection({'name': '图片服务 B', 'api_key': 'fixture', 'model_name': 'gpt-image-3',
-                                 'model_protocol': 'images', 'model_base_url': 'https://test.invalid'})
-        chosen = next(p['id'] for p in get_model_catalog()['profiles'] if p['model_name'] == 'gpt-image-3')
-        with connect() as conn:
-            uid = conn.execute("INSERT INTO chat_messages(role,content,conversation_id) VALUES ('user',?,?)",
-                               ('画一只猫', cid)).lastrowid
-            aid = conn.execute("INSERT INTO chat_messages(role,content,conversation_id) VALUES ('assistant','图片建议已准备',?)",
-                               (cid,)).lastrowid
-            rid = str(uuid4())
-            conn.execute("INSERT INTO chat_image_proposals(request_id,user_message_id,assistant_message_id,prompt) VALUES (?,?,?,?)",
-                         (rid, uid, aid, '画一只猫'))
-            conversations_before = conn.execute('SELECT COUNT(*) FROM conversations').fetchone()[0]
-
-    class Adapter:
-        name = 'test'
-
-        def size_for_wire(self, action, size):
-            return None
-
-        @asynccontextmanager
-        async def open(self, connection):
-            yield self
-
-        async def generate(self, request):
-            buf = BytesIO()
-            Image.new('RGB', (4, 4)).save(buf, 'PNG')
-            return ModelResponse(images=[ModelImageOutput(item_id='output', base64_data=base64.b64encode(buf.getvalue()).decode())])
-
-    monkeypatch.setattr(studio, 'connection_image_adapter', lambda _: Adapter())
-
-    url = f'/image-studio/chat-proposals/{aid}/submit'
-    with owner:
-        submitted = owner.post(url, json={'request_id': rid, 'profile_id': chosen, 'size': '1024x1024'})
-        assert submitted.status_code == 202, submitted.text
-        assert submitted.json() == {'id': rid}
-
-        async def wait_done():
-            import asyncio
-            with use_workspace(1):
-                for _ in range(100):
-                    with connect() as conn:
-                        status = conn.execute('SELECT status FROM image_studio_tasks WHERE id=?', (rid,)).fetchone()[0]
-                    if status != 'running':
-                        return status
-                    await asyncio.sleep(0.01)
-            pytest.fail('图片任务没有结束')
-
-        assert owner.portal.call(wait_done) == 'done'
+        assert resolve_image_followup(repeat, cid) == expected_prompt
     with use_workspace(1), connect() as conn:
-        # Chat confirmation must reuse the chat's own conversation, not open a new one.
-        assert conn.execute('SELECT COUNT(*) FROM conversations').fetchone()[0] == conversations_before
-        task = conn.execute('SELECT conversation_id,profile_id,size FROM image_studio_tasks WHERE id=?', (rid,)).fetchone()
-        assert task['conversation_id'] == cid
-        assert task['profile_id'] == chosen and task['size'] == '1024x1024'
-        messages = [dict(row) for row in conn.execute(
-            "SELECT role,content FROM chat_messages WHERE conversation_id=? ORDER BY id", (cid,))]
-    # The confirmed turn echoes a short confirmation, not the full repeated prompt.
-    assert messages[2] == {'role': 'user', 'content': '确认生成图片'}
-    assert messages[3]['role'] == 'assistant'
+        # 恢复只会连带删除被覆盖消息上的提案；更早的请求记录保持原样。
+        assert conn.execute('SELECT COUNT(*) FROM chat_image_proposals').fetchone()[0] == 3
+        assert conn.execute('SELECT COUNT(*) FROM chat_image_operations').fetchone()[0] == 2
+    assert len(provider_calls) == 2
 
 
 def test_studio_history_edit_archive_and_isolation(clients):
