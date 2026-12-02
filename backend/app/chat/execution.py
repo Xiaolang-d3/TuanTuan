@@ -40,7 +40,8 @@ from .image_assets import (
 from .image_followup import resolve_image_followup
 from .run_messages import RunMessages, persist_run_result, prepare_run_messages
 from .run_recovery import RunRecovery, load_run_recovery, resolve_run_resume
-from .service import attachment_context, default_conversation_id as _default_conversation_id
+from .service import attachment_context, default_conversation_id as _default_conversation_id, fail_image_proposal
+from .studio_generate import record_chat_submission_failure, submission_error_message, submit_chat_proposal
 
 log = logging.getLogger(__name__)
 _IMAGE_PROPOSAL_ROUTE = "image_proposal"
@@ -284,6 +285,7 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
     effective_content = payload.content
     image_proposal = None
     proposal_only = False
+    image_followup_blocked = False
     pending_proposal = False
     legacy_operation = None
     recovered_user = recovery.recovered_user_message
@@ -309,7 +311,9 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
         if (legacy_operation is not None or pending_proposal) and persisted_run.get("cancel_requested"):
             raise HTTPException(status_code=409, detail="本次任务已取消")
     if persisted_run is None and resume_snapshot is None and not has_attachments and conversation_kernel == "tuantuan":
-        suggestion = resolve_image_followup(payload.content, conversation_id).strip()
+        suggestion = resolve_image_followup(payload.content, conversation_id)
+        image_followup_blocked = suggestion is None
+        suggestion = (suggestion or "").strip()
         intent = classify_image_request(suggestion)
         if intent == "mixed":
             mixed = split_mixed_image_request(suggestion)
@@ -321,7 +325,8 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
             image_proposal = {"request_id": str(uuid4()), "prompt": suggestion}
             proposal_only = True
 
-    uses_runtime = cached_execution is None and not recovery.recovering_terminal_result and not proposal_only and legacy_operation is None
+    uses_runtime = (cached_execution is None and not recovery.recovering_terminal_result
+                    and not proposal_only and not image_followup_blocked and legacy_operation is None)
     if uses_runtime:
         search_options = _validate_run_search(search_options, payload, is_new_run=persisted_run is None)
 
@@ -390,8 +395,11 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
     if legacy_operation is not None:
         local_result = build_direct_image_recovery_result(legacy_operation, run_id=run_id, model_selection=model_selection)
     elif proposal_only:
+        # 图片请求由回复落库后的流程直接提交，正文留空，进度和结果由图片任务展示。
+        local_result = AgentRunResult(content="", provider="local", platform="local", rounds=0)
+    elif image_followup_blocked:
         local_result = AgentRunResult(
-            content="图片提案已准备好，请核对画面描述后确认生成。",
+            content="上一次图片任务仍在进行或结果尚未确认，请先检查原任务；系统不会自动重新生成。",
             provider="local", platform="local", rounds=0,
         )
     if recovered_user is not None and local_result is not None:
@@ -415,24 +423,54 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
     )
 
 
+def _persist_run_result(context: _RunContext, result: AgentRunResult) -> dict[str, Any] | None:
+    """保存并绑定助手消息；写入失败时返回 None，同一 run 之后可以补写。"""
+    try:
+        # 保留内核的原始结果，消息写入失败时同一 run 可以补写。
+        if not context.recovery.recovering_terminal_result:
+            context.run_store.finish(context.run_id, result)
+        return persist_run_result(
+            context.run_store, context.run_id, context.conversation_id, context.messages, result,
+        )
+    except Exception:
+        log.exception("Failed to persist chat result for run %s", context.run_id)
+        return None
+
+
 def _publish_run_result(
     context: _RunContext,
     queue: asyncio.Queue[tuple[str, dict[str, Any]] | None],
     result: AgentRunResult,
     event_name: str = "completed",
 ) -> None:
-    try:
-        # 保留内核的原始结果，消息写入失败时同一 run 可以补写。
-        if not context.recovery.recovering_terminal_result:
-            context.run_store.finish(context.run_id, result)
-        completed = persist_run_result(
-            context.run_store, context.run_id, context.conversation_id, context.messages, result,
-        )
-    except Exception:
-        log.exception("Failed to persist chat result for run %s", context.run_id)
+    completed = _persist_run_result(context, result)
+    if completed is None:
         queue.put_nowait(("result_persist_failed", {}))
         return
     queue.put_nowait((event_name, completed))
+
+
+async def _publish_completed(
+    context: _RunContext,
+    queue: asyncio.Queue[tuple[str, dict[str, Any]] | None],
+    result: AgentRunResult,
+) -> None:
+    """回复落库后，对话里的图片请求直接提交到图片服务，再通知前端读取。"""
+    completed = _persist_run_result(context, result)
+    if completed is None:
+        await queue.put(("result_persist_failed", {}))
+        return
+    assistant = completed["assistant_message"]
+    proposal = assistant["payload"].get("image_proposal")
+    if proposal is not None:
+        try:
+            await submit_chat_proposal(assistant["id"], proposal["request_id"])
+        except (ValueError, SecretStoreUnavailable) as exc:
+            # 未配置图片模型、工作台正忙等情况下把原因写回回复，用户修正后可重新生成。
+            reason = submission_error_message(exc)
+            record_chat_submission_failure(assistant["id"], proposal["request_id"], reason)
+            completed = {**completed, "assistant_message": fail_image_proposal(assistant, reason)}
+    await queue.put(("completed", completed))
 
 
 async def _execute_run(
@@ -464,9 +502,19 @@ async def _execute_run(
                 await queue.put(("text_delta", {"delta": result.content}))
             if cached is not None:
                 completed = {"user_message": cached["user_message"], "assistant_message": cached["assistant_message"]}
-                await queue.put(("completed", completed))
             else:
-                _publish_run_result(context, queue, result)
+                completed = _persist_run_result(context, result)
+                if completed is None:
+                    await queue.put(("result_persist_failed", {}))
+                    return
+            assistant = completed["assistant_message"]
+            proposal = assistant["payload"].get("image_proposal")
+            if result.status == "done" and proposal is not None:
+                # 只有不存在任何任务、操作或删除记录时，才能确认这次请求未提交。
+                reason = "原图片任务未提交，请重新发送生成请求。"
+                if record_chat_submission_failure(assistant["id"], proposal["request_id"], reason):
+                    completed = {**completed, "assistant_message": fail_image_proposal(assistant, reason)}
+            await queue.put(("completed", completed))
             return
 
         if context.local_result is not None:
@@ -474,7 +522,7 @@ async def _execute_run(
                 await queue.put(("text_delta", {"delta": context.local_result.content}))
             for event in context.local_result.events:
                 await queue.put(("agent_event", {"event": event.model_dump(mode="json")}))
-            _publish_run_result(context, queue, context.local_result)
+            await _publish_completed(context, queue, context.local_result)
             return
 
         kernel_runtime = context.kernel_runtime
@@ -525,6 +573,9 @@ async def _execute_run(
         if result is None:
             raise RuntimeError("Agent 流已结束，但没有返回结果")
 
+        if result.status == "done":
+            await _publish_completed(context, queue, result)
+            return
         _publish_run_result(context, queue, result, "cancelled" if result.status == "cancelled" else "completed")
     except asyncio.CancelledError:
         cancel_event = ToolEvent(

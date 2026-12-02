@@ -108,7 +108,6 @@
   border-radius: 12px;
   background: #f9f9f9;
 }
-.composer-image-proposal-slot .chat-image-proposal { margin-top: 0; margin-bottom: 10px; }
 .composer-clarification-head {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;

@@ -6,7 +6,7 @@ import re
 from ..agent.settings import get_agent_settings
 from ..db import connect
 from .image_assets import IMAGE_REPEAT_PREFIX, IMAGE_REPEAT_SUFFIX, image_generation_intent
-from .studio_generate import confirmed_chat_proposal_prompt
+from .studio_generate import confirmed_chat_proposal_prompt, retryable_chat_proposal_prompt
 
 
 _REPEAT = re.compile(
@@ -15,14 +15,11 @@ _REPEAT = re.compile(
     r"|再来(?:一张|一幅)(?:图片|图像|图)?)\s*[。！!]?$")
 
 
-def resolve_image_followup(content: str, conversation_id: int, db_path=None) -> str:
-    # A current, explicit repeat command can request a new preview. History
-    # supplies its subject, and each proposal still requires confirmation.
+def resolve_image_followup(content: str, conversation_id: int, db_path=None) -> str | None:
+    """解析明确的续图请求；原任务状态不明时返回 None，禁止重新提交。"""
     if not _REPEAT.fullmatch(content.strip()):
         return content
     settings = get_agent_settings(db_path)
-    if not settings["conversation_memory_enabled"]:
-        return content
     with connect(db_path) as conn:
         conn.execute("BEGIN")
         messages = conn.execute(
@@ -39,7 +36,12 @@ def resolve_image_followup(content: str, conversation_id: int, db_path=None) -> 
                 (assistant["id"], user["id"]),
             ).fetchone()
             if proposal is not None:
-                prompt = confirmed_chat_proposal_prompt(conn, assistant["id"], proposal)
+                prompt = (confirmed_chat_proposal_prompt(conn, assistant["id"], proposal)
+                          or retryable_chat_proposal_prompt(conn, assistant["id"], proposal))
+                if prompt is None:
+                    return None
+                if not settings["conversation_memory_enabled"]:
+                    return content
             else:
                 image = conn.execute(
                     "SELECT operation_id FROM chat_image_assets WHERE conversation_id=? AND message_id=? LIMIT 1",
@@ -49,7 +51,15 @@ def resolve_image_followup(content: str, conversation_id: int, db_path=None) -> 
                     # Only an earlier rejected repeat can be skipped. A new
                     # proposal must have its own confirmed image before reuse.
                     if _REPEAT.fullmatch(user["content"].strip()):
+                        operation = conn.execute(
+                            "SELECT 1 FROM agent_execution_runs r JOIN chat_image_operations o ON o.id=r.run_id "
+                            "WHERE r.conversation_id=? AND r.user_message_id=? AND o.status!='done'", (conversation_id, user["id"]),
+                        ).fetchone()
+                        if operation is not None:
+                            return None
                         continue
+                    return content
+                if not settings["conversation_memory_enabled"]:
                     return content
                 # A Chat confirmation now replies in this same conversation, so the
                 # paired user turn here may just be the short confirmation echo, not
