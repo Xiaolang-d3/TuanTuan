@@ -8,6 +8,9 @@ import type { ChatAttachment, ChatWorkspaceProps } from "./types";
 
 export const LatestGeneratedImageContext = createContext<string | undefined>(undefined);
 
+/** 对话图片任务完成后，把结果登记给预览面板，使多图可以逐张浏览。 */
+export const ProposalGalleryContext = createContext<((messageId: number, assets: ChatAttachment[]) => void) | null>(null);
+
 export const AssetOriginalContext = createContext<ChatWorkspaceProps["onLoadAttachment"]>(undefined);
 
 export function GeneratedImage({ asset, prompt }: { asset: ChatAttachment; prompt?: string | null }) {

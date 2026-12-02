@@ -4,7 +4,7 @@ import "./run-process.css";
 import "./research-sources.css";
 import { MarkdownContent, SourceFavicon, sourceDomain, type WebSource } from "./ChatMarkdown";
 export type { WebSource } from "./ChatMarkdown";
-import type { AgentRunResult, ChatClarification, ChatImageProposalServices, ChatMessage, ChatSessionContext } from "./types";
+import type { AgentRunResult, ChatAttachment, ChatClarification, ChatImageProposalServices, ChatMessage, ChatSessionContext } from "./types";
 import { ImageProposal } from "./ImageProposal";
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { searchMetadataFromAgent, type SearchMetadata } from "./searchMetadata";
@@ -12,7 +12,7 @@ import { webSearchTopicLabels } from "./webSearchOptions";
 import { AttachmentPreviewContext } from "./AttachmentPreviewDialog";
 import { ResultActionsContext, DocumentActionsContext } from "./result-types";
 import { HistoryAttachment } from "./HistoryAttachment";
-import { GeneratedImage, GeneratedImageActions } from "./GeneratedImage";
+import { GeneratedImage, GeneratedImageActions, ProposalGalleryContext } from "./GeneratedImage";
 import { ImageGenerationProgress } from "./ImageGenerationProgress";
 import { copyMessageText, MessageCopyInProgressError } from "./messageCopy";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
@@ -663,6 +663,8 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
   const openDocument = useContext(DocumentActionsContext);
   const source = state.metadata.custom.source as ChatMessage | undefined;
   const [quoted, setQuoted] = useState("");
+  const [proposalAssets, setProposalAssets] = useState<ChatAttachment[]>([]);
+  const publishGallery = useContext(ProposalGalleryContext);
   useEffect(() => { setQuoted(""); }, [source?.id]);
   if (!source) return null;
   const attachments = source.payload?.attachments ?? [];
@@ -677,7 +679,8 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
   const agent = source.payload?.agent;
   const uncertainWrite = isUncertainWrite(agent);
   // Reload starts a fresh turn. A paid image attempt may already have reached the provider.
-  const mayRegenerate = !uncertainWrite && !agent?.image_generation_prompt
+  // 图片请求已由后端按任务受理：重新生成会回退本轮并删除已生成的图片，还可能再次付费。
+  const mayRegenerate = !uncertainWrite && !source.payload?.image_proposal && !agent?.image_generation_prompt
     && !agent?.assets?.some((asset) => asset.origin === "generated")
     && !agent?.events.some((event) => event.tool_name === "image_generation");
   const resultContent = uncertainWrite && agent ? uncertainWriteAnswer(agent, source.content) : resultOnlyContent(source.content, Boolean(thoughtEvent?.message));
@@ -729,6 +732,7 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
               <ImageProposal
                 key={JSON.stringify([source.id, source.payload.image_proposal.request_id])}
                 proposal={source.payload.image_proposal}
+                onAssets={(items) => { setProposalAssets(items); publishGallery?.(source.id, items); }}
                 {...imageProposals}
               />
             ) : null}
@@ -742,7 +746,7 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
                   {mayRegenerate && <ActionBarPrimitive.Reload className="message-icon-action" aria-label={failed ? "重试回答" : "重新生成回答"} title={failed ? "重试回答，将替换本轮及后续消息" : "重新生成，将替换本轮及后续消息"} aria-describedby={`regenerate-impact-${source.id}`}>
                     <RefreshCw size={14} aria-hidden="true" />
                   </ActionBarPrimitive.Reload>}
-                  <GeneratedImageActions assets={assets} messageId={source.id} />
+                  <GeneratedImageActions assets={assets.length ? assets : proposalAssets} messageId={source.id} />
                 </ActionBarPrimitive.Root>
               </div>
               {answerModelName ? <span className="message-answer-model" aria-label={`回答模型：${answerModelName}`} title={answerModelName}>{answerModelName}</span> : null}

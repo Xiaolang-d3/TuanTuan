@@ -317,7 +317,7 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
     if fresh_builtin and explicit_image_edit(payload.content):
         if has_attachments:
             prepared_attachments = attachment_context(conversation_id, payload.attachment_ids, payload.vision_attachment_ids)
-        source, local_notice = chat_edit_source(conversation_id, prepared_attachments[1] if prepared_attachments else [])
+        source, local_notice = chat_edit_source(conversation_id, prepared_attachments[1] if prepared_attachments else [], payload.content)
         if source is not None:
             if len(payload.content.strip()) > 8000:
                 raise HTTPException(status_code=422, detail='图片编辑要求不能超过 8000 字')

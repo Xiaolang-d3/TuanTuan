@@ -21,12 +21,14 @@ from app.chat.image_assets import begin_generation, persist_images
 from api_client import create_authenticated_client
 
 
-@pytest.mark.parametrize('text', ['把背景换成蓝色', '请把它改成水彩风格', '调整这张图片的亮度', '去掉照片里的水印', 'Please replace the background with mountains'])
+@pytest.mark.parametrize('text', ['把背景换成蓝色', '请把它改成水彩风格', '调整这张图片的亮度', '去掉照片里的水印', 'Please replace the background with mountains',
+                                  '能帮我把背景换成星空吗？', '可以帮我把背景换成星空', '让这张图更明亮一些', '把这张图改得更有电影感'])
 def test_edit_commands(text):
     assert edit.explicit_image_edit(text)
 
 
-@pytest.mark.parametrize('text', ['这是什么图', '怎么把背景换成蓝色？', '不要把背景换成蓝色', '如果把背景换成蓝色会怎样', '“把背景换成蓝色”', '解释把背景换成蓝色的含义', '把背景换成蓝色，等我确认后再开始', '再画一张', '把背景换成蓝色，只要提示词'])
+@pytest.mark.parametrize('text', ['这是什么图', '怎么把背景换成蓝色？', '不要把背景换成蓝色', '如果把背景换成蓝色会怎样', '“把背景换成蓝色”', '解释把背景换成蓝色的含义', '把背景换成蓝色，等我确认后再开始', '再画一张', '把背景换成蓝色，只要提示词',
+                                  '把背景换成蓝色，明天再编辑', '把背景换成蓝色，晚点再改', '能把背景换成蓝色吗？', '怎么让这张图更明亮？'])
 def test_other_intents(text):
     assert not edit.explicit_image_edit(text)
 
@@ -164,6 +166,9 @@ def test_multi_image_and_latest_successful_message(source):
             conn.execute('INSERT INTO chat_image_assets(id,operation_id,conversation_id,message_id,provider_item_id,stored_path,metadata_json) VALUES (?,?,?,?,?,?,?)',
                          (str(index), str(index), conversation, mid, 'output', 'generated.png', '{"sha256":"recorded"}'))
     assert edit.chat_edit_source(conversation, [])[0] == {'kind': 'generated', 'id': '1', 'sha256': 'recorded'}
+    # 指向更早图片时不能默认最近一张，必须让用户重新指定。
+    source_choice, notice = edit.chat_edit_source(conversation, [], '把第一张图片的背景换成蓝色')
+    assert source_choice is None and '哪一张' in notice
     with db.connect() as conn:
         conn.execute('UPDATE conversations SET context_cutoff_message_id=? WHERE id=?', (mid, conversation))
     assert edit.chat_edit_source(conversation, [])[0] is None

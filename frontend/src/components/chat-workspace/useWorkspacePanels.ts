@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { webSourcesFromAgent, type WebSource } from "../../features/chat/MessagePresentation";
 import type { AgentRunResult, ChatAttachment, ChatWorkspaceProps } from "../../features/chat/types";
 import { useConversationScroll } from "../../features/chat/useConversationScroll";
@@ -11,7 +11,18 @@ type WorkspacePanelOptions = Pick<ChatWorkspaceProps, "chatInputRef" | "currentC
 export function useWorkspacePanels(props: WorkspacePanelOptions) {
   const [expandedPreview, setExpandedPreview] = useState<ChatAttachment | null>(null);
   const [resultSelection, setResultSelection] = useState<{ messageId: number; selector?: string; saving?: boolean; editing?: boolean } | null>(null);
-  const generatedGallery = expandedPreview?.origin === "generated" ? props.messages.find(message => message.payload?.agent?.assets?.some(asset => asset.id === expandedPreview.id))?.payload?.agent?.assets ?? [] : null;
+  const [proposalGalleries, setProposalGalleries] = useState<Record<number, ChatAttachment[]>>({});
+  const registerProposalGallery = useCallback((messageId: number, assets: ChatAttachment[]) => {
+    setProposalGalleries(current => {
+      const previous = current[messageId] ?? [];
+      if (previous.length === assets.length && previous.every((asset, index) => asset.id === assets[index].id)) return current;
+      return { ...current, [messageId]: assets };
+    });
+  }, []);
+  const generatedGallery = expandedPreview?.origin === "generated"
+    ? props.messages.find(message => message.payload?.agent?.assets?.some(asset => asset.id === expandedPreview.id))?.payload?.agent?.assets
+      ?? Object.values(proposalGalleries).find(assets => assets.some(asset => asset.id === expandedPreview.id)) ?? []
+    : null;
   const gallery = expandedPreview?.kind === "image" ? (generatedGallery ?? props.messages.find(message => message.payload?.attachments?.some(attachment => attachment.id === expandedPreview.id))?.payload?.attachments ?? props.pendingAttachments).filter(item => item.kind === "image") : [];
   const [conversationListOpen, setConversationListOpen] = useState(false);
   const [researchPanelOpen, setResearchPanelOpen] = useState(false);
@@ -76,7 +87,7 @@ export function useWorkspacePanels(props: WorkspacePanelOptions) {
   }, [conversationListOpen, researchPanelOpen]);
 
   return {
-    expandedPreview, setExpandedPreview, gallery, resultSelection, setResultSelection,
+    expandedPreview, setExpandedPreview, gallery, registerProposalGallery, resultSelection, setResultSelection,
     conversationListOpen, setConversationListOpen, researchPanelOpen, activeResearch,
     scrolling, openResearchDetails, closeResearchDetails,
   };

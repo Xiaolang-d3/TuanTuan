@@ -211,6 +211,7 @@ describe("ChatWorkspace image proposals", () => {
 
   function renderProposal(fetchJson: (path: string, init?: RequestInit) => Promise<unknown>, onOpenHistory = vi.fn()) {
     return renderChat([message, answer], {
+      onLoadAttachment: vi.fn(),
       imageProposals: { api: createImageStudioApi("/api", "test-token", fetchJson as ReturnType<typeof createApiClient>), onOpenHistory },
     });
   }
@@ -263,14 +264,44 @@ describe("ChatWorkspace image proposals", () => {
     expect(fetchJson.mock.calls.map(([path]) => path)).toEqual([taskPath]);
   });
 
-  it("reports read errors with a manual re-check", async () => {
-    const fetchJson = vi.fn(async (_path: string): Promise<StudioTask> => { throw new ApiError("网络错误", 503); });
+  it("re-reads the same task after a transient read error without resubmitting", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const fetchJson = vi.fn(async (_path: string): Promise<StudioTask> => { throw new ApiError("网络错误", 503); });
+      renderProposal(fetchJson);
+      await vi.advanceTimersByTimeAsync(0);
+      fetchJson.mockResolvedValue(receipt);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await screen.findByRole("figure", { name: "模型生成图片" })).toBeVisible();
+      expect(fetchJson.mock.calls.map(([path]) => path)).toEqual([taskPath, taskPath]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports persistent read errors with a manual re-check", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const fetchJson = vi.fn(async (_path: string): Promise<StudioTask> => { throw new ApiError("网络错误", 503); });
+      renderProposal(fetchJson);
+      await vi.advanceTimersByTimeAsync(2000 + 4000 + 6000);
+      expect(await screen.findByText("无法查询图片任务，请稍后查询原任务。")).toBeVisible();
+      expect(fetchJson).toHaveBeenCalledTimes(4);
+      fetchJson.mockResolvedValue(receipt);
+      fireEvent.click(screen.getByRole("button", { name: "查询原任务" }));
+      expect(await screen.findByRole("figure", { name: "模型生成图片" })).toBeVisible();
+      expect(fetchJson.mock.calls.every(([path]) => path === taskPath)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("offers no regenerate for an image request and exposes image actions once it is done", async () => {
+    const fetchJson = vi.fn(async (_path: string) => receipt);
     renderProposal(fetchJson);
-    expect(await screen.findByText("无法查询图片任务，请稍后查询原任务。")).toBeVisible();
-    fetchJson.mockResolvedValue(receipt);
-    fireEvent.click(screen.getByRole("button", { name: "查询原任务" }));
     expect(await screen.findByRole("figure", { name: "模型生成图片" })).toBeVisible();
-    expect(fetchJson.mock.calls.map(([path]) => path)).toEqual([taskPath, taskPath]);
+    expect(screen.queryByRole("button", { name: "重新生成回答" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "复制图片" })).toBeVisible();
   });
 });
 
