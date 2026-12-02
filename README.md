@@ -22,7 +22,7 @@
 - **前端**：React 19、TypeScript、Vite、assistant-ui
 - **后端**：Python 3.11+、FastAPI、Uvicorn、Pydantic、LiteLLM、OpenAI SDK
 - **桌面端**：Tauri 2、Rust
-- **数据与存储**：SQLite、sqlite-vec、MinIO
+- **数据与存储**：SQLite、sqlite-vec，附件默认存本地磁盘，可选 MinIO 或腾讯云 COS
 - **测试**：pytest、Vitest、Playwright
 
 ## 项目结构
@@ -31,7 +31,7 @@
 TuanTuan/
 ├── .github/             # GitHub 协作与自动化
 │   ├── workflows/       # CI、CD 和版本发布
-│   └── skills/          # 部署维护手册
+│   └── skills/          # 部署核实与维护手册
 ├── backend/             # FastAPI 与业务逻辑
 │   ├── app/
 │   ├── tests/
@@ -50,7 +50,7 @@ TuanTuan/
 ./scripts/dev.sh
 ```
 
-本地启动前后端；配置示例见 [`backend/.env.example`](backend/.env.example)，停止服务使用 `./scripts/stop-dev.sh`。本地启动不需要 Docker；使用可选 MinIO 时，按配置示例启动 [Compose 配置](backend/docker-compose.minio.yml)。生产发布和恢复参见[部署维护手册](.github/skills/tuantuan-deploy/SKILL.md)。
+本地启动前后端；配置示例见 [`backend/.env.example`](backend/.env.example)，停止服务使用 `./scripts/stop-dev.sh`。本地启动不需要 Docker；使用可选 MinIO 时，按配置示例启动 [Compose 配置](backend/docker-compose.minio.yml)。生产发布和恢复参见[部署维护手册](.github/skills/tuantuan-deploy/SKILL.md)，其中记录了线上形态与仓库脚本的差异，操作前先看手册顶部的核实说明。
 
 
 ## 参与贡献

@@ -48,6 +48,13 @@ export function ModelSettingsRoute({ preferences, fetchJson, userEmail, purpose,
     ) : <PageLoading label="正在读取模型配置…" />;
   }
 
+  // 平台模型只读且由平台维护，连接管理、路由与降级只面向用户自有模型。
+  const ownCatalog = {
+    ...modelCatalog.catalog,
+    connections: modelCatalog.catalog.connections.filter(item => item.scope !== "platform"),
+    profiles: modelCatalog.catalog.profiles.filter(item => !item.connection_id.startsWith("platform:"))
+  };
+
   return (
     <ModelSettingsPage
       fetchJson={fetchJson}
@@ -68,12 +75,12 @@ export function ModelSettingsRoute({ preferences, fetchJson, userEmail, purpose,
       /> : undefined}
       error={errorMessage}
       purposeManager={modelCatalog.catalog.purpose_defaults ? <ModelUsageRules catalog={modelCatalog.catalog} busy={modelCatalog.busy || agentSettingsBusy} loading={modelCatalog.loading} onMutate={modelCatalog.mutate} onApplied={refreshDefaultModelSelection} /> : modelCatalog.loading && !modelCatalog.loaded ? <p role="status">正在读取使用规则…</p> : undefined}
-      routingManager={<><ModelFallbackSettings fetchJson={fetchJson} catalog={modelCatalog.catalog} busy={modelCatalog.busy || agentSettingsBusy} /><ModelRoutingPanel key={userEmail} fetchJson={fetchJson} catalog={modelCatalog.catalog}
+      routingManager={<><ModelFallbackSettings fetchJson={fetchJson} catalog={ownCatalog} busy={modelCatalog.busy || agentSettingsBusy} /><ModelRoutingPanel key={userEmail} fetchJson={fetchJson} catalog={ownCatalog}
         disabled={agentSettingsBusy || modelCatalog.busy || Boolean(modelSaveUnknown)}
         onApplied={async () => { await modelCatalog.reload(); await refreshDefaultModelSelection(); }} /></>}
       connectionManager={<ModelConnectionManager
         singleService
-        fetchJson={fetchJson} catalog={modelCatalog.catalog} loading={modelCatalog.loading}
+        fetchJson={fetchJson} catalog={ownCatalog} loading={modelCatalog.loading}
         busy={modelCatalog.busy || agentSettingsBusy} error={modelCatalog.error}
         secretWritable={savedAgentSettings.secret_storage_writable}
         defaultLocked={defaultModelHasDraft || Boolean(modelSaveUnknown)}

@@ -1,0 +1,31 @@
+body { margin: 0; font: 14px/1.5 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; color: #1f2328; background: #f6f7f9; }
+main { max-width: 1040px; margin: 0 auto; padding: 24px; }
+nav { display: flex; gap: 8px; margin-bottom: 16px; align-items: center; }
+nav button.active { background: #1f2328; color: #fff; }
+button { padding: 6px 12px; border: 1px solid #d0d7de; border-radius: 6px; background: #fff; cursor: pointer; }
+input, select { padding: 6px 8px; border: 1px solid #d0d7de; border-radius: 6px; }
+table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 8px; }
+th, td { padding: 8px 12px; border-bottom: 1px solid #eaeef2; text-align: left; }
+section { background: #fff; border: 1px solid #eaeef2; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+form { display: flex; flex-wrap: wrap; gap: 8px; }
+.error { color: #cf222e; }
+.spacer { flex: 1; }
+
+.split { display: grid; grid-template-columns: 240px 1fr; gap: 16px; align-items: start; }
+.providers { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px; }
+.providers button { width: 100%; text-align: left; display: grid; }
+.providers button.active { border-color: #1f2328; background: #f0f3f6; }
+.providers small, .muted { color: #656d76; }
+button.primary { width: 100%; background: #1f2328; color: #fff; }
+button.danger { color: #cf222e; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.stack { display: grid; gap: 10px; max-width: 480px; }
+.stack label { display: grid; gap: 4px; }
+.inline { display: inline-flex; align-items: center; gap: 4px; }
+.badge { padding: 1px 8px; border-radius: 10px; background: #eaeef2; font-size: 12px; }
+.badge.on { background: #dafbe1; color: #1a7f37; }
+.notice { color: #1a7f37; }
+dl { display: grid; grid-template-columns: 60px 1fr; gap: 4px 12px; margin: 8px 0; }
+dt { color: #656d76; } dd { margin: 0; word-break: break-all; }
+.picker { list-style: none; padding: 0; max-height: 320px; overflow: auto; columns: 2; }

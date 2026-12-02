@@ -652,11 +652,13 @@ export function LibraryPage(props: Props) {
       )}
       {!full && <header className="fl-header">
         <h1>文件库</h1>
-        <nav className="fl-workspace-navigation" aria-label="文件类型">
+        <nav className="fl-workspace-navigation" aria-label="资料库导航">
           {([["all", "全部"], ["image", "图像"], ["document", "文档"], ["video", "视频"]] as const).map(([key, label]) => (
             <button type="button" key={key} aria-current={area === "files" && fileType === key ? "page" : undefined}
               onClick={() => { setArea("files"); setFileType(key); setSelected([]); closePreview(); setMenu(null); }}>{label}</button>
           ))}
+          <button type="button" aria-current={area === "knowledge" ? "page" : undefined}
+            onClick={() => { closePreview(); setArea("knowledge"); setSelected([]); setMenu(null); }}>知识</button>
         </nav>
         <div className="fl-header-actions">
           {area === "files" && <div className="fl-menu-wrap">
@@ -676,7 +678,6 @@ export function LibraryPage(props: Props) {
               onClick={(event) => { event.stopPropagation(); setMenu(menu === "workspace" ? null : "workspace"); }}><MoreHorizontal size={20} /></button>
             {menu === "workspace" && <div className="fl-menu">
               <button type="button" onClick={() => { setArea("files"); setToolsOpen(!toolsOpen); setMenu(null); }}><Search size={16} />{toolsOpen ? "收起搜索与筛选" : "搜索与筛选"}</button>
-              <button type="button" onClick={() => { closePreview(); setArea("knowledge"); setSelected([]); setMenu(null); }}>知识</button>
                 {props.onOpenDocuments ? <button type="button" onClick={() => { setMenu(null); props.onOpenDocuments?.(); }}><FileText size={16} />文档成果</button> : null}
                 <button type="button" onClick={() => show("preferences")}><Settings size={16} />文件库设置</button>
             </div>}

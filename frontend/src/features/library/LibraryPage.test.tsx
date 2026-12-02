@@ -92,13 +92,12 @@ describe("file library", () => {
     await waitFor(() => expect(p.onImportFiles).toHaveBeenCalledWith([file], null, null));
     expect(screen.queryByText("松开即可添加文件")).not.toBeInTheDocument();
   });
-  it("uses just four header tabs and hides the search/filter toolbar by default", () => {
+  it("exposes file types and knowledge in the header and initially hides the file search tools", () => {
     render(<LibraryPage {...props()} />);
-    const tabs = screen.getByRole("navigation", { name: "文件类型" });
-    expect(within(tabs).getAllByRole("button").map((button) => button.textContent)).toEqual(["全部", "图像", "文档", "视频"]);
+    const tabs = screen.getByRole("navigation", { name: "资料库导航" });
+    expect(within(tabs).getAllByRole("button").map((button) => button.textContent)).toEqual(["全部", "图像", "文档", "视频", "知识"]);
     expect(tabs.closest("header")).toHaveClass("fl-header");
     expect(screen.queryByRole("button", { name: "文件" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "知识" })).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "搜索文件名或内容" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "筛选" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("筛选目录")).not.toBeInTheDocument();
@@ -262,7 +261,7 @@ describe("file library", () => {
   it("keeps categories in the module and protects AI text", async () => {
     const p = props();
     renderWithTools(<LibraryPage {...p} />);
-    expect(screen.getByRole("navigation", { name: "文件类型" })).toHaveTextContent(/全部.*图像.*文档.*视频/);
+    expect(screen.getByRole("navigation", { name: "资料库导航" })).toHaveTextContent(/全部.*图像.*文档.*视频/);
     const pane = await preview();
     await waitFor(() => expect(p.onOrganizeSource).toHaveBeenCalledWith(7, { opened: true }));
     fireEvent.click(within(pane).getByRole("button", { name: "AI 读取内容" }));
@@ -434,7 +433,6 @@ describe("file library", () => {
         onReviewFact={vi.fn().mockRejectedValue(new Error("offline"))}
       />
     );
-    fireEvent.click(screen.getByRole("button", { name: "文件库更多选项" }));
     fireEvent.click(screen.getByRole("button", { name: "知识" }));
     fireEvent.click(screen.getByRole("button", { name: "确认" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("offline");
@@ -515,7 +513,6 @@ describe("file library", () => {
     const p = props();
     const confirmed = [{ id: 30, category: "knowledge", statement: "已确认的阅读偏好", status: "confirmed" as const }];
     renderWithTools(<LibraryPage {...p} confirmedFacts={confirmed} pendingFacts={[{ id: 21, statement: "待确认偏好" }]} />);
-    fireEvent.click(screen.getByRole("button", { name: "文件库更多选项" }));
     fireEvent.click(screen.getByRole("button", { name: "知识" }));
     expect(screen.getByLabelText("已确认知识")).toHaveTextContent("已确认的阅读偏好");
     expect(screen.getByLabelText("待确认内容")).toHaveTextContent("待确认偏好");
@@ -525,6 +522,34 @@ describe("file library", () => {
     fireEvent.click(screen.getByRole("button", { name: "筛选" }));
     expect(screen.getByLabelText("筛选 AI 使用")).toHaveValue("ready");
     expect(screen.getByText("读书笔记")).toBeInTheDocument();
+  });
+
+  it("searches all available evidence within the selected state and distinguishes empty results", () => {
+    render(<LibraryPage {...props()}
+      pendingFacts={[{ id: 21, statement: "阅读偏好" }]}
+      confirmedFacts={[{ id: 30, status: "confirmed", category: "knowledge", statement: "检索评测", evidence: [
+        { source_title: "初稿", excerpt: "初次讨论" },
+        { source_id: source.id, source_title: "来源资料", locator: "第 8 页", excerpt: "Review Detail" }
+      ] }]} />);
+    fireEvent.click(screen.getByRole("button", { name: "知识" }));
+    expect(screen.getByText("暂无来源证据")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认" })).toBeDisabled();
+    const search = screen.getByRole("searchbox", { name: "搜索知识" });
+    for (const value of ["检索", "读书笔记", "review detail", "第 8 页"]) {
+      fireEvent.change(search, { target: { value } });
+      expect(screen.getByText("检索评测")).toBeVisible();
+      expect(screen.queryByText("阅读偏好")).not.toBeInTheDocument();
+    }
+    fireEvent.click(screen.getByText("查看来源证据（2）"));
+    expect(screen.getByText("初次讨论")).toBeVisible();
+    expect(screen.getByText("Review Detail")).toBeVisible();
+    expect(screen.getByText("读书笔记")).toBeVisible();
+    fireEvent.change(screen.getByRole("combobox", { name: "知识状态" }), { target: { value: "pending" } });
+    expect(screen.getByText("没有找到匹配的知识")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "清除搜索" }));
+    expect(search).toHaveFocus();
+    expect(screen.getByText("阅读偏好")).toBeVisible();
+    expect(screen.queryByText("检索评测")).not.toBeInTheDocument();
   });
 
   it("filters shared files by topic and removes membership without deleting or disabling", async () => {

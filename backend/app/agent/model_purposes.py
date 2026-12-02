@@ -8,6 +8,7 @@ from ..model_protocol import model_protocol_for_profile, resolve_model_protocol
 from ..models.selection import is_chatgpt_subscription, model_output_types, supported_purposes, purpose_exclusion, select_model_for_purpose
 from . import settings
 from .model_capabilities import infer_vision
+from ..platform_models import PREFIX, is_platform_db, is_platform_id, platform_db_path, platform_profile_source, published_platform_records
 
 
 PURPOSE_LABELS = {"chat": "聊天", "image": "图片生成", "vision": "图像理解"}
@@ -95,6 +96,14 @@ def selection_catalog(db_path=None, *, include_vision=False):
                 except SecretStoreUnavailable:
                     configured, status = False, "unavailable"
             source.update(api_key_configured=configured, credential_status=status)
+    platform_defaults = {}
+    if not is_platform_db(db_path) and platform_db_path().exists():
+        platform = selection_catalog(platform_db_path(), include_vision=include_vision)
+        published_connections, published_profiles = published_platform_records(platform)
+        # 选择器在服务端使用原始协议、地址和凭证可用性。预览仅返回选择结果。
+        sources += [item | {"id": PREFIX + item["id"], "scope": "platform"} for item in published_connections]
+        profiles += [item | {"id": PREFIX + item["id"], "connection_id": PREFIX + item["connection_id"], "scope": "platform"} for item in published_profiles]
+        platform_defaults = {purpose: PREFIX + selected for purpose, selected in platform["purpose_defaults"].items() if selected}
     default = row[0] if row else None
     defaults = dict(payload.get("purpose_defaults", {}))
     legacy = next((item for item in profiles if item["id"] == default), None)
@@ -103,6 +112,10 @@ def selection_catalog(db_path=None, *, include_vision=False):
         for purpose in supported_purposes(legacy, source):
             if purpose != "vision":
                 defaults.setdefault(purpose, default)
+    available = {item["id"] for item in profiles}
+    for purpose, selected in platform_defaults.items():
+        if not defaults.get(purpose) and selected in available:
+            defaults[purpose] = selected
     return {"connections": sources, "profiles": profiles, "purpose_defaults": defaults, "default_profile_id": default,
             "effective_execution_profile_id": payload.get("roles", {}).get("execute") or default,
             "strict_capabilities": bool(payload.get("strict_capabilities", False))}
@@ -156,9 +169,10 @@ def save_purpose_default(kind, values, db_path=None):
         if values.get("expected_version") != version:
             raise settings.AgentSettingsConflict("使用规则已更新，请重新读取后保存")
         profile_id = values.get("profile_id")
+        platform = is_platform_id(profile_id)
         if profile_id:
-            profile = _profile(conn, profile_id)
-            source = _connection(conn, profile["connection_id"])
+            profile, source = platform_profile_source(profile_id) if platform else (_profile(conn, profile_id), None)
+            source = source or _connection(conn, profile["connection_id"])
             if not profile["enabled"] or not source["enabled"]:
                 raise ValueError("模型或连接已停用")
             if kind == "vision":
@@ -170,7 +184,7 @@ def save_purpose_default(kind, values, db_path=None):
             if rejection:
                 raise ValueError(rejection)
             mirror_legacy = kind == "chat" or (kind == "image" and not conn.execute("SELECT default_model_profile_id FROM agent_settings WHERE id=1").fetchone()[0])
-            if mirror_legacy and not subscription:
+            if mirror_legacy and not subscription and not platform:
                 conn.execute("UPDATE agent_settings SET default_model_profile_id=? WHERE id=1", (profile_id,))
         defaults[kind] = profile_id
         row = conn.execute("SELECT payload_json FROM model_routing_policy WHERE id=1").fetchone()
@@ -186,5 +200,5 @@ def protect_purpose_defaults(conn, *, profile_id=None, connection_id=None):
 
     defaults, _ = purpose_defaults(conn)
     for kind, selected in defaults.items():
-        if selected and (selected == profile_id or (connection_id and _profile(conn, selected)["connection_id"] == connection_id)):
+        if selected and not is_platform_id(selected) and (selected == profile_id or (connection_id and _profile(conn, selected)["connection_id"] == connection_id)):
             raise ValueError(f"请先更换或清除{PURPOSE_LABELS[kind]}默认模型，再停用此模型或连接")

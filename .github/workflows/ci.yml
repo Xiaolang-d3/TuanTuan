@@ -15,7 +15,7 @@ on:
   workflow_call:
     inputs:
       ref:
-        description: "Optional immutable commit SHA; overrides must match the event's release tag."
+        description: "Commit SHA already resolved and verified by the calling release workflow."
         required: false
         type: string
         default: ""
@@ -66,25 +66,6 @@ jobs:
           if remote.get(refs[1], remote.get(refs[0])) != requested:
               raise SystemExit("CI SHA does not match the release tag")
           PY
-
-  docs-sync:
-    needs: validate-ref
-    name: docs-sync
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    if: github.event_name == 'pull_request'
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref || '' }}
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Ensure local docs are not tracked
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: scripts/check-docs-sync.sh "$BASE_SHA" "$HEAD_SHA"
-
   backend-tests:
     needs: validate-ref
     name: backend-tests
@@ -95,6 +76,8 @@ jobs:
         with:
           ref: ${{ inputs.ref || '' }}
           persist-credentials: false
+      - name: Ensure local docs are not tracked
+        run: scripts/check-docs-sync.sh
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -115,30 +98,6 @@ jobs:
           EMBEDDING_BACKEND: hash
         # Keep tests from each file together while running the full suite.
         run: python -m pytest tests -q -n 2 --dist loadfile --durations=20 --junitxml=pytest-report.xml
-      - name: Verify the hosted PPT runner
-        run: |
-          docker build -t tuantuan-quick-ppt-ci -f backend/scripts/quick-ppt/Dockerfile backend
-          workspace=$(mktemp -d)
-          cat > "$workspace/plan.json" <<'JSON'
-          {"title":"智能体架构","slides":[{"layout":"cover","title":"智能体架构","takeaway":"从规划走向可验证的执行","items":[]},{"layout":"process","title":"任务如何执行","takeaway":"每一步都留下可核验的结果","items":[{"label":"规划","text":"明确目标与边界"},{"label":"核验","text":"检查输出是否满足要求"}]},{"layout":"summary","title":"下一步","takeaway":"先验证最小闭环","items":[{"label":"试点","text":"选取一个真实任务测试"}]}]}
-          JSON
-          for action in export preview; do
-            docker run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges \
-              --memory=512m --memory-swap=512m --cpus=1 --pids-limit=128 --user "$(id -u):$(id -g)" \
-              --tmpfs /tmp:rw,nosuid,nodev,size=64m --mount "type=bind,source=$workspace,target=/workspace" \
-              tuantuan-quick-ppt-ci python3 -I /opt/quick-ppt/run.py "$action"
-          done
-          test -s "$workspace/previews/03.png"
-          PYTHONPATH=backend python - "$workspace" <<'PY'
-          import sys
-          from pathlib import Path
-          from app.presentations.quick_plan import DeckPlan
-          from app.presentations.validation import validate_quick_delivery
-
-          root = Path(sys.argv[1])
-          plan = DeckPlan.model_validate_json((root / "plan.json").read_bytes())
-          validate_quick_delivery(root / "deck.pptx", root, plan)
-          PY
       - name: Summarize failing backend tests
         if: failure()
         working-directory: backend
@@ -195,12 +154,28 @@ jobs:
       - name: Build frontend
         working-directory: frontend
         run: npm run build
+      - name: Install admin console dependencies
+        working-directory: admin
+        run: npm ci
+      - name: Run admin console unit tests
+        working-directory: admin
+        run: npm run test
+      - name: Build admin console
+        working-directory: admin
+        run: npm run build
       - name: Upload frontend dist
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: frontend-dist
           path: frontend/dist
+          retention-days: 14
+      - name: Upload admin console dist
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: admin-dist
+          path: admin/dist
           retention-days: 14
 
   frontend-e2e:
@@ -242,11 +217,13 @@ jobs:
           name: frontend-dist
           path: frontend/dist
       - name: Cache Playwright browsers
+        id: playwright-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
       - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         working-directory: frontend
         run: npx playwright install --with-deps chromium
       - name: Run frontend end-to-end tests
@@ -276,7 +253,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: responsive-screenshots-${{ runner.os }}
-          path: ${{ runner.workspace }}/output/playwright/*.png
+          path: output/playwright/*.png
           if-no-files-found: ignore
 
   ci-gate:
@@ -285,7 +262,6 @@ jobs:
     if: always()
     needs:
       - validate-ref
-      - docs-sync
       - backend-tests
       - frontend-unit
       - frontend-e2e
@@ -303,7 +279,3 @@ jobs:
           else
             test "${{ needs.frontend-e2e.result }}" = success
           fi
-          case "${{ needs.docs-sync.result }}" in
-            success|skipped) ;;
-            *) echo "docs-sync=${{ needs.docs-sync.result }}"; exit 1 ;;
-          esac

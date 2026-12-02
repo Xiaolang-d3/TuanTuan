@@ -26,20 +26,15 @@ describe("ComposerModelPicker", () => {
     openMenu();
     expect(screen.getByRole("option", { name: "gpt-5.5" })).toHaveAttribute("aria-selected", "true");
   });
-  it("uses provider output metadata for opaque IDs and leaves video disabled", () => {
-    const onServiceChange = vi.fn();
-    setup({ onServiceChange, additionalServiceModels: [{ connection_id: "gateway", connection_name: "Gateway", revision: 1, busy: false, error: "", models: ["vendor/paint-alias", "vendor/movie-alias"], entries: [
+  it("uses provider output metadata for opaque IDs and lists only conversation models", () => {
+    setup({ additionalServiceModels: [{ connection_id: "gateway", connection_name: "Gateway", revision: 1, busy: false, error: "", models: ["vendor/paint-alias", "vendor/movie-alias"], entries: [
       { id: "vendor/paint-alias", output_types: ["image"], output_types_source: "provider" },
       { id: "vendor/movie-alias", output_types: ["video"], output_types_source: "provider" }
     ] }] });
     openMenu();
     expect(screen.queryByRole("option", { name: "vendor/paint-alias" })).not.toBeInTheDocument();
     expect(screen.queryByRole("option", { name: "vendor/movie-alias" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "视频" }));
-    expect(screen.getByRole("option", { name: "vendor/movie-alias" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("tab", { name: "图片" }));
-    fireEvent.click(screen.getByRole("option", { name: "vendor/paint-alias" }));
-    expect(onServiceChange).toHaveBeenCalledWith("vendor/paint-alias", "gateway");
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
   });
   it("edits the active model parameters without switching models and keeps field keyboard input local", async () => {
     const onSave = vi.fn().mockResolvedValue(true);
@@ -86,73 +81,30 @@ describe("ComposerModelPicker", () => {
     expect(props.onDiscover).toHaveBeenCalledTimes(2);
   });
 
-  it("switches to a saved image model on another connection and back to a chat model", () => {
-    const image = { id: "image-profile", model_name: "gpt-image-1", connection_id: "image-service", connection_name: "生图服务" };
-    const additionalServiceModels = [{ connection_id: "image-service", connection_name: "生图服务", revision: 2, models: ["gpt-image-1"], busy: false, error: "" }];
-    const { view, ...props } = setup({ profiles: [...profiles, image], additionalServiceModels });
-    openMenu();
-    fireEvent.click(screen.getByRole("tab", { name: "图片" }));
-    fireEvent.click(within(screen.getByRole("group", { name: "生图服务" })).getByRole("option", { name: "gpt-image-1" }));
-    expect(props.onChange).toHaveBeenLastCalledWith("image-profile");
-    view.rerender(<ComposerModelPicker {...props} currentModelName="gpt-image-1" selectedProfileId="image-profile"
-      serviceModels={additionalServiceModels[0]} additionalServiceModels={[props.serviceModels!]} />);
-    openMenu();
-    expect(screen.getByRole("option", { name: "gpt-image-1" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tab", { name: "图片" })).toHaveAttribute("aria-selected", "true");
-    fireEvent.click(screen.getByRole("tab", { name: "对话" }));
-    fireEvent.click(within(screen.getByRole("group", { name: "主连接" })).getByRole("option", { name: "gpt-5.5" }));
-    expect(props.onChange).toHaveBeenLastCalledWith("p1");
-  });
-
-  it("keeps model names scoped to their connection when choosing an unsaved image model", () => {
-    const props = setup({ additionalServiceModels: [{ connection_id: "image-service", connection_name: "生图服务", revision: 2, models: ["gpt-5.5", "gpt-image-1"], busy: false, error: "" }], onServiceChange: vi.fn().mockResolvedValue(undefined) });
+  it("keeps model names scoped to their connection when choosing an unsaved model", () => {
+    const props = setup({ additionalServiceModels: [{ connection_id: "image-service", connection_name: "生图服务", revision: 2, models: ["gpt-5.5", "claude-x"], busy: false, error: "" }], onServiceChange: vi.fn().mockResolvedValue(undefined) });
     openMenu();
     const group = within(screen.getByRole("group", { name: "生图服务" }));
     expect(group.getByRole("option", { name: "gpt-5.5" })).toHaveAttribute("aria-selected", "false");
-    fireEvent.click(screen.getByRole("tab", { name: "图片" }));
-    fireEvent.click(screen.getByRole("option", { name: "gpt-image-1" }));
-    expect(props.onServiceChange).toHaveBeenCalledWith("gpt-image-1", "image-service");
+    fireEvent.click(group.getByRole("option", { name: "claude-x" }));
+    expect(props.onServiceChange).toHaveBeenCalledWith("claude-x", "image-service");
     expect(props.onChange).not.toHaveBeenCalled();
   });
 
-  it("allows switching to an image service when the chat service catalog fails", () => {
-    const props = setup({ serviceModels: { connection_id: "service-a", connection_name: "主连接", revision: 1, models: [], busy: false, error: "聊天服务暂不可用" }, additionalServiceModels: [{ connection_id: "image-service", connection_name: "生图服务", revision: 2, models: ["gpt-image-1"], busy: false, error: "" }], onServiceChange: vi.fn().mockResolvedValue(undefined) });
+  it("allows switching to another service when the first service catalog fails", () => {
+    const props = setup({ serviceModels: { connection_id: "service-a", connection_name: "主连接", revision: 1, models: [], busy: false, error: "聊天服务暂不可用" }, additionalServiceModels: [{ connection_id: "image-service", connection_name: "生图服务", revision: 2, models: ["claude-x"], busy: false, error: "" }], onServiceChange: vi.fn().mockResolvedValue(undefined) });
     openMenu();
     expect(screen.getByRole("alert")).toHaveTextContent("聊天服务暂不可用");
-    fireEvent.click(screen.getByRole("tab", { name: "图片" }));
-    fireEvent.click(screen.getByRole("option", { name: "gpt-image-1" }));
-    expect(props.onServiceChange).toHaveBeenCalledWith("gpt-image-1", "image-service");
+    fireEvent.click(screen.getByRole("option", { name: "claude-x" }));
+    expect(props.onServiceChange).toHaveBeenCalledWith("claude-x", "image-service");
   });
 
-  it("separates output categories within one service without changing the selected model on tab clicks", () => {
-    const props = setup({ serviceModels: { connection_id: "service-a", connection_name: "统一服务", revision: 1, models: ["gpt-5.5", "qwen3-vl", "gpt-image-1", "sora-2"], busy: false, error: "" }, onServiceChange: vi.fn() });
+  it("lists only conversation models from a mixed service", () => {
+    setup({ serviceModels: { connection_id: "service-a", connection_name: "统一服务", revision: 1, models: ["gpt-5.5", "qwen3-vl", "gpt-image-1", "sora-2"], busy: false, error: "" } });
     openMenu();
-    expect(screen.getByRole("tab", { name: "对话" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("option", { name: "qwen3-vl" })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: "gpt-image-1" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "图片" }));
-    expect(screen.getByRole("option", { name: "gpt-image-1" })).toBeEnabled();
-    expect(screen.queryByRole("option", { name: "gpt-5.5" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "视频" }));
-    expect(screen.getByRole("option", { name: "sora-2" })).toBeDisabled();
-    expect(screen.getByText("视频生成接口暂未接入，视频模型暂不可选。")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("option", { name: "sora-2" }));
-    expect(props.onServiceChange).not.toHaveBeenCalled();
-    expect(props.onChange).not.toHaveBeenCalled();
-  });
-
-  it("navigates category tabs with the keyboard and shows a category-specific empty state", () => {
-    setup(); openMenu();
-    const chat = screen.getByRole("tab", { name: "对话" });
-    chat.focus();
-    fireEvent.keyDown(chat, { key: "ArrowRight" });
-    expect(screen.getByRole("tab", { name: "图片" })).toHaveFocus();
-    expect(screen.getByText("暂无图片模型，可前往管理模型添加生图服务")).toBeInTheDocument();
-    fireEvent.keyDown(screen.getByRole("tab", { name: "图片" }), { key: "End" });
-    expect(screen.getByRole("tab", { name: "视频" })).toHaveFocus();
-    expect(screen.getByText("暂无视频模型")).toBeInTheDocument();
-    fireEvent.keyDown(screen.getByRole("tab", { name: "视频" }), { key: "Home" });
-    expect(screen.getByRole("tab", { name: "对话" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("option", { name: "sora-2" })).not.toBeInTheDocument();
   });
 
   it("shows only returned models without source badges or saved-only profiles", () => {
@@ -193,7 +145,6 @@ describe("ComposerModelPicker", () => {
     openMenu();
     expect(onDiscover).toHaveBeenCalledOnce();
     expect(onDiscover).toHaveBeenCalledWith();
-    expect(screen.getByText("上次获取，可能不是最新")).toHaveAttribute("title", "获取时间：2026-01-02T03:04:05Z");
     fireEvent.click(screen.getByRole("button", { name: "刷新模型列表" }));
     expect(onDiscover).toHaveBeenLastCalledWith(true);
     view.rerender(<ComposerModelPicker {...props} serviceModels={{ ...service, busy: true }} />);
@@ -203,7 +154,6 @@ describe("ComposerModelPicker", () => {
     expect(screen.getByRole("button", { name: "刷新模型列表" })).toBeDisabled();
     view.rerender(<ComposerModelPicker {...props} serviceModels={{ ...service, error: "连接超时" }} />);
     expect(screen.getByRole("alert")).toHaveTextContent("更新失败，显示上次读取的模型。 连接超时");
-    expect(screen.getByText("上次获取，可能不是最新")).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "fresh-model" })).toBeInTheDocument();
     expect(props.onChange).not.toHaveBeenCalled();
   });
@@ -216,7 +166,6 @@ describe("ComposerModelPicker", () => {
     const current = screen.getByRole("option", { name: "gpt-5.5" });
     expect(current).toHaveAttribute("aria-selected", "true");
     expect(current).toHaveAccessibleDescription("已保存");
-    expect(screen.getByText("显示已保存模型，尚未读取服务目录")).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: "claude-x" })).not.toBeInTheDocument();
     expect(screen.queryByText(/当前选择服务未返回/)).not.toBeInTheDocument();
     view.rerender(<ComposerModelPicker {...props} serviceModels={{ ...service, busy: true }} />);
@@ -224,7 +173,6 @@ describe("ComposerModelPicker", () => {
     expect(screen.getByRole("status")).toHaveTextContent("正在更新模型列表");
     view.rerender(<ComposerModelPicker {...props} serviceModels={{ ...service, error: "连接超时" }} />);
     expect(screen.getByRole("alert")).toHaveTextContent("读取失败，显示已保存模型。 连接超时");
-    expect(screen.getByText("显示已保存模型，尚未读取服务目录")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(onDiscover).toHaveBeenLastCalledWith(true, "service-a");
   });
@@ -252,10 +200,10 @@ describe("ComposerModelPicker", () => {
     expect(screen.queryByText("上次获取，可能不是最新")).not.toBeInTheDocument();
   });
 
-  it("reports a missing directory even when there are no saved options", () => {
+  it("shows only the empty hint when a directory has not been read and nothing is saved", () => {
     setup({ serviceModels: { connection_id: "service-a", connection_name: "主连接", revision: 1, models: [], savedOnly: [], busy: false, error: "" } });
     openMenu();
-    expect(screen.getByText("尚未读取服务目录")).toBeInTheDocument();
+    expect(screen.queryByText("尚未读取服务目录")).not.toBeInTheDocument();
     expect(screen.queryAllByRole("option")).toHaveLength(0);
   });
 
@@ -263,8 +211,7 @@ describe("ComposerModelPicker", () => {
     setup({ serviceModels: { connection_id: "service-a", connection_name: "主连接", revision: 1, models: [], savedOnly: ["gpt-5.5"], source: "cache", busy: false, error: "" } });
     openMenu();
     expect(screen.getByRole("option", { name: "gpt-5.5" })).toHaveAccessibleDescription("已保存 · 当前选择服务未返回");
-    expect(screen.getByText("上次获取，可能不是最新")).toBeInTheDocument();
-    expect(screen.queryByText("显示已保存模型，尚未读取服务目录")).not.toBeInTheDocument();
+    expect(screen.queryByText(/尚未读取服务目录|上次获取/)).not.toBeInTheDocument();
   });
 
   it("retries only the failing service while the footer refreshes all services", () => {
@@ -373,14 +320,12 @@ describe("ComposerModelPicker", () => {
     expect(screen.getByText(/服务尚未返回可选模型/)).toBeInTheDocument();
   });
 
-  it("closes on Escape and opens model settings from the footer", () => {
-    const props = setup();
+  it("closes on Escape and has no manage-models entry", () => {
+    setup();
     openMenu();
+    expect(screen.queryByRole("button", { name: "管理模型" })).not.toBeInTheDocument();
     fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
-    openMenu();
-    fireEvent.click(screen.getByRole("button", { name: "管理模型" }));
-    expect(props.onOpenSettings).toHaveBeenCalledOnce();
   });
 
   it("asks the user to configure a model when none is available", () => {

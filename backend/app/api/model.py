@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from .. import chatgpt_subscription as subscription
+from .. import platform_models
 from ..chatgpt_store import SubscriptionStoreError
 from ..workspace import resolve_db_path
 from ..agent import get_agent_capabilities, reload_agent_components
@@ -269,6 +270,8 @@ def model_connection_reveal_key(connection_id: str, response: Response) -> dict[
     from ..agent.model_catalog import get_service_connection
 
     response.headers["Cache-Control"] = "no-store"
+    if platform_models.is_platform_id(connection_id):
+        raise HTTPException(status_code=403, detail="平台模型的密钥不可查看", headers={"Cache-Control": "no-store"})
     try:
         connection = get_service_connection(connection_id)
         if connection.get("auth_kind") == subscription.AUTH_KIND:
@@ -343,6 +346,8 @@ def model_purpose_default(purpose: str, payload: PurposeDefaultIn) -> dict[str, 
 def _profile_for_connection(connection_id: str) -> dict[str, Any]:
     from ..agent.model_catalog import get_model_catalog, get_profile_connection, get_service_connection
 
+    if platform_models.is_platform_id(connection_id):
+        raise HTTPException(status_code=403, detail="平台供应商检测由管理端执行")
     catalog = get_model_catalog()
     profiles = [profile for profile in catalog["profiles"] if profile["connection_id"] == connection_id and profile["enabled"]]
     if not profiles:
@@ -579,6 +584,9 @@ def model_profile_capabilities_put(profile_id: str, payload: CapabilityOverrides
 @router.post("/agent/model-profiles/{profile_id}/capabilities/probe")
 async def model_profile_capabilities_probe(profile_id: str) -> dict[str, Any]:
     from ..agent.model_catalog import get_profile_connection
+
+    if platform_models.is_platform_id(profile_id):
+        raise HTTPException(status_code=403, detail="平台模型能力检测由管理端执行")
 
     try:
         connection = get_profile_connection(profile_id)

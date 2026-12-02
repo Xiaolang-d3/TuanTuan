@@ -54,6 +54,13 @@ export function useConversationModels({ fetchJson, scope, conversation, currentC
   const composerDiscovery = useComposerModelDiscovery({ fetchJson, scope, connection: composerConnection, connections: composerServiceConnections, restoreCached: true });
   const composerServiceCatalogs = composerCatalogsWithSavedModels(composerDiscovery.catalogs, modelCatalog.catalog.profiles, currentPickerProfile?.id);
 
+  // 平台模型没有可读取的服务目录，直接按已发布的模型档案列出。
+  const platformCatalogs = modelCatalog.catalog.connections.filter(connection => connection.scope === "platform" && isComposerModelConnectionAvailable(connection)).map(connection => ({
+    connection_id: connection.id, connection_name: connection.name || "模型连接", revision: connection.revision, model_protocol: connection.model_protocol,
+    models: Array.from(new Set(activeModelProfiles.filter(profile => profile.connection_id === connection.id).map(profile => profile.model_name))),
+    entries: [], busy: false, error: "", source: "live" as const, savedOnly: []
+  }));
+
   useEffect(() => {
     modelSelectionRequestRef.current.id += 1;
     modelSelectionRequestRef.current.controller?.abort();
@@ -120,11 +127,11 @@ export function useConversationModels({ fetchJson, scope, conversation, currentC
     currentModelName,
     defaultModelName: defaultModelProfile?.model_name || capabilities?.active_model_name,
     serviceModels: composerServiceCatalogs.find(service => service.connection_id === composerConnection?.id),
-    additionalServiceModels: composerServiceCatalogs.filter(service => service.connection_id !== composerConnection?.id),
+    additionalServiceModels: [...composerServiceCatalogs.filter(service => service.connection_id !== composerConnection?.id), ...platformCatalogs],
     discoverServiceModels: composerDiscovery.discover,
     selectServiceModel,
     selectedModelProfileId: currentPickerProfile?.id ?? null,
-    composerModelSettings: currentPickerProfile && !modelProfileUnavailable ? {
+    composerModelSettings: currentPickerProfile && !modelProfileUnavailable && !currentPickerProfile.id.startsWith("platform:") ? {
       profile: currentPickerProfile,
       protocol: composerConnection?.detected_protocol || composerConnection?.model_protocol,
       fetchJson,

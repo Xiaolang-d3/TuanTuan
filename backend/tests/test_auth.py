@@ -23,7 +23,7 @@ def test_authentication_issues_and_validates_signed_token() -> None:
 
     token = auth.authenticate("OWNER@example.com", "a-long-test-password")
 
-    assert auth.current_user(f"Bearer {token}") == {"id": 1, "email": "owner@example.com"}
+    assert auth.current_user(f"Bearer {token}") == {"id": 1, "email": "owner@example.com", "role": "admin"}
 
 
 def test_authentication_rejects_wrong_password() -> None:
@@ -54,7 +54,7 @@ def test_auth_protects_business_routes() -> None:
     assert client.get(
         "/auth/me",
         headers={"Authorization": f"Bearer {login.json()['access_token']}"},
-    ).json() == {"user": {"id": 1, "email": "owner@example.com", "display_name": "", "has_avatar": False}}
+    ).json() == {"user": {"id": 1, "email": "owner@example.com", "display_name": "", "role": "admin", "has_avatar": False}}
 
 
 def test_register_creates_a_second_user() -> None:
@@ -68,7 +68,7 @@ def test_register_creates_a_second_user() -> None:
         json={"email": "second@example.com", "password": "another-long-password"},
     )
     assert created.status_code == 200
-    assert created.json()["user"] == {"id": 2, "email": "second@example.com", "display_name": "", "has_avatar": False}
+    assert created.json()["user"] == {"id": 2, "email": "second@example.com", "display_name": "", "role": "user", "has_avatar": False}
 
 
 def test_register_rejects_duplicate_email() -> None:
@@ -147,6 +147,7 @@ def test_account_nickname_follows_the_signed_in_user() -> None:
         "id": 1,
         "email": "owner@example.com",
         "display_name": "小林",
+        "role": "admin",
         "has_avatar": False,
     }
     assert client.get("/auth/me", headers=headers).json()["user"]["display_name"] == "小林"

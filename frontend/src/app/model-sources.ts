@@ -9,9 +9,9 @@ export function composerDefaultModelProfile(catalog: ModelCatalog) {
   return catalog.profiles.find(item => item.id === profileId);
 }
 
-/** Legacy service preferences affect presentation, never the available sources. */
+/** Legacy service preferences affect presentation, never the available sources. 平台连接没有服务目录可读，不参与目录发现。 */
 export function composerModelSources(catalog: ModelCatalog, selectedProfileId?: string | null) {
-  const connections = catalog.connections.filter(isComposerModelConnectionAvailable);
+  const connections = catalog.connections.filter(item => item.scope !== "platform" && isComposerModelConnectionAvailable(item));
   const selected = catalog.profiles.find(item => item.id === selectedProfileId);
   const preferred = selected || composerDefaultModelProfile(catalog);
   const connection = connections.find(item => item.id === preferred?.connection_id)

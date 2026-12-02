@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 from typing import Any
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -26,6 +28,7 @@ install_log_redaction()
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 FRONTEND_DIST_DIR = BACKEND_DIR.parent / "frontend" / "dist"
+ADMIN_DIST_DIR = BACKEND_DIR.parent / "admin" / "dist"
 
 _settings = get_settings()
 
@@ -147,12 +150,9 @@ def static_asset_cache_control(path: str) -> str | None:
 # Google Fonts are linked from index.html; blob:/data: cover URL.createObjectURL
 # previews; remote https images stay allowed because feed covers and Markdown
 # images are third-party content that cannot execute script.
-# Cloudflare Web Analytics injects its beacon script automatically when the site
-# is proxied; allow only that exact script path (its versioned suffix is a path
-# prefix match) while beacons still POST to the same-origin /cdn-cgi/rum.
 _CONTENT_SECURITY_POLICY = (
     "default-src 'self'; "
-    "script-src 'self' 'wasm-unsafe-eval' https://static.cloudflareinsights.com/beacon.min.js; "
+    "script-src 'self' 'wasm-unsafe-eval'; "
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
     "font-src 'self' data: https://fonts.gstatic.com; "
     "img-src 'self' data: blob: https:; "
@@ -195,6 +195,14 @@ _DOCS_SECURITY_HEADERS = {
     "Content-Security-Policy": _DOCS_CONTENT_SECURITY_POLICY,
 }
 
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError):
+    # 校验错误的 input 可能包含整个请求体，包括密码或服务密钥。
+    if request.url.path.startswith(("/admin/", "/auth/", "/agent/model-")):
+        return JSONResponse(status_code=422, content={"detail": "请求参数无效，请检查填写的字段和格式"})
+    return await request_validation_exception_handler(request, exc)
+
+
 @app.middleware("http")
 async def require_login(request: Request, call_next: Any) -> Any:
     path = request.url.path
@@ -205,7 +213,7 @@ async def require_login(request: Request, call_next: Any) -> Any:
             content={"detail": "团团正在更新，请稍后重试"},
             headers={"Cache-Control": "no-store", "Retry-After": "30"},
         )
-    is_frontend_asset = path == "/" or path.startswith("/assets/") or path in _PUBLIC_FRONTEND_FILES
+    is_frontend_asset = path == "/" or path.startswith(("/assets/", "/console/")) or path == "/console" or path in _PUBLIC_FRONTEND_FILES
     if request.method == "OPTIONS" or is_frontend_asset or path in _REQUIRE_LOGIN_WHITELIST:
         response = await call_next(request)
         if path.startswith(("/auth/", "/api/auth/qq/")):
@@ -283,11 +291,20 @@ async def add_security_headers(request: Request, call_next: Any) -> Any:
     """
     response = await call_next(request)
     headers = _DOCS_SECURITY_HEADERS if request.url.path in _DOC_PATHS else _SECURITY_HEADERS
+    path = request.url.path
+    if path.startswith(("/admin/", "/auth/")) or path.endswith("/reveal-key"):
+        response.headers["Cache-Control"] = "no-store"
+    if path == "/console" or path.startswith("/console/"):
+        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     for name, value in headers.items():
         response.headers.setdefault(name, value)
     return response
 
 app.include_router(api_router)
+
+# 管理端静态页必须先于根路径挂载，否则会被前端的 "/" 吞掉。
+if ADMIN_DIST_DIR.is_dir():
+    app.mount("/console", StaticFiles(directory=ADMIN_DIST_DIR, html=True), name="admin-console")
 
 if FRONTEND_DIST_DIR.is_dir():
     app.mount("/", StaticFiles(directory=FRONTEND_DIST_DIR, html=True), name="frontend")

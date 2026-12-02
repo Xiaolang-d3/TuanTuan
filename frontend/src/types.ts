@@ -27,7 +27,7 @@ export type LibraryBundle = {
     status: "pending" | "confirmed" | "disputed" | "retracted";
     value?: Record<string, unknown>;
     source_kind?: string;
-    evidence?: Array<{ excerpt?: string; source_title?: string }>;
+    evidence?: Array<{ source_id?: number | null; source_title?: string; locator?: string; excerpt?: string }>;
   }>;
   sources: LibrarySource[];
   folders?: LibraryFolder[];
@@ -129,6 +129,8 @@ export type ModelConnection = {
   protocol_label?: string;
   auth_kind?: "chatgpt_subscription";
   api_key_configured: boolean;
+  /** 平台统一提供的只读服务；缺省为用户自有服务。 */
+  scope?: "platform";
   credential_status?: "saved_unverified" | "available" | "missing" | "unavailable";
   enabled: boolean;
   revision: number;
