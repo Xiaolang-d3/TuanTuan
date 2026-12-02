@@ -107,7 +107,7 @@ class ChatModelBindingTest(unittest.TestCase):
         self.assertNotIn("secret_ref", json.dumps(agent))
 
     def test_direct_image_proposal_does_not_need_a_text_binding_or_credentials(self):
-        prompt = "生成一张小猫玩小鱼玩具图"
+        prompt = "生成一张小猫在窗边晒太阳，把自己蜷成了一团毛球图"
         with patch.object(execution, "get_agent_runtime", side_effect=SecretStoreUnavailable("文字模型凭证不可用")) as resolve:
             response = self.stream("image-proposal", {"modelProfileId": "chat-model"}, content=prompt)
         self.assertEqual(response.status_code, 200)

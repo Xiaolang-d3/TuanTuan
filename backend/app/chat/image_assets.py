@@ -140,8 +140,10 @@ _CROSS_LANE = re.compile(
 # Trailing clauses are not extra instructions unless positively recognized.
 # Quoted visual copy is opaque at this point (each quoted span is masked).
 _VISUAL_COLOR = r"(?:[浅深亮暗暖冷淡粉]?[红橙黄绿青蓝紫黑白灰棕金银米奶]色|黑白|彩色|暖色|冷色|暖色调|冷色调)"
+_VISUAL_POSE = r"(?:把|将)自己(?:蜷|缩|卷|团)(?:成(?:了)?(?:一[团颗个](?:毛球|小球|圆球|球|团子)?|毛球|小球|圆球)|起来(?:了)?)"
+_VISUAL_POSE_WITH_IMAGE = re.compile(rf"{_VISUAL_POSE}的?{_IMAGE_NOUN}{_POLITE_END}", re.I)
 _VISUAL_QUALIFIER = re.compile(
-    rf"(?:背景(?:用|为|是)?\s*{_VISUAL_COLOR}|{_VISUAL_COLOR}(?:\s*(?:背景|底色|配色|为主|主色调))?|"
+    rf"(?:{_VISUAL_POSE}|背景(?:用|为|是)?\s*{_VISUAL_COLOR}|{_VISUAL_COLOR}(?:\s*(?:背景|底色|配色|为主|主色调))?|"
     r"(?:构图(?:用|为)?\s*)?(?:竖版|横版|方形|居中(?:构图)?|对称(?:构图)?)|"
     r"(?:比例(?:为|用)?\s*)?\d{1,3}\s*[：:]\s*\d{1,3}|"
     r"(?:[铅钢毛]笔|水彩|油画|扁平|极简|写实|卡通|复古|像素|国风|赛博朋克)(?:画|风格)?|"
@@ -241,6 +243,13 @@ def _parse_image_request(text: str, *, image_model_selected: bool) -> tuple[Imag
         head, *qualifiers = clauses
         if _INLINE_CONDITION.search(head):
             return None
+        # 中文画面描述可能在逗号后继续，直到姿态描述末尾才出现图片名词。
+        if (qualifiers and clause[len(head):].lstrip().startswith(('，', ','))
+                and _VISUAL_POSE_WITH_IMAGE.fullmatch(qualifiers[0])
+                and re.match(rf"^{_IMAGE_VERB}\s*{_COUNTER}.+", _ZH_IMAGE_FRAME.sub('', head), re.I)
+                and not _text_clause(head)):
+            head = f'{head} {qualifiers[0]}'
+            qualifiers = qualifiers[1:]
         if image_clause(head) and all(_VISUAL_QUALIFIER.fullmatch(part) for part in qualifiers):
             return 'image'
         if not qualifiers and _text_clause(head):
