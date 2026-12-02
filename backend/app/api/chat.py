@@ -248,7 +248,7 @@ def _restore_chat_messages(payload: RestoreChatMessagesIn) -> dict[str, Any]:
                         item.task_id if item.task_id in existing_tasks else None,
                         item.role,
                         item.content,
-                        json_dump({key: value for key, value in (item.payload or {}).items() if key != "image_proposal"}),
+                        json_dump({key: value for key, value in (item.payload or {}).items() if key not in {"image_proposal", "image_edit_source", "chat_image_request_id"}}),
                         created_at or None,
                     ),
                 )

@@ -73,11 +73,17 @@ WITH jobs AS (
         CASE WHEN json_type(j.request_json, '$.conversation_id')='integer'
              THEN json_extract(j.request_json, '$.conversation_id') END)
 ), studio AS (
-    SELECT t.id, CASE WHEN t.source_asset_id IS NULL THEN 'image.generate'
-                      ELSE 'image.edit' END AS kind,
+    SELECT t.id, CASE WHEN t.source_asset_id IS NOT NULL OR EXISTS (
+                    SELECT 1 FROM chat_image_proposals p JOIN chat_messages u ON u.id=p.user_message_id
+                    WHERE p.request_id=t.id AND u.conversation_id=t.conversation_id
+                      AND json_extract(u.payload_json,'$.image_edit_source.kind')='attachment'
+                ) THEN 'image.edit' ELSE 'image.generate' END AS kind,
            CASE WHEN EXISTS (SELECT 1 FROM chat_image_assets a WHERE a.operation_id=t.id)
                     THEN 'completed'
                 WHEN t.status='running' AND t.id IS :live_studio_task THEN 'running'
+                WHEN t.status='running' AND t.request_hash GLOB 'chat-v1:*' AND NOT EXISTS (
+                    SELECT 1 FROM chat_image_operations o WHERE o.id=t.id
+                ) THEN 'queued'
                 WHEN t.status IN ('running', 'uncertain') THEN 'outcome_unknown'
                 ELSE t.status END AS status,
            coalesce((SELECT max(m.created_at) FROM chat_image_assets a

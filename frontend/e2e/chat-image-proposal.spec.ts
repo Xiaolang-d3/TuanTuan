@@ -64,6 +64,55 @@ test("chat image request generates directly without a confirmation card", async 
   expect(reads).toBeGreaterThan(1);
 });
 
+test("上传单图编辑后刷新只查询原任务", async ({ page, context, baseURL }) => {
+  const instruction = "把背景换成星空，保留前景人物";
+  const upload = { id: "source-upload", kind: "image", original_filename: "source.png", parse_status: "parsed", conversation_id: 9 };
+  const userMessage = { id: 93, role: "user", content: instruction, created_at: createdAt, payload: { attachments: [upload] } };
+  const assistantMessage = { id: 94, role: "assistant", content: "", created_at: createdAt, payload: { image_proposal: { request_id: requestId, prompt: instruction } } };
+  let submissions = 0;
+  let complete = false;
+  await context.addInitScript(() => {
+    sessionStorage.setItem("tuantuan-auth-token", "test-only");
+    localStorage.setItem("tuantuan-first-run:release@local.test", "done");
+  });
+  const origin = new URL(baseURL!).origin;
+  await context.route(url => url.origin !== origin, route => route.abort());
+  await context.route(`${baseURL}/**`, route => {
+    const request = route.request();
+    if (!["fetch", "xhr"].includes(request.resourceType())) return route.continue();
+    const path = new URL(request.url()).pathname.replace(/^\/api(?=\/)/, "");
+    if (path === "/attachments" || path === `/attachments/${upload.id}/parse`) return route.fulfill({ json: upload });
+    if (path === "/attachments/config") return route.fulfill({ json: { storage: "local", vision_enabled: true, checks: [] } });
+    if (path === "/chat/messages") return route.fulfill({ json: submissions ? [userMessage, assistantMessage] : [] });
+    if (path === "/ag-ui") {
+      submissions++;
+      const body = request.postDataJSON();
+      expect(body.forwardedProps).toMatchObject({ attachmentIds: [upload.id], visionAttachmentIds: [upload.id] });
+      expect(body.messages.at(-1).content).toBe(instruction);
+      const events = [
+        { type: "RUN_STARTED", threadId: body.threadId, runId: body.runId },
+        { type: "STATE_SNAPSHOT", snapshot: { tuantuan: { status: "done", userMessage, assistantMessage } } },
+        { type: "RUN_FINISHED", threadId: body.threadId, runId: body.runId },
+      ];
+      return route.fulfill({ contentType: "text/event-stream", body: events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") });
+    }
+    if (path === taskPath) return route.fulfill({ json: { ...(complete ? doneTask : baseTask), prompt: instruction, source_attachment_id: upload.id } });
+    if (path.endsWith("/thumbnail")) return route.fulfill({ contentType: "image/svg+xml", body: thumbnail });
+    if (path in fixtures) return route.fulfill({ json: fixtures[path] });
+    return route.fulfill({ status: 404, json: { detail: "Not found" } });
+  });
+  await page.goto("/#/chat/9");
+  await page.locator(".composer-file-input").setInputFiles({ name: "source.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=", "base64") });
+  await expect(page.getByLabel("待发送附件")).toBeVisible();
+  await page.getByRole("textbox", { name: "输入消息" }).fill(instruction);
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect(page.getByRole("status", { name: "正在生成图片" })).toBeVisible();
+  complete = true;
+  await page.reload();
+  await expect(page.getByRole("figure", { name: "模型生成图片" })).toBeVisible();
+  expect(submissions).toBe(1);
+});
+
 test("home sends an image prompt to a fresh chat and shows the generated image", async ({ page, context, baseURL }) => {
   const conversation = { id: 9, title: "新对话", status: "active", message_count: 0, task_status: "active", updated_at: createdAt };
   const messages = fixtures["/chat/messages"] as Array<object>;

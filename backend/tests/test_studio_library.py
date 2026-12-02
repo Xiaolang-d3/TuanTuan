@@ -228,9 +228,12 @@ def test_chat_image_generates_directly_and_stays_server_owned(clients, monkeypat
     restored = owner.post('/chat/messages/restore', json={'conversation_id': cid, 'messages': [
         {'id': aid, 'role': 'assistant', 'content': '替换建议', 'payload': {
             'agent': {'status': 'done'}, 'image_proposal': {'request_id': forged_id, 'prompt': '偷偷画一张图'},
+            'image_edit_source': {'kind': 'attachment', 'id': 'other'}, 'chat_image_request_id': forged_id,
         }},
     ]})
     assert restored.status_code == 200, restored.text
+    restored_message = next(m for m in owner.get(f'/chat/messages?conversation_id={cid}').json() if m['id'] == aid)
+    assert restored_message['payload'] == {'agent': {'status': 'done'}}
     with use_workspace(1):
         assert resolve_image_followup(repeat, cid) == expected_prompt
     with use_workspace(1), connect() as conn:

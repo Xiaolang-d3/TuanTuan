@@ -52,6 +52,9 @@ _SOURCES = {
         SELECT 'image' AS kind, t.id, COALESCE(NULLIF(substr(trim(t.prompt), 1, 120), ''), '图片创作') AS title,
                strftime('{_UTC}', t.created_at) AS updated_at, t.conversation_id,
                CASE WHEN EXISTS (SELECT 1 FROM chat_image_assets a WHERE a.operation_id = t.id) THEN 'done'
+                    WHEN t.status = 'running' AND t.request_hash GLOB 'chat-v1:*' AND NOT EXISTS (
+                        SELECT 1 FROM chat_image_operations o WHERE o.id=t.id
+                    ) THEN 'running'
                     WHEN t.status = 'running' AND t.id IS NOT ? THEN 'uncertain'
                     ELSE t.status END AS status,
                (SELECT a.id FROM chat_image_assets a WHERE a.operation_id = t.id ORDER BY a.rowid LIMIT 1) AS thumbnail_asset_id

@@ -126,7 +126,7 @@ class KernelRoutingTest(unittest.TestCase):
             self.assertTrue(all(row["assistant_message_id"] for row in proposals))
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM chat_image_operations").fetchone()[0], 0)
 
-    def test_image_result_backfill_records_unsubmitted_request_without_generating(self) -> None:
+    def test_image_result_backfill_enqueues_once_after_atomic_rollback(self) -> None:
         conversation = create_conversation("图片回复补写")
         run_id = "image-binding-fault"
         bind = AgentRunStore.bind_messages
@@ -142,6 +142,9 @@ class KernelRoutingTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(events[-1]["type"], "RUN_ERROR")
             self.assertEqual(events[-1]["code"], "run_result_persist_failed")
+            with connect() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM chat_messages WHERE role='assistant'").fetchone()[0], 0)
+                self.assertEqual(conn.execute('SELECT COUNT(*) FROM image_studio_tasks').fetchone()[0], 0)
             for _ in range(2):
                 status, events = self.run_ag_ui(conversation["id"], "生成一张猫咪海报", run_id)
                 self.assertEqual(status, 200)
@@ -152,11 +155,11 @@ class KernelRoutingTest(unittest.TestCase):
             task = conn.execute("SELECT status,error FROM image_studio_tasks").fetchone()
             assistant = conn.execute("SELECT content FROM chat_messages WHERE role='assistant'").fetchone()
             self.assertEqual(task["status"], "failed")
-            self.assertIn("未提交", task["error"])
-            self.assertIn("未提交", assistant["content"])
+            self.assertTrue(task['error'])
+            self.assertIn(task['error'], assistant['content'])
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM image_studio_tasks").fetchone()[0], 1)
 
-    def test_image_replay_records_missing_receipt_only_when_run_replayed(self) -> None:
+    def test_image_replay_recovers_previously_enqueued_receipt(self) -> None:
         conversation = create_conversation("图片提交前中断")
         run_id = "image-missing-receipt"
         with patch.object(main_module, "submit_chat_proposal") as submit:
@@ -165,10 +168,11 @@ class KernelRoutingTest(unittest.TestCase):
             self.assertEqual(events[-1]["type"], "RUN_FINISHED")
             message_id, request_id = submit.await_args.args
             self.assertEqual(self.client.get("/chat/messages", params={"conversation_id": conversation["id"]}).status_code, 200)
-            self.assertEqual(self.client.get(f"/image-studio/tasks/{request_id}").status_code, 404)
+            self.assertEqual(self.client.get(f"/image-studio/tasks/{request_id}").json()['status'], 'running')
             with connect() as conn:
                 self.assertIsNotNone(conn.execute("SELECT id FROM chat_messages WHERE id=?", (message_id,)).fetchone())
-                self.assertEqual(conn.execute("SELECT COUNT(*) FROM image_studio_tasks").fetchone()[0], 0)
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM image_studio_tasks").fetchone()[0], 1)
+                self.assertEqual(conn.execute('SELECT COUNT(*) FROM chat_image_operations').fetchone()[0], 0)
             for _ in range(2):
                 status, events = self.run_ag_ui(conversation["id"], "生成一张猫咪海报", run_id)
                 self.assertEqual(status, 200)
@@ -178,8 +182,8 @@ class KernelRoutingTest(unittest.TestCase):
             task = conn.execute("SELECT status,error FROM image_studio_tasks WHERE id=?", (request_id,)).fetchone()
             assistant = conn.execute("SELECT content FROM chat_messages WHERE id=?", (message_id,)).fetchone()
             self.assertEqual(task["status"], "failed")
-            self.assertIn("未提交", task["error"])
-            self.assertIn("未提交", assistant["content"])
+            self.assertTrue(task['error'])
+            self.assertIn(task['error'], assistant['content'])
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM image_studio_tasks").fetchone()[0], 1)
 
     def test_image_replay_does_not_resubmit_existing_receipt(self) -> None:
@@ -194,8 +198,8 @@ class KernelRoutingTest(unittest.TestCase):
                     "SELECT prompt FROM chat_image_proposals WHERE assistant_message_id=?", (message_id,),
                 ).fetchone()
                 conn.execute(
-                    "INSERT INTO image_studio_tasks(id,conversation_id,request_hash,prompt,status) VALUES (?,?,?,?,'running')",
-                    (request_id, conversation["id"], _request_digest(proposal["prompt"], None, "auto", message_id), proposal["prompt"]),
+                    "UPDATE image_studio_tasks SET request_hash=? WHERE id=?",
+                    (_request_digest(proposal["prompt"], None, "auto", message_id), request_id),
                 )
             return request_id
 

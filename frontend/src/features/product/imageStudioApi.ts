@@ -11,7 +11,7 @@ export type StudioStatus = "running" | "done" | "failed" | "uncertain";
 export type StudioTask = {
   id: string; prompt: string; size: string; profile_id: string | null; model_name: string;
   status: StudioStatus; created_at: string; conversation_id: number | null; assets: ChatAttachment[];
-  error?: string | null; source_asset_id?: string | null;
+  error?: string | null; source_asset_id?: string | null; source_attachment_id?: string | null;
   service_name?: string | null; selection_reason?: string | null;
 };
 export type StudioWork = { id: string; asset: ChatAttachment; created_at: string };
@@ -72,6 +72,7 @@ export function createImageStudioApi(apiBase: string, accessToken: string, fetch
     works: (signal?: AbortSignal) => fetchJson<{ items: StudioWork[] }>("/image-studio/works", { signal }),
     archive: (assetId: string) => fetchJson<StudioWork>(`/image-studio/works/${encodeURIComponent(assetId)}`, { method: "POST" }),
     assetFile: (id: string, signal?: AbortSignal) => blob(`${assetPath(id)}/file`, signal),
+    attachmentFile: (id: string, signal?: AbortSignal) => blob(`/attachments/${encodeURIComponent(id)}/file`, signal),
     thumbnail: (id: string, signal?: AbortSignal) => blob(`${assetPath(id)}/thumbnail`, signal),
     workFile: (id: string, signal?: AbortSignal) => blob(`/image-studio/works/${encodeURIComponent(id)}/file`, signal),
     workThumbnail: (id: string, signal?: AbortSignal) => blob(`/image-studio/works/${encodeURIComponent(id)}/thumbnail`, signal),

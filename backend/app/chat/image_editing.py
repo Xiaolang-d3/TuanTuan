@@ -220,11 +220,16 @@ async def edit_generated_image(asset_id: str, request: ImageEditIn) -> dict:
             release_edit(operation_id)
 
 
-async def _render_edit(path, request, connection, prompt, mark_submitted, *, size: str | None = None):
-    with Image.open(path) as original:
+def load_edit_image(source) -> Image.Image:
+    """从本地路径或字节流读入原图，校正方向并转换为编辑用像素，超限时抛出 ValueError。"""
+    with Image.open(source) as original:
         if original.width * original.height > 40_000_000:
             raise ValueError("图片尺寸过大")
-        image = ImageOps.exif_transpose(original).convert("RGBA")
+        return ImageOps.exif_transpose(original).convert("RGBA")
+
+
+async def _render_edit(path, request, connection, prompt, mark_submitted, *, size: str | None = None):
+    with load_edit_image(path) as image:
         if request.mode == "resize":
             if request.flip:
                 image = ImageOps.mirror(image)

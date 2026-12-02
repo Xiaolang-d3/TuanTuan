@@ -22,7 +22,8 @@ export function StudioTaskDetail({api,task,issue,editInitially,canEdit,busy,arch
   const [index,setIndex]=useState(0),[editing,setEditing]=useState(editInitially),[instruction,setInstruction]=useState("");
   const [saving,setSaving]=useState(false),[error,setError]=useState(""),[compare,setCompare]=useState(false);
   const asset=task.assets[index]||task.assets[0];const image=useStudioBlob(asset?.id,api.assetFile);
-  const source=useStudioBlob(compare?task.source_asset_id||undefined:undefined,api.assetFile);
+  const sourceId = task.source_attachment_id ?? task.source_asset_id;
+  const source = useStudioBlob(compare ? sourceId || undefined : undefined, task.source_attachment_id ? api.attachmentFile : api.assetFile);
   const [editProfile, setEditProfile] = useState<string | null>(null);
   const [confirmedKey, setConfirmedKey] = useState<string | null>(null);
   const preview = useStudioModelPreview(api, editing && !!asset, {
@@ -62,9 +63,9 @@ export function StudioTaskDetail({api,task,issue,editInitially,canEdit,busy,arch
       {focused && task.status === "running" && !issue && <div className="studio-generation-animation" aria-hidden="true"><span className="studio-dot-matrix"/></div>}
       {asset&&<div><StudioOriginal image={compare?source:image} name={compare?"来源原图":asset.original_filename}/>
         {task.assets.length>1&&<div className="studio-actions" aria-label="选择本轮图片">{task.assets.map((a,i)=><button key={a.id} aria-pressed={i===index} onClick={()=>{setIndex(i);setCompare(false);}}>第 {i+1} 张</button>)}</div>}
-        {task.source_asset_id&&<button onClick={()=>setCompare(v=>!v)}>{compare?"返回当前版本":"与原图对比"}</button>}</div>}
+        {sourceId&&<button onClick={()=>setCompare(v=>!v)}>{compare?"返回当前版本":"与原图对比"}</button>}</div>}
       <div className="studio-detail-info"><span className={`studio-state ${task.status}`}>{statusText[task.status]}</span>
-      <h3>{task.source_asset_id?"修改要求":"画面描述"}</h3><p className="studio-prompt-text">{task.prompt}</p>
+      <h3>{sourceId?"修改要求":"画面描述"}</h3><p className="studio-prompt-text">{task.prompt}</p>
       <dl><dt>图片模型</dt><dd>{task.model_name || "未记录"}</dd>
        {task.service_name && <><dt>模型服务</dt><dd>{task.service_name}</dd></>}
        {task.selection_reason && <><dt>选择依据</dt><dd>{task.selection_reason}</dd></>}
