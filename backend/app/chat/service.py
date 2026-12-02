@@ -24,7 +24,7 @@ def save_chat_message(
     conversation_id: int | None = None,
     task_id: int | None = None,
     *,
-    image_proposal: dict[str, str] | None = None,
+    image_proposal: dict[str, Any] | None = None,
     run_id: str | None = None,
     connection: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:

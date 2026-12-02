@@ -20,9 +20,16 @@ from .image_assets import asset_file
 # no longer a work to display. Status filtering happens BEFORE pagination.
 _HISTORY = """SELECT t.id,t.prompt,t.size,t.profile_id,t.model_name,
   CASE WHEN EXISTS (SELECT 1 FROM chat_image_assets a WHERE a.operation_id=t.id) THEN 'done'
+       WHEN t.status='running' AND t.request_hash GLOB 'chat-v1:*' AND NOT EXISTS (
+           SELECT 1 FROM chat_image_operations o WHERE o.id=t.id) THEN 'running'
        WHEN t.status='running' AND t.id IS NOT ? THEN 'uncertain'
        ELSE t.status END AS display_status,
-  t.created_at,t.conversation_id,t.error,t.source_asset_id
+  t.created_at,t.conversation_id,t.error,t.source_asset_id,
+  (SELECT json_extract(u.payload_json,'$.image_edit_source.id') FROM chat_image_proposals p
+   JOIN chat_messages u ON u.id=p.user_message_id AND u.role='user' AND u.conversation_id=t.conversation_id
+   JOIN agent_execution_runs r ON r.user_message_id=u.id AND r.assistant_message_id=p.assistant_message_id
+   WHERE p.request_id=t.id AND t.request_hash GLOB 'chat-v1:*' AND json_extract(u.payload_json,'$.chat_image_request_id')=t.id
+     AND json_extract(u.payload_json,'$.image_edit_source.kind')='attachment') AS source_attachment_id
   FROM image_studio_tasks t WHERE (t.status!='done' OR EXISTS (
       SELECT 1 FROM chat_image_assets a WHERE a.operation_id=t.id))"""
 

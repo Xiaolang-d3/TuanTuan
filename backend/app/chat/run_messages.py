@@ -50,7 +50,7 @@ def prepare_run_messages(
     search_options: WebSearchOptions,
     model_selection: dict[str, Any],
     route_kind: str = "",
-    image_proposal: dict[str, str] | None = None,
+    image_proposal: dict[str, Any] | None = None,
     restore_history: bool = False,
 ) -> RunMessages:
     """恢复已绑定的用户消息，或记录新一轮的消息并加载此前历史。"""
@@ -70,6 +70,10 @@ def prepare_run_messages(
         conversation_id, payload.attachment_ids, payload.vision_attachment_ids
     )
     user_payload: dict[str, Any] = {}
+    if image_proposal is not None:
+        user_payload["chat_image_request_id"] = image_proposal["request_id"]
+        if "image_edit_source" in image_proposal:
+            user_payload["image_edit_source"] = image_proposal["image_edit_source"]
     if skill_binding is not None:
         user_payload["skill_binding"] = skill_binding
     if attachment_summaries:
@@ -130,6 +134,12 @@ def persist_run_result(
         )
         assistant_message_id = int(completed["assistant_message"]["id"])
         run_store.bind_messages(run_id, assistant_message_id=assistant_message_id, connection=conn)
+        proposal = completed["assistant_message"]["payload"].get("image_proposal")
+        if proposal and messages.user_message["payload"].get("chat_image_request_id") == proposal["request_id"]:
+            from .studio_generate import enqueue_chat_proposal
+
+            enqueue_chat_proposal(conn, proposal, assistant_message_id, conversation_id,
+                                  messages.user_message["payload"].get("image_edit_source"))
 
     try:
         refresh_conversation_summary(conversation_id)

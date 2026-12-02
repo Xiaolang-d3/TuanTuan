@@ -115,7 +115,7 @@ function ImageWorkspaceForAccount({api,enabled,accountKey,onOpenSettings,onOpenW
         comparison_key: binding.comparisonKey, confirm_data_boundary: binding.confirmed,
       });
       if (mounted.current) setFocusedTask(old => old?.id === task.id ? {
-        ...task, ...values, id, source_asset_id: asset.id, assets: [], status: "running", model_name: binding.selection.model_name,
+        ...task, ...values, id, source_asset_id: asset.id, source_attachment_id: null, assets: [], status: "running", model_name: binding.selection.model_name,
       } : old);
     }, asset.id, onConflict);
     if (ok && mounted.current) setNotice("已提交新版本，原图已保留。");
@@ -264,7 +264,7 @@ function ImageWorkspaceForAccount({api,enabled,accountKey,onOpenSettings,onOpenW
       </article>;
     })}</div>
     {(history.page>1||history.hasMore)&&<nav className="studio-pager" aria-label="创作历史分页"><button disabled={history.loading||history.page===1} onClick={history.prev}>上一页</button><span>第 {history.page} 页</span><button disabled={history.loading||!history.hasMore} onClick={history.next}>下一页</button></nav>}</div>
-    <footer className="studio-bottom"><div className="studio-feedback" aria-live="polite">{outstanding&&<><span>最近任务 · {statusText[outstanding.status]}</span><button onClick={()=>outstanding.source_asset_id ? show(outstanding) : setGenerationId(outstanding.id)}>查看任务</button></>}{notice&&<span>{notice}</span>}{run.issue&&<span className="studio-error">{run.issue} <button onClick={run.check}>查询结果</button>{run.notFound&&<button onClick={()=>{if(window.confirm("已在服务记录中核对结果？再次创建任务可能重新计费。"))run.acknowledgeMissing();}}>已核对，解除限制</button>}</span>}</div>
+    <footer className="studio-bottom"><div className="studio-feedback" aria-live="polite">{outstanding&&<><span>最近任务 · {statusText[outstanding.status]}</span><button onClick={()=>outstanding.source_asset_id || outstanding.source_attachment_id ? show(outstanding) : setGenerationId(outstanding.id)}>查看任务</button></>}{notice&&<span>{notice}</span>}{run.issue&&<span className="studio-error">{run.issue} <button onClick={run.check}>查询结果</button>{run.notFound&&<button onClick={()=>{if(window.confirm("已在服务记录中核对结果？再次创建任务可能重新计费。"))run.acknowledgeMissing();}}>已核对，解除限制</button>}</span>}</div>
     <form className="studio-composer" onSubmit={generate}>
     {incomingDraft && pendingDraftId === incomingDraft.id && <div className="studio-draft-choice" role="group" aria-label="处理新创作草稿">
       <p id="studio-draft-choice-description" role="status">收到一份新的创作草稿。请选择使用新草稿或保留当前描述。</p>

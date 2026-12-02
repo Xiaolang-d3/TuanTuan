@@ -51,9 +51,12 @@ async def lifespan(_: FastAPI):
     register_document_review_handler(job_service)
     from .artifacts.document_export import register_export_handler
     register_export_handler(job_service)
+    from .chat.studio_generate import recover_chat_proposals
+    image_recoveries = []
     for user_id in list_user_ids():
         with use_workspace(user_id, ensure_workspace(user_id)):
             enqueue_pending_backfills(ExtensionContext.current(), job_service)
+            image_recoveries.append(asyncio.create_task(recover_chat_proposals()))
     job_manager = JobWorkerManager(job_service)
     job_manager.start()
     from .api.presentations import maintain_confirmation_servers
@@ -77,6 +80,9 @@ async def lifespan(_: FastAPI):
         with suppress(asyncio.CancelledError):
             await dsh_maintenance
         from .chat.studio_generate import shutdown_generations
+        for recovery in image_recoveries:
+            recovery.cancel()
+        await asyncio.gather(*image_recoveries, return_exceptions=True)
         await shutdown_generations()
         confirmation_sessions.close_all()
         await confirmation_servers.close_all()

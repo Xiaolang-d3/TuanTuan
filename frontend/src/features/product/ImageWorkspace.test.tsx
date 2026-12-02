@@ -33,13 +33,21 @@ function setup(items:StudioTask[]=[], models=[model], more=false, canEdit=true, 
   });
   const api={preview,options:vi.fn().mockResolvedValue({models,default_profile_id:models[0]?.id,can_edit:canEdit}),history:vi.fn(async(query:{status?:string;q?:string;offset?:number}={})=>({items:items.filter(x=>(!query.status||x.status===query.status)&&(!query.q||x.prompt.includes(query.q))),has_more:more&&!query.offset})),
     task:vi.fn().mockResolvedValue(task),works:vi.fn().mockResolvedValue({items:[]}),archive:vi.fn().mockResolvedValue({id:"w1",asset:task.assets[0]}),generate:vi.fn().mockResolvedValue({id:"job"}),
-    assetFile:vi.fn().mockResolvedValue(blob),thumbnail:vi.fn().mockResolvedValue(blob),edit:vi.fn().mockImplementation(async()=>({assets:task.assets,conversation_id:42,message_id:12}))};
+    assetFile:vi.fn().mockResolvedValue(blob),attachmentFile:vi.fn().mockResolvedValue(blob),thumbnail:vi.fn().mockResolvedValue(blob),edit:vi.fn().mockImplementation(async()=>({assets:task.assets,conversation_id:42,message_id:12}))};
   const props={api:api as unknown as StudioApi,enabled:true, accountKey:"a",onOpenSettings:vi.fn(),onOpenWorks:vi.fn(),onOpenConversation:vi.fn(),refreshConversations:vi.fn().mockResolvedValue(null),onLibraryChanged:vi.fn().mockResolvedValue(null)};
   const view=render(<ImageWorkspace {...props}/>);return {api,props,view};
 }
 beforeEach(()=>{vi.stubGlobal("URL",Object.assign(class extends URL{},{createObjectURL:vi.fn().mockReturnValue("blob:pic"),revokeObjectURL:vi.fn()}));});
 afterEach(()=>{cleanup();sessionStorage.clear();vi.restoreAllMocks();vi.unstubAllGlobals();vi.clearAllMocks();});
 describe("图片工作台",()=>{
+  it("从附件编辑的版本可以查看修改要求并对比上传的原图", async () => {
+    const { api } = setup([{ ...task, source_attachment_id: "uploaded-picture" }]);
+    fireEvent.click(await screen.findByRole("button", { name: "查看 海边画面" }));
+    expect(await screen.findByRole("heading", { name: "修改要求" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "与原图对比" }));
+    await waitFor(() => expect(api.attachmentFile.mock.calls[0]?.[0]).toBe("uploaded-picture"));
+    expect(await screen.findByRole("img", { name: "来源原图" })).toBeVisible();
+  });
   it("仅在已登录、就绪且激活时回填草稿，同一交接 ID 不重复处理或生成", async () => {
     const fetchJson = vi.fn(async (path: string) => {
       if (path === "/image-studio/options") return { models: [] };

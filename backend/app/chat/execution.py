@@ -37,11 +37,12 @@ from .image_assets import (
     read_interrupted_direct_image_operation,
     split_mixed_image_request,
 )
+from .chat_image_edit import chat_edit_source, explicit_image_edit
 from .image_followup import resolve_image_followup
 from .run_messages import RunMessages, persist_run_result, prepare_run_messages
 from .run_recovery import RunRecovery, load_run_recovery, resolve_run_resume
 from .service import attachment_context, default_conversation_id as _default_conversation_id, fail_image_proposal
-from .studio_generate import record_chat_submission_failure, submission_error_message, submit_chat_proposal
+from .studio_generate import record_chat_submission_failure, resume_chat_proposal, submission_error_message, submit_chat_proposal
 
 log = logging.getLogger(__name__)
 _IMAGE_PROPOSAL_ROUTE = "image_proposal"
@@ -285,7 +286,8 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
     effective_content = payload.content
     image_proposal = None
     proposal_only = False
-    image_followup_blocked = False
+    local_notice = ''
+    prepared_attachments = None
     pending_proposal = False
     legacy_operation = None
     recovered_user = recovery.recovered_user_message
@@ -306,13 +308,25 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
             if legacy_operation is None and legacy_image_checkpoint_missing(persisted_run):
                 raise HTTPException(status_code=409, detail="运行缺少可恢复的记录，请重新发送请求。")
         marked_image = (persisted_run.get("model_selection") or {}).get("image_intent") in {"direct", "mixed"}
-        if (legacy_operation is not None or pending_proposal or marked_image) and (has_attachments or conversation_kernel != "tuantuan"):
+        saved_edit = pending_proposal and proposal_only and (recovered_user.get('payload') or {}).get('image_edit_source')
+        if (legacy_operation is not None or pending_proposal or marked_image) and ((has_attachments and not saved_edit) or conversation_kernel != "tuantuan"):
             raise HTTPException(status_code=409, detail="当前对话无法恢复这次图片任务")
         if (legacy_operation is not None or pending_proposal) and persisted_run.get("cancel_requested"):
             raise HTTPException(status_code=409, detail="本次任务已取消")
-    if persisted_run is None and resume_snapshot is None and not has_attachments and conversation_kernel == "tuantuan":
+    fresh_builtin = persisted_run is None and resume_snapshot is None and conversation_kernel == 'tuantuan'
+    if fresh_builtin and explicit_image_edit(payload.content):
+        if has_attachments:
+            prepared_attachments = attachment_context(conversation_id, payload.attachment_ids, payload.vision_attachment_ids)
+        source, local_notice = chat_edit_source(conversation_id, prepared_attachments[1] if prepared_attachments else [])
+        if source is not None:
+            if len(payload.content.strip()) > 8000:
+                raise HTTPException(status_code=422, detail='图片编辑要求不能超过 8000 字')
+            image_proposal = {'request_id': str(uuid4()), 'prompt': payload.content.strip(), 'image_edit_source': source}
+            proposal_only = True
+    if fresh_builtin and not has_attachments and not proposal_only and not local_notice:
         suggestion = resolve_image_followup(payload.content, conversation_id)
-        image_followup_blocked = suggestion is None
+        if suggestion is None:
+            local_notice = '上一次图片任务仍在进行或结果尚未确认，请先检查原任务；系统不会自动重新生成。'
         suggestion = (suggestion or "").strip()
         intent = classify_image_request(suggestion)
         if intent == "mixed":
@@ -326,7 +340,7 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
             proposal_only = True
 
     uses_runtime = (cached_execution is None and not recovery.recovering_terminal_result
-                    and not proposal_only and not image_followup_blocked and legacy_operation is None)
+                    and not proposal_only and not local_notice and legacy_operation is None)
     if uses_runtime:
         search_options = _validate_run_search(search_options, payload, is_new_run=persisted_run is None)
 
@@ -334,8 +348,7 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
     skill_binding = _resolve_skill_binding(payload, recovery, resume_snapshot, resume.dsh_waiting) if uses_runtime else None
     if not resume.dsh_waiting and resume_snapshot is not None and "skill_id" in payload.model_fields_set and skill_binding != resume_snapshot.skill_binding:
         resume_snapshot = None
-    prepared_attachments = None
-    if uses_runtime and recovered_user is None and payload.vision_attachment_ids:
+    if prepared_attachments is None and uses_runtime and recovered_user is None and payload.vision_attachment_ids:
         prepared_attachments = attachment_context(conversation_id, payload.attachment_ids, payload.vision_attachment_ids)
     model_selection: dict[str, Any] = {}
     if recovery.recovering_terminal_result or legacy_operation is not None:
@@ -397,9 +410,9 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
     elif proposal_only:
         # 图片请求由回复落库后的流程直接提交，正文留空，进度和结果由图片任务展示。
         local_result = AgentRunResult(content="", provider="local", platform="local", rounds=0)
-    elif image_followup_blocked:
+    elif local_notice:
         local_result = AgentRunResult(
-            content="上一次图片任务仍在进行或结果尚未确认，请先检查原任务；系统不会自动重新生成。",
+            content=local_notice,
             provider="local", platform="local", rounds=0,
         )
     if recovered_user is not None and local_result is not None:
@@ -468,8 +481,8 @@ async def _publish_completed(
         except (ValueError, SecretStoreUnavailable) as exc:
             # 未配置图片模型、工作台正忙等情况下把原因写回回复，用户修正后可重新生成。
             reason = submission_error_message(exc)
-            record_chat_submission_failure(assistant["id"], proposal["request_id"], reason)
-            completed = {**completed, "assistant_message": fail_image_proposal(assistant, reason)}
+            if record_chat_submission_failure(assistant["id"], proposal["request_id"], reason):
+                completed = {**completed, "assistant_message": fail_image_proposal(assistant, reason)}
     await queue.put(("completed", completed))
 
 
@@ -509,7 +522,8 @@ async def _execute_run(
                     return
             assistant = completed["assistant_message"]
             proposal = assistant["payload"].get("image_proposal")
-            if result.status == "done" and proposal is not None:
+            if (result.status == "done" and proposal is not None
+                    and not await resume_chat_proposal(assistant["id"], proposal["request_id"])):
                 # 只有不存在任何任务、操作或删除记录时，才能确认这次请求未提交。
                 reason = "原图片任务未提交，请重新发送生成请求。"
                 if record_chat_submission_failure(assistant["id"], proposal["request_id"], reason):

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import threading
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from sqlite3 import Connection, Row
 from uuid import UUID
@@ -16,7 +18,7 @@ from ..agent.image_design_skill import image_design_prompt
 from ..agent.image_selection import ImageModelCredentialsUnavailable, bind_image_selection
 from ..agent.model_purposes import resolve_purpose_connection, selection_catalog
 from ..db import connect, json_dump
-from ..domain import AgentMessage, ModelRequest
+from ..domain import AgentMessage, ModelRequest, ModelResponse
 from ..model_protocol import model_protocol_for_profile
 from ..models import ModelProviderError
 from ..models.image_adapters import ImageAdapter, ImageSize, connection_image_adapter, image_adapter
@@ -25,7 +27,7 @@ from ..models.selection import select_model_for_purpose
 from ..observability.model_context import model_call_scope
 from ..secret_store import SecretStoreUnavailable
 from ..workspace import resolve_db_path
-from .image_assets import begin_generation, persist_images
+from .image_assets import _operation_selection, begin_generation, persist_images
 
 log = logging.getLogger(__name__)
 _CREDENTIALS_ERROR = "模型凭证不可用，请检查图片模型设置"
@@ -176,6 +178,32 @@ def _request_digest(prompt: str, profile_id: str | None, size: ImageSize, source
     return hashlib.sha256(json_dump(identity).encode()).hexdigest()
 
 
+def _chat_digest(prompt: str, message_id: int, source: dict | None) -> str:
+    digest = _request_digest(prompt, None, 'auto', message_id)
+    if source is not None:
+        digest = hashlib.sha256(json_dump([digest, source['kind'], source['id'], source['sha256']]).encode()).hexdigest()
+    return 'chat-v1:' + digest
+
+
+def enqueue_chat_proposal(conn: Connection, proposal: dict, message_id: int, cid: int, source: dict | None) -> None:
+    """在原回复及运行绑定的写事务中保存尚未发出的任务。"""
+    conn.execute("INSERT INTO image_studio_tasks(id,conversation_id,request_hash,prompt,source_asset_id,status) "
+                 "VALUES (?,?,?,?,?,'running')", (proposal['request_id'], cid,
+                 _chat_digest(proposal['prompt'], message_id, source), proposal['prompt'],
+                 source['id'] if source and source['kind'] == 'generated' else None))
+
+
+_CHAT_BINDING = """SELECT t.*,p.assistant_message_id,
+        json_extract(u.payload_json,'$.image_edit_source') edit_source,o.status operation_status
+    FROM image_studio_tasks t JOIN chat_image_proposals p ON p.request_id=t.id AND p.prompt=t.prompt
+    JOIN chat_messages u ON u.id=p.user_message_id AND u.conversation_id=t.conversation_id AND u.role='user'
+    JOIN chat_messages a ON a.id=p.assistant_message_id AND a.conversation_id=t.conversation_id AND a.role='assistant'
+    JOIN agent_execution_runs r ON r.user_message_id=u.id AND r.assistant_message_id=a.id AND r.conversation_id=t.conversation_id
+    LEFT JOIN chat_image_operations o ON o.id=t.id
+    WHERE t.request_hash GLOB 'chat-v1:*' AND json_extract(u.payload_json,'$.chat_image_request_id')=t.id
+      AND NOT EXISTS (SELECT 1 FROM image_studio_deleted_requests d WHERE d.id=t.id)"""
+
+
 def confirmed_chat_proposal_prompt(conn: Connection, assistant_message_id: int, proposal: Row) -> str | None:
     """Recover the prompt only after its exact Chat confirmation produced a Studio image."""
     prompt = proposal["prompt"]
@@ -190,10 +218,10 @@ def confirmed_chat_proposal_prompt(conn: Connection, assistant_message_id: int, 
            JOIN chat_image_operations o ON o.id=t.id AND o.conversation_id=t.conversation_id
            JOIN chat_image_assets a ON a.operation_id=o.id AND a.conversation_id=o.conversation_id
            JOIN chat_messages m ON m.id=a.message_id AND m.conversation_id=a.conversation_id AND m.role='assistant'
-           WHERE t.id=? AND t.request_hash=? AND t.prompt=?
+           WHERE t.id=? AND t.request_hash IN (?,?) AND t.prompt=?
              AND t.source_asset_id IS NULL AND t.status='done' AND o.status='done'
            LIMIT 1""",
-        (proposal["request_id"], digest, prompt),
+        (proposal["request_id"], digest, 'chat-v1:' + digest, prompt),
     ).fetchone()
     return prompt if success else None
 
@@ -207,6 +235,12 @@ def record_chat_submission_failure(message_id: int, request_id: str, reason: str
             "JOIN chat_messages m ON m.id=p.assistant_message_id "
             "WHERE p.assistant_message_id=? AND p.request_id=?", (message_id, request_id),
         ).fetchone()
+        if proposal is not None and conn.execute(
+            "UPDATE image_studio_tasks SET status='failed',error=? WHERE id=? AND status='running' "
+            "AND id IN (SELECT id FROM (" + _CHAT_BINDING + ") WHERE assistant_message_id=? AND operation_status IS NULL)",
+            (reason, request_id, message_id),
+        ).rowcount:
+            return True
         if proposal is None or conn.execute(
             "SELECT 1 FROM image_studio_tasks WHERE id=? UNION ALL "
             "SELECT 1 FROM chat_image_operations WHERE id=? UNION ALL "
@@ -231,11 +265,126 @@ def retryable_chat_proposal_prompt(conn: Connection, assistant_message_id: int, 
         "AND NOT EXISTS (SELECT 1 FROM image_studio_deleted_requests d WHERE d.id=t.id)",
         (assistant_message_id, proposal["request_id"], proposal["prompt"]),
     ).fetchone()
-    if task is None or task["request_hash"] != _request_digest(
-        proposal["prompt"], task["profile_id"], task["size"], assistant_message_id,
-    ):
+    if task is None:
         return None
-    return proposal["prompt"]
+    digest = _request_digest(proposal["prompt"], task["profile_id"], task["size"], assistant_message_id)
+    return proposal['prompt'] if task['request_hash'] in (digest, 'chat-v1:' + digest) else None
+
+
+def _claim_chat_request(task: Row, connection: dict) -> bool:
+    # 两个进程可以同时准备模型，但只有持有写锁并成功插入 operation 的进程可以调用。
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        claimed = conn.execute(
+            'INSERT INTO chat_image_operations(id,conversation_id,selection_json) '
+            'SELECT id,conversation_id,? FROM (' + _CHAT_BINDING + ') '
+            "WHERE id=? AND request_hash=? AND status='running' AND operation_status IS NULL",
+            (json_dump(_operation_selection(connection)), task['id'], task['request_hash']),
+        )
+        if claimed.rowcount:
+            conn.execute('UPDATE image_studio_tasks SET model_name=? WHERE id=?', (connection['model_name'], task['id']))
+        return bool(claimed.rowcount)
+
+
+def _schedule_chat_proposal(message_id: int, request_id: str) -> bool:
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        task = conn.execute(_CHAT_BINDING + ' AND t.id=? AND a.id=?', (request_id, message_id)).fetchone()
+        if task is None:
+            return False
+        source = json.loads(task['edit_source']) if task['edit_source'] else None
+        if task['request_hash'] != _chat_digest(task['prompt'], message_id, source):
+            return True
+        if task['operation_status'] == 'done' and task['status'] in ('running', 'uncertain'):
+            # persist_images 已提交且回复绑定前中断，直接补齐结果，不打开模型连接。
+            repaired = conn.execute('UPDATE chat_image_assets SET message_id=? WHERE operation_id=? AND conversation_id=?',
+                                    (message_id, request_id, task['conversation_id']))
+            if repaired.rowcount:
+                conn.execute("UPDATE image_studio_tasks SET status='done',error='' WHERE id=?", (request_id,))
+            return True
+        if task['status'] != 'running' or task['operation_status'] is not None:
+            return True
+    workspace = resolve_db_path()
+    if not _reserve(workspace, request_id, task['conversation_id']):
+        if is_running(request_id):
+            return True
+        raise StudioBusy('工作台正忙，本次图片未提交。请在当前图片任务结束后重试。')
+    try:
+        if source is not None:
+            from .chat_image_edit import prepare_chat_edit
+            connection, render = prepare_chat_edit(source=source, conversation_id=task['conversation_id'],
+                                                   operation_id=request_id, prompt=task['prompt'])
+        else:
+            connection = bind_image_selection('image.generate', None, comparison_key=None, resolver=resolve_purpose_connection)
+            adapter = connection_image_adapter(connection)
+            call = ModelRequest(messages=[AgentMessage(role='user', content=task['prompt'])], image_generation=True,
+                                image_size=adapter.size_for_wire('generate', task['size']), allow_option_fallback=False)
+
+            async def render():
+                async with adapter.open(connection) as provider:
+                    return await provider.generate(call)
+
+        worker = asyncio.create_task(_execute_chat(task, connection, render), name=f'image-studio-{request_id}')
+        with _lock:
+            _active[workspace] = (request_id, task['conversation_id'], worker)
+        worker.add_done_callback(lambda finished: _retire(workspace, finished))
+    finally:
+        release_edit(request_id)
+    return True
+
+
+async def _execute_chat(task: Row, connection: dict, render: Callable[[], Awaitable[ModelResponse]]) -> None:
+    if not _claim_chat_request(task, connection):
+        return
+    task_id, message_id = task['id'], task['assistant_message_id']
+    try:
+        with model_call_scope(connection, task_id, selection_reason=connection.get('selection_reason', '')):
+            response = await render()
+        result = persist_images(task_id, response, connection['model_name'], prompt=task['prompt'])
+        _publish(task_id, task['conversation_id'], result, '', message_id)
+    except asyncio.CancelledError:
+        _set_error(task_id, 'uncertain', _UNCERTAIN, message_id)
+        raise
+    except Exception as exc:
+        upstream = exc.__cause__ if isinstance(exc, ModelProviderError) else exc
+        error = image_request_error(upstream) if isinstance(upstream, APIError) else exc
+        rejected = isinstance(error, ImageRequestError) and error.definitely_rejected
+        _set_error(task_id, 'failed' if rejected else 'uncertain', str(error) if rejected else _UNCERTAIN, message_id)
+
+
+async def resume_chat_proposal(message_id: int, request_id: str) -> bool:
+    """按持久的原消息绑定恢复任务，返回是否识别为新版任务。"""
+    try:
+        while True:
+            try:
+                return _schedule_chat_proposal(message_id, request_id)
+            except StudioBusy:
+                # 恢复扫描可能遇到在用的编辑或生图槽位，待其释放后重新核对持久状态。
+                while current_task_id() is not None:
+                    await asyncio.sleep(0.1)
+    except (ValueError, SecretStoreUnavailable) as exc:
+        reason = submission_error_message(exc)
+        if record_chat_submission_failure(message_id, request_id, reason):
+            from ..db import row_to_dict
+            from .service import fail_image_proposal
+            with connect() as conn:
+                message = row_to_dict(conn.execute('SELECT * FROM chat_messages WHERE id=?', (message_id,)).fetchone())
+            if message is not None:
+                fail_image_proposal(message, reason)
+        return True
+
+
+async def recover_chat_proposals() -> None:
+    """启动时按当前用户工作区顺序恢复可执行任务和待绑定结果。"""
+    with connect() as conn:
+        rows = conn.execute(_CHAT_BINDING + " AND (t.status='running' OR (t.status='uncertain' AND o.status='done')) "
+                            "ORDER BY t.created_at,t.id").fetchall()
+    for row in rows:
+        await resume_chat_proposal(row['assistant_message_id'], row['id'])
+        with _lock:
+            active = _live_generation(resolve_db_path())
+        if active and active[0] == row['id']:
+            await asyncio.shield(active[2])
 
 
 async def submit_chat_proposal(message_id: int, request_id: str) -> str:
@@ -243,11 +392,9 @@ async def submit_chat_proposal(message_id: int, request_id: str) -> str:
 
     返回图片任务编号；模型未配置、工作台正忙等情况抛出 ``ValueError`` 或 ``SecretStoreUnavailable``。
     """
-    with connect() as conn:
-        prompt = _proposal_prompt(conn, message_id, request_id)
-        conversation_id = conn.execute("SELECT conversation_id FROM chat_messages WHERE id=?", (message_id,)).fetchone()[0]
-    request = GenerateIn(request_id=request_id, prompt=prompt)
-    return await submit(request, source_message_id=message_id, conversation_id=conversation_id)
+    if not _schedule_chat_proposal(message_id, request_id):
+        raise StudioConflict('原图片任务未提交，请重新发送生成请求。')
+    return request_id
 
 
 async def submit(request: GenerateIn, *, source_message_id: int | None = None, conversation_id: int | None = None) -> str:

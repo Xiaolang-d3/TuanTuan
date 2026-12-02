@@ -94,6 +94,25 @@ def test_task_center_jobs_are_private_prioritized_and_pageable(clients):
     assert changed["notification_key"] != page["items"][2]["notification_key"]
 
 
+def test_pending_attachment_edit_is_queued_until_dispatch(clients):
+    owner, _, owner_id = clients
+    with use_workspace(owner_id, ensure_workspace(owner_id)), db.connect() as conn:
+        cid = _conversation(conn)
+        user = conn.execute(
+            "INSERT INTO chat_messages(conversation_id,role,content,payload_json) VALUES (?,'user','换背景',?)",
+            (cid, db.json_dump({'image_edit_source': {'kind': 'attachment', 'id': 'upload'}})),
+        ).lastrowid
+        conn.execute("INSERT INTO chat_image_proposals(request_id,user_message_id,prompt) VALUES ('edit',?,'换背景')", (user,))
+        conn.execute("INSERT INTO image_studio_tasks(id,conversation_id,request_hash,prompt,status) "
+                     "VALUES ('edit',?,'chat-v1:test','换背景','running')", (cid,))
+    item, = owner.get('/task-center').json()['items']
+    assert (item['kind'], item['status']) == ('image.edit', 'queued')
+    with use_workspace(owner_id, ensure_workspace(owner_id)), db.connect() as conn:
+        conn.execute("INSERT INTO chat_image_operations(id,conversation_id) VALUES ('edit',?)", (cid,))
+    item, = owner.get('/task-center').json()['items']
+    assert item['status'] == 'outcome_unknown'
+
+
 def test_task_center_images_use_existing_receipts_never_submit_or_write(clients, monkeypatch):
     owner, other, owner_id = clients
 
