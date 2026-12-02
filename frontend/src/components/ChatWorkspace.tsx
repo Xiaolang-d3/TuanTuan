@@ -3,7 +3,7 @@ import { CheckCircle2, Download, History, Plus, TriangleAlert, X } from "lucide-
 import { useCallback, useState } from "react";
 import { AttachmentPreviewContext, AttachmentPreviewDialog } from "../features/chat/AttachmentPreviewDialog";
 import { DocumentReviewPanel } from "../features/chat/DocumentReviewPanel";
-import { AssetOriginalContext, LatestGeneratedImageContext } from "../features/chat/GeneratedImage";
+import { AssetOriginalContext, LatestGeneratedImageContext, ProposalGalleryContext } from "../features/chat/GeneratedImage";
 import { AttachmentThumbnailContext } from "../features/chat/HistoryAttachment";
 import { DeleteTurnContext, QuoteSelectionContext, ResearchPanel, ResearchPanelActionsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
 import { ResultDialog } from "../features/chat/ResultDialog";
@@ -77,7 +77,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
   const { presentationService, pptSelected, quickMode, quickBusy, modelScope, submittedJob, reuseQuickPpt } = quickPresentation;
   const attachmentInput = useComposerAttachments({ ...props, pendingAttachments, onUpload: attachments.uploadAttachment }, quickMode, quickBusy);
   const {
-    expandedPreview, setExpandedPreview, gallery, resultSelection, setResultSelection,
+    expandedPreview, setExpandedPreview, gallery, registerProposalGallery, resultSelection, setResultSelection,
     conversationListOpen, setConversationListOpen, researchPanelOpen, activeResearch,
     scrolling, openResearchDetails, closeResearchDetails,
   } = useWorkspacePanels({ ...props, pendingAttachments });
@@ -98,6 +98,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       <DeleteTurnContext.Provider value={props.onDeleteTurn ?? null}>
       <AttachmentPreviewContext.Provider value={setExpandedPreview}>
       <LatestGeneratedImageContext.Provider value={props.messages.flatMap(message => message.payload?.agent?.assets ?? []).at(-1)?.id}>
+      <ProposalGalleryContext.Provider value={registerProposalGallery}>
       <AssetOriginalContext.Provider value={props.onLoadAttachment}>
       <AttachmentThumbnailContext.Provider value={props.onLoadAttachmentThumbnail}>
       <ResultActionsContext.Provider value={props.onLoadResults ? (messageId, selector, saving) => setResultSelection({ messageId, selector, saving }) : null}>
@@ -219,6 +220,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       </ResultActionsContext.Provider>
       </AttachmentThumbnailContext.Provider>
       </AssetOriginalContext.Provider>
+      </ProposalGalleryContext.Provider>
       </LatestGeneratedImageContext.Provider>
       </AttachmentPreviewContext.Provider>
       </DeleteTurnContext.Provider>

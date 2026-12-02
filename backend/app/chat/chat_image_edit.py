@@ -24,7 +24,8 @@ _VISUAL = r'(?:图片|图像|照片|海报|画面|图中|图里|背景|前景|�
 _EDIT = re.compile(
     r'^(?:(?:请你|请|帮我|麻烦你?|给我)\s*)*'
     r'(?:(?:在|基于|按照|用)?(?:这张|上一张|刚才的|刚生成的|这幅|原)(?:图片|图像|照片|图|画)(?:片)?(?:上|里|中)?[，,：:\s]*)?'
-    rf'(?:(?:(?:把|将|给)[^。？?，,；;\n]{{0,40}})?{_VISUAL}[^。？?，,；;\n]{{0,20}}(?:改成|变成|换成|调成|调亮|调暗|改为|换为|替换为|去掉|移除|加上|换一下|换掉|调高|调低|改一下)|'
+    rf'(?:(?:(?:把|将|给)[^。？?，,；;\n]{{0,40}})?{_VISUAL}[^。？?，,；;\n]{{0,20}}(?:改成|变成|换成|调成|调亮|调暗|改为|换为|替换为|去掉|移除|加上|换一下|换掉|调高|调低|改一下|改得|调得|变得|弄得)|'
+    rf'让(?:(?:这张|上一张|刚才的|这幅|原)(?:图片|图像|照片|图|画)|{_VISUAL})[^。？?，,；;\n]{{0,10}}(?:变得|变成|更|再)[^。？?，,；;\n]{{1,20}}|'
     rf'(?:修改|编辑|调整|更换|替换|去掉|移除|擦除|删除|裁剪|裁切|调亮|调暗|模糊|虚化|改变|加深|淡化|放大|缩小|美化|抠出|保留|换)[^。？?，,；;\n]{{0,24}}{_VISUAL}|'
     r'(?:把|将)[^。？?，,；;\n]{1,40}(?:改成|换成|变成|改为|换为|替换为)(?:水彩|卡通|动漫|油画|素描|黑白|透明|[红蓝绿黄紫橙粉黑白灰]色)|'
     r'(?:在图[上里中]|给(?:这张图|图片|照片))[^。？?，,；;\n]{0,20}(?:加上?|添加|画上)|'
@@ -33,15 +34,27 @@ _EDIT = re.compile(
 _DISCUSSION = re.compile(r'[？?]|(?:怎么|如何|为什么|能否|是否|可不可以|能不能|提示词|教程|代码|脚本|网页|文档|这句话|可以吗|行吗|吗[。！!\s]*$|(?:不用|先别|不要|别|暂不)(?:真的|直接|实际)?(?:编辑|修改|改图|执行|动手|改)|只(?:给|写|要)(?:建议|说明|步骤))|\b(?:how to|prompt|tutorial|example|do not edit)\b', re.I)
 
 
+# 延后执行：“明天再编辑”等说明用户现在并不要求动手。
+_DEFER = re.compile(r'(?:晚点|之后|稍后|待会儿?|等会儿?|过会儿?|等一下|明天|明晚|后天|下(?:周|星期|月))\s*再')
+# 明确托付给助手的礼貌请求（“能帮我…吗？”）；不含“帮我/给我”的疑问仍视为讨论。
+_POLITE = re.compile(r'^(?:请问)?(?:你)?(?:能不能|能否|可不可以|可以|可否|能)(?:请)?(?=帮我|给我)')
+_POLITE_TAIL = re.compile(r'(?:吗|嘛)?[？?]?[。！!\s]*$')
+# 指向更早图片的位置描述，无法可靠定位时必须让用户重新指定。
+_OLDER_IMAGE = re.compile(r'第\s*[一二三四五六七八九十\d]+\s*(?:张|幅|个|版|次)|最早|最初|最开始|更早|之前(?:的|那)|倒数')
+
+
 def explicit_image_edit(text: str) -> bool:
     """判断用户文本是否直接要求实际修改视觉内容。"""
     text = _QUOTE.sub('□', text.strip())
+    polite = _POLITE.match(text)
+    if polite:
+        text = _POLITE_TAIL.sub('', text[polite.end():])
     return bool(_EDIT.match(text) and not any(pattern.search(text) for pattern in (
-        _DISCUSSION, _IMAGE_TIMING_CONSTRAINT, _COST_CONSTRAINT,
+        _DISCUSSION, _DEFER, _IMAGE_TIMING_CONSTRAINT, _COST_CONSTRAINT,
     )))
 
 
-def chat_edit_source(conversation_id: int, attachments: list[dict]) -> tuple[dict | None, str]:
+def chat_edit_source(conversation_id: int, attachments: list[dict], text: str = '') -> tuple[dict | None, str]:
     """从本轮已校验附件或当前会话最近成功的助手图中选源，歧义时返回澄清文本。"""
     if attachments:
         images = [item for item in attachments if item['kind'] == 'image']
@@ -68,6 +81,8 @@ def chat_edit_source(conversation_id: int, attachments: list[dict]) -> tuple[dic
                 ORDER BY m.id DESC LIMIT 2''', (conversation_id, settings['context_message_limit'], conversation_id)).fetchall()
     if not rows:
         return None, '请发送需要修改的原图，并勾选“模型看图”。'
+    if len(rows) == 2 and _OLDER_IMAGE.search(text):
+        return None, '对话里有多张图片，无法确定指的是哪一张，请发送需要修改的那一张原图并勾选“模型看图”。'
     if len(rows) == 2 and rows[0]['message_id'] == rows[1]['message_id']:
         return None, '上次回复有多张图片，请单独发送需要修改的那一张。'
     return {'kind': 'generated', 'id': rows[0]['id'], 'sha256': json.loads(rows[0]['metadata_json'])['sha256']}, ''

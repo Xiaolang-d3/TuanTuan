@@ -1,44 +1,60 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError } from "../../api/client";
 import { statusText, type StudioApi } from "../product/useImageWorkspace";
 import type { StudioTask } from "../product/imageStudioApi";
 import { ImageGenerationProgress } from "./ImageGenerationProgress";
 import { GeneratedImage } from "./GeneratedImage";
-import type { ChatImageProposal } from "./types";
+import type { ChatAttachment, ChatImageProposal } from "./types";
 import "./results.css";
 
 type ProposalStatus =
   | { kind: "checking" | "missing" | "readError" }
   | { kind: "task"; task: StudioTask };
 
-export function ImageProposal({ proposal, api, onOpenHistory }: {
+/** 瞬时读取失败时，对同一任务自动重查的最多次数；只读取状态，不会重新提交生成。 */
+const MAX_READ_FAILURES = 4;
+
+export function ImageProposal({ proposal, api, onOpenHistory, onAssets }: {
   proposal: ChatImageProposal;
   api: Pick<StudioApi, "task">;
   onOpenHistory: () => void;
+  onAssets?: (assets: ChatAttachment[]) => void;
 }) {
   const requestId = proposal.request_id;
   const [status, setStatus] = useState<ProposalStatus>({ kind: "checking" });
   const [readVersion, setReadVersion] = useState(0);
+  const onAssetsRef = useRef(onAssets);
+  onAssetsRef.current = onAssets;
 
   // 对话里的图片请求由后端直接提交，前端只读取任务状态：进行中展示动画，完成展示结果图。
   useEffect(() => {
     const controller = new AbortController();
     let timer: number | undefined;
+    let failures = 0;
     async function read() {
       try {
         const task = await api.task(requestId, controller.signal);
         if (controller.signal.aborted) return;
         if (task.id !== requestId) throw new Error("任务编号不一致");
+        failures = 0;
         setStatus({ kind: "task", task });
         if (task.status === "running") timer = window.setTimeout(read, 2000);
       } catch (error) {
         if (controller.signal.aborted) return;
-        setStatus(error instanceof ApiError && error.status === 404 ? { kind: "missing" } : { kind: "readError" });
+        if (error instanceof ApiError && error.status === 404) { setStatus({ kind: "missing" }); return; }
+        failures += 1;
+        if (failures < MAX_READ_FAILURES) { timer = window.setTimeout(read, 2000 * failures); return; }
+        setStatus({ kind: "readError" });
       }
     }
     void read();
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [api, requestId, readVersion]);
+
+  const doneAssets = status.kind === "task" && status.task.status === "done" ? status.task.assets : null;
+  useEffect(() => {
+    onAssetsRef.current?.(doneAssets ?? []);
+  }, [doneAssets]);
 
   function checkStatus() {
     setStatus({ kind: "checking" });
