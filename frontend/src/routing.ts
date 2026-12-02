@@ -19,7 +19,7 @@ export function isPublicEntryHash(hash: string): boolean {
   return isProductIntroHash(hash) || isPrivacyPolicyHash(hash);
 }
 
-export type SettingsPage = "overview" | "account" | "model" | "agent" | "appearance" | "channels" | "extensions" | "memory";
+export type SettingsPage = "overview" | "account" | "model" | "agent" | "appearance" | "channels" | "extensions" | "memory" | "personalization";
 
 export type AppRoute =
   | { section: "dashboard"; page?: "records" }
@@ -78,6 +78,7 @@ export function parseAppHash(hash: string): AppRoute | null {
     return { section: "settings", page: "model" };
   }
   if (path === "settings/appearance") return { section: "settings", page: "appearance" };
+  if (path === "settings/personalization") return { section: "settings", page: "personalization" };
   if (path === "settings/agent") return { section: "settings", page: "agent" };
   if (path === "settings/account") return { section: "settings", page: "account" };
   if (path === "settings/channels") return { section: "settings", page: "channels" };

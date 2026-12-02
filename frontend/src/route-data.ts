@@ -26,6 +26,7 @@ export function requiredDataForRoute(route: AppRoute): RouteDataKey[] {
       if (route.page === "channels") return [];
       if (route.page === "memory") return [];
       if (route.page === "appearance") return [];
+      if (route.page === "personalization") return [];
       if (route.page === "agent") return ["agentSettings", "conversations", "capabilities", "attachmentConfig"];
       if (route.page === "model") return ["agentSettings", "modelMonitor", "modelCapabilities", "conversations", "capabilities", "attachmentConfig"];
       if (route.page === "overview") return ["library", "agentSettings", "conversations", "capabilities", "attachmentConfig"];

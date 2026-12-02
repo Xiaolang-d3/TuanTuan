@@ -4,6 +4,7 @@ import { useConversationModels } from "./useConversationModels";
 import { ModelSettingsRoute } from "./ModelSettingsRoute";
 import { useTheme } from "../features/appearance/ThemeProvider";
 import { AppearanceSettingsPage } from "../features/settings/AppearanceSettingsPage";
+import { PersonalizationSettingsPage } from "../features/settings/PersonalizationSettingsPage";
 import { AgentKernelSettings } from "../features/settings/AgentKernelSettings";
 import { WeixinSettingsPage } from "../features/settings/WeixinSettingsPage";
 import { useWeixinBot } from '../features/chat/useWeixinBot';
@@ -426,6 +427,7 @@ export function App({
       extensions: { title: "扩展中心", description: "管理技能、插件与 MCP，预览新的工作方式" },
       channels: { title: "消息渠道", description: "连接微信，在手机上向团团派任务" },
       appearance: { title: "外观", description: "统一设置所有模块的主题" },
+      personalization: { title: "个性化", description: "调整对话里的界面细节，如图片生成中的动画" },
       account: { title: "账号与安全", description: "管理跟随登录账号的昵称、头像和密码" },
       model: { title: "模型设置", description: "填写服务地址、API Key，选择使用的模型" },
       agent: { title: "智能体设置", description: "设置新对话的执行内核，查看 Agent 任务、工具使用和异常原因" },
@@ -835,6 +837,7 @@ export function App({
                 />
               ) : null}
               {appRoute.page === "appearance" ? <AppearanceSettingsPage /> : null}
+              {appRoute.page === "personalization" ? <PersonalizationSettingsPage /> : null}
               {appRoute.page === "extensions" ? <ExtensionsPage key={appRoute.activityJobId} activityJobId={appRoute.activityJobId} /> : null}
               {appRoute.page === "channels" ? <WeixinSettingsPage key={`${apiBase}:${user.id}`} apiBase={apiBase} accessToken={accessToken} channel={weixinChannel} /> : null}
               {appRoute.page === "account" ? (

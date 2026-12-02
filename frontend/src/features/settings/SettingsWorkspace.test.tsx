@@ -41,6 +41,12 @@ describe("SettingsOverview", () => {
     expect(onOpen).toHaveBeenCalledWith("account");
   });
 
+  it("opens the personalization page from its own entry", () => {
+    const { onOpen } = renderOverview();
+    fireEvent.click(screen.getByRole("button", { name: /^个性化/ }));
+    expect(onOpen).toHaveBeenCalledWith("personalization");
+  });
+
   it("opens a dedicated global appearance page without adding sidebar children", () => {
     const { onOpen } = renderOverview();
     fireEvent.click(screen.getByRole("button", { name: /外观/ }));

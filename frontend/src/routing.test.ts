@@ -101,6 +101,13 @@ describe("model settings route", () => {
   });
 });
 
+describe("personalization settings", () => {
+  it("opens and serializes its own settings route", () => {
+    expect(parseAppHash("#/settings/personalization")).toEqual({ section: "settings", page: "personalization" });
+    expect(appRouteHash({ section: "settings", page: "personalization" })).toBe("#/settings/personalization");
+  });
+});
+
 describe("global appearance", () => {
   it("opens and serializes its own settings route", () => {
     expect(parseAppHash("#/settings/appearance")).toEqual({ section: "settings", page: "appearance" });

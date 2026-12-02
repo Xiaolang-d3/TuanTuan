@@ -10,6 +10,7 @@ import {
   Info,
   MessageCircle,
   Palette,
+  Sparkles,
   ShieldCheck,
   TriangleAlert
 } from "lucide-react";
@@ -29,7 +30,8 @@ const pageLabels: Record<Exclude<SettingsPage, "overview">, string> = {
   account: "账号与安全",
   model: "模型设置",
   agent: "智能体设置",
-  memory: "记忆与个性化"
+  memory: "记忆与个性化",
+  personalization: "个性化"
 };
 
 export function SettingsWorkspace({ page, children, onBack }: WorkspaceProps) {
@@ -114,6 +116,11 @@ export function SettingsOverview({
         <button className="settings-entry-card appearance" type="button" onClick={() => onOpen("appearance")}>
           <span className="settings-entry-icon"><Palette size={20} aria-hidden="true" /></span>
           <span className="settings-entry-copy"><span className="settings-entry-title"><strong>外观</strong></span><span className="settings-entry-primary">全局主题</span></span>
+          <ChevronRight size={17} aria-hidden="true" />
+        </button>
+        <button className="settings-entry-card personalization" type="button" onClick={() => onOpen("personalization")}>
+          <span className="settings-entry-icon"><Sparkles size={20} aria-hidden="true" /></span>
+          <span className="settings-entry-copy"><span className="settings-entry-title"><strong>个性化</strong></span><span className="settings-entry-primary">图片生成中的动画</span></span>
           <ChevronRight size={17} aria-hidden="true" />
         </button>
       </div>

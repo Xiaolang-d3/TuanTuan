@@ -36,6 +36,7 @@ describe("requiredDataForRoute", () => {
     expect(requiredDataForRoute({ section: "works" })).toEqual([]);
     expect(requiredDataForRoute({ section: "skills" })).toEqual(["capabilities"]);
     expect(requiredDataForRoute({ section: "settings", page: "appearance" })).toEqual([]);
+    expect(requiredDataForRoute({ section: "settings", page: "personalization" })).toEqual([]);
   });
 });
 
