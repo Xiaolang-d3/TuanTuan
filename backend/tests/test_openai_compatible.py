@@ -39,6 +39,19 @@ class OpenAICompatibleProviderTest(unittest.TestCase):
         self.assertIn("ask_user", SYSTEM_PROMPT)
         self.assertIn("不要猜测后继续", SYSTEM_PROMPT)
 
+    def test_chat_request_describes_image_capabilities_and_configuration(self) -> None:
+        provider = OpenAICompatibleProvider(api_key="test-key", model="grok-4.7")
+        arguments = provider._request_arguments(
+            ModelRequest(messages=[AgentMessage(role="user", content="你会生成图片吗")])
+        )
+
+        system_message = arguments["messages"][0]
+        self.assertEqual(system_message["role"], "system")
+        self.assertIn("内置对话支持直接生成图片和编辑图片", system_message["content"])
+        self.assertIn("需要配置支持对应操作的图片模型", system_message["content"])
+        self.assertIn("未获知配置状态时，只说明配置条件", system_message["content"])
+        self.assertIn("只有实际收到图片结果后才能声称已经生成或编辑", system_message["content"])
+
     def test_system_prompt_does_not_name_lane_tools(self) -> None:
         for name in (
             "analyze_resume_against_jd",
