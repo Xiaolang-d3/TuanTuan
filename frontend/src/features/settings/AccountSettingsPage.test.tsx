@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountSettingsPage } from "./AccountSettingsPage";
 import { cookieSessionReference, SESSION_HEADER } from "../../api/sessionHeaders";
 import type { AuthUser } from "../../components/AuthGate";
@@ -26,7 +26,15 @@ function props(overrides: Partial<Parameters<typeof AccountSettingsPage>[0]> = {
   };
 }
 
+function stubAccountFetch(handler?: (input: RequestInfo | URL, init?: RequestInit) => unknown) {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/auth/email-otp/status")) return Response.json({ available: false, enabled: false });
+    return handler?.(input, init);
+  }));
+}
+
 describe("AccountSettingsPage", () => {
+  beforeEach(() => stubAccountFetch());
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
@@ -34,19 +42,94 @@ describe("AccountSettingsPage", () => {
   });
 
   it("offers QQ binding for an eligible local account", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"detail":"暂时不能连接 QQ"}', { status: 503 })));
+    stubAccountFetch(vi.fn(async () => new Response('{"detail":"暂时不能连接 QQ"}', { status: 503 })));
     render(<AccountSettingsPage {...props({ apiBase: window.location.origin, account: { ...account, qq_enabled: true, qq_bound: false } })} />);
     fireEvent.click(screen.getByRole("button", { name: "绑定 QQ" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("暂时不能连接 QQ");
     expect(fetch).toHaveBeenCalledWith(`${window.location.origin}/auth/qq/bind/start`, expect.objectContaining({ method: "POST" }));
   });
 
-  it("shows QQ-only accounts without a fictitious email or a change-password form", () => {
+  it("shows QQ-only accounts without email or password settings", () => {
     render(<AccountSettingsPage {...props({ apiBase: window.location.origin, account: { ...account, email: "internal@qq.tuantuan.invalid", qq_only: true, qq_enabled: true, qq_bound: true } })} />);
     expect(screen.getByText("已绑定 QQ")).toBeInTheDocument();
     expect(screen.queryByText("internal@qq.tuantuan.invalid")).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "修改密码" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "邮箱验证码登录" })).not.toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "绑定 QQ" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the mailbox visible without a password form for a code-only account", () => {
+    render(<AccountSettingsPage {...props({ account: { ...account, password_enabled: false } })} />);
+    expect(screen.getByText(account.email)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "修改密码" })).not.toBeInTheDocument();
+  });
+
+  it("enables email code login after confirming a code and reads the enabled state on a new visit", async () => {
+    let enabled = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      expect(new Headers(init?.headers).get(SESSION_HEADER)).toBe("account-session");
+      if (path === "/auth/email-otp/status") return Response.json({ available: true, enabled });
+      expect(init?.method).toBe("POST");
+      const body = JSON.parse(String(init?.body));
+      if (path === "/auth/email-otp/enable/request") {
+        if (body.current_password === "wrong-password") return Response.json({ detail: "当前密码不正确" }, { status: 400 });
+        expect(body).toEqual({ current_password: "current-test-password" });
+        return Response.json({ ok: true });
+      }
+      expect(path).toBe("/auth/email-otp/enable/confirm");
+      expect(body).toEqual({ code: "012345" });
+      enabled = true;
+      return Response.json({ enabled });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const options = props({ apiBase: window.location.origin, accessToken: cookieSessionReference("account-session") });
+    const { unmount } = render(<AccountSettingsPage {...options} />);
+    const enableButton = await screen.findByRole("button", { name: "开通邮箱验证码登录" });
+    fireEvent.click(enableButton);
+    const password = screen.getByLabelText("开通所需的当前密码");
+    expect(password).toHaveFocus();
+    expect(password).toHaveAttribute("autocomplete", "current-password");
+    fireEvent.change(password, { target: { value: "wrong-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送验证码" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("当前密码不正确");
+    fireEvent.change(password, { target: { value: "current-test-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送验证码" }));
+    const code = await screen.findByRole("textbox", { name: "邮箱验证码" });
+    expect(code).toHaveFocus();
+    expect(code).toHaveAttribute("autocomplete", "one-time-code");
+    expect(screen.queryByLabelText("开通所需的当前密码")).not.toBeInTheDocument();
+    fireEvent.change(code, { target: { value: "123" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认开通" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("请输入 6 位数字验证码");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    fireEvent.change(code, { target: { value: "012345" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认开通" }));
+    expect(await screen.findByText("已开通", { exact: true })).toHaveFocus();
+    expect(options.onPasswordChanged).not.toHaveBeenCalled();
+    unmount();
+    render(<AccountSettingsPage {...options} />);
+    expect(await screen.findByText("已开通", { exact: true })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "开通邮箱验证码登录" })).not.toBeInTheDocument();
+  });
+
+  it("clears the verification step when the owner cancels setup", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/status")
+      ? Response.json({ available: true, enabled: false })
+      : Response.json({ ok: true })));
+    render(<AccountSettingsPage {...props()} />);
+    const enableButton = await screen.findByRole("button", { name: "开通邮箱验证码登录" });
+    fireEvent.click(enableButton);
+    fireEvent.change(screen.getByLabelText("开通所需的当前密码"), { target: { value: "current-test-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送验证码" }));
+    fireEvent.change(await screen.findByLabelText("邮箱验证码"), { target: { value: "012345" } });
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    const restart = screen.getByRole("button", { name: "开通邮箱验证码登录" });
+    expect(restart).toHaveFocus();
+    fireEvent.click(restart);
+    expect(screen.getByLabelText("开通所需的当前密码")).toHaveValue("");
+    expect(screen.queryByLabelText("邮箱验证码")).not.toBeInTheDocument();
   });
 
   it("keeps account identity separate from the career profile", () => {
@@ -82,7 +165,7 @@ describe("AccountSettingsPage", () => {
   it("saves a nickname to the signed-in account", async () => {
     const onAccountChange = vi.fn();
     const nextUser = { ...account, display_name: "小林" };
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    stubAccountFetch(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       expect(String(input)).toBe("https://app.example.com/auth/me");
       expect(init?.method).toBe("PATCH");
       expect(JSON.parse(String(init?.body))).toEqual({ display_name: "小林" });
@@ -99,7 +182,7 @@ describe("AccountSettingsPage", () => {
 
   it("rejects mismatched new passwords before calling the API", () => {
     const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
+    stubAccountFetch(fetchMock);
     render(<AccountSettingsPage {...props()} />);
 
     fireEvent.change(screen.getByLabelText("当前密码"), { target: { value: "old-password" } });
@@ -114,7 +197,7 @@ describe("AccountSettingsPage", () => {
   it("keeps the session after a successful password change", async () => {
     const onPasswordChanged = vi.fn();
     const nextUser = { ...account, display_name: "小林" };
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    stubAccountFetch(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       expect(String(input)).toBe("https://app.example.com/auth/me/password");
       expect(init?.method).toBe("POST");
       expect(JSON.parse(String(init?.body))).toEqual({ current_password: "old-password", new_password: "rkt9876543!" });
@@ -135,7 +218,7 @@ describe("AccountSettingsPage", () => {
     const apiBase = window.location.origin;
     const expiresAt = 1_800_000_000;
     const onPasswordChanged = vi.fn();
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    stubAccountFetch(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       expect(String(input)).toBe(`${apiBase}/auth/me/password`);
       const headers = new Headers(init?.headers);
       expect(headers.get(SESSION_HEADER)).toBe("old-session");
@@ -171,7 +254,7 @@ describe("AccountSettingsPage", () => {
   it("uploads an avatar for the current account", async () => {
     const onAccountChange = vi.fn();
     const nextUser = { ...account, has_avatar: true };
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    stubAccountFetch(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       expect(String(input)).toBe("https://app.example.com/auth/me/avatar");
       expect(init?.method).toBe("POST");
       expect(init?.body).toBeInstanceOf(FormData);
@@ -190,7 +273,7 @@ describe("AccountSettingsPage", () => {
 
   it("checks the avatar locally before uploading", () => {
     const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
+    stubAccountFetch(fetchMock);
     render(<AccountSettingsPage {...props()} />);
     const file = new File([new Uint8Array(2 * 1024 * 1024 + 1)], "face.png", { type: "image/png" });
     fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
@@ -219,7 +302,7 @@ describe("AccountSettingsPage", () => {
     const nextUser = { ...account, has_avatar: true };
     const png = new File([new Uint8Array(1024)], "nailong-cheer.png", { type: "image/png" });
     raster.presetAvatarFile.mockResolvedValue(png);
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    stubAccountFetch(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       expect(String(input)).toBe("https://app.example.com/auth/me/avatar");
       expect(init?.method).toBe("POST");
       const sent = (init?.body as FormData).get("file") as File;
@@ -242,7 +325,7 @@ describe("AccountSettingsPage", () => {
     const onAccountChange = vi.fn();
     const fetchMock = vi.fn();
     raster.presetAvatarFile.mockRejectedValue(new Error("头像素材加载失败"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubAccountFetch(fetchMock);
 
     render(<AccountSettingsPage {...props({ onAccountChange })} />);
     const cheff = within(screen.getByRole("group", { name: "奶龙头像" })).getByRole("button", { name: "使用开心奶龙" });
@@ -257,7 +340,7 @@ describe("AccountSettingsPage", () => {
   it("clears the built-in selection once a photo is uploaded", async () => {
     const nextUser = { ...account, has_avatar: true };
     raster.presetAvatarFile.mockResolvedValue(new File([new Uint8Array(64)], "nailong-wink.png", { type: "image/png" }));
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ user: nextUser }), { status: 200 })));
+    stubAccountFetch(vi.fn(async () => new Response(JSON.stringify({ user: nextUser }), { status: 200 })));
 
     render(<AccountSettingsPage {...props()} />);
     const picker = screen.getByRole("group", { name: "奶龙头像" });

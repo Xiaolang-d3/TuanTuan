@@ -1,5 +1,5 @@
 import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
-import { Eye, EyeOff, Lock, Moon, Sun, UserRound } from "lucide-react";
+import { Eye, EyeOff, Lock, Mail, Moon, Sun, UserRound } from "lucide-react";
 import qqConnectLogo from "./qq-connect-logo.png";
 import { ApiError, createApiClient } from "../api/client";
 import { COOKIE_SESSION_MARKER, SESSION_HEADER, supportsCookieSession } from "../api/sessionHeaders";
@@ -19,8 +19,8 @@ import { legacyPasswordMaxLength, newPasswordError } from "../features/auth/pass
 export type { AuthUser } from "../features/auth/session";
 import "./auth-gate.css";
 
-type AuthConfig = { enabled: boolean; setup_required: boolean; registration_open?: boolean; qq_enabled?: boolean };
-type FieldErrors = { email?: string; password?: string; passwordConfirmation?: string };
+type AuthConfig = { enabled: boolean; setup_required: boolean; registration_open?: boolean; qq_enabled?: boolean; email_otp_available?: boolean };
+type FieldErrors = { email?: string; password?: string; passwordConfirmation?: string; code?: string };
 type LoginIssue = { kind: "credentials" | "unregistered" | "network" | "throttled" | "exists" | "generic"; message: string; field?: keyof FieldErrors; retryAfterSeconds?: number };
 
 const rememberedEmailKey = "tuantuan-remembered-email";
@@ -101,6 +101,11 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   const [email, setEmail] = useState(rememberedEmail);
   const [rememberEmail, setRememberEmail] = useState(Boolean(rememberedEmail));
   const [password, setPassword] = useState("");
+  const [useEmailCode, setUseEmailCode] = useState(false);
+  const [codeRequested, setCodeRequested] = useState(false);
+  const [code, setCode] = useState("");
+  const showEmailOtp = config?.email_otp_available === true && !creating && !bindingQq && !config.setup_required;
+  const emailOtp = showEmailOtp && useEmailCode;
   const [passwordConfirmation, setPasswordConfirmation] = useState("");
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -117,6 +122,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   const [mascotReaction, setMascotReaction] = useState<{ expression: "concerned" | "cheerful" } | null>(null);
   const emailInputRef = useRef<HTMLInputElement>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
+  const codeInputRef = useRef<HTMLInputElement>(null);
   const passwordConfirmationRef = useRef<HTMLInputElement>(null);
   const qqChoiceHeadingRef = useRef<HTMLHeadingElement>(null);
 
@@ -187,7 +193,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
     if (busy || !focusAfterSubmit.current) return;
     const field = focusAfterSubmit.current;
     focusAfterSubmit.current = null;
-    const inputs = { email: emailInputRef, password: passwordInputRef, passwordConfirmation: passwordConfirmationRef };
+    const inputs = { email: emailInputRef, password: passwordInputRef, passwordConfirmation: passwordConfirmationRef, code: codeInputRef };
     inputs[field].current?.focus();
   }, [busy]);
 
@@ -217,6 +223,9 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
     submitController.current?.abort();
     submitController.current = null;
     setBusy(false);
+    setUseEmailCode(false);
+    setCodeRequested(false);
+    setCode("");
     setPassword("");
     setPasswordConfirmation("");
     setPasswordVisible(false);
@@ -229,6 +238,9 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
 
   useEffect(() => {
     setBusy(false);
+    setUseEmailCode(false);
+    setCodeRequested(false);
+    setCode("");
     setPendingCreation(false);
     return () => { submitController.current?.abort(); submitController.current = null; };
   }, [apiBase, token]);
@@ -247,14 +259,22 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   function switchMode(next: boolean) {
     chosenMode.current = true;
     setRegistering(next);
+    switchLoginMethod(false);
     setPendingCreation(false);
+    setFieldErrors(next && email ? { email: validateEmail(email, true) } : {});
+    setQqNotice(null);
+  }
+
+  function switchLoginMethod(next: boolean) {
+    setUseEmailCode(next);
+    setCodeRequested(false);
+    setCode("");
     setPassword("");
     setPasswordConfirmation("");
     setPasswordVisible(false);
-    setFieldErrors(next && email ? { email: validateEmail(email, true) } : {});
+    setFieldErrors({});
     setError("");
     setErrorKind("");
-    setQqNotice(null);
   }
 
   async function startQq() {
@@ -294,18 +314,26 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
     if (next.email) emailInputRef.current?.focus();
     else if (next.password) passwordInputRef.current?.focus();
     else if (next.passwordConfirmation) passwordConfirmationRef.current?.focus();
+    else if (next.code) codeInputRef.current?.focus();
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent, resend = false) {
     event.preventDefault();
     if (busy || qqBusy || submitController.current || cooldown) return;
-    const nextFields = validateLoginFields({
+    const requestingCode = emailOtp && (!codeRequested || resend);
+    const normalizedEmail = email.trim().toLowerCase();
+    const nextFields: FieldErrors = emailOtp ? {} : validateLoginFields({
       email,
       password,
       passwordConfirmation,
       registering: creating,
       confirmPassword: registering
     });
+    if (emailOtp) {
+      const emailError = validateEmail(email, true);
+      if (emailError) nextFields.email = emailError;
+      if (!requestingCode && !/^\d{6}$/.test(code.trim())) nextFields.code = "请输入 6 位数字验证码";
+    }
     setFieldErrors(nextFields);
     if (Object.keys(nextFields).length) {
       setMascotReaction({ expression: "concerned" });
@@ -320,11 +348,24 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
     setError("");
     setErrorKind("");
     try {
-      const payload = await createApiClient(apiBase)(creating ? "/auth/register" : "/auth/login", {
-        method: "POST",
-        signal: controller.signal,
+      const fetchJson = createApiClient(apiBase);
+      const options = { method: "POST", signal: controller.signal };
+      if (requestingCode) {
+        await fetchJson<{ ok: true }>("/auth/email-otp/login/request", {
+          ...options,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: normalizedEmail })
+        });
+        if (controller.signal.aborted) return;
+        setCodeRequested(true);
+        focusAfterSubmit.current = "code";
+        return;
+      }
+      const endpoint = emailOtp ? "/auth/email-otp/login/verify" : creating ? "/auth/register" : "/auth/login";
+      const payload = await fetchJson(endpoint, {
+        ...options,
         headers: { "Content-Type": "application/json", ...(cookie && { [SESSION_HEADER]: COOKIE_SESSION_MARKER }) },
-        body: JSON.stringify({ email: email.trim().toLowerCase(), password })
+        body: JSON.stringify(emailOtp ? { email: normalizedEmail, code: code.trim() } : { email: normalizedEmail, password })
       });
       if (controller.signal.aborted) return;
       let next = validateSession(payload, cookie);
@@ -348,11 +389,20 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
       setRegistering(false);
       setPendingCreation(false);
       if (!creating && !bindingQq && rememberEmail) {
-        writeStorageItem(rememberedEmailKey, email.trim().toLowerCase());
+        writeStorageItem(rememberedEmailKey, normalizedEmail);
       }
       acceptSession(next);
     } catch (reason) {
       if (controller.signal.aborted) return;
+      if (emailOtp) {
+        const message = reason instanceof Error ? reason.message : "邮箱验证码登录失败，请重试。";
+        setError(message);
+        if (reason instanceof ApiError && reason.retryAfterSeconds) {
+          setCooldownUntil(Date.now() + reason.retryAfterSeconds * 1000);
+        }
+        focusAfterSubmit.current = requestingCode && !codeRequested ? "email" : "code";
+        return;
+      }
       const issue = classifyLoginError(reason, creating);
       if (issue.kind === "unregistered" && !bindingQq && config?.registration_open !== false) {
         setPendingCreation(true);
@@ -404,8 +454,8 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   const confirmMismatch = Boolean(registering && passwordConfirmation && password.normalize("NFC") !== passwordConfirmation.normalize("NFC"));
   const livePasswordError = creating && password ? newPasswordError(password, email) : undefined;
   const title = bindingQq ? "登录已有账号" : creating ? (qqEnabled ? "创建团团账户" : "创建本地账户") : "欢迎登录";
-  const submitLabel = bindingQq ? "登录并绑定 QQ" : pendingCreation ? "创建并登录" : registering ? "创建账号" : "登录";
-  const submittingLabel = bindingQq ? "正在登录并绑定…" : creating ? "正在创建…" : "正在登录…";
+  const submitLabel = emailOtp && !codeRequested ? "获取验证码" : bindingQq ? "登录并绑定 QQ" : pendingCreation ? "创建并登录" : registering ? "创建账号" : "登录";
+  const submittingLabel = emailOtp && !codeRequested ? "正在发送…" : bindingQq ? "正在登录并绑定…" : creating ? "正在创建…" : "正在登录…";
   return (
     <AuthGateShell>
       <AuthLoginMascot reaction={mascotReaction} />
@@ -422,7 +472,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
             {busy ? "正在创建…" : "创建新账号"}
           </button>
           <p className="auth-mode-switch"><button type="button" disabled={busy} onClick={dismissQqReturn}>返回登录</button></p>
-        </section> : <form className="auth-card" onSubmit={submit} noValidate aria-busy={busy} aria-labelledby="auth-form-title">
+        </section> : <form className="auth-card" onSubmit={(event) => void submit(event)} noValidate aria-busy={busy} aria-labelledby="auth-form-title">
           <h2 className={showModeButtons ? "auth-visually-hidden" : "auth-form-title"} id="auth-form-title">{title}</h2>
           {showModeButtons ? (
             <div className="auth-mode-buttons" role="group" aria-label="账号操作">
@@ -445,6 +495,13 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
                   error={fieldErrors.email}
                   onChange={(nextEmail) => {
                     setEmail(nextEmail);
+                    if (emailOtp) {
+                      setCodeRequested(false);
+                      setCode("");
+                      setError("");
+                      setFieldErrors({ email: validateEmail(nextEmail, true) });
+                      return;
+                    }
                     if (pendingCreation) {
                       setPendingCreation(false);
                       setError("");
@@ -458,7 +515,32 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
               </div>
               {fieldErrors.email ? <small id="auth-email-error" className="auth-field-error">{fieldErrors.email}</small> : null}
             </div>
-            <div className="auth-field">
+            {emailOtp ? (codeRequested ? (
+              <div className="auth-field">
+                <span className="auth-field-with-icon">
+                  <Mail className="auth-field-icon" size={20} aria-hidden="true" />
+                  <input
+                    id="auth-email-code"
+                    ref={codeInputRef}
+                    name="code"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    placeholder="请输入 6 位验证码"
+                    value={code}
+                    disabled={busy}
+                    aria-invalid={Boolean(fieldErrors.code)}
+                    aria-describedby={fieldErrors.code ? "auth-email-code-error" : undefined}
+                    onChange={(event) => {
+                      setCode(event.target.value);
+                      setError("");
+                      if (fieldErrors.code) setFieldErrors((current) => ({ ...current, code: undefined }));
+                    }}
+                  />
+                  <label className="auth-floating-label" htmlFor="auth-email-code">邮箱验证码</label>
+                </span>
+                {fieldErrors.code ? <small id="auth-email-code-error" className="auth-field-error" role="alert">{fieldErrors.code}</small> : null}
+              </div>
+            ) : config?.registration_open !== false ? <p className="auth-notice">新邮箱验证后将自动创建账号。</p> : null) : <div className="auth-field">
               <span className="auth-password-field auth-field-with-icon">
                 <Lock className="auth-field-icon" size={20} aria-hidden="true" />
                 <input
@@ -492,7 +574,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
               </span>
               {creating ? <PasswordGuidance password={password} email={email} id="auth-password-guidance" /> : null}
               {fieldErrors.password ? <small id="auth-password-error" className="auth-field-error" role="alert">{fieldErrors.password}</small> : null}
-            </div>
+            </div>}
             {registering ? (
               <div className="auth-field">
                 <span className="auth-password-field auth-field-with-icon">
@@ -534,10 +616,12 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
                 记住我
               </label>
               <span className="auth-visually-hidden" id="auth-remember-description">仅在这台设备上记住登录邮箱</span>
-              <details className="auth-password-help">
+              {emailOtp ? codeRequested && <span className="auth-mode-switch">
+                <button type="button" disabled={busy || qqBusy || cooldown > 0} onClick={(event) => void submit(event, true)}>重新获取验证码</button>
+              </span> : <details className="auth-password-help">
                 <summary>忘记密码？</summary>
                 <p>{qqEnabled ? "已绑定 QQ 的账号可以通过 QQ 登录。其他账号请联系团团支持。" : "请联系团团支持，获取账号恢复帮助。"}</p>
-              </details>
+              </details>}
             </div>
           ) : null}
           {error && !fieldErrors.password ? (
@@ -551,20 +635,39 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
           <button className="auth-submit" type="submit" disabled={busy || qqBusy || cooldown > 0} aria-busy={busy}>
             {cooldown ? `${cooldown} 秒后重试` : busy ? submittingLabel : submitLabel}
           </button>
-          {showQq && !bindingQq ? (
+          {showEmailOtp || (showQq && !bindingQq) ? (
             <div className="auth-qq-options" role="group" aria-labelledby="auth-qq-label">
               <div className="auth-qq-divider" id="auth-qq-label">{creating ? "其他注册方式" : "其他登录方式"}</div>
-              <button
-                className="auth-qq-button"
-                type="button"
-                disabled={!qqEnabled || busy || qqBusy}
-                aria-label={creating ? "使用 QQ 注册" : "使用 QQ 登录"}
-                aria-busy={qqBusy}
-                onClick={() => void startQq()}
-              >
-                <img src={qqConnectLogo} width="24" height="24" alt="" />
-                {creating ? "QQ 注册" : "QQ 登录"}
-              </button>
+              <div className={`auth-login-options${showEmailOtp && showQq ? " auth-login-options-pair" : ""}`}>
+                {showEmailOtp ? (
+                  <button
+                    className="auth-qq-button auth-email-option"
+                    type="button"
+                    disabled={busy || qqBusy}
+                    aria-label={emailOtp ? "返回密码登录" : "使用邮箱验证码登录"}
+                    onClick={() => {
+                      switchLoginMethod(!emailOtp);
+                      emailInputRef.current?.focus();
+                    }}
+                  >
+                    {emailOtp ? <Lock size={18} aria-hidden="true" /> : <Mail size={18} aria-hidden="true" />}
+                    {emailOtp ? "密码登录" : "邮箱验证码"}
+                  </button>
+                ) : null}
+                {showQq && !bindingQq ? (
+                  <button
+                    className="auth-qq-button"
+                    type="button"
+                    disabled={!qqEnabled || busy || qqBusy}
+                    aria-label={creating ? "使用 QQ 注册" : "使用 QQ 登录"}
+                    aria-busy={qqBusy}
+                    onClick={() => void startQq()}
+                  >
+                    <img src={qqConnectLogo} width="24" height="24" alt="" />
+                    {creating ? "QQ 注册" : "QQ 登录"}
+                  </button>
+                ) : null}
+              </div>
               {qqBusy ? <p className="auth-notice" role="status">正在前往 QQ…</p> : null}
             </div>
           ) : null}
@@ -581,7 +684,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
               )}
             </p>
           ) : null}
-          {!showQq && !bindingQq ? <p className="auth-local-note"><Lock size={13} aria-hidden="true" /><span>账户、资料和对话只保存在这台设备上，不是云端账号。</span></p> : null}
+          {!showQq && config?.email_otp_available !== true && !bindingQq ? <p className="auth-local-note"><Lock size={13} aria-hidden="true" /><span>账户、资料和对话只保存在这台设备上，不是云端账号。</span></p> : null}
         </form>}
       </div>
     </AuthGateShell>

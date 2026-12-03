@@ -10,6 +10,7 @@ import { beginQq, canUseQq } from "../auth/qq";
 import { presetAvatarFile } from "./avatar-raster";
 import { avatarPresets, type AvatarPreset } from "./avatar-presets";
 import { PresetAvatarPicker } from "./PresetAvatarPicker";
+import { EmailOtpSettings } from "./EmailOtpSettings";
 import "./account-settings.css";
 
 type Props = {
@@ -418,7 +419,7 @@ export function AccountSettingsPage({
           <span><Link2 size={18} aria-hidden="true" /></span>
           <div>
             <h3 id="account-qq-title">QQ 登录</h3>
-            <p>{account.qq_only ? "此账户使用 QQ 登录。" : "绑定后可用 QQ 登录当前账户，邮箱密码仍然可用。"}</p>
+            <p>{account.qq_only ? "此账户使用 QQ 登录。" : account.password_enabled === false ? "绑定后也可用 QQ 登录当前账户。" : "绑定后可用 QQ 登录当前账户，邮箱密码仍然可用。"}</p>
           </div>
         </header>
         {qqError ? <p className="account-field-error" role="alert">{qqError}</p> : null}
@@ -430,7 +431,9 @@ export function AccountSettingsPage({
         </footer>
       </section> : null}
 
-      {!account.qq_only ? <form className="account-card" onSubmit={(event) => void savePassword(event)} noValidate>
+      {!account.qq_only ? <EmailOtpSettings key={`${apiBase}:${account.id}:${account.email}:${accessToken}`} apiBase={apiBase} accessToken={accessToken} email={account.email} /> : null}
+
+      {!account.qq_only && account.password_enabled !== false ? <form className="account-card" onSubmit={(event) => void savePassword(event)} noValidate>
         <header className="library-foundation-heading">
           <span><ShieldCheck size={18} /></span>
           <div>

@@ -1,7 +1,7 @@
 import { COOKIE_SESSION_MARKER, cookieSessionReference, isCookieSessionReference } from "../../api/sessionHeaders";
 import { readStorageItem, removeStorageItem } from "../../storage";
 
-export type AuthUser = { id?: number; email: string; display_name?: string; has_avatar?: boolean; qq_enabled?: boolean; qq_bound?: boolean; qq_only?: boolean };
+export type AuthUser = { id?: number; email: string; display_name?: string; has_avatar?: boolean; qq_enabled?: boolean; qq_bound?: boolean; qq_only?: boolean; password_enabled?: boolean };
 /** 已验证的会话及其到期时间（毫秒），旧版 Bearer 的到期时间可能不可解析。 */
 export type AuthSession = { token: string; user: AuthUser; expiresAt: number | null };
 /** 账号信息更新沿用当前会话，密码变更可传入新会话的固定到期时间。 */
