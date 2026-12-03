@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from ..documents.parser import MAX_DOCUMENT_CHARACTERS
 
 class PrivacyScanIn(BaseModel):
@@ -11,6 +11,36 @@ class PrivacyScanIn(BaseModel):
 class LoginIn(BaseModel):
     email: str = Field(min_length=1, max_length=320)
     password: str = Field(min_length=1, max_length=500)
+
+class EmailOtpAddressIn(BaseModel):
+    """请求登录验证码时提交的邮箱。"""
+
+    email: str = Field(min_length=1, max_length=320)
+
+
+class EmailOtpCodeIn(BaseModel):
+    """确认启用或登录时提交的六位验证码。"""
+
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class EmailOtpLoginIn(EmailOtpAddressIn, EmailOtpCodeIn):
+    """用指定邮箱和验证码登录。"""
+
+
+class EmailOtpEnableIn(BaseModel):
+    """发送启用码前提供当前密码或密码登录后的会话凭据。"""
+
+    current_password: str | None = Field(default=None, min_length=1, max_length=500)
+    enrollment_ticket: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def validate_credential(self) -> EmailOtpEnableIn:
+        """要求请求恰好携带一种凭据。"""
+        if (self.current_password is None) == (self.enrollment_ticket is None):
+            raise ValueError("请提供当前密码或开通凭据")
+        return self
+
 
 class RegisterIn(BaseModel):
     email: str = Field(min_length=3, max_length=320)

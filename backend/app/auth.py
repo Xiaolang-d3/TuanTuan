@@ -17,6 +17,7 @@ from fastapi import HTTPException, status
 
 from .config import get_settings
 from .db import connect
+from . import email_otp
 from .workspace import auth_db_path, data_dir, ensure_workspace, init_auth_db
 from .password_policy import LEGACY_PASSWORD_MAX_LENGTH, normalize_password, password_error
 
@@ -91,11 +92,20 @@ def _connect_auth():
     return connect(auth_db_path())
 
 
+_REGISTRATION_OPEN = True
+_OTP_ONLY_PASSWORD_PREFIX = "otp-only$"
+
+
+def _otp_registration_allowed(conn: sqlite3.Connection) -> bool:
+    # 只有密码注册或初始化能在空库中创建首个管理员。
+    return _REGISTRATION_OPEN and conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None
+
+
 def public_auth_config() -> dict[str, bool]:
     """Return only the information a browser needs to decide whether to log in."""
     with _connect_auth() as conn:
         exists = conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None
-    return {"enabled": True, "setup_required": not exists, "registration_open": True, "qq_enabled": get_settings().qq_origin is not None}
+    return {"enabled": True, "setup_required": not exists, "registration_open": _REGISTRATION_OPEN, "qq_enabled": get_settings().qq_origin is not None}
 
 
 def _encode(value: bytes) -> str:
@@ -113,6 +123,9 @@ def _hash_password(password: str, salt: bytes | None = None) -> str:
 
 
 def _verify_password(password: str, stored: str) -> bool:
+    password_enabled = not stored.startswith(_OTP_ONLY_PASSWORD_PREFIX)
+    if not password_enabled:
+        stored = _DUMMY_PASSWORD_HASH
     try:
         if stored.startswith("scrypt-nfc-v1$"):
             _, encoded_salt, expected = stored.split("$", 2)
@@ -123,7 +136,7 @@ def _verify_password(password: str, stored: str) -> bool:
         actual = _encode(hashlib.scrypt(password.encode("utf-8"), salt=_decode(encoded_salt), n=2**14, r=8, p=1))
     except (ValueError, TypeError):
         return False
-    return hmac.compare_digest(actual.encode("utf-8"), expected.encode("utf-8"))
+    return hmac.compare_digest(actual.encode("utf-8"), expected.encode("utf-8")) and password_enabled
 
 
 def _sign(payload: str, password_hash: str) -> str:
@@ -163,6 +176,12 @@ def _validate_password(password: str, email: str = "") -> None:
 # Match the form's email syntax without a DNS lookup; these are local accounts.
 _EMAIL_PATTERN = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 QQ_ACCOUNT_SUFFIX = "@qq.tuantuan.invalid"
+
+
+def _valid_account_email(email: str) -> bool:
+    return len(email) <= 320 and not email.endswith(QQ_ACCOUNT_SUFFIX) and _EMAIL_PATTERN.fullmatch(email) is not None
+
+
 # An unknown email still performs the same expensive password check.
 _DUMMY_PASSWORD_HASH = _hash_password(secrets.token_urlsafe(32))
 
@@ -192,12 +211,55 @@ def authenticate(
     return _issue_token(dict(row), ttl_seconds=ttl_seconds)
 
 
+def request_email_otp_enrollment(
+    user_id: int, client: str, *, password: str | None, ticket: str | None, token: str,
+) -> None:
+    """通过当前密码或本次密码登录的凭据授权发码，失败时保留当前会话。"""
+    with _connect_auth() as conn:
+        row = conn.execute("SELECT email, password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
+    if row is None or row["email"].endswith(QQ_ACCOUNT_SUFFIX):
+        raise HTTPException(422, "此账号无法启用邮箱验证码登录")
+    email = row["email"]
+    session_hash = None
+    if ticket is not None:
+        session_hash = _token_hash(token)
+        if not email_otp.valid_enrollment_ticket(ticket, user_id, email, session_hash):
+            raise HTTPException(422, "开通凭据无效或已过期，请重新登录或使用当前密码")
+    if password is not None:
+        check_login_allowed(email, client)
+        if not _verify_password(password, row["password_hash"]):
+            _record_login_failure(email, client)
+            raise HTTPException(422, "当前密码不正确")
+        _clear_login_failures(email, client)
+    if not email_otp.issue_email_otp(
+        purpose="enable", ip=client, user_id=user_id, email=email,
+        password_hash=row["password_hash"], session_hash=session_hash,
+    ):
+        raise HTTPException(429, "暂时无法发送验证码，请稍后再试")
+
+
+def request_email_login_code(email: str, client: str) -> None:
+    """发起邮箱验证码登录。所有申请均计入来源 IP 的发码频率。"""
+    email_otp.issue_email_otp(purpose="login", ip=client, email=email)
+
+
+def authenticate_email_code(email: str, code: str, *, ttl_seconds: int | None = None) -> str:
+    """验证邮箱后登录已有账户或创建普通账户。无效验证码返回 HTTP 401。"""
+    user = email_otp.consume_email_login_code(email, code)
+    if user is None:
+        raise HTTPException(401, "验证码无效或已过期，请检查后重试")
+    ensure_workspace(user["id"])
+    return _issue_token(dict(user), ttl_seconds=ttl_seconds)
+
+
 def register_user(
     email: str, password: str, *, initial_only: bool = False, ttl_seconds: int | None = None,
 ) -> str:
     """创建邮箱账户并签发指定有效期的令牌，输入无效或账户冲突时返回 HTTP 错误。"""
+    if not initial_only and not _REGISTRATION_OPEN:
+        raise HTTPException(403, "暂未开放注册")
     normalized_email = email.strip().lower()
-    if len(normalized_email) > 320 or normalized_email.endswith(QQ_ACCOUNT_SUFFIX) or not _EMAIL_PATTERN.fullmatch(normalized_email):
+    if not _valid_account_email(normalized_email):
         raise HTTPException(status_code=422, detail="请输入有效的邮箱地址，长度不能超过 320 个字符")
     _validate_password(password, normalized_email)
     password_hash = _hash_password(password)
@@ -280,7 +342,7 @@ def revoke_session(authorization: str | None) -> None:
 _AVATAR_MAX_BYTES = 2 * 1024 * 1024
 _AVATAR_SIZE = 256
 _AVATAR_MAX_PIXELS = 16_000_000
-_ACCOUNT_COLUMNS = "id, email, display_name, avatar_relpath, role"
+_ACCOUNT_COLUMNS = "id, email, display_name, avatar_relpath, role, password_hash"
 
 
 def _safe_avatar_path(user_id: int, relpath: str) -> Path | None:
@@ -306,6 +368,8 @@ def _account_from_row(row: Any) -> dict[str, Any]:
         account.update(qq_enabled=get_settings().qq_origin is not None, qq_bound=row["qq_only"] is not None)
     if row["qq_only"]:
         account["qq_only"] = True
+    if row["password_hash"].startswith(_OTP_ONLY_PASSWORD_PREFIX):
+        account["password_enabled"] = False
     return account
 
 

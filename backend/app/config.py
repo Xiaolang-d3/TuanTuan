@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 from dotenv import dotenv_values, load_dotenv
 
 
@@ -38,6 +38,16 @@ class Settings(BaseModel):
     login_max_attempts: int = Field(default=5, ge=1, le=100)
     login_lockout_seconds: int = Field(default=300, ge=30, le=86_400)
     auth_token_ttl_seconds: int = Field(default=28_800, ge=300, le=86_400)
+    email_otp_enabled: bool = False
+    email_otp_secret: SecretStr = Field(default=SecretStr(""), repr=False, exclude=True)
+    email_otp_daily_budget: int = Field(default=0, ge=0, le=200)
+    email_otp_total_budget: int = Field(default=0, ge=0, le=2000)
+    email_otp_smtp_host: str = ""
+    email_otp_smtp_port: int = Field(default=465, ge=1, le=65_535)
+    email_otp_smtp_security: Literal["ssl", "starttls"] = "ssl"
+    email_otp_smtp_username: str = Field(default="", repr=False, exclude=True)
+    email_otp_smtp_password: SecretStr = Field(default=SecretStr(""), repr=False, exclude=True)
+    email_otp_smtp_from_address: str = ""
     qq_app_id: str = ""
     qq_app_key: str = Field(default="", repr=False, exclude=True)
     qq_redirect_uri: str = ""
@@ -174,6 +184,16 @@ def get_settings() -> Settings:
         login_max_attempts=_int_env("LOGIN_MAX_ATTEMPTS", 5),
         login_lockout_seconds=_int_env("LOGIN_LOCKOUT_SECONDS", 300),
         auth_token_ttl_seconds=os.getenv("AUTH_TOKEN_TTL_SECONDS", "28800"),
+        email_otp_enabled=os.getenv("TUANTUAN_EMAIL_OTP_ENABLED", "false").strip().lower() == "true",
+        email_otp_secret=SecretStr(os.getenv("TUANTUAN_EMAIL_OTP_SECRET", "")),
+        email_otp_daily_budget=_int_env("TUANTUAN_EMAIL_OTP_DAILY_BUDGET", 0),
+        email_otp_total_budget=_int_env("TUANTUAN_EMAIL_OTP_TOTAL_BUDGET", 0),
+        email_otp_smtp_host=os.getenv("TUANTUAN_EMAIL_OTP_SMTP_HOST", "").strip(),
+        email_otp_smtp_port=_int_env("TUANTUAN_EMAIL_OTP_SMTP_PORT", 465),
+        email_otp_smtp_security=os.getenv("TUANTUAN_EMAIL_OTP_SMTP_SECURITY", "ssl").strip().lower(),
+        email_otp_smtp_username=os.getenv("TUANTUAN_EMAIL_OTP_SMTP_USERNAME", "").strip(),
+        email_otp_smtp_password=SecretStr(os.getenv("TUANTUAN_EMAIL_OTP_SMTP_PASSWORD", "")),
+        email_otp_smtp_from_address=os.getenv("TUANTUAN_EMAIL_OTP_SMTP_FROM_ADDRESS", "").strip(),
         **_qq_env(),
         model_provider=os.getenv("MODEL_PROVIDER", "openai"),
         model_protocol=os.getenv("MODEL_PROTOCOL", "auto"),

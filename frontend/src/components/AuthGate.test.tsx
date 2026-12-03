@@ -52,6 +52,107 @@ describe("AuthGate", () => {
     expect(screen.queryByRole("button", { name: "使用 QQ 登录" })).not.toBeInTheDocument();
   });
 
+  it.each([undefined, false, "true"])("hides email code login when availability is %s", async (available) => {
+    vi.stubGlobal("fetch", noCookieOnRestore(() => Response.json({ setup_required: false, email_otp_available: available })));
+    render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
+    await screen.findByLabelText("密码");
+    expect(screen.queryByRole("button", { name: "使用邮箱验证码登录" })).not.toBeInTheDocument();
+  });
+
+  it.each([false, true])("uses the normal Cookie session after email verification, new account: %s", async (newAccount) => {
+    const user = { email: "owner@example.com", ...(newAccount && { password_enabled: false }) };
+    const verifyCode = vi.fn((code: string) => code === "012345"
+      ? cookieSession("email-code-session", user)
+      : Response.json({ detail: "验证码错误或已过期" }, { status: 400 }));
+    const fetchMock = noCookieOnRestore((input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/config") return Response.json({ setup_required: false, email_otp_available: true });
+      expect(init?.method).toBe("POST");
+      const body = JSON.parse(String(init?.body));
+      if (path === "/auth/email-otp/login/request") {
+        expect(body).toEqual({ email: "owner@example.com" });
+        return Response.json({ ok: true });
+      }
+      expect(path).toBe("/auth/email-otp/login/verify");
+      expect(new Headers(init?.headers).get(SESSION_HEADER)).toBe("cookie");
+      expect(body).toEqual({ email: "owner@example.com", code: expect.any(String) });
+      return verifyCode(body.code);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const renderSession = vi.fn((token: string) => <div>{token}</div>);
+    render(<AuthGate apiBase={window.location.origin}>{renderSession}</AuthGate>);
+    fireEvent.click(await screen.findByRole("button", { name: "使用邮箱验证码登录" }));
+    expect(screen.queryByLabelText("密码")).not.toBeInTheDocument();
+    expect(screen.getByText("新邮箱验证后将自动创建账号。")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: " OWNER@example.com " } });
+    fireEvent.click(screen.getByRole("button", { name: "获取验证码" }));
+    const code = await screen.findByRole("textbox", { name: "邮箱验证码" });
+    expect(code).toHaveFocus();
+    expect(code).toHaveAttribute("autocomplete", "one-time-code");
+    expect(screen.queryByText(/前往「设置 → 账号」验证/)).not.toBeInTheDocument();
+    fireEvent.change(code, { target: { value: "123" } });
+    fireEvent.click(screen.getByRole("button", { name: "登录" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("请输入 6 位数字验证码");
+    expect(code).toHaveAccessibleDescription("请输入 6 位数字验证码");
+    expect(verifyCode).not.toHaveBeenCalled();
+    fireEvent.change(code, { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "登录" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("验证码错误或已过期");
+    expect(code).toHaveFocus();
+    fireEvent.change(code, { target: { value: "012345" } });
+    fireEvent.click(screen.getByRole("button", { name: "登录" }));
+    await screen.findByText("cookie:email-code-session");
+    expect(renderSession).toHaveBeenLastCalledWith("cookie:email-code-session", expect.any(Function), user, expect.any(Function));
+    expect(verifyCode.mock.calls).toEqual([["123456"], ["012345"]]);
+    expect(window.sessionStorage.getItem(tokenStorageKey)).toBeNull();
+  });
+
+  it("enters the app after a legacy password login without asking to verify email", async () => {
+    const fetchMock = noCookieOnRestore((input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/config") return Response.json({ setup_required: false, email_otp_available: true });
+      expect(path).toBe("/auth/login");
+      return Response.json({
+        session_id: "legacy-session", expires_at: Math.floor(Date.now() / 1000) + 60,
+        user: { email: "owner@example.com" }, email_otp_enrollment_ticket: "legacy-ticket"
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AuthGate apiBase={window.location.origin}>{(token) => <div>{token}</div>}</AuthGate>);
+    fireEvent.change(await screen.findByLabelText("邮箱"), { target: { value: "owner@example.com" } });
+    fireEvent.change(screen.getByLabelText("密码"), { target: { value: "old-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "登录" }));
+    expect(await screen.findByText("cookie:legacy-session")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "验证你的邮箱" })).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/auth/email-otp/enable/"))).toBe(false);
+  });
+
+  it("clears the code step when the email or login method changes", async () => {
+    const fetchMock = noCookieOnRestore((input) => String(input).endsWith("/auth/config")
+      ? Response.json({ setup_required: false, email_otp_available: true })
+      : Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
+    const switchToCode = await screen.findByRole("button", { name: "使用邮箱验证码登录" });
+    fireEvent.click(switchToCode);
+    fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "owner@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "获取验证码" }));
+    const code = await screen.findByLabelText("邮箱验证码");
+    fireEvent.change(code, { target: { value: "012345" } });
+    fireEvent.click(screen.getByRole("button", { name: "重新获取验证码" }));
+    await waitFor(() => expect(code).toBeEnabled());
+    expect(code).toHaveValue("012345");
+    fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "other@example.com" } });
+    expect(screen.queryByLabelText("邮箱验证码")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "获取验证码" }));
+    expect(await screen.findByLabelText("邮箱验证码")).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "返回密码登录" }));
+    expect(screen.getByLabelText("密码")).toHaveValue("");
+    fireEvent.click(switchToCode);
+    expect(screen.queryByLabelText("邮箱验证码")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "获取验证码" })).toBeEnabled();
+  });
+
   it("shows QQ login without starting authorization when QQ is disabled", async () => {
     const fetchMock = noCookieOnRestore(() => Response.json({ qq_enabled: false, setup_required: false }));
     vi.stubGlobal("fetch", fetchMock);
@@ -67,14 +168,29 @@ describe("AuthGate", () => {
     expect(screen.getByRole("button", { name: "登录" })).toBeEnabled();
   });
 
-  it("enables QQ registration and login when authorized by the service", async () => {
-    vi.stubGlobal("fetch", noCookieOnRestore(() => Response.json({ qq_enabled: true, setup_required: false })));
+  it("offers password, email code and QQ login together when enabled", async () => {
+    vi.stubGlobal("fetch", noCookieOnRestore(() => Response.json({ qq_enabled: true, email_otp_available: true, setup_required: false })));
     render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
     const qqButton = await screen.findByRole("button", { name: "使用 QQ 登录" });
     expect(qqButton).toBeEnabled();
     expect(qqButton).not.toHaveAccessibleDescription();
     expect(screen.getByRole("form", { name: "欢迎登录" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "登录" })).toBeEnabled();
+    expect(screen.getByLabelText("密码")).toBeEnabled();
+    const methodSwitch = screen.getByRole("button", { name: "使用邮箱验证码登录" });
+    const loginOptions = screen.getByRole("group", { name: "其他登录方式" });
+    expect(loginOptions).toContainElement(methodSwitch);
+    expect(loginOptions).toContainElement(qqButton);
+    methodSwitch.focus();
+    fireEvent.click(methodSwitch);
+    expect(screen.getByRole("button", { name: "获取验证码" })).toBeEnabled();
+    expect(qqButton).toBeEnabled();
+    const backToPassword = screen.getByRole("button", { name: "返回密码登录" });
+    expect(screen.getByLabelText("邮箱")).toHaveFocus();
+    expect(backToPassword).not.toHaveFocus();
+    fireEvent.click(backToPassword);
+    expect(screen.getByLabelText("邮箱")).toHaveFocus();
+    expect(screen.getByLabelText("密码")).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "切换到注册" }));
     expect(screen.getByRole("button", { name: "使用 QQ 注册" })).toBeEnabled();
     expect(screen.getByRole("heading", { name: "创建团团账户" })).toBeInTheDocument();

@@ -104,6 +104,8 @@ _OPEN_AUTH_PATHS = {
     "/auth/config",
     "/auth/bootstrap",
     "/auth/login",
+    "/auth/email-otp/login/request",
+    "/auth/email-otp/login/verify",
     "/auth/register",
     "/auth/qq/start",
     "/auth/qq/callback",

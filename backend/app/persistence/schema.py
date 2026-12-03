@@ -558,4 +558,42 @@ CREATE TABLE IF NOT EXISTS auth_qq_flows (
 );
 CREATE INDEX IF NOT EXISTS idx_auth_qq_flows_expiry ON auth_qq_flows(expires_at);
 
+CREATE TABLE IF NOT EXISTS auth_email_otp_enrollments (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    email TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auth_email_otp_challenges (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    purpose TEXT NOT NULL CHECK (purpose IN ('enable', 'login')),
+    email TEXT NOT NULL,
+    nonce TEXT NOT NULL UNIQUE,
+    code_mac TEXT NOT NULL,
+    expires_at REAL NOT NULL,
+    wrong_attempts INTEGER NOT NULL DEFAULT 0 CHECK (wrong_attempts BETWEEN 0 AND 5),
+    delivered INTEGER NOT NULL DEFAULT 0 CHECK (delivered IN (0, 1)),
+    PRIMARY KEY (user_id, purpose)
+);
+CREATE INDEX IF NOT EXISTS idx_auth_email_otp_challenges_expiry ON auth_email_otp_challenges(expires_at);
+CREATE TABLE IF NOT EXISTS auth_email_otp_registrations (
+    email TEXT PRIMARY KEY,
+    nonce TEXT NOT NULL UNIQUE,
+    code_mac TEXT NOT NULL,
+    expires_at REAL NOT NULL,
+    wrong_attempts INTEGER NOT NULL DEFAULT 0 CHECK (wrong_attempts BETWEEN 0 AND 5),
+    delivered INTEGER NOT NULL DEFAULT 0 CHECK (delivered IN (0, 1))
+);
+CREATE INDEX IF NOT EXISTS idx_auth_email_otp_registrations_expiry ON auth_email_otp_registrations(expires_at);
+CREATE TABLE IF NOT EXISTS auth_email_otp_ip_requests (
+    ip_hash TEXT NOT NULL,
+    requested_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_email_otp_ip_requests_ip_time ON auth_email_otp_ip_requests(ip_hash, requested_at);
+CREATE INDEX IF NOT EXISTS idx_auth_email_otp_ip_requests_time ON auth_email_otp_ip_requests(requested_at);
+CREATE TABLE IF NOT EXISTS auth_email_otp_sends (
+    email_hash TEXT NOT NULL,
+    reserved_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_email_otp_sends_email_time ON auth_email_otp_sends(email_hash, reserved_at);
+CREATE INDEX IF NOT EXISTS idx_auth_email_otp_sends_time ON auth_email_otp_sends(reserved_at);
+
 """

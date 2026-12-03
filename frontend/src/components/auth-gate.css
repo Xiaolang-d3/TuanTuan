@@ -632,6 +632,21 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
   cursor: pointer;
   border-color: rgba(255,255,255,.72);
 }
+.auth-login-options {
+  display: grid;
+  gap: 8px;
+}
+.auth-login-options-pair {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr));
+}
+.auth-login-options-pair .auth-qq-button {
+  gap: 6px;
+  padding-inline: 8px;
+  font-size: clamp(14px, calc(22 * var(--u)), 18px);
+}
+.auth-email-option svg {
+  flex: none;
+}
 .auth-qq-button:hover:not(:disabled) { background: #fff; }
 .auth-qq-button:disabled { cursor: default; }
 .auth-qq-button[aria-busy="true"] { cursor: wait; }
