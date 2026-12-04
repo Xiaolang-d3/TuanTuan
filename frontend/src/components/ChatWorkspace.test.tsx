@@ -121,8 +121,6 @@ function renderChat(messages: ChatMessage[] = [message], extras: {
   onPersistComposerDrafts?: () => void;
   onDeleteTurn?: ChatWorkspaceProps["onDeleteTurn"];
   onExportConversation?: () => void;
-  replacementUndo?: ChatWorkspaceProps["replacementUndo"];
-  onUndoReplacement?: () => Promise<void>;
   quickPpt?: boolean;
   conversations?: ChatWorkspaceProps["conversations"];
 } = {}) {
@@ -185,9 +183,7 @@ function renderChat(messages: ChatMessage[] = [message], extras: {
     composerDrafts: extras.composerDrafts,
     onPersistComposerDrafts: extras.onPersistComposerDrafts,
     onDeleteTurn: extras.onDeleteTurn,
-    onExportConversation: extras.onExportConversation,
-    replacementUndo: extras.replacementUndo,
-    onUndoReplacement: extras.onUndoReplacement
+    onExportConversation: extras.onExportConversation
   };
   const view = render(extras.quickPpt ? <ExtensionPreviewProvider apiBase="/api" accessToken="ppt-test-session"><ChatWorkspace {...props} selectedSkillId="ppt-master" /></ExtensionPreviewProvider> : <ChatWorkspace {...props} />);
   return { ...props, view };
@@ -817,17 +813,14 @@ describe("ChatWorkspace", () => {
     expect(onDeleteTurn).toHaveBeenCalledWith(message.id);
   });
 
-  it("keeps an unsaved draft across a refresh and offers undo after a replacement", () => {
+  it("keeps an unsaved draft across a refresh", () => {
     const drafts = new Map<number, string>();
     const onPersistComposerDrafts = vi.fn();
-    const onUndoReplacement = vi.fn().mockResolvedValue(undefined);
-    const p = renderChat([message], { composerDrafts: drafts, onPersistComposerDrafts, replacementUndo: { conversationId: conversation.id }, onUndoReplacement });
+    const p = renderChat([message], { composerDrafts: drafts, onPersistComposerDrafts });
     fireEvent.change(screen.getByRole("textbox", { name: "输入消息" }), { target: { value: "还没发送" } });
     fireEvent(window, new Event("pagehide"));
     expect(drafts.get(conversation.id)).toBe("还没发送");
     expect(onPersistComposerDrafts).toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "撤销" }));
-    expect(onUndoReplacement).toHaveBeenCalledOnce();
     p.view.unmount();
   });
 

@@ -646,10 +646,6 @@ test("long conversations keep one scroll viewport without blank space above the 
     currentMessages = messages.slice(0, -2);
     return route.fulfill({ json: { messages: messages.slice(-2) } });
   });
-  await page.route("**/chat/messages/restore", route => {
-    currentMessages = messages;
-    return route.fulfill({ json: {} });
-  });
   await page.route("**/ag-ui", route => {
     const { threadId, runId } = route.request().postDataJSON();
     const [userMessage, originalAnswer] = messages.slice(-2);
@@ -738,9 +734,8 @@ test("long conversations keep one scroll viewport without blank space above the 
   const regenerate = viewport.getByRole("button", { name: "重新生成回答", exact: true }).last();
   await regenerate.focus();
   await regenerate.press("Enter");
-  const undo = page.getByRole("status", { name: "撤销替换" });
-  await expect(undo).toContainText("生成的图片无法恢复");
-  expect((await undo.boundingBox())!.height).toBeLessThanOrEqual(56);
+  await expect(viewport.getByText("重新生成的回答。", { exact: true })).toBeVisible();
+  await expect(composer.getByRole("button", { name: "撤销", exact: true })).toHaveCount(0);
   expect((await viewport.boundingBox())!.height).toBeGreaterThanOrEqual(640 * 0.45);
   const latest = page.getByRole("button", { name: /回到最新/ });
   await viewport.evaluate(el => { el.scrollTop = 0; });
@@ -748,9 +743,6 @@ test("long conversations keep one scroll viewport without blank space above the 
   await expect(latest.locator(".chat-jump-latest-label")).toBeHidden();
   expect((await latest.boundingBox())!.width).toBe(44);
   await page.screenshot({ path: testInfo.outputPath("mobile-reading-space.png"), animations: "disabled" });
-  await undo.getByRole("button", { name: "撤销", exact: true }).click();
-  await expect(undo).toBeHidden();
-  await expect(viewport.getByText("重新生成的回答。", { exact: true })).toBeHidden();
 });
 
 test("home web search choice reaches the first message and the new conversation", async ({ page }, testInfo) => {

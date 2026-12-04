@@ -3,9 +3,9 @@ import { ComposerClarification } from "../../features/chat/MessagePresentation";
 import type { ChatClarification, ChatWorkspaceProps } from "../../features/chat/types";
 
 type ChatComposerStatusProps = Pick<ChatWorkspaceProps,
-  "chatBusy" | "currentConversationId" | "latestAgent" | "modelChecking" | "modelUnavailable" | "onCancelTask"
-  | "onOpenModelSettings" | "onRetry" | "onSend" | "onSuggestedAction" | "onUndoReplacement"
-  | "replacementUndo" | "retryDraft" | "sendError" | "taskCancelBusy" | "waitingForUser"
+  "chatBusy" | "latestAgent" | "modelChecking" | "modelUnavailable" | "onCancelTask"
+  | "onOpenModelSettings" | "onRetry" | "onSend" | "onSuggestedAction"
+  | "retryDraft" | "sendError" | "taskCancelBusy" | "waitingForUser"
 > & {
   clarification: ChatClarification | null;
   webSearchActive: boolean;
@@ -42,13 +42,6 @@ export function ChatComposerStatus(props: ChatComposerStatusProps) {
         </section>
       ) : null}
 
-      {props.replacementUndo?.conversationId === props.currentConversationId && !props.chatBusy ? (
-        <section className="chat-retry-prompt chat-replacement-undo" role="status" aria-label="撤销替换">
-          <RefreshCw size={14} aria-hidden="true" />
-          <span>已替换本轮及后续消息。生成的图片无法恢复。</span>
-          <button type="button" onClick={() => void props.onUndoReplacement?.()}>撤销</button>
-        </section>
-      ) : null}
       {props.modelChecking ? <div className="chat-retry-prompt" role="status">正在检查模型服务…</div> : null}
       {props.modelUnavailable || props.sendError || (props.retryDraft && !props.chatBusy) ? (
         <section

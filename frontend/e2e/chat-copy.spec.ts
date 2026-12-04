@@ -74,6 +74,22 @@ async function expectCopiedIntoComposer(page: Page, role: "user" | "assistant", 
 test.describe.configure({ mode: "serial" });
 test.use({ permissions: ["clipboard-read", "clipboard-write"] });
 
+test("touching a message reveals its actions without an outline around the message", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 844 });
+  await openConversation(page);
+  const message = page.locator(".message.user");
+  await page.keyboard.press("Tab");
+  await message.locator(".message-content").dispatchEvent("pointerdown", { pointerType: "touch" });
+  await expect(message).toBeFocused();
+  await expect(message).toHaveCSS("outline-style", "none");
+  await expect(message.locator(".message-actions")).toHaveCSS("opacity", "1");
+
+  await page.keyboard.press("Tab");
+  const copy = message.getByRole("button", { name: "复制消息", exact: true });
+  await expect(copy).toBeFocused();
+  await expect(copy).toHaveCSS("outline-style", "solid");
+});
+
 test("copies user and assistant messages to the real clipboard for pasting", async ({ page }) => {
   await openConversation(page);
   // Start with a real, known stale clipboard value so an unchanged clipboard cannot pass.
