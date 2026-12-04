@@ -26,6 +26,16 @@ def evidence_review():
     return ModelResponse(content='{"verified":true,"patches":[]}')
 
 
+WEB_PLAN = ModelResponse(content='{"expected_output":"交付公开信息及来源","success_criteria":["来源支持核心问题"],"steps":[{"tool_name":"search_public_web","title":"查找公开证据"}]}')
+
+
+FINAL_EVIDENCE_VERIFIED = ModelResponse(content='{"verified":true}')
+
+
+def web_evidence_ready(quote="示例信息仅用于验证公开来源的引用流程。", source_id="W1"):
+    return ModelResponse(content=json.dumps({"action": "answer", "support": [{"source_id": source_id, "quote": quote}]}))
+
+
 class ScriptedModel:
     name = "scripted"
 
@@ -197,7 +207,7 @@ class CurrentRuntimeTest(unittest.IsolatedAsyncioTestCase):
         model = ScriptedModel([
             ModelResponse(content='{"goal":"查资料","steps":[{"tool_name":"search_library","title":"检索资料"}]}'),
             ModelResponse(tool_calls=[ToolCall(id="read-1", name="search_library", arguments={"query": "任务恢复", "api_key": "do-not-copy"})]),
-            ModelResponse(content="已基于资料回答。"),
+            ModelResponse(content='{"action":"partial","gap":"没有可引用的资料"}'),
         ])
         streamed = []
 
@@ -206,7 +216,7 @@ class CurrentRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 streamed.append(event.event.model_dump(mode="json"))
 
         tool = CountingTool("search_library", fail_once=True)
-        with patch("app.agent.runtime.perf_counter", side_effect=[10.0, 10.8]):
+        with patch("app.agent.runtime.perf_counter", side_effect=[8.0, 8.1, 10.0, 10.8]):
             result = await runtime_for(model, tool).run(
                 "根据我的知识库回答", event_callback=capture,
             )
@@ -238,8 +248,11 @@ class CurrentRuntimeTest(unittest.IsolatedAsyncioTestCase):
         tool = CaptureTool("search_public_web")
         model = ScriptedModel([
             ModelResponse(content='{"kind":"web_search","sources":["public_web"]}'),
+            WEB_PLAN,
             ModelResponse(tool_calls=[ToolCall(id="research", name="search_public_web", arguments={"query": "这家"})]),
-            ModelResponse(content="已研究。[来源](https://example.com/source)"), evidence_review(),
+            web_evidence_ready(),
+            ModelResponse(content="已研究。[[web:W1]]"),
+            FINAL_EVIDENCE_VERIFIED,
         ])
         result = await runtime_for(model, tool).run("这家", resume=snapshot)
         self.assertEqual(result.status, "done")
@@ -264,27 +277,33 @@ class CurrentRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.error.code, "tool_not_planned")
         self.assertNotIn("search_public_web", [definition.name for definition in model.requests[-1].tools])
 
-    async def test_planned_library_read_executes_and_completes(self) -> None:
+    async def test_planned_library_read_executes_and_reports_partial_without_evidence(self) -> None:
         model = ScriptedModel([
             ModelResponse(content='{"goal":"读取资料","steps":[{"tool_name":"get_library_context","title":"读取知识库"}]}'),
             ModelResponse(tool_calls=[ToolCall(id="read-1", name="get_library_context", arguments={})]),
-            ModelResponse(content="已根据知识库回答。"),
+            ModelResponse(content='{"action":"partial","gap":"没有可引用的资料"}'),
         ])
         tool = CountingTool("get_library_context")
         result = await runtime_for(model, tool).run("根据我的知识库回答")
-        self.assertEqual(result.status, "done")
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.stop_reason, "partial_result")
+        self.assertEqual(result.error.code, "task_evidence_incomplete")
         self.assertEqual(tool.calls, 1)
         self.assertEqual(result.plan.route, "library_search")
+        self.assertEqual(result.plan.steps[0].status, "done")
 
     async def test_required_tool_cannot_be_skipped_by_text_answer(self) -> None:
         model = ScriptedModel([
+            ModelResponse(content='{"goal":"读取资料","steps":[{"tool_name":"get_library_context","title":"读取知识库"}]}'),
             ModelResponse(content="我先直接回答。"),
             ModelResponse(tool_calls=[ToolCall(id="read-1", name="get_library_context", arguments={})]),
-            ModelResponse(content="已基于资料回答。"),
+            ModelResponse(content='{"action":"partial","gap":"没有可引用的资料"}'),
         ])
         tool = CountingTool("get_library_context")
         result = await runtime_for(model, tool).run("根据我的知识库回答")
-        self.assertEqual(result.status, "done")
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.stop_reason, "partial_result")
+        self.assertEqual(result.error.code, "task_evidence_incomplete")
         self.assertEqual(tool.calls, 1)
         validation = [event for event in result.events if event.tool_name == "completion_validator"]
         self.assertEqual(validation[0].data["missing_tools"], ["get_library_context"])
@@ -301,12 +320,14 @@ class CurrentRuntimeTest(unittest.IsolatedAsyncioTestCase):
         model = ScriptedModel([
             ModelResponse(content='{"goal":"联网检索","steps":[{"tool_name":"search_public_web","title":"检索公开网页"}]}'),
             ModelResponse(tool_calls=[ToolCall(id="web-1", name="search_public_web", arguments={"query": "最新信息"})]),
+            web_evidence_ready(),
             ModelResponse(content="示例信息。[[web:W1]]"),
+            FINAL_EVIDENCE_VERIFIED,
         ])
         result = await runtime_for(model, CountingTool("search_public_web")).run("联网查一下最新信息")
         self.assertEqual(result.status, "done")
         self.assertEqual(result.content, "示例信息。[来源](<https://example.com/source>)")
-        self.assertEqual(len(model.requests), 3)
+        self.assertEqual(len(model.requests), 5)
         self.assertFalse(any(event.tool_name == "citation_validator" for event in result.events))
 
     async def test_recent_history_precedes_current_turn(self) -> None:
@@ -507,8 +528,11 @@ class MixedRunEgressTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_authorized_pure_web_run_needs_no_per_query_approval(self) -> None:
         model = ScriptedModel([
+            WEB_PLAN,
             ModelResponse(tool_calls=[ToolCall(id="web-1", name="search_public_web", arguments={"query": "最新 AI 趋势"})]),
-            ModelResponse(content="示例信息。[来源](https://example.com/source)"), evidence_review(),
+            web_evidence_ready(),
+            ModelResponse(content="示例信息。[[web:W1]]"),
+            FINAL_EVIDENCE_VERIFIED,
         ])
         search = CountingTool("search_public_web")
         result = await runtime_for(model, search).run(

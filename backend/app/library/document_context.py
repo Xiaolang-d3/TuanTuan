@@ -152,6 +152,11 @@ def bounded_document_messages(messages, conversation_id, *, library_read_allowed
             else:
                 extras = payload if library_read_allowed and selected_sources is None else {}
                 data = {**bounded_evidence_data(permitted, extras), "tool_name": payload.get("tool_name"), "status": payload.get("status")}
+                if payload.get("task_observation"):
+                    data.update({key: payload[key] for key in ("task_observation", "fingerprint", "step_id", "observed_arguments")})
+                    # 游标指向整页之后，只有整页证据仍在授权范围内时才转交。
+                    if payload.get("tool_name") == "read_library_source" and permitted and data["evidence"] == payload["evidence"]:
+                        data.update({key: payload[key] for key in ("next_cursor", "has_more", "extraction_complete") if key in payload})
                 if payload.get("retained_evidence"):
                     data["retained_evidence"] = True
                 data["history_reassembled"] = True

@@ -163,7 +163,7 @@ def test_actual_model_inputs_keep_long_attachments_bounded_and_readable(tmp_path
     from app.agent.runtime import AgentRuntime
     from app.attachments.service import create_attachment, parse_attachment
     from app.chat.service import attachment_context, with_attachment_context, _history_message, save_chat_message
-    from app.domain import AgentMessage, AgentRunSnapshot, ModelResponse
+    from app.domain import AgentMessage, AgentRunSnapshot, ModelResponse, ToolCall
     from app.models import ModelProviderRegistry
     from app.tools import ToolRegistry
     from app.tools.library import SearchLibraryTool
@@ -189,11 +189,36 @@ def test_actual_model_inputs_keep_long_attachments_bounded_and_readable(tmp_path
         full = with_attachment_context("你好", f"[脱敏资料：long.txt]\n{text}")
         saved = save_chat_message("user", "你好", {"attachments": summaries}, conversation_id=1)
         original = AgentMessage(role="user", content=full, payload={"document_targets": [target]})
+        reviewed_run = mode in {"initial", "multi_initial", "history", "clarification"}
+
         class Model:
             name = "bounded-input"
             calls = []
+            citation_id = ""
+
             async def generate(self, request):
                 self.calls.append(request)
+                if reviewed_run:
+                    if request.messages[0].content.startswith("独立核对最终回答"):
+                        return ModelResponse(content='{"verified":true}')
+                    if request.tool_choice == "required":
+                        return ModelResponse(tool_calls=[ToolCall(
+                            id="first-page", name="read_library_source", arguments={**target, "max_blocks": 1},
+                        )])
+                    if request.tool_choice == "none":
+                        if self.citation_id:
+                            return ModelResponse(content=f"已读取附件开头。[[cite:{self.citation_id}]]")
+                        observation = json.loads(request.messages[-1].content)["observations"][0]
+                        card = observation["evidence"][0]
+                        self.citation_id = card["source_id"]
+                        return ModelResponse(content=json.dumps({"action": "deliver", "support": [{
+                            "criterion": 1, "source_id": self.citation_id, "quote": card["excerpt"][:30],
+                        }]}))
+                    if request.messages[-1].content.startswith("为下面的工作任务生成"):
+                        return ModelResponse(content=json.dumps({
+                            "expected_output": "概述附件开头", "success_criteria": ["从首页引用附件原文"],
+                            "steps": [{"tool_name": "read_library_source", "title": "读取附件首页"}],
+                        }))
                 if not request.tools:
                     return ModelResponse(content='{"kind":"conversation","sources":[],"needs_planning":false}')
                 return ModelResponse(content="本轮仅收到有限片段；尚未完成全文审阅。")
@@ -224,7 +249,15 @@ def test_actual_model_inputs_keep_long_attachments_bounded_and_readable(tmp_path
         assert text not in serialized
         assert "tailfact-violet" not in serialized, "the tail must be fetched deliberately, not injected as full text"
         assert max(len(r.model_dump_json()) for r in model.calls) < 45_000
-        execution = model.calls[-1]
+        if reviewed_run:
+            execution = next(request for request in model.calls if request.tool_choice == "required")
+            read = next(event for event in result.events if event.tool_call_id == "first-page" and event.status == "done")
+            assert read.data["has_more"] and len(read.data["blocks"]) == 1
+            assert read.data["evidence"][0]["attachment_id"] == attachment["id"]
+            review = next(event for event in result.events if event.tool_name == "task_evidence_check")
+            assert review.data["support"] == {1: [model.citation_id]}
+        else:
+            execution = model.calls[-1]
         assert any(d.name == "read_library_source" for d in execution.tools)
         assert target["source_revision"] in execution.model_dump_json()
         assert all(item["attachment_id"] in execution.model_dump_json() for item in targets)
@@ -415,6 +448,11 @@ def test_attachment_helpers_do_not_grant_unrequested_library_access(tmp_path, re
             requests = []
             async def generate(self, request):
                 self.requests.append(request)
+                if not resume_run:
+                    if request.tool_choice == "none":
+                        return ModelResponse(content='{"action":"partial","gap":"当前附件中未找到该事实"}')
+                    if request.messages[-1].content.startswith("为下面的工作任务生成"):
+                        return ModelResponse(content='{"steps":[{"tool_name":"search_library","title":"检索附件"}]}')
                 if not any(m.role == "tool" for m in request.messages):
                     return ModelResponse(tool_calls=[ToolCall(id="attempt", name="search_library", arguments={"query": "vaultmarker"})])
                 return ModelResponse(content="当前附件中未找到该事实。")
@@ -431,7 +469,11 @@ def test_attachment_helpers_do_not_grant_unrequested_library_access(tmp_path, re
             result = asyncio.run(runtime.run("你好", resume=state, conversation_id=1))
         else:
             result = asyncio.run(runtime.run("你好", document_targets=[target], conversation_id=1))
-        assert result.status == "done", result.error
+        if resume_run:
+            assert result.status == "done", result.error
+        else:
+            assert result.status == "failed" and result.stop_reason == "partial_result"
+            assert result.error.code == "task_evidence_incomplete"
         assert all(secret not in request.model_dump_json() for request in model.requests)
         assert not next(event for event in result.events if event.tool_name == "search_library").data["evidence"]
 

@@ -113,6 +113,8 @@ class AgentPlanStep(BaseModel):
         "analysis", "local_write", "user_input",
     ]
     status: Literal["pending", "running", "done", "failed", "blocked"] = "pending"
+    expected_result: str = Field(default="", max_length=240, exclude_if=lambda value: not value)
+    depends_on: list[str] = Field(default_factory=list, max_length=6, exclude_if=lambda value: not value)
 
 
 class AgentPlan(BaseModel):
@@ -122,6 +124,8 @@ class AgentPlan(BaseModel):
     requires_confirmation: bool = False
     expected_output: str = Field(default="", max_length=500)
     success_criteria: list[str] = Field(default_factory=list, max_length=6)
+    review_web_evidence: bool = False
+    review_task_evidence: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class ClarificationOption(BaseModel):
@@ -189,6 +193,9 @@ class AgentRunSnapshot(BaseModel):
     expects_draft: bool = False
     delivery_retry_used: bool = False
     brief_delivery: BriefDeliveryState | None = Field(default=None, exclude_if=lambda value: value is None)
+    web_evidence_checks: list[ToolEvent] = Field(default_factory=list, exclude_if=lambda value: not value)
+    task_review_events: list[ToolEvent] = Field(default_factory=list, exclude_if=lambda value: not value)
+    task_initial_call: ToolCall | None = Field(default=None, exclude_if=lambda value: value is None)
     degraded_tools: dict[str, ToolError] = Field(default_factory=dict)
     rounds_used: int = 0
     clarification: AgentClarification | None = None

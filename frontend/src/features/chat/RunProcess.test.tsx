@@ -60,6 +60,163 @@ describe("RunProcess", () => {
     expect(rows[1]).toHaveTextContent("未完成");
   });
 
+  it("uses actual web searches and evidence checks to show live progress through a retry", () => {
+    const steps: NonNullable<AgentRunResult["plan"]>["steps"] = [
+      { id: "search", title: "检索公开资料", tool_name: "search_public_web", risk: "read_only", status: "pending" }
+    ];
+    const planner = event("plan", "已规划步骤", { tool_name: "agent_planner", data: { plan: { steps } } });
+    const search = event("search-1", "正在检索：首轮查询", { tool_name: "search_public_web", status: "running" });
+    const check = event("check-1", "正在核对检索证据", { tool_name: "web_evidence_check", status: "running" });
+    const retry = { ...search, tool_call_id: "search-2", round: 2, message: "正在检索：补查缺口" };
+    const events = [planner, search];
+    const view = render(<RunProcess streaming agent={run({ events: [...events] })} />);
+    const tasks = screen.getByRole("region", { name: "任务步骤" });
+    const step = within(tasks).getByRole("listitem");
+    expect(step).toHaveAttribute("aria-current", "step");
+    expect(tasks).toHaveTextContent("已完成 0/1");
+
+    events.push({ ...search, status: "done", message: "首轮检索已完成" }, check);
+    view.rerender(<RunProcess streaming agent={run({ events: [...events] })} />);
+    expect(screen.getByRole("status")).toHaveTextContent("正在核对检索证据");
+    expect(tasks).toHaveTextContent("已完成 1/1");
+
+    const gap = "仍有证据缺口，准备补查";
+    events.push({ ...check, status: "done", message: gap, data: { decision: "search", gap: "缺少官方发布日期", query: "内部查询建议" } });
+    view.rerender(<RunProcess streaming agent={run({ events: [...events] })} />);
+    expect(screen.getByRole("status")).toHaveTextContent(gap);
+
+    events.push(retry);
+    view.rerender(<RunProcess streaming agent={run({ events: [...events] })} />);
+    expect(screen.getByRole("status")).toHaveTextContent("正在检索：补查缺口");
+    expect(step).toHaveAttribute("aria-current", "step");
+    expect(tasks).toHaveTextContent("已完成 0/1");
+
+    const covered = "证据已覆盖目标，正在整理回答";
+    events.push(
+      { ...retry, status: "done", message: "补查已完成" },
+      { ...check, tool_call_id: "check-2", round: 2, status: "done", message: covered, data: { decision: "answer" } }
+    );
+    view.rerender(<RunProcess streaming agent={run({ events: [...events] })} />);
+    expect(screen.getByRole("status")).toHaveTextContent(covered);
+    expect(tasks).toHaveTextContent("已完成 1/1");
+    const log = screen.getByRole("region", { name: "执行记录，可滚动查看" });
+    expect(within(log).getByText("首轮检索已完成")).toBeVisible();
+    fireEvent.click(within(log).getByRole("button", { name: `展开${gap}的执行说明` }));
+    expect(within(log).getByText("证据缺口：缺少官方发布日期")).toBeVisible();
+    expect(within(log).queryByText("内部查询建议")).not.toBeInTheDocument();
+    expect(within(log).getByText("补查已完成")).toBeVisible();
+    expect(within(log).getByText(covered)).toBeVisible();
+  });
+
+  it("tracks same-tool steps by ID and shows the task evidence decision and partial outcome", () => {
+    const steps: NonNullable<AgentRunResult["plan"]>["steps"] = [
+      { id: "notice", title: "查发布公告", tool_name: "search_public_web", risk: "read_only", status: "pending" },
+      { id: "terms", title: "查生效条款", tool_name: "search_public_web", risk: "read_only", status: "pending",
+        expected_result: "找到官方生效日期", depends_on: ["notice"] }
+    ];
+    const planner = event("plan", "已规划步骤", { tool_name: "agent_planner", data: { plan: { steps } } });
+    const search = event("terms-search", "正在执行 search_public_web", { tool_name: "search_public_web", status: "running" });
+    const identifiedSearch = { ...search, data: { step_id: "terms" } };
+    const events = [planner, search, identifiedSearch];
+    const view = render(<RunProcess streaming agent={run({ events: [...events] })} />);
+    const tasks = screen.getByRole("region", { name: "任务步骤" });
+    const [notice, terms] = within(tasks).getAllByRole("listitem");
+    expect(notice).toHaveTextContent("查发布公告待执行");
+    expect(notice).not.toHaveAttribute("aria-current");
+    expect(terms).toHaveAttribute("aria-current", "step");
+    expect(within(terms).getByText("预期结果：找到官方生效日期")).toBeVisible();
+    expect(within(terms).getByText("依赖步骤：查发布公告")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("正在进行：查生效条款");
+
+    const check = event("evidence", "正在执行 task_evidence_check", {
+      tool_name: "task_evidence_check", status: "running", data: { step_id: "terms" }
+    });
+    events.push(
+      { ...search, status: "done", message: "已读取条款" },
+      { ...search, tool_call_id: "previous-plan-search", status: "done", data: { step_id: "old" } },
+      check
+    );
+    view.rerender(<RunProcess streaming agent={run({ events: [...events] })} />);
+    expect(screen.getByRole("status")).toHaveTextContent("正在核对任务结果");
+    expect(notice).toHaveTextContent("查发布公告待执行");
+    expect(tasks).toHaveTextContent("已完成 1/2");
+
+    const gap = "缺少官方生效日期";
+    const decision = "证据不足，准备交付部分结果";
+    events.push({ ...check, status: "done", message: gap,
+      data: { step_id: "notice", decision: "partial", gap, query: "内部查询建议" } });
+    view.rerender(<RunProcess streaming agent={run({ events: [...events] })} />);
+    expect(screen.getByRole("status")).toHaveTextContent(decision);
+    expect(notice).toHaveTextContent("查发布公告待执行");
+    expect(tasks).toHaveTextContent("已完成 1/2");
+    const log = screen.getByRole("region", { name: "执行记录，可滚动查看" });
+    fireEvent.click(within(log).getByRole("button", { name: `展开${decision}的执行说明` }));
+    expect(within(log).getByText(`证据缺口：${gap}`)).toBeVisible();
+    expect(within(log).queryByText("内部查询建议")).not.toBeInTheDocument();
+
+    const agent = run({ events, status: "failed", stop_reason: "partial_result",
+      error: { code: "task_evidence_incomplete", message: gap, retryable: false } });
+    view.rerender(<RunProcess streaming={false} agent={agent} content="已取得条款摘要。" />);
+    expect(screen.getByRole("button", { name: "展开思考与执行过程" })).toHaveTextContent("部分结果");
+    expect(screen.getByText(gap)).toBeVisible();
+    expect(screen.queryByText("生成失败")).not.toBeInTheDocument();
+  });
+
+  it("announces a published evidence replan and shows the added step as pending", () => {
+    const original = { id: "notice", title: "查发布公告", tool_name: "search_public_web", status: "done" };
+    const added = { ...original, id: "terms", title: "查生效条款", status: "pending" };
+    const check = event("evidence", "发现证据缺口，已调整后续步骤", {
+      tool_name: "task_evidence_check", data: { decision: "replan", step_id: "terms", gap: "缺少生效条款" }
+    });
+    const planner = event("replan", "已按证据缺口调整计划", {
+      tool_name: "agent_planner", data: { evidence_replan: true, plan: { steps: [original, added] } }
+    });
+    render(<RunProcess streaming agent={run({ events: [check, planner] })} />);
+    expect(screen.getByRole("status")).toHaveTextContent("已按证据缺口调整计划");
+    const tasks = screen.getByRole("region", { name: "任务步骤" });
+    expect(within(tasks).getAllByRole("listitem")[1]).toHaveTextContent("查生效条款待执行");
+    expect(tasks).toHaveTextContent("已完成 1/2");
+  });
+
+  it("shows a partial evidence result when the run finishes with a verified subset", () => {
+    const check = event("check", "证据不足，正在整理可核实的结果", { tool_name: "web_evidence_check", data: { decision: "partial" } });
+    const view = render(<RunProcess streaming agent={run({ events: [check] })} />);
+    expect(screen.getByRole("status")).toHaveTextContent(check.message);
+    const agent = run({
+      events: [check], status: "failed", stop_reason: "partial_result",
+      error: { code: "web_evidence_incomplete", message: "缺少官方发布日期", retryable: false }
+    });
+    view.rerender(<RunProcess streaming={false} agent={agent} content="仍待核实：缺少官方发布日期。" />);
+    expect(screen.getByRole("button", { name: "展开思考与执行过程" })).toHaveTextContent("部分结果");
+    expect(screen.queryByText("生成失败")).not.toBeInTheDocument();
+  });
+
+  it("uses the latest planner carrying steps and preserves the terminal plan", () => {
+    const oldStep = { id: "old", title: "原计划", tool_name: "search_public_web", risk: "read_only", status: "pending" } as const;
+    const replacement = { ...oldStep, id: "new", title: "替代计划" };
+    const planner = event("plan", "已规划步骤", { tool_name: "agent_planner", data: { plan: { steps: [oldStep] } } });
+    const replan = { ...planner, round: 2, tool_call_id: "replan", data: { plan: { steps: [replacement] } } };
+    const events = [
+      planner,
+      event("search", "原检索完成", { tool_name: "search_public_web" }),
+      replan,
+      event("later", "重规划未通过", { tool_name: "agent_planner", status: "failed" })
+    ];
+    const view = render(<RunProcess streaming agent={run({ events })} />);
+    const live = screen.getByRole("region", { name: "任务步骤" });
+    expect(within(live).getByRole("listitem")).toHaveTextContent("替代计划待执行");
+    expect(live).toHaveTextContent("已完成 0/1");
+    expect(within(live).queryByText("原计划")).not.toBeInTheDocument();
+
+    const plan = { goal: "查证", route: "web", requires_confirmation: false, steps: [{ ...replacement, status: "blocked" as const }] };
+    const lateSearch = event("retry", "补查已完成", { tool_name: "search_public_web" });
+    view.rerender(<RunProcess streaming={false} agent={run({ events: [...events, lateSearch], plan })} />);
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    const terminal = screen.getByRole("region", { name: "任务步骤" });
+    expect(within(terminal).getByRole("listitem")).toHaveTextContent("替代计划受阻");
+    expect(terminal).toHaveTextContent("已完成 0/1");
+  });
+
   it("animates a decorative status and updates only a real elapsed time", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-24T09:00:00Z"));
