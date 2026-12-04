@@ -31,6 +31,25 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 375, height: 667 }
   });
 }
 
+test("email and QQ login icons match in size and the QQ logo is sharp", async ({ page }) => {
+  await page.route("**/auth/config", route => route.fulfill({
+    json: { enabled: true, setup_required: false, email_otp_available: true, qq_enabled: true }
+  }));
+  await page.goto("/");
+  const emailIcon = page.getByRole("button", { name: "使用邮箱验证码登录" }).locator("svg");
+  const qqLogo = page.getByRole("button", { name: "使用 QQ 登录" }).locator("img");
+
+  for (const viewport of [{ width: 1280, height: 900 }, { width: 375, height: 667 }]) {
+    await page.setViewportSize(viewport);
+    for (const icon of [emailIcon, qqLogo]) {
+      await expect(icon).toBeVisible();
+      await expect(icon).toHaveCSS("width", "18px");
+      await expect(icon).toHaveCSS("height", "18px");
+    }
+  }
+  await expect.poll(() => qqLogo.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThanOrEqual(54);
+});
+
 test("registration stays reachable in short viewports without scrolling the document", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 667 });
   await page.goto("/");

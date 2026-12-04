@@ -641,7 +641,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
               <div className={`auth-login-options${showEmailOtp && showQq ? " auth-login-options-pair" : ""}`}>
                 {showEmailOtp ? (
                   <button
-                    className="auth-qq-button auth-email-option"
+                    className="auth-qq-button"
                     type="button"
                     disabled={busy || qqBusy}
                     aria-label={emailOtp ? "返回密码登录" : "使用邮箱验证码登录"}
@@ -650,7 +650,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
                       emailInputRef.current?.focus();
                     }}
                   >
-                    {emailOtp ? <Lock size={18} aria-hidden="true" /> : <Mail size={18} aria-hidden="true" />}
+                    {emailOtp ? <Lock aria-hidden="true" /> : <Mail aria-hidden="true" />}
                     {emailOtp ? "密码登录" : "邮箱验证码"}
                   </button>
                 ) : null}
@@ -663,7 +663,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
                     aria-busy={qqBusy}
                     onClick={() => void startQq()}
                   >
-                    <img src={qqConnectLogo} width="24" height="24" alt="" />
+                    <img src={qqConnectLogo} alt="" />
                     {creating ? "QQ 注册" : "QQ 登录"}
                   </button>
                 ) : null}
