@@ -644,7 +644,9 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
   padding-inline: 8px;
   font-size: clamp(14px, calc(22 * var(--u)), 18px);
 }
-.auth-email-option svg {
+.auth-qq-button > :is(img, svg) {
+  width: 18px;
+  height: 18px;
   flex: none;
 }
 .auth-qq-button:hover:not(:disabled) { background: #fff; }
@@ -855,11 +857,6 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
   background: var(--auth-rule);
   opacity: .85;
 }
-.auth-qq-button img {
-  width: calc(32 * var(--u));
-  height: calc(32 * var(--u));
-  image-rendering: auto;
-}
 :root[data-theme="dark"] .auth-qq-button {
   background: linear-gradient(180deg,rgba(110,162,224,.30),rgba(79,131,194,.21));
   border: 1px solid rgba(124,174,237,.27);
@@ -1027,10 +1024,6 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
     min-height: 48px;
     font-size: 16px;
     gap: 8px;
-  }
-  .auth-qq-button img {
-    width: 23px;
-    height: 23px;
   }
   .auth-mode-switch {
     font-size: 13px;
