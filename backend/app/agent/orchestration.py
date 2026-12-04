@@ -15,6 +15,9 @@ from .capability_resolver import (
     CapabilityRequest,
     TaskRoute,
     capability_request_for_content,
+    forbids_public_web,
+    opens_with_explanation_request,
+    requests_knowledge_proposal,
     requests_private_library,
     requests_public_web,
     resolve_capabilities,
@@ -58,9 +61,9 @@ SIMPLE_CONVERSATION_MESSAGES = frozenset(
 
 def detect_kind(content: str) -> str:
     text = (content or "").strip().lower()
-    if any(word in text for word in ("记住", "加入知识库", "记录知识", "保存这条知识")):
+    if requests_knowledge_proposal(text):
         return "library_update"
-    if any(word in text for word in ("联网", "网上查", "搜索一下", "查一下最新", "新闻")):
+    if not forbids_public_web(text) and any(word in text for word in ("联网", "网上查", "搜索一下", "查一下最新", "新闻")):
         return "web_search"
     if any(word in text for word in ("写文章", "改写", "总结", "大纲", "创作", "写一篇")):
         return "content_creation"
@@ -78,13 +81,16 @@ def build_task_route(
 ) -> TaskRoute:
     """Resolve authorized capabilities into an explicit least-privilege route."""
     resolved = kind if kind in ROUTE_LABELS else "conversation"
+    web_forbidden = forbids_public_web(content)
+    if resolved == "web_search" and web_forbidden:
+        resolved = "content_creation" if requests_writing_output(content) else "conversation"
     specs = tool_specs or TOOL_SPECS
     surface = {name: spec for name, spec in specs.items() if name in available_tools}
     request = capability_request_for_content(content, resolved)
     return resolve_capabilities(
         request,
         registered_specs=surface,
-        web_search_allowed=any(
+        web_search_allowed=not web_forbidden and any(
             WEB_SEARCH_CAPABILITY in spec.capabilities for spec in surface.values()
         ),
     )
@@ -96,9 +102,13 @@ def route_task(
     *,
     tool_specs: dict[str, ToolSpec] | None = None,
 ) -> TaskRoute:
-    """Keyword fast path. Public web access is checked against the trusted surface."""
+    """Build the initial route without treating a question about a source as permission to use it."""
+    kind = detect_kind(content)
+    if kind in {"web_search", "library_search"} and opens_with_explanation_request(content):
+        # 概念问答和引用里的关键词须经语义分类。分类失败时按普通对话处理。
+        return build_task_route("conversation", "", available_tools, tool_specs=tool_specs)
     return build_task_route(
-        detect_kind(content),
+        kind,
         content,
         available_tools,
         tool_specs=tool_specs,
@@ -107,10 +117,10 @@ def route_task(
 
 def should_classify_kind(route: TaskRoute, content: str) -> bool:
     """Understand open tasks and creation requests with unspecified sources."""
-    if route.kind == "web_search" and requests_writing_output(content):
-        # Search is a source for the deliverable, not necessarily the objective.
+    if requests_writing_output(content) and route.kind in {"web_search", "library_search", "library_update"}:
+        # 内容来源和知识操作可能只是交付物的一部分。
         return True
-    if any(phrase in content for phrase in ("不要", "不需要", "不用", "无需", "不围绕")):
+    if forbids_public_web(content) or any(phrase in content for phrase in ("不要", "不需要", "不用", "无需", "不围绕")):
         return True
     if route.kind not in {"conversation", "content_creation"}:
         return False
@@ -134,7 +144,7 @@ def classifier_prompt(content: str) -> str:
 goal 应保留用户要求的主题、范围和交付物；“继续”“第二个”等短回复须结合最近用户请求还原，不得把历史助手的推测当作用户目标。
 private_library 仅用于用户要求基于已保存的私人资料；总结、写作、研究本身不意味着要读取私人资料。
 public_web 用于需要核实的近期情况、市场行情、公众讨论或用户要求的公开检索。一般知识问答、改写用户已提供文本不需要搜索。
-“大家的讨论”可能指公开平台，也可能指用户已有聊天记录；来源不明确时不要自行认定为私人知识库，可先澄清。
+“大家的讨论”可能指公开平台，也可能指用户已有聊天记录。优先使用当前消息或上下文已给出的材料；若仍无法确定且会改变取材方式，将 sources 留空，执行阶段只在无法继续时澄清。
 澄清后的最新答复优先于旧任务中的推测；不围绕个人简历、改看公开情况时应重新选择来源。
 library_search 仅用于检索私人资料。不要因为历史中出现简历就选私人来源。
 只选一个车道；不确定则 kind 为 conversation；不要输出工具名；不要解释。来源需求不等于联网授权，程序会另行检查许可。
@@ -192,6 +202,9 @@ def refine_route_from_classifier(
         sources = set(understanding.sources)
         if classified == "library_search" and "private_library" not in sources:
             classified = "conversation"
+        web_forbidden = forbids_public_web(content)
+        if classified == "web_search" and web_forbidden:
+            classified = "content_creation" if understanding.expects_draft or requests_writing_output(content) else "conversation"
         specs = tool_specs or TOOL_SPECS
         surface = {name: spec for name, spec in specs.items() if name in available_tools}
         return resolve_capabilities(
@@ -204,7 +217,9 @@ def refine_route_from_classifier(
                 needs_synthesis=understanding.needs_planning,
             ),
             registered_specs=surface,
-            web_search_allowed=any(WEB_SEARCH_CAPABILITY in spec.capabilities for spec in surface.values()),
+            web_search_allowed=not web_forbidden and any(
+                WEB_SEARCH_CAPABILITY in spec.capabilities for spec in surface.values()
+            ),
         )
     return build_task_route(
         classified,
