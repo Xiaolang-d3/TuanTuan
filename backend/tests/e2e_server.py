@@ -35,7 +35,21 @@ def main() -> None:
             name = "e2e"
 
             async def generate(self, request):
-                if not request.tools:
+                system = request.messages[0].content
+                if system.startswith("对照用户目标和编号完成条件"):
+                    review = json.loads(request.messages[-1].content)
+                    evidence = [card for observation in review["observations"] for card in observation["evidence"]]
+                    if not evidence:
+                        return ModelResponse(content='{"action":"partial","gap":"没有可引用的资料"}')
+                    card = evidence[0]
+                    return ModelResponse(content=json.dumps({"action": "deliver", "support": [
+                        {"criterion": int(criterion), "source_id": card["source_id"], "quote": card["excerpt"]}
+                        for criterion in review["criteria"]
+                    ]}))
+                if system.startswith("独立核对最终回答"):
+                    return ModelResponse(content='{"verified":true}')
+                finalizing = any(message.payload.get("execution_finalization") for message in request.messages)
+                if not request.tools and not finalizing:
                     prompt = request.messages[-1].content
                     if '"kind"' in prompt and "判断" in prompt:
                         return ModelResponse(content='{"kind":"conversation"}')
