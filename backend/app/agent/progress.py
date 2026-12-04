@@ -20,7 +20,10 @@ TASK_PROGRESS_GUIDANCE = (
 
 def requests_brief_output(content: str) -> bool:
     """Identify an explicit request to produce a brief."""
-    return bool(re.search(r"(?:写|拟|生成)(?:[一两三四五六七八九十\d]+[份篇页])?\s*简报", content))
+    return bool(re.search(
+        r"(?:写|拟|生成|整理成|汇总成|提炼成)\s*(?:[一两三四五六七八九十\d]+[份篇页]\s*)?简报",
+        content,
+    ))
 
 
 def requests_writing_output(content: str) -> bool:

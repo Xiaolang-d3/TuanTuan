@@ -1549,6 +1549,7 @@ class AgentRuntime:
         """检查简报候选，最多启动一次修正，并保留未完成时的可用正文。"""
         source_messages = brief_source_messages(ctx.messages)
         draft, cards, urls, issue, reason = brief_candidate(response.content, source_messages, web_sources)
+        candidate_issue = issue
         event_id = "brief-delivery"
         if blocked or unavailable:
             issue, reason = "unverified", unavailable or "修正请求使用了当前阶段不允许的工具"
@@ -1606,15 +1607,15 @@ class AgentRuntime:
             return None
 
         if issue:
-            usable = draft if issue != "body" else ""
-            if blocked:
-                usable = ""
-            if not usable and brief.repair != "body":
+            usable = draft if issue != "body" and not blocked else ""
+            # 形如承诺或进度说明的修订可能是 Markdown 段落，但未通过正文和引用的基础检查。
+            keep_original = bool(brief.draft and brief.repair != "body" and (not usable or candidate_issue))
+            if keep_original:
                 usable = brief.draft
             detail = reason
             if not urls and not can_search and "证据" in reason:
                 detail += "。当前任务未能联网取材。"
-            if brief.reason and brief.reason != reason and (blocked or unavailable or not draft):
+            if brief.reason and brief.reason != reason and (keep_original or blocked or unavailable or not draft):
                 detail += "。上次未解决的缺项：" + brief.reason
             content = f"部分结果：{detail}。"
             if usable:

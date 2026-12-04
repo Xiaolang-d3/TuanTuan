@@ -74,6 +74,57 @@ def test_brief_delivery_replay(candidate, verdict, revised, final_verdict, expec
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("verb", ["整理成", "汇总成", "提炼成"])
+def test_brief_delivery_applies_to_equivalent_requests(verb):
+    async def scenario():
+        prompt = REQUEST.replace("写一页", f"{verb}一页")
+        model = ScriptedModel([CLASSIFY, web_call(), ModelResponse(content=DRAFT), review()])
+        result = await runtime_for(model, CountingTool("search_public_web")).run(
+            prompt, web_search_options=WebSearchOptions(enabled=True),
+        )
+        assert result.status == "done"
+        assert "验收联网简报" in model.requests[-1].messages[0].content
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("revision,verdict", [
+    ("我会稍后补上限制。", None),
+    ("我会稍后补上限制。[[web:W1]]", review("body")),
+])
+def test_failed_brief_rewrite_keeps_existing_body(revision, verdict):
+    async def scenario():
+        initial = DRAFT.replace("\n\n限制：当前仅有一份示例来源。", "")
+        responses = [CLASSIFY, web_call(), ModelResponse(content=initial), review("requirements"),
+                     ModelResponse(content=revision)]
+        if verdict is not None:
+            responses.append(verdict)
+        model = ScriptedModel(responses)
+        result = await runtime_for(model, CountingTool("search_public_web")).run(
+            REQUEST, web_search_options=WebSearchOptions(enabled=True),
+        )
+        assert result.stop_reason == "partial_result"
+        assert CLAIM in result.content and SOURCE in result.content and "缺少已知限制" in result.content
+        assert "稍后补上" not in result.content
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("near_claim", [True, False])
+def test_reference_style_citation_must_support_the_claim_in_its_own_block(near_claim):
+    async def scenario():
+        reference = "[通告][report]"
+        separator = "" if near_claim else "\n\n另见"
+        draft = DRAFT.replace("[[web:W1]]", separator + reference) + f"\n\n[report]: {SOURCE}"
+        model = ScriptedModel([CLASSIFY, web_call(), ModelResponse(content=draft), review(),
+                               ModelResponse(content=draft), review()])
+        result = await runtime_for(model, CountingTool("search_public_web")).run(
+            REQUEST, web_search_options=WebSearchOptions(enabled=True),
+        )
+        assert result.status == ("done" if near_claim else "failed")
+        if not near_claim:
+            assert result.stop_reason == "partial_result" and "关键论断" in result.content
+    asyncio.run(scenario())
+
+
 def test_evidence_repair_fills_gap_through_normal_search_and_checks_final_draft():
     async def scenario():
         model = ScriptedModel([CLASSIFY, web_call(), ModelResponse(content=DRAFT), review("evidence"),

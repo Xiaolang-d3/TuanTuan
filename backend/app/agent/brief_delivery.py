@@ -95,17 +95,17 @@ def brief_review_messages(request: str, plan: AgentPlan | None, draft: str, card
 def brief_has_claim_support(review: BriefReview, draft: str, cards: list[dict]) -> bool:
     """检查模型提供的关键事实、引用目标和摘录确实存在。"""
     by_id = {card["id"]: card for card in cards}
-    paragraphs = re.split(r"\n\s*\n", draft)
+    # 一次解析全文，让正文块解析到文末的引用定义，同时保留各块自己的链接。
+    blocks = [(block.content, {
+        canonical_url(unescape(token.attrGet("href") or ""))
+        for token in block.children or [] if token.type == "link_open"
+    }) for block in _MARKDOWN.parse(draft) if block.type == "inline"]
     for claim in review.claims:
         card = by_id.get(claim.source_id)
         if card is None or claim.quote not in card["excerpt"]:
             return False
         url = canonical_url(card["url"])
-        if not any(claim.text in part and url in {
-            canonical_url(unescape(token.attrGet("href") or ""))
-            for block in _MARKDOWN.parse(part) for token in block.children or []
-            if token.type == "link_open"
-        } for part in paragraphs):
+        if not any(claim.text in text and url in links for text, links in blocks):
             return False
     return bool(review.claims)
 
