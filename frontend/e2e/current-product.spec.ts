@@ -179,7 +179,7 @@ test("skills center opens existing agent settings without writing or starting a 
   await expect(page).toHaveURL(/#\/settings\/agent$/);
   const kernel = page.getByRole("combobox", { name: "新对话默认内核" });
   await expect(kernel).toHaveValue("tuantuan");
-  await expect(kernel.getByRole("option", { name: /DeepSeek Harness.*当前环境不可用/ })).toHaveJSProperty("disabled", true);
+  await expect(kernel.getByRole("option", { name: /DeepSeek Harness/ })).toHaveCount(0);
   const screenshot = testInfo.outputPath("agent-settings.png");
   await page.screenshot({ path: screenshot, animations: "disabled" });
   await testInfo.attach("智能体设置", { path: screenshot, contentType: "image/png" });

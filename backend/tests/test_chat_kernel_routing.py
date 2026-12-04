@@ -14,9 +14,7 @@ from app.agent.settings import save_agent_settings
 import app.chat.execution as main_module
 from app.agent.kernels.base import (
     KernelUnavailable,
-    register_kernel_runtime,
     resolve_kernel_runtime,
-    unregister_kernel_runtime,
     validate_kernel_selection,
 )
 from app.agent.kernels.builtin import BuiltinKernelRuntime
@@ -221,12 +219,9 @@ class KernelRoutingTest(unittest.TestCase):
         }).status_code)
         self.assertEqual(status, 409)
 
-    def test_hosted_dsh_flag_cannot_create_or_run_a_conversation(self) -> None:
+    def test_legacy_dsh_flag_cannot_create_or_run_a_conversation(self) -> None:
         self.enable_dsh()
         save_agent_settings({"default_kernel": "dsh"})
-        local_catalog = self.client.get("/agent/kernels").json()
-        self.assertEqual(local_catalog["default_kernel"], "dsh")
-        self.assertTrue(next(choice for choice in local_catalog["choices"] if choice["id"] == "dsh")["available"])
         conversation = create_conversation("旧 DSH 对话", kernel="dsh")
         task_id = ensure_active_task(conversation["id"])
         with connect() as conn:
@@ -235,44 +230,29 @@ class KernelRoutingTest(unittest.TestCase):
                 (conversation["id"], task_id, "已有答复"),
             )
 
-        with patch.dict(os.environ, {"TUANTUAN_DEPLOYMENT_MODE": "hosted"}):
-            catalog = self.client.get("/agent/kernels").json()
-            self.assertEqual([choice["id"] for choice in catalog["choices"]], ["tuantuan"])
-            self.assertEqual(catalog["default_kernel"], "tuantuan")
-            self.assertEqual(self.client.post("/conversations", json={"title": "新 DSH", "kernel": "dsh"}).status_code, 400)
-            with patch.object(main_module, "get_agent_runtime", side_effect=AssertionError("不应初始化运行时")):
-                status, _ = self.run_ag_ui(conversation["id"], "你好", "run-hosted-dsh")
-            self.assertEqual(status, 409)
-            self.assertIsNone(AgentRunStore().get_run("run-hosted-dsh"))
-            self.assertEqual(self.client.get("/conversations").json()[0]["kernel"], "dsh")
-            messages = self.client.get("/chat/messages", params={"conversation_id": conversation["id"]}).json()
-            self.assertEqual([message["content"] for message in messages], ["已有答复"])
+        for mode in ("local", "hosted"):
+            with self.subTest(mode=mode), patch.dict(os.environ, {"TUANTUAN_DEPLOYMENT_MODE": mode}):
+                catalog = self.client.get("/agent/kernels").json()
+                self.assertEqual([choice["id"] for choice in catalog["choices"]], ["tuantuan"])
+                self.assertEqual(catalog["default_kernel"], "tuantuan")
+                self.assertEqual(self.client.get("/agent/settings").json()["default_kernel"], "tuantuan")
+                settings = self.client.put("/agent/settings", json={"persona_role": "助手", "default_kernel": "dsh"})
+                self.assertEqual(settings.status_code, 400)
+                self.assertEqual(self.client.post("/conversations", json={"title": "新 DSH", "kernel": "dsh"}).status_code, 400)
+                with patch.object(main_module, "get_agent_runtime", side_effect=AssertionError("不应初始化运行时")):
+                    status, _ = self.run_ag_ui(conversation["id"], "你好", "run-hosted-dsh")
+                self.assertEqual(status, 409)
+                self.assertIsNone(AgentRunStore().get_run("run-hosted-dsh"))
+                self.assertEqual(self.client.get("/conversations").json()[0]["kernel"], "dsh")
+                messages = self.client.get("/chat/messages", params={"conversation_id": conversation["id"]}).json()
+                self.assertEqual([message["content"] for message in messages], ["已有答复"])
 
-    def test_dsh_conversation_streams_through_registered_kernel(self) -> None:
-        self.enable_dsh()
-        conversation = create_conversation("DSH 对话", kernel="dsh")
-        fake_dsh_calls: list[dict] = []
+    def test_adapter_import_does_not_register_a_chat_kernel(self) -> None:
+        from app.agent.kernels.dsh.adapter import build_dsh_runtime
 
-        class FakeDshKernel:
-            def __init__(self, agent_runtime) -> None:
-                self.agent_runtime = agent_runtime
-
-            async def run_stream(self, user_content, **kwargs):
-                fake_dsh_calls.append({"user_content": user_content, "kwargs": kwargs})
-                yield AgentStreamEvent(type="text_delta", delta="DSH 回复")
-                yield AgentStreamEvent(
-                    type="completed",
-                    result=AgentRunResult(content="DSH 回复", provider="test", platform="manual", rounds=1),
-                )
-
-        register_kernel_runtime("dsh", lambda agent_runtime: FakeDshKernel(agent_runtime))
-        try:
-            runtime = FakeAgentRuntime()
-            status, events = self.with_runtime(runtime, lambda: self.run_ag_ui(conversation["id"], "你好", "run-dsh"))
-            self.assertEqual(status, 200)
-            self.assertEqual(fake_dsh_calls[0]["kwargs"]["conversation_id"], conversation["id"])
-        finally:
-            unregister_kernel_runtime("dsh")
+        self.assertTrue(callable(build_dsh_runtime))
+        with self.assertRaises(KernelUnavailable):
+            resolve_kernel_runtime("dsh", FakeAgentRuntime())
 
     def test_fork_endpoint_leaves_running_source_task_in_place(self) -> None:
         self.enable_dsh()
@@ -302,12 +282,12 @@ class KernelRoutingTest(unittest.TestCase):
 
         response = self.client.post(
             f"/conversations/{source['id']}/fork",
-            json={"kernel": "dsh"},
+            json={"kernel": "tuantuan"},
         )
 
         self.assertEqual(response.status_code, 200)
         forked = response.json()
-        self.assertEqual(forked["kernel"], "dsh")
+        self.assertEqual(forked["kernel"], "tuantuan")
         self.assertNotEqual(forked["id"], source["id"])
         self.assertEqual(run_store.get_run("fork-active-run")["status"], "running")
         with connect() as conn:
@@ -323,28 +303,18 @@ class KernelRoutingTest(unittest.TestCase):
         self.assertNotIn("正在执行的问题", seed)
         self.assertEqual(target_message_count, 0)
 
-    def test_api_create_uses_available_default_kernel(self) -> None:
-        self.enable_dsh()
-        save_agent_settings({"default_kernel": "dsh"})
-
-        response = self.client.post("/conversations", json={"title": "默认 DSH"})
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["kernel"], "dsh")
-        self.assertEqual(response.json()["model_profile_id"], "deepseek-profile")
-
     def test_api_rejects_unavailable_explicit_dsh_kernel(self) -> None:
         response = self.client.post("/conversations", json={"title": "不可用 DSH", "kernel": "dsh"})
         self.assertEqual(response.status_code, 400)
 
-    def test_api_rejects_switching_to_dsh_when_it_becomes_unavailable(self) -> None:
+    def test_api_rejects_switching_or_forking_to_dsh_with_legacy_flag(self) -> None:
         self.enable_dsh()
         conversation = create_conversation("待切换内核")
-        os.environ["TUANTUAN_DSH_ENABLED"] = "0"
 
         response = self.client.patch(f"/conversations/{conversation['id']}", json={"kernel": "dsh"})
 
         self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.client.post(f"/conversations/{conversation['id']}/fork", json={"kernel": "dsh"}).status_code, 400)
         self.assertEqual(
             self.client.get("/conversations").json()[0]["kernel"],
             "tuantuan",

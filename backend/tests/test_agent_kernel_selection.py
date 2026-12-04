@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,8 +7,6 @@ from pathlib import Path
 from app.agent.kernels.base import (
     DEFAULT_KERNEL,
     KernelUnavailable,
-    dsh_feature_enabled,
-    has_deepseek_connection,
     is_deepseek_model_name,
     is_dsh_safe_endpoint,
     is_kernel_available,
@@ -28,14 +25,8 @@ class KernelSelectionTest(unittest.TestCase):
         self._temp_dir = tempfile.TemporaryDirectory()
         self.db_path = Path(self._temp_dir.name) / "test.db"
         init_db(self.db_path)
-        self._previous_dsh = os.environ.get("TUANTUAN_DSH_ENABLED")
-        os.environ["TUANTUAN_DSH_ENABLED"] = "1"
 
     def tearDown(self) -> None:
-        if self._previous_dsh is None:
-            os.environ.pop("TUANTUAN_DSH_ENABLED", None)
-        else:
-            os.environ["TUANTUAN_DSH_ENABLED"] = self._previous_dsh
         self._temp_dir.cleanup()
 
     def test_normalize_and_validate_kernel(self) -> None:
@@ -75,43 +66,12 @@ class KernelSelectionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             save_agent_settings({"default_kernel": "other"}, self.db_path)
 
-    def test_dsh_availability_needs_feature_and_deepseek_connection(self) -> None:
-        self.assertTrue(is_kernel_available("tuantuan", self.db_path))
-        self.assertFalse(is_kernel_available("dsh", self.db_path))
-        with self.assertRaisesRegex(KernelUnavailable, "模型档案"):
-            validate_kernel_selection("dsh", self.db_path)
-        with connect(self.db_path) as conn:
-            conn.execute(
-                """
-                INSERT INTO model_connections (id, name, base_url, effective_base_url, protocol, data_boundary)
-                VALUES ('lookalike-1', 'Lookalike', 'https://api.deepseek.com.attacker.test', 'https://api.deepseek.com.attacker.test', 'auto', 'lookalike-1')
-                """
-            )
-            conn.execute(
-                """
-                INSERT INTO model_profiles (id, connection_id, model_name, name)
-                VALUES ('lookalike-profile', 'lookalike-1', 'deepseek-chat', 'Lookalike')
-                """
-            )
-        self.assertFalse(has_deepseek_connection(self.db_path))
-        with connect(self.db_path) as conn:
-            conn.execute(
-                """
-                INSERT INTO model_connections (id, name, base_url, effective_base_url, protocol, data_boundary)
-                VALUES ('deepseek-1', 'DeepSeek', 'https://api.deepseek.com', 'https://api.deepseek.com', 'auto', 'deepseek-1')
-                """
-            )
-            conn.execute(
-                """
-                INSERT INTO model_profiles (id, connection_id, model_name, name)
-                VALUES ('deepseek-profile', 'deepseek-1', 'deepseek-chat', 'DeepSeek Chat')
-                """
-            )
-        self.assertTrue(has_deepseek_connection(self.db_path))
-        self.assertTrue(is_kernel_available("dsh", self.db_path))
-        os.environ["TUANTUAN_DSH_ENABLED"] = "0"
-        self.assertFalse(dsh_feature_enabled())
-        self.assertFalse(is_kernel_available("dsh", self.db_path))
+    def test_retired_kernel_is_known_but_unavailable(self) -> None:
+        self.assertTrue(is_kernel_available("tuantuan"))
+        self.assertFalse(is_kernel_available("dsh"))
+        self.assertFalse(is_kernel_available("other"))
+        with self.assertRaisesRegex(KernelUnavailable, "已移除"):
+            validate_kernel_selection("dsh")
 
     def test_dsh_endpoint_policy_accepts_configured_https_and_rejects_deception(self) -> None:
         self.assertTrue(is_dsh_safe_endpoint("https://api.deepseek.com"))
@@ -124,40 +84,6 @@ class KernelSelectionTest(unittest.TestCase):
         self.assertTrue(is_deepseek_model_name("deepseek-v4-flash"))
         self.assertTrue(is_deepseek_model_name("DeepSeek-Chat"))
         self.assertFalse(is_deepseek_model_name("gpt-6.1-sol"))
-
-    def test_dsh_availability_needs_a_deepseek_model_profile(self) -> None:
-        with connect(self.db_path) as conn:
-            conn.execute(
-                """
-                INSERT INTO model_connections (id, name, base_url, effective_base_url, protocol, data_boundary)
-                VALUES ('official-1', 'Official', 'https://api.deepseek.com', 'https://api.deepseek.com', 'auto', 'official-1')
-                """
-            )
-            conn.execute(
-                """
-                INSERT INTO model_profiles (id, connection_id, model_name, name)
-                VALUES ('gpt-profile', 'official-1', 'gpt-6.1-sol', 'GPT')
-                """
-            )
-        self.assertFalse(has_deepseek_connection(self.db_path))
-        self.assertFalse(is_kernel_available("dsh", self.db_path))
-
-    def test_proxy_endpoint_with_deepseek_profile_enables_dsh(self) -> None:
-        with connect(self.db_path) as conn:
-            conn.execute(
-                """
-                INSERT INTO model_connections (id, name, base_url, effective_base_url, protocol, data_boundary)
-                VALUES ('proxy-1', 'Proxy', 'https://www.fastaitoken.com/v1', 'https://www.fastaitoken.com/v1', 'auto', 'proxy-1')
-                """
-            )
-            conn.execute(
-                """
-                INSERT INTO model_profiles (id, connection_id, model_name, name)
-                VALUES ('proxy-profile', 'proxy-1', 'deepseek-v4-flash', 'DeepSeek Flash')
-                """
-            )
-        self.assertTrue(has_deepseek_connection(self.db_path))
-        self.assertTrue(is_kernel_available("dsh", self.db_path))
 
     def test_switching_or_forking_to_dsh_binds_a_deepseek_profile(self) -> None:
         with connect(self.db_path) as conn:

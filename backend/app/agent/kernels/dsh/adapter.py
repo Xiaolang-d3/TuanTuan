@@ -10,7 +10,7 @@ from typing import Any, AsyncIterator
 from uuid import uuid4
 
 from ....domain import AgentMessage, AgentRunResult, AgentRunSnapshot, AgentStreamEvent, ToolError, ToolEvent
-from ..base import KernelRuntime, KernelUnavailable, register_kernel_runtime
+from ..base import KernelRuntime, KernelUnavailable
 from .approvals import (
     answers_from_reply,
     approval_clarification,
@@ -349,6 +349,3 @@ def build_dsh_runtime(agent_runtime: Any) -> KernelRuntime:
     connection = get_profile_connection(profile_id, selection=selection)
     require_dsh_compatible_auth(connection)
     return DshKernelRuntime(_manager, connection)
-
-
-register_kernel_runtime("dsh", build_dsh_runtime)

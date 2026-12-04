@@ -610,7 +610,7 @@ describe("App model settings", () => {
     expect(api.fetchJson.mock.calls.some(([path]) => path.includes("c2/discover"))).toBe(false);
   });
 
-  it("sends the full saved settings when switching the default kernel", async () => {
+  it("hides the retired kernel from a legacy catalog", async () => {
     mockApi(Promise.resolve({ ...savedSettings, credential_status: "saved_unverified" }));
     replaceApi((path) => path === "/agent/kernels"
       ? Promise.resolve({
@@ -622,16 +622,11 @@ describe("App model settings", () => {
         })
       : undefined);
     renderApp();
-    fireEvent.change(await screen.findByLabelText("新对话默认内核"), { target: { value: "dsh" } });
-
-    await waitFor(() => expect(
-      api.fetchJson.mock.calls.some(([path, options]) => path === "/agent/settings" && options?.method === "PUT")
-    ).toBe(true));
-    const saveBody = JSON.parse(String(
-      api.fetchJson.mock.calls.find(([path, options]) => path === "/agent/settings" && options?.method === "PUT")?.[1]?.body
-    ));
-    expect(saveBody.default_kernel).toBe("dsh");
-    expect(saveBody.persona_role).toBe(savedSettings.persona_role);
+    const select = await screen.findByRole("combobox", { name: "新对话默认内核" });
+    await waitFor(() => expect(select).toHaveValue("tuantuan"));
+    expect(within(select).getAllByRole("option")).toHaveLength(1);
+    expect(within(select).queryByRole("option", { name: "DeepSeek Harness" })).not.toBeInTheDocument();
+    expect(api.fetchJson.mock.calls.some(([path, options]) => path === "/agent/settings" && options?.method === "PUT")).toBe(false);
   });
 
 });
