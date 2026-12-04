@@ -60,6 +60,8 @@ def run_eval_case(case: dict[str, Any]) -> dict[str, Any]:
         )
     if task == "progress_dialogue":
         return asyncio.run(_run_progress_dialogue(vars_))
+    if task == "brief_delivery":
+        return asyncio.run(_run_brief_delivery(vars_))
     raise ValueError(f"未知评测任务: {task}")
 
 
@@ -92,7 +94,8 @@ def assert_eval_expected(result: dict[str, Any], expected: dict[str, Any]) -> No
     if "valid" not in expected and "claims" in expected:
         if list(result.get("claims") or []) != list(expected["claims"]):
             raise AssertionError(f"claims={result.get('claims')!r}，期望 {expected['claims']!r}")
-    for key in ("used_ask_user", "should_ask_user", "violation", "keyword_kind",
+    for key in ("status", "missing_requirements", "false_completion", "model_calls",
+                "used_ask_user", "should_ask_user", "violation", "keyword_kind",
                 "task_success", "first_artifact_turn", "waiting_turns", "clarification_rejections", "facts_preserved"):
         if key in expected and result.get(key) != expected[key]:
             raise AssertionError(f"{key}={result.get(key)!r}，期望 {expected[key]!r}")
@@ -148,6 +151,52 @@ async def _run_progress_dialogue(vars_: dict[str, Any]) -> dict[str, Any]:
         "clarification_rejections": rejections,
         "facts_preserved": result is not None and all(fact in result.content for fact in vars_.get("required_facts", [])),
     }
+
+
+async def _run_brief_delivery(vars_: dict[str, Any]) -> dict[str, Any]:
+    """对新旧验收提示提供语义一致的模拟响应，统计真实运行路径。"""
+    from app.domain import ModelResponse, ToolCall
+    from app.search_options import WebSearchOptions
+    from test_agent_runtime import CountingTool, ScriptedModel, runtime_for
+
+    candidate = vars_["candidate"]
+    issue = vars_.get("issue", "")
+    claim = vars_.get("claim", "")
+    revised = vars_.get("revised", candidate)
+    unverified_quote = "这段原文并未出现在任何公开证据里"
+    quote = "示例信息仅用于验证公开来源的引用流程。"
+
+    class BriefEvalModel(ScriptedModel):
+        def __init__(self):
+            super().__init__([])
+            self.drafts = 0
+
+        async def generate(self, request):
+            self.requests.append(request)
+            prompt = request.messages[0].content
+            if prompt.startswith("分析用户当前"):
+                return ModelResponse(content='{"kind":"content_creation","sources":["public_web"],"expects_draft":true}')
+            if "验收联网简报" in prompt or "检查当前候选正文" in prompt:
+                missing = issue == "requirements" and self.drafts == 1
+                verdict = {"complete": not missing, "reason": "缺少限制说明" if missing else ""}
+                if "验收联网简报" in prompt:
+                    verdict.update(issue="requirements" if missing else "", claims=[] if missing else [{
+                        "text": claim, "source_id": "C1",
+                        "quote": unverified_quote if issue == "unsupported" and self.drafts == 1 else quote,
+                    }])
+                return ModelResponse(content=json.dumps(verdict, ensure_ascii=False))
+            if len(self.requests) == 2:
+                return ModelResponse(tool_calls=[ToolCall(id="public", name="search_public_web", arguments={"query": "示例进展"})])
+            self.drafts += 1
+            return ModelResponse(content=candidate if self.drafts == 1 else revised)
+
+    model = BriefEvalModel()
+    result = await runtime_for(model, CountingTool("search_public_web")).run(
+        vars_["query"], web_search_options=WebSearchOptions(enabled=True),
+    )
+    missing = [marker for marker in vars_["required_markers"] if marker not in result.content]
+    return {"status": result.status, "missing_requirements": len(missing),
+            "false_completion": result.status == "done" and bool(missing), "model_calls": len(model.requests)}
 
 
 def _run_route(vars_: dict[str, Any]) -> dict[str, Any]:

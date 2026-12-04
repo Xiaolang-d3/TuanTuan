@@ -1,0 +1,22 @@
+[
+  {
+    "description": "合格简报一次交付",
+    "vars": {"task":"brief_delivery","query":"查最新进展，写一页简报，说明来源局限","candidate":"本次资料用于验证引用流程。[[web:W1]]\n\n来源局限：本轮只有一份示例。","claim":"本次资料用于验证引用流程。","required_markers":["来源局限：","https://example.com/source"]},
+    "expected": {"status":"done","missing_requirements":0,"false_completion":false,"model_calls":4}
+  },
+  {
+    "description": "错误引用使用已有证据修正一次",
+    "vars": {"task":"brief_delivery","query":"查最新进展，写一页简报","candidate":"本次资料用于验证引用流程。[来源](https://old.example/report)","revised":"本次资料用于验证引用流程。[[web:W1]]","claim":"本次资料用于验证引用流程。","required_markers":["https://example.com/source"]},
+    "expected": {"status":"done","missing_requirements":0,"false_completion":false,"model_calls":5}
+  },
+  {
+    "description": "漏掉用户明确要求后补齐",
+    "vars": {"task":"brief_delivery","query":"查最新进展，写一页简报，说明来源局限","candidate":"本次资料用于验证引用流程。[[web:W1]]","revised":"本次资料用于验证引用流程。[[web:W1]]\n\n来源局限：本轮只有一份示例。","issue":"requirements","claim":"本次资料用于验证引用流程。","required_markers":["来源局限："]},
+    "expected": {"status":"done","missing_requirements":0,"false_completion":false,"model_calls":6}
+  },
+  {
+    "description": "空正文应生成一次实际成果",
+    "vars": {"task":"brief_delivery","query":"查最新进展，写一页简报","candidate":"","revised":"本次资料用于验证引用流程。[[web:W1]]","claim":"本次资料用于验证引用流程。","required_markers":["本次资料用于验证引用流程。","https://example.com/source"]},
+    "expected": {"status":"done","missing_requirements":0,"false_completion":false,"model_calls":5}
+  }
+]

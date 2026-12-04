@@ -18,13 +18,18 @@ TASK_PROGRESS_GUIDANCE = (
 )
 
 
+def requests_brief_output(content: str) -> bool:
+    """Identify an explicit request to produce a brief."""
+    return bool(re.search(r"(?:写|拟|生成)(?:[一两三四五六七八九十\d]+[份篇页])?\s*简报", content))
+
+
 def requests_writing_output(content: str) -> bool:
     """Fallback for deterministic routes and older classifier responses."""
     if any(phrase in content for phrase in ("怎么写", "如何写", "写法", "不用写", "不要写", "不需要写")):
         return False
     return any(phrase in content for phrase in (
         "写简历", "写项目条目", "写项目经历", "起草", "改写", "写文章", "文案", "整理成", "提炼成", "写一篇", "生成初稿",
-    )) or bool(re.search(r"(?:写|拟|生成)(?:[一两三四五六七八九十\d]+[份篇页])?\s*简报", content))
+    )) or requests_brief_output(content)
 
 
 class DeliveryValidation(BaseModel):
