@@ -155,6 +155,17 @@ class ExecutionBudgetState(BaseModel):
     finalization_reason: str = ""
 
 
+class BriefDeliveryState(BaseModel):
+    """保存联网简报的一次修正及其恢复所需信息。"""
+
+    request: str
+    repair: Literal["", "body", "requirements", "citations", "evidence", "tools"] = ""
+    reason: str = ""
+    draft: str = ""
+    search_attempted: bool = False
+    pending_search: ToolCall | None = None
+
+
 class AgentRunSnapshot(BaseModel):
     skill_catalog: list[dict[str, Any]] = Field(default_factory=list)
     skill_binding: dict[str, Any] | None = None
@@ -177,6 +188,7 @@ class AgentRunSnapshot(BaseModel):
     verify_web_claims: bool = False
     expects_draft: bool = False
     delivery_retry_used: bool = False
+    brief_delivery: BriefDeliveryState | None = Field(default=None, exclude_if=lambda value: value is None)
     degraded_tools: dict[str, ToolError] = Field(default_factory=dict)
     rounds_used: int = 0
     clarification: AgentClarification | None = None
