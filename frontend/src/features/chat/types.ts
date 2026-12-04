@@ -270,8 +270,6 @@ export type ChatWorkspaceProps = ResultServices & {
   onRemoveConversationFolder?: (folderId: string) => void;
   onAssignConversationFolder?: (conversation: Conversation, folderId: string | null) => void;
   onPersistComposerDrafts?: () => void;
-  replacementUndo?: { conversationId: number } | null;
-  onUndoReplacement?: () => Promise<void>;
   sessionContext?: ChatSessionContext;
   onOpenLibrary?: () => void;
   density?: "page" | "dock";

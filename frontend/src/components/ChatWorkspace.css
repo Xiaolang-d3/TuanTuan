@@ -215,6 +215,11 @@
 @media (pointer: coarse) { .chat-workspace .run-process-toggle { min-height: 44px; } }
 @media (prefers-reduced-motion: reduce) { .chat-workspace .run-process-chevron { transition: none; } }
 
+/* 触屏聚焦消息容器时显示操作按钮，焦点轮廓留给具体控件。 */
+.chat-workspace .chat-thread .message[tabindex="-1"]:focus {
+  outline: none;
+}
+
 .chat-workspace .chat-thread .message .message-actions {
   position: relative;
   display: flex;
