@@ -44,7 +44,7 @@ from .approval_policy import (
     arguments_summary,
     resolve_approval_reply,
 )
-from .capability_resolver import is_mixed_run, requests_public_web
+from .capability_resolver import forbids_public_web, is_mixed_run, requests_public_web
 from .completion import validate_completion
 from .citations import (
     MAX_REPAIR_CONTEXT_CHARS, PATCH_FAILURE_MESSAGES, canonical_url, cited_urls,
@@ -526,7 +526,8 @@ class AgentRuntime:
         routing_text = routing_content or user_content
         available_tools = set(self._tools.names())
         options = self._search_context.get()
-        if options is not None and not options.enabled:
+        web_forbidden = forbids_public_web(routing_text)
+        if web_forbidden or (options is not None and not options.enabled):
             available_tools -= WEB_RESEARCH_TOOLS
         tool_specs = {spec.name: spec for spec in self._tools.specs()}
         route = route_task(
@@ -763,7 +764,7 @@ class AgentRuntime:
             ))
         if egress is not None and egress.mixed:
             messages.append(AgentMessage(role="system", content=mixed_run_notice()))
-        if "search_public_web" not in available_tools and needs_public_web:
+        if not web_forbidden and "search_public_web" not in available_tools and needs_public_web:
             messages.append(AgentMessage(
                 role="system",
                 content=(

@@ -24,7 +24,7 @@ def requests_writing_output(content: str) -> bool:
         return False
     return any(phrase in content for phrase in (
         "写简历", "写项目条目", "写项目经历", "起草", "改写", "写文章", "文案", "整理成", "提炼成", "写一篇", "生成初稿",
-    ))
+    )) or bool(re.search(r"(?:写|拟|生成)(?:[一两三四五六七八九十\d]+[份篇页])?\s*简报", content))
 
 
 class DeliveryValidation(BaseModel):

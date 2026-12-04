@@ -8,7 +8,7 @@ import pytest
 
 from app.agent.capability_resolver import CapabilityRequest, resolve_capabilities
 from app.agent.egress_policy import APPROVE_OPTION_LABEL
-from app.agent.orchestration import refine_route_from_classifier, route_task
+from app.agent.orchestration import refine_route_from_classifier, route_task, should_classify_kind
 from app.agent.plan_builder import plan_mode
 from app.agent.resume_policy import clarification_context, should_abandon_snapshot
 from app.db import init_db
@@ -197,6 +197,58 @@ def test_semantic_public_request_without_consent_has_actionable_notice():
         assert result.status == "done" and search.calls == 0
         assert not model.requests[-1].tools
         assert any("当前任务未允许使用搜索能力" in message.content for message in model.requests[-1].messages)
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("message", "initial_kind", "classify"), [
+    ("你好！", "conversation", False),
+    ("为什么我总是记住负面评价？", "conversation", True),
+    ("请帮我记住：周五交付", "library_update", False),
+    ("什么是知识库？", "conversation", True),
+    ("为什么新闻总在标题里用问句？", "conversation", True),
+    ("查一下最新进展，写一页简报", "web_search", True),
+])
+def test_route_only_skips_classification_for_clear_requests(message, initial_kind, classify):
+    route = route_task(message, set(TOOL_SPECS))
+    assert route.kind == initial_kind
+    assert should_classify_kind(route, message) is classify
+    if initial_kind == "conversation":
+        invalid = ModelResponse(content="输出无效")
+        fallback = refine_route_from_classifier(route, message, set(TOOL_SPECS), invalid)
+        assert fallback.allowed_tools == fallback.required_tools == ()
+
+
+def test_search_and_brief_are_understood_as_deliverable_and_source():
+    message = "查一下最新进展，写一页简报"
+    surface = set(TOOL_SPECS)
+    preliminary = route_task(message, surface)
+    classified = ModelResponse(content='{"kind":"content_creation","sources":["public_web"],"expects_draft":true}')
+    route = refine_route_from_classifier(preliminary, message, surface, classified)
+    assert route.kind == "content_creation"
+    assert route.required_tools == ("search_public_web",)
+
+
+@pytest.mark.parametrize("classification", [
+    "输出无效",
+    '{"kind":"web_search","sources":["public_web"],"expects_draft":true}',
+    '{"kind":"web_search"}',
+])
+def test_declining_web_overrides_invalid_or_conflicting_classification(classification):
+    async def scenario():
+        message = "不用联网，改写我给的内容"
+        classified = ModelResponse(content=classification)
+        route = refine_route_from_classifier(route_task(message, set(TOOL_SPECS)), message, set(TOOL_SPECS), classified)
+        assert route.kind == "content_creation" and route.allowed_tools == route.required_tools == ()
+        search = CountingTool("search_public_web")
+        model = ScriptedModel([
+            classified,
+            ModelResponse(content="基于原文改写的正文。"),
+            ModelResponse(content='{"complete":true}'),
+        ])
+        result = await runtime_for(model, search).run(message, web_search_options=WebSearchOptions(enabled=True))
+        assert result.status == "done" and search.calls == 0
+        assert not model.requests[1].tools
+        assert not any("当前任务未允许使用搜索能力" in item.content for item in model.requests[1].messages)
     asyncio.run(scenario())
 
 

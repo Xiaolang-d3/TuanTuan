@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from ..tooling import ToolSpec
@@ -102,6 +103,16 @@ def _contains(text: str, phrases: tuple[str, ...]) -> bool:
     return any(phrase in text for phrase in phrases)
 
 
+def forbids_public_web(text: str) -> bool:
+    """Recognize a direct opt-out at the start of a user instruction clause."""
+    return bool(re.search(
+        r"(?:^|[，。！？；、：,.!?;:\n])\s*(?:请\s*)?(?:不要|不用|不需要|无需|禁止|别)\s*"
+        r"(?:联网|上网|网上(?:查|搜)|搜索(?:网页|网络|公开资料))"
+        r"(?=$|[\s，。！？；、：,.!?;:]|(?:查|搜|帮我|直接|只用))",
+        text,
+    ))
+
+
 def is_explicit_web_request(text: str) -> bool:
     """True only when the user's own words ask for a public web search."""
     normalized = (text or "").casefold()
@@ -112,8 +123,15 @@ def is_explicit_web_request(text: str) -> bool:
     return False
 
 
+def opens_with_explanation_request(text: str) -> bool:
+    """Treat source terms in explanatory questions or leading quotes as ambiguous."""
+    return text.lstrip().startswith(("为什么", "什么是", "什么叫", "如何", "怎么", "解释", "‘", "“", '"', "《"))
+
+
 def requests_public_web(text: str) -> bool:
     normalized = (text or "").casefold()
+    if forbids_public_web(normalized) or opens_with_explanation_request(normalized):
+        return False
     if is_explicit_web_request(normalized):
         return True
     return _contains(normalized, WEB_FRESHNESS_SIGNALS) and not _contains(
@@ -126,7 +144,8 @@ def requests_private_library(text: str) -> bool:
 
 
 def requests_knowledge_proposal(text: str) -> bool:
-    return _contains((text or "").casefold(), PROPOSE_SIGNALS)
+    # 只有句首的直接指令可在语义分类前启用知识提案。
+    return text.strip().removeprefix("请").lstrip().removeprefix("帮我").lstrip().startswith(PROPOSE_SIGNALS)
 
 
 def capability_request_for_content(content: str, kind: str) -> CapabilityRequest:
