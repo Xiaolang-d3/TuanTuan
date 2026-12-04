@@ -11,7 +11,7 @@ from app.search_options import WebSearchOptions
 from app.tools.limits import MAX_RESULT_DATA_CHARS, govern_tool_result
 from app.tools.search_public_web import compact_web_data
 from app.research.web import build_evidence_bundle
-from test_agent_runtime import CountingTool, ScriptedModel, runtime_for
+from test_agent_runtime import FINAL_EVIDENCE_VERIFIED, CountingTool, ScriptedModel, WEB_PLAN, runtime_for, web_evidence_ready
 
 URL = "https://example.com/report"
 QUOTE = "本报告统计社会招聘职位变化，仅代表本平台样本。"
@@ -63,7 +63,7 @@ def test_known_link_does_not_skip_evidence_review_and_unsupported_number_is_remo
 
 
 @pytest.mark.parametrize("streaming", [False, True])
-def test_search_recommendation_publishes_resolved_references_without_a_review_call(streaming):
+def test_search_recommendation_publishes_resolved_references_without_a_citation_rewrite(streaming):
     class StreamingModel(ScriptedModel):
         async def stream(self, request):
             response = await self.generate(request)
@@ -75,9 +75,9 @@ def test_search_recommendation_publishes_resolved_references_without_a_review_ca
 
     async def scenario():
         model_class = StreamingModel if streaming else ScriptedModel
-        model = model_class([web_call(), ModelResponse(
+        model = model_class([WEB_PLAN, web_call(), web_evidence_ready(QUOTE), ModelResponse(
             content="公开报告只覆盖本平台样本。[[web:W1]]\n\n建议加上其他平台的数据。"
-        )])
+        ), FINAL_EVIDENCE_VERIFIED])
         streamed = []
 
         async def capture(event):
@@ -85,11 +85,11 @@ def test_search_recommendation_publishes_resolved_references_without_a_review_ca
                 streamed.append(event.delta)
 
         result = await runtime_for(model, EvidenceTool()).run("联网搜一下社招情况，有没有数据推荐", event_callback=capture)
-        sources = [source for message in model.requests[-1].messages if message.role == "tool"
+        sources = [source for message in model.requests[-2].messages if message.role == "tool"
                    for source in message.payload["sources"]]
         assert sources[0]["source_id"] == "W1" and sources[0]["excerpt"] == QUOTE
-        assert any("[[web:W1]]" in message.content for message in model.requests[-1].messages if message.role == "system")
-        assert result.status == "done" and len(model.requests) == 2
+        assert any("[[web:W1]]" in message.content for message in model.requests[-2].messages if message.role == "system")
+        assert result.status == "done" and len(model.requests) == 5
         assert result.content == f"公开报告只覆盖本平台样本。[来源](<{URL}>)\n\n建议加上其他平台的数据。"
         assert streamed == [result.content]
     asyncio.run(scenario())
@@ -97,9 +97,10 @@ def test_search_recommendation_publishes_resolved_references_without_a_review_ca
 
 def test_unknown_web_reference_is_not_a_link_and_does_not_trigger_a_model_retry():
     async def scenario():
-        model = ScriptedModel([web_call(), ModelResponse(content="报告。[[web:W1]] 附录。[[web:W99]]")])
+        model = ScriptedModel([WEB_PLAN, web_call(), web_evidence_ready(QUOTE),
+                               ModelResponse(content="报告。[[web:W1]] 附录。[[web:W99]]"), FINAL_EVIDENCE_VERIFIED])
         result = await runtime_for(model, EvidenceTool()).run("联网搜索社招报告")
-        assert result.status == "done" and len(model.requests) == 2
+        assert result.status == "done" and len(model.requests) == 5
         assert result.content == f"报告。[来源](<{URL}>) 附录。（来源未匹配）"
     asyncio.run(scenario())
 

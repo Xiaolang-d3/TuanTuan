@@ -70,6 +70,9 @@ export function toolCallDetails(event: RunEvent, running: boolean): Detail[] {
         : `${sourceCount} 份资料的 ${excerpts.length} 个相关片段、${facts.length} 条已确认知识`;
       details.push({ text: `找到 ${summary}${titles.length ? `：${titles.join("；")}` : "。"}` });
     }
+  } else if (["web_evidence_check", "task_evidence_check"].includes(event.tool_name) && event.status === "done") {
+    const gap = text(data.gap, 240);
+    if (gap) details.push({ label: "证据缺口", text: gap });
   } else if (event.tool_name === "agent_planner") {
     const plan = object(data.plan);
     const output = text(plan.expected_output, 300);

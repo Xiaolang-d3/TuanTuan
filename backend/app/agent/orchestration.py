@@ -331,8 +331,8 @@ def planner_prompt(
 {tool_lines}
 
 返回且只返回 JSON：
-{{"goal":"一句话目标","expected_output":"要交付的具体结果","success_criteria":["可检查的完成条件"],"steps":[{{"tool_name":"工具名","title":"要取得什么证据及用途"}}]}}
-规则：先明确范围、信息来源与交付物；按依赖顺序排列；不必使用所有工具；不得添加未列出的工具；不要输出思维过程。
+{{"goal":"一句话目标","expected_output":"要交付的具体结果","success_criteria":["可检查的完成条件"],"steps":[{{"id":"step-1","tool_name":"工具名","title":"要取得什么证据及用途","expected_result":"足以核对的结果","depends_on":[]}}]}}
+规则：先明确范围、信息来源与交付物；按依赖顺序排列，depends_on 只能引用在前面的步骤 ID；不必使用所有工具；不得添加未列出的工具；不要输出思维过程。用户此次的明确要求优先于记忆中的默认偏好。
 公开研究应区分事实数据与社区个体讨论，核对来源；涉及用户要求的时效性时核对时间；私人资料仅在用户要求时使用。
 交付物和完成条件不得超出用户原始目标。普通推荐先筛选少量相关候选，不自行要求覆盖所有分类、逐项核实更新时间或星标数量；缺失的次要信息可标注未核实。
 每次补查应对应一个会影响结论的具体证据缺口；已有证据足以回答时立即汇总，不为增加来源数量持续搜索。
@@ -344,7 +344,10 @@ def parse_plan(
     goal: str,
     route: TaskRoute,
     tool_specs: dict[str, ToolSpec] | None = None,
+    *,
+    review_task: bool = False,
 ) -> AgentPlan:
+    """Parse a model plan using tool metadata supplied by the runtime."""
     specs = tool_specs or TOOL_SPECS
     if response.tool_calls or not response.content.strip():
         return fallback_plan(goal, route, specs)
@@ -368,14 +371,20 @@ def parse_plan(
         if not isinstance(item, dict):
             continue
         tool_name = str(item.get("tool_name") or "").strip()
-        if tool_name not in allowed or tool_name in {step.tool_name for step in steps}:
+        if tool_name not in allowed:
+            if review_task:
+                return fallback_plan(goal, route, specs)
+            continue
+        if not review_task and tool_name in {step.tool_name for step in steps}:
             continue
         policy = specs.get(tool_name)
         if policy is None:
             continue
         try:
             step = AgentPlanStep(
-                id=f"step-{len(steps) + 1}",
+                id=str(item.get("id") or f"step-{len(steps) + 1}")[:80] if review_task else f"step-{len(steps) + 1}",
+                expected_result=str(item.get("expected_result") or "")[:240] if review_task else "",
+                depends_on=item.get("depends_on", []) if review_task else [],
                 title=str(item.get("title") or policy.title)[:100],
                 tool_name=tool_name,
                 risk=policy.risk,
@@ -383,7 +392,7 @@ def parse_plan(
         except ValidationError:
             continue
         steps.append(step)
-    for tool_name in required_tools_for_route(route):
+    for tool_name in (() if review_task else required_tools_for_route(route)):
         if tool_name not in allowed or tool_name in {step.tool_name for step in steps}:
             continue
         policy = specs.get(tool_name)

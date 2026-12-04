@@ -19,7 +19,7 @@ from app.search_options import WebSearchOptions
 from app.tooling import TOOL_SPECS
 from app.tools import AskUserTool, ToolContext
 from app.tools.library import SearchLibraryTool
-from test_agent_runtime import CountingTool, ScriptedModel, evidence_review, runtime_for
+from test_agent_runtime import FINAL_EVIDENCE_VERIFIED, CountingTool, ScriptedModel, runtime_for
 from test_knowledge import PhraseEmbedder
 
 
@@ -33,6 +33,15 @@ PUBLIC_PLAN = ModelResponse(content=json.dumps({
     "expected_output": "有时间范围、来源和样本局限的社招摘要",
     "success_criteria": ["区分招聘统计和个体讨论", "对可核验结论提供来源"],
     "steps": [{"tool_name": "search_public_web", "title": "检索近期招聘报告与公开讨论"}],
+}))
+
+
+PUBLIC_DELIVERY = ModelResponse(content=json.dumps({
+    "action": "deliver",
+    "support": [
+        {"criterion": 1, "source_id": "W1", "quote": "示例信息仅用于验证公开来源的引用流程。"},
+        {"criterion": 2, "source_id": "W1", "quote": "示例信息仅用于验证公开来源的引用流程。"},
+    ],
 }))
 
 
@@ -92,7 +101,7 @@ def test_research_plan_runs_public_search_without_reading_resume():
         private = CountingTool("get_library_context")
         search = CountingTool("search_public_web")
         model = ScriptedModel([PUBLIC_INTENT, PUBLIC_PLAN, web_call(),
-                               ModelResponse(content="公开材料摘要。[来源](https://example.com/source)"), evidence_review()])
+                               PUBLIC_DELIVERY, ModelResponse(content="公开材料摘要。[[web:W1]]"), FINAL_EVIDENCE_VERIFIED])
         result = await runtime_for(model, private, search, AskUserTool()).run(
             TASK, web_search_options=WebSearchOptions(enabled=True))
         assert result.status == "done"
@@ -100,6 +109,8 @@ def test_research_plan_runs_public_search_without_reading_resume():
         assert result.plan.expected_output == "有时间范围、来源和样本局限的社招摘要"
         assert result.plan.success_criteria == ["区分招聘统计和个体讨论", "对可核验结论提供来源"]
         assert [step.tool_name for step in result.plan.steps] == ["search_public_web"]
+        review = next(event for event in result.events if event.tool_name == "web_evidence_check")
+        assert review.data["support"] == {1: ["W1"], 2: ["W1"]}
         execution = model.requests[2]
         assert {tool.name for tool in execution.tools} == {"search_public_web", "ask_user"}
         assert any("本次任务的 UTC 日期" in message.content for message in execution.messages)
@@ -114,7 +125,7 @@ def test_short_followup_understands_recent_user_goal_before_planning():
             "sources": ["public_web"], "needs_planning": True,
         }))
         model = ScriptedModel([understanding, PUBLIC_PLAN, web_call(),
-                               ModelResponse(content="公开材料摘要。[来源](https://example.com/source)"), evidence_review()])
+                               PUBLIC_DELIVERY, ModelResponse(content="公开材料摘要。[[web:W1]]"), FINAL_EVIDENCE_VERIFIED])
         search = CountingTool("search_public_web")
         result = await runtime_for(model, search).run(
             "继续", history=[AgentMessage(role="user", content=complete_goal),
@@ -137,7 +148,7 @@ def test_ambiguous_discussion_can_clarify_then_replan_for_public_evidence():
                 "options": [{"label": "公开平台讨论"}, {"label": "已有聊天记录"}],
             })]),
             PUBLIC_INTENT, PUBLIC_PLAN, web_call(),
-            ModelResponse(content="公开材料摘要。[来源](https://example.com/source)"), evidence_review(),
+            PUBLIC_DELIVERY, ModelResponse(content="公开材料摘要。[[web:W1]]"), FINAL_EVIDENCE_VERIFIED,
         ])
         private = CountingTool("get_library_context")
         search = CountingTool("search_public_web")

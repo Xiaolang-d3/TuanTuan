@@ -349,7 +349,7 @@ def test_stream_emits_reasoning_deltas(monkeypatch):
 
 # --- 2/3. runtime and AG-UI -------------------------------------------------
 
-def test_runtime_persists_reasoning_items_and_streams_reasoning():
+def test_runtime_persists_reasoning_items_and_streams_reasoning(monkeypatch):
     from app.agent.runtime import AgentRuntime
     from app.domain import ToolDefinition, ToolResult
     from app.models import ModelProviderRegistry
@@ -363,13 +363,15 @@ def test_runtime_persists_reasoning_items_and_streams_reasoning():
         def __init__(self) -> None:
             self.requests = []
             self.responses = [
+                ModelResponse(content='{"steps":[{"tool_name":"get_library_context","title":"读取资料"}]}'),
                 ModelResponse(tool_calls=[ToolCall(id="call-1", name="get_library_context", arguments={})],
                               provider_metadata={"responses_reasoning_items": items}),
-                ModelResponse(content="完成"),
             ]
 
         async def generate(self, request):
             self.requests.append(request)
+            if request.messages[0].content.startswith("对照用户目标和编号完成条件"):
+                return ModelResponse(content='{"action":"partial","gap":"无可引用资料"}')
             return self.responses.pop(0)
 
         async def stream(self, request):
@@ -391,13 +393,17 @@ def test_runtime_persists_reasoning_items_and_streams_reasoning():
     tools.register_handler(Tool())
     runtime = AgentRuntime(models=models, tools=tools, model_provider=model_instance.name, platform_name="test", max_tool_rounds=4)
 
+    snapshots = []
+    monkeypatch.setattr(runtime, "_checkpoint_run", lambda ctx, *, rounds_used: snapshots.append(
+        runtime._build_snapshot(ctx, rounds_used=rounds_used)))
+
     async def collect():
         return [event async for event in runtime.run_stream("根据我的知识库回答")]
 
     events = asyncio.run(collect())
-    assert [event.delta for event in events if event.type == "reasoning_delta"] == ["思考中", "思考中"]
-    final_request = model_instance.requests[-1]
-    assistant = next(message for message in final_request.messages if message.role == "assistant" and message.payload.get("tool_calls"))
+    assert [event.delta for event in events if event.type == "reasoning_delta"] == ["思考中"]
+    assistant = next(message for message in snapshots[-1].messages
+                     if message.role == "assistant" and message.payload.get("tool_calls"))
     assert assistant.payload["responses_reasoning_items"] == items
     result = events[-1].result
     assert any(event.tool_name == "agent_thinking" and event.message == "思考中" for event in result.events)

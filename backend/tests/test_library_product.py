@@ -1,4 +1,5 @@
 import asyncio
+import json
 from contextlib import contextmanager
 
 import pytest
@@ -198,21 +199,34 @@ class LibraryModel:
             return ModelResponse(content='{"goal":"总结资料","steps":[{"tool_name":"get_library_context","title":"读取资料"}]}')
         if self.calls == 2:
             return ModelResponse(tool_calls=[ToolCall(id="read-1", name="get_library_context", arguments={})])
-        return ModelResponse(content="根据资料，可以每天记录一个问题。")
+        if self.calls == 3:
+            card = json.loads(request.messages[-1].content)["observations"][0]["evidence"][0]
+            self.citation_id = card["source_id"]
+            return ModelResponse(content=json.dumps({"action": "deliver", "support": [{
+                "criterion": 1, "source_id": self.citation_id, "quote": card["excerpt"],
+            }]}))
+        if self.calls == 4:
+            return ModelResponse(content=f"根据资料，可以每天记录一个问题。[[cite:{self.citation_id}]]")
+        return ModelResponse(content='{"verified":true}')
 
 
-def test_creation_reads_library_and_does_not_resume_retired_checkpoint(library_db):
-    models = ModelProviderRegistry()
-    model = LibraryModel()
-    models.register(model.name, model)
-    tools = ToolRegistry()
-    tools.register_handler(GetLibraryContextTool(library_db))
-    runtime = AgentRuntime(models=models, tools=tools, model_provider=model.name, platform_name="manual", max_tool_rounds=5)
-    snapshot = AgentRunSnapshot(
-        resume_mode="checkpoint", route_kind="tailored_resume", needs_plan=True,
-        allowed_tools=["generate_tailored_resume_content"],
-    )
-    result = asyncio.run(runtime.run("根据知识库总结资料", resume=snapshot))
+def test_creation_reads_library_and_does_not_resume_retired_checkpoint(tmp_path):
+    from app.workspace import use_workspace
+
+    with use_workspace(1, tmp_path):
+        init_db()
+        create_text_source(title="学习笔记", content="每天记录一个问题。", enabled=True)
+        models = ModelProviderRegistry()
+        model = LibraryModel()
+        models.register(model.name, model)
+        tools = ToolRegistry()
+        tools.register_handler(GetLibraryContextTool())
+        runtime = AgentRuntime(models=models, tools=tools, model_provider=model.name, platform_name="manual", max_tool_rounds=5)
+        snapshot = AgentRunSnapshot(
+            resume_mode="checkpoint", route_kind="tailored_resume", needs_plan=True,
+            allowed_tools=["generate_tailored_resume_content"],
+        )
+        result = asyncio.run(runtime.run("根据知识库总结资料", resume=snapshot))
     assert result.status == "done"
     assert result.plan.route == "content_creation"
     assert any(event.tool_name == "get_library_context" and event.status == "done" for event in result.events)

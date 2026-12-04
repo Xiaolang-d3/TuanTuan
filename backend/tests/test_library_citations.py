@@ -164,6 +164,13 @@ def test_runtime_persists_validated_citations_in_run_and_chat(tmp_path):
             self.calls += 1
             if self.calls == 1:
                 return ModelResponse(content='{"goal":"总结资料","steps":[{"tool_name":"get_library_context","title":"读取资料"}]}')
+            if request.messages[0].content.startswith("对照用户目标和编号完成条件"):
+                card = json.loads(request.messages[-1].content)["observations"][0]["evidence"][0]
+                return ModelResponse(content=json.dumps({"action": "deliver", "support": [{
+                    "criterion": 1, "source_id": card["source_id"], "quote": card["excerpt"],
+                }]}))
+            if request.messages[0].content.startswith("独立核对最终回答"):
+                return ModelResponse(content='{"verified":true}')
             tool = next((m for m in reversed(request.messages) if m.role == "tool" and m.payload.get("evidence")), None)
             if tool is not None:
                 self.card = tool.payload["evidence"][0]
@@ -322,6 +329,14 @@ def test_clarification_retained_card_survives_fresh_plan_but_not_public_scope(tm
                     return ModelResponse(content='{"goal":"总结资料","steps":[{"tool_name":"get_library_context","title":"读取资料"}]}')
                 if not any(m.role == "tool" for m in request.messages):
                     return ModelResponse(tool_calls=[ToolCall(id="new-read", name="get_library_context", arguments={})])
+                if request.messages[0].content.startswith("对照用户目标和编号完成条件"):
+                    current = json.loads(request.messages[-1].content)["observations"][0]["evidence"][0]
+                    assert current["source_id"] != card["citation_id"]
+                    return ModelResponse(content=json.dumps({"action": "deliver", "support": [{
+                        "criterion": 1, "source_id": current["source_id"], "quote": current["excerpt"],
+                    }]}))
+                assert any(m.payload.get("retained_evidence") and card in m.payload.get("evidence", [])
+                           for m in request.messages)
                 return ModelResponse(content=f"此前资料记录：{card['excerpt']} [[cite:{card['citation_id']}]]")
         model = Model()
         models, tools = ModelProviderRegistry(), ToolRegistry()
@@ -329,8 +344,10 @@ def test_clarification_retained_card_survives_fresh_plan_but_not_public_scope(tm
         tools.register_handler(GetLibraryContextTool())
         runtime = AgentRuntime(models=models, tools=tools, model_provider=model.name, platform_name="manual", max_tool_rounds=5)
         result = asyncio.run(runtime.run("根据知识库总结资料", history=history, conversation_id=1))
-        assert result.status == "done", result.error
-        assert result.evidence == [card]
+        assert result.status == "failed" and result.stop_reason == "partial_result", result.error
+        assert card["excerpt"] not in result.content
+        assert "New fact after clarification." in result.content
+        assert result.evidence and all(item["citation_id"] != card["citation_id"] for item in result.evidence)
         class PublicModel:
             name = "public-only"
             async def generate(self, request):

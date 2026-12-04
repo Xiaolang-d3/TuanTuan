@@ -33,6 +33,7 @@ export type ModelSelection = {
   answered_model_name?: string;
 };
 
+/** 执行记录及任务计划，兼容缺少步骤关联和预期结果的历史记录。 */
 export type AgentRunResult = {
   evidence?: import("./local-evidence").LocalEvidence[];
   citations?: Array<{ citation_id: string; status: "verified" | "unverified" }>;
@@ -58,7 +59,7 @@ export type AgentRunResult = {
     started_at?: string | null;
     completed_at?: string | null;
     duration_ms?: number | null;
-    data?: Record<string, unknown>;
+    data?: Record<string, unknown> & { step_id?: string };
   }>;
   plan?: {
     goal: string;
@@ -69,6 +70,8 @@ export type AgentRunResult = {
       title: string;
       tool_name: string;
       risk: AgentPlanRisk;
+      expected_result?: string;
+      depends_on?: string[];
       status: "pending" | "running" | "done" | "failed" | "blocked";
     }>;
   } | null;

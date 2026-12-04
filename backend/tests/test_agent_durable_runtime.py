@@ -26,6 +26,7 @@ from app.search_options import WebSearchOptions
 from app.tooling import ToolSpec
 from app.tools import ToolContext, ToolRegistry
 from app.tools.limits import MAX_RESULT_DATA_CHARS
+from test_agent_runtime import ScriptedModel
 
 
 class AgentDurableRuntimeTest(unittest.IsolatedAsyncioTestCase):
@@ -336,22 +337,28 @@ class AgentDurableRuntimeTest(unittest.IsolatedAsyncioTestCase):
                     data={"excerpts": [{"content": "正文" * 5000} for _ in range(40)]},
                 )
 
-        class CheckpointModel(ToolThenTextModel):
+        class CheckpointModel(ScriptedModel):
             async def generate(self, request):
-                if self.calls:
+                if len(self.requests) == 2:
                     self.checkpoint = store.load_checkpoint("bounded-result-run")
                 return await super().generate(request)
 
         tool = OversizedTool("search_library")
         tools = ToolRegistry()
         tools.register_handler(tool)
-        model = CheckpointModel("search_library", {"query": "周五交付"})
+        model = CheckpointModel([
+            ModelResponse(content='{"goal":"查找交付资料","steps":[{"tool_name":"search_library","title":"检索资料"}]}'),
+            ModelResponse(tool_calls=[ToolCall(id="bounded-read", name="search_library", arguments={"query": "周五交付"})]),
+            ModelResponse(content='{"action":"partial","gap":"没有可引用的资料"}'),
+        ])
 
         events = await self._collect(
             self._runtime(model, tools), "查找资料：周五交付", run_id="bounded-result-run",
         )
 
-        self.assertEqual(events[-1].result.status, "done")
+        self.assertEqual(events[-1].result.status, "failed")
+        self.assertEqual(events[-1].result.stop_reason, "partial_result")
+        self.assertEqual(events[-1].result.error.code, "task_evidence_incomplete")
         self.assertEqual(tool.calls, 1)
         self.assertIsNotNone(model.checkpoint)
         message = next(message for message in model.checkpoint.messages if message.role == "tool")
@@ -436,7 +443,10 @@ class AgentDurableRuntimeTest(unittest.IsolatedAsyncioTestCase):
         tool = PendingTool("search_library")
         tools = ToolRegistry()
         tools.register_handler(tool)
-        model = ToolThenTextModel("search_library", {"query": "账目"})
+        model = ScriptedModel([
+            ModelResponse(content='{"goal":"查找账目","steps":[{"tool_name":"search_library","title":"检索资料"}]}'),
+            ModelResponse(tool_calls=[ToolCall(id="pending-read", name="search_library", arguments={"query": "账目"})]),
+        ])
         runtime = self._runtime(model, tools)
         run_id = "inflight-tool-cancel"
         collector = asyncio.create_task(self._collect(runtime, "根据我的知识库回答", run_id=run_id))
@@ -451,6 +461,7 @@ class AgentDurableRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(tool.stopped.is_set())
         self.assertEqual(tool.calls, 1)
+        self.assertEqual(len(model.requests), 2)
         self.assertEqual(events[-1].result.error.code, "user_cancelled")
         self.assertEqual(self.store.get_run(run_id)["status"], "cancelled")
         self.assertEqual(

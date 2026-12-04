@@ -28,6 +28,7 @@ def validate_plan(
     *,
     registered_specs: dict[str, ToolSpec] | None = None,
     max_steps: int = MAX_PLAN_STEPS,
+    review_task: bool = False,
 ) -> PlanValidationResult:
     """Enforce required ⊆ planned ⊆ allowed ⊆ registered with trusted metadata."""
     specs = registered_specs or TOOL_SPECS
@@ -39,21 +40,26 @@ def validate_plan(
 
     steps: list[AgentPlanStep] = []
     planned_tools: set[str] = set()
+    step_ids: set[str] = set()
     for raw_step in plan.steps:
         tool_name = raw_step.tool_name
         if tool_name not in allowed:
             return PlanValidationResult(
                 valid=False, reason=f"计划包含未授权工具：{tool_name}"
             )
-        if tool_name in planned_tools:
-            # MVP supports one logical plan step per tool; drop duplicates.
+        if not review_task and tool_name in planned_tools:
             continue
+        if review_task and (raw_step.id in step_ids or not set(raw_step.depends_on) <= step_ids):
+            return PlanValidationResult(valid=False, reason="步骤 ID 重复或依赖未排在前面")
+        step_ids.add(raw_step.id)
         spec = specs[tool_name]
         planned_tools.add(tool_name)
         steps.append(
             AgentPlanStep(
-                id=f"step-{len(steps) + 1}",
+                id=raw_step.id if review_task else f"step-{len(steps) + 1}",
                 title=(raw_step.title or spec.title)[:100],
+                expected_result=(raw_step.expected_result or raw_step.title[:240]) if review_task else "",
+                depends_on=raw_step.depends_on if review_task else [],
                 tool_name=tool_name,
                 risk=spec.risk,
                 status=raw_step.status,
@@ -76,9 +82,13 @@ def validate_plan(
         spec = specs[required_tool]
         planned_tools.add(required_tool)
         planned_groups.add(_group_for(required_tool, specs))
+        step_id = f"step-{len(steps) + 1}"
+        while step_id in step_ids:
+            step_id += "-required"
+        step_ids.add(step_id)
         steps.append(
             AgentPlanStep(
-                id=f"step-{len(steps) + 1}",
+                id=step_id,
                 title=spec.title,
                 tool_name=required_tool,
                 risk=spec.risk,
