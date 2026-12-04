@@ -16,7 +16,10 @@ export function useKernels(fetch: ReturnType<typeof createApiClient>) {
     setBusy(true);
     try {
       const next = await clientRef.current<KernelCatalog>("/agent/kernels");
-      setCatalog(next);
+      setCatalog({
+        choices: next.choices.filter((choice) => choice.id === "tuantuan"),
+        default_kernel: "tuantuan",
+      });
     } catch {
       setCatalog(null);
     } finally {
