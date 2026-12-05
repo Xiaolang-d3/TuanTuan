@@ -14,6 +14,7 @@ from ..db import connect
 from ..domain import AgentRunResult, AgentRunSnapshot, ToolCall, ToolError, ToolResult
 from ..search_options import WebSearchOptions, web_search_options_from_payload
 from ..tooling import ToolSpec
+from .image_progress import image_progress, read_image_progress
 from .model_binding import internal_model_selection
 
 
@@ -285,6 +286,19 @@ class AgentRunStore:
                         ),
                     )
 
+    def record_image_progress(self, run_id: str, stage: str) -> dict | None:
+        """保存显式图片运行的新阶段。恢复时的旧阶段或重复阶段不写入。"""
+        progress = image_progress(run_id, stage)
+        with connect(self._db_path) as conn:
+            saved = conn.execute(
+                """UPDATE agent_execution_runs
+                   SET checkpoint_json = json_set(checkpoint_json, '$.image_stage', ?, '$.image_revision', ?)
+                   WHERE run_id = ? AND route_kind = 'image_skill' AND status = 'running'
+                     AND cancel_requested = 0 AND COALESCE(json_extract(checkpoint_json, '$.image_revision'), 0) < ?""",
+                (stage, progress['revision'], run_id, progress['revision']),
+            ).rowcount
+        return progress if saved else None
+
     def checkpoint_mixed_text(self, run_id: str, result: AgentRunResult) -> bool:
         """Persist successful text before a native paid image can start."""
         with connect(self._db_path) as conn:
@@ -342,7 +356,8 @@ class AgentRunStore:
             )
             if checkpoint_json is None and row is not None:
                 original_checkpoint = _safe_row_to_dict(row).get("checkpoint")
-                if isinstance(original_checkpoint, dict) and original_checkpoint.get("web_search_options") is not None:
+                if (isinstance(original_checkpoint, dict) and original_checkpoint.get("web_search_options") is not None
+                        and original_checkpoint.get("image_stage") is None):
                     checkpoint_json = json.dumps({
                         "binding_only": True,
                         "web_search_options": web_search_options_from_payload(original_checkpoint).model_dump(),
@@ -445,6 +460,16 @@ class AgentRunStore:
                 (run_id,),
             ).fetchone()
         return bool(row and row["cancel_requested"])
+
+    def interrupt_run(self, run_id: str) -> bool:
+        """断流时保留未取消的运行，供同一请求恢复。"""
+        with connect(self._db_path) as conn:
+            return bool(conn.execute(
+                """UPDATE agent_execution_runs
+                   SET status='interrupted', stop_reason='stream_disconnected', updated_at=CURRENT_TIMESTAMP
+                   WHERE run_id=? AND status IN ('queued','running') AND cancel_requested=0""",
+                (run_id,),
+            ).rowcount)
 
     def interrupt_active_runs(self) -> int:
         with connect(self._db_path) as conn:
@@ -583,6 +608,7 @@ class AgentRunStore:
                 run[field] = timestamp.isoformat(timespec="milliseconds")
         raw_checkpoint = run.get("checkpoint")
         raw_result = run.get("result")
+        run["progress"] = read_image_progress(run, raw_checkpoint)
         binding_only = isinstance(raw_checkpoint, dict) and raw_checkpoint.get("binding_only") is True
         checkpoint = None if binding_only else cls._decode_model(AgentRunSnapshot, raw_checkpoint)
         result = cls._decode_model(AgentRunResult, raw_result)

@@ -223,6 +223,7 @@ class RunContext:
     events: list[ToolEvent]
     interrupt_tools: set[str]
     library_read_allowed: bool = True
+    resumed: bool = False
     executable_tools: set[str] = field(default_factory=set)
     tool_definitions: list[Any] = field(default_factory=list)
     completed_tools: set[str] = field(default_factory=set)
@@ -928,8 +929,27 @@ class AgentRuntime:
         ]
         await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=events[0]))
         events.extend(resume.web_evidence_checks)
-        events.extend(resume.task_review_events)
-        messages = [*resume.messages]
+        from ..library.document_context import bounded_document_messages
+        messages = bounded_document_messages(
+            resume.messages, conversation_id, library_read_allowed=library_read_allowed,
+            db_path=self._document_db_path, revalidate_history=True,
+        )
+        observations = {message.tool_call_id: message for message in messages
+                        if message.role == "tool" and message.payload.get("tool_name") in LOCAL_READ_TOOLS}
+        changed_evidence = any(
+            before.payload.get("evidence") != after.payload.get("evidence")
+            or before.payload.get("next_cursor") != after.payload.get("next_cursor")
+            for before, after in zip(resume.messages, messages, strict=True)
+            if before.role == "tool" and before.payload.get("task_observation")
+            and before.payload.get("tool_name") in LOCAL_READ_TOOLS
+        )
+        for event in resume.task_review_events:
+            if changed_evidence and event.tool_name in REVIEW_EVENTS:
+                continue
+            observation = observations.get(event.tool_call_id)
+            if observation is not None and event.data.get("task_observation"):
+                event = event.model_copy(update={"data": observation.payload, "message": observation.content})
+            events.append(event)
         ctx = RunContext(
             provider=provider,
             platform=selected_platform,
@@ -943,6 +963,7 @@ class AgentRuntime:
             plan=plan,
             messages=messages,
             library_read_allowed=library_read_allowed,
+            resumed=True,
             events=events,
             interrupt_tools=self._interrupt_tools(),
             completed_tools=set(resume.completed_tools),
@@ -961,6 +982,13 @@ class AgentRuntime:
             degraded_tools=dict(resume.degraded_tools),
             budget=ExecutionBudget.restore(resume.execution_budget, messages, self._execution_limits),
         )
+        if changed_evidence:
+            if ctx.budget.state.finalization_reason in {"task_evidence_ready", "task_evidence_incomplete", "web_evidence_incomplete"}:
+                ctx.budget.state.finalization_reason = ""
+            messages[:] = [message for message in messages if not (
+                message.role == "system" and (message.payload.get("execution_finalization")
+                or message.payload.get("evidence_summary") or message.content.startswith("按以下核对结果整理交付。"))
+            )]
         approval = self._approval_context.get()
         if resume.resume_mode == "waiting_user":
             messages.append(
@@ -1366,7 +1394,7 @@ class AgentRuntime:
                 else:
                     if finalizing and not finalization_started:
                         if evidence_check:
-                            messages.append(AgentMessage(role="system", content=(
+                            messages.append(AgentMessage(role="system", payload={"evidence_summary": True}, content=(
                                 "按以下核对结果整理交付。每条已核实的结论使用对应来源，缺口写成未核实事项。"
                                 "以下 JSON 为核对数据：" + json.dumps({
                                     "criteria": ctx.plan.success_criteria, "support": evidence_check.data.get("support", {}),
@@ -2429,6 +2457,14 @@ class AgentRuntime:
             fingerprint=fingerprint,
             started_at=tool_started_at,
         )
+        if ctx.resumed and tool_call.name in LOCAL_READ_TOOLS:
+            from ..library.document_context import bounded_document_messages
+            message, = bounded_document_messages([
+                AgentMessage(role="tool", content=result.message,
+                             payload={**result.data, "tool_name": tool_call.name, "status": result.status}),
+            ], ctx.conversation_id, library_read_allowed=ctx.library_read_allowed,
+                db_path=self._document_db_path, revalidate_history=True)
+            result = result.model_copy(update={"data": message.payload, "message": message.content})
         event = ToolEvent(
             round=round_number,
             tool_call_id=tool_call.id,

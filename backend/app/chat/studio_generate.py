@@ -442,11 +442,23 @@ async def _open_generation(adapter: ImageAdapter, connection: dict, prompt: str,
         yield partial(provider.generate, call), provider.name, effective_prompt
 
 
+def _can_resume_agent_task(conn: Connection, task_id: str, conversation_id: int, run_id: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM image_studio_tasks t JOIN agent_execution_runs r ON r.conversation_id=t.conversation_id "
+        "WHERE t.id=? AND t.conversation_id=? AND t.status='running' AND r.run_id=? "
+        "AND r.route_kind='image_skill' AND r.status='running' AND r.cancel_requested=0 "
+        "AND NOT EXISTS (SELECT 1 FROM chat_image_operations o WHERE o.id=t.id)",
+        (task_id, conversation_id, run_id),
+    ).fetchone() is not None
+
+
 async def submit(request: GenerateIn, *, source_message_id: int | None = None, conversation_id: int | None = None,
-                 agent_source: dict | None = None, agent_mode: Literal["generate", "edit"] | None = None) -> str:
+                 agent_source: dict | None = None, agent_mode: Literal["generate", "edit"] | None = None,
+                 agent_run_id: str | None = None) -> str:
     """提交一次后台图片任务并返回任务编号，重复提交返回原编号。
 
-    Agent 调用须指定会话和操作。生成可带一张已授权参考图，编辑须带原图并沿用对话编辑选模和自动画幅。
+    Agent 调用须指定会话和操作。显式 Skill 提供原运行编号，以便续派仍未登记发送的任务，并在发送前核对停止状态。
+    生成可带一张已授权参考图。编辑须带原图，并沿用对话编辑选模和自动画幅。
     输入、图片授权或模型能力无效时抛出 ValueError，工作区忙时抛出 StudioBusy。
     """
     if agent_mode not in (None, "generate", "edit") or (agent_source is not None and agent_mode is None):
@@ -469,7 +481,10 @@ async def submit(request: GenerateIn, *, source_message_id: int | None = None, c
         identity = [digest, agent_mode, conversation_id, source.model_dump() if source else None]
         digest = "agent-v1:" + hashlib.sha256(json_dump(identity).encode()).hexdigest()
     with connect() as conn:
-        if _existing(conn, task_id, digest):
+        if _existing(conn, task_id, digest) and (
+            agent_run_id is None or is_running(task_id)
+            or not _can_resume_agent_task(conn, task_id, conversation_id, agent_run_id)
+        ):
             return task_id
     generated_asset_id = source.id if source and source.kind == "generated" else None
     if agent_mode == "edit":
@@ -505,9 +520,11 @@ async def submit(request: GenerateIn, *, source_message_id: int | None = None, c
             if source_message_id is not None and not agent_task:
                 if _proposal_prompt(conn, source_message_id, task_id) != prompt:
                     raise StudioConflict("图片建议已变化，请重新核对后再提交")
-            if _existing(conn, task_id, digest):
+            existing = _existing(conn, task_id, digest)
+            if existing and (agent_run_id is None or is_running(task_id)
+                             or not _can_resume_agent_task(conn, task_id, conversation_id, agent_run_id)):
                 return task_id
-            if conn.execute("SELECT 1 FROM chat_image_operations WHERE id=?", (task_id,)).fetchone():
+            if not existing and conn.execute("SELECT 1 FROM chat_image_operations WHERE id=?", (task_id,)).fetchone():
                 raise StudioConflict("此请求编号已用于其他图片操作")
             if agent_task:
                 if conn.execute("SELECT 1 FROM conversations WHERE id=?", (conversation_id,)).fetchone() is None:
@@ -530,14 +547,15 @@ async def submit(request: GenerateIn, *, source_message_id: int | None = None, c
                 conn.execute("INSERT INTO conversation_tasks(conversation_id,title) VALUES (?,'当前任务')", (cid,))
                 conn.execute("INSERT INTO chat_messages(conversation_id,role,content,payload_json) VALUES (?,'user',?,'{}')",
                              (cid, request.prompt))
-            conn.execute("INSERT INTO image_studio_tasks(id,request_hash,conversation_id,prompt,profile_id,model_name,size,source_asset_id,status) "
-                         "VALUES (?,?,?,?,?,?,?,?,'running')", (task_id, digest, cid, prompt,
-                         request.profile_id, connection["model_name"], request.size,
-                         generated_asset_id if agent_mode == "edit" else None))
+            if not existing:
+                conn.execute("INSERT INTO image_studio_tasks(id,request_hash,conversation_id,prompt,profile_id,model_name,size,source_asset_id,status) "
+                             "VALUES (?,?,?,?,?,?,?,?,'running')", (task_id, digest, cid, prompt,
+                             request.profile_id, connection["model_name"], request.size,
+                             generated_asset_id if agent_mode == "edit" else None))
         # create_task copies contextvars, including the authenticated workspace.
         task = asyncio.create_task(
             _execute(task_id, cid, connection, renderer, source_message_id=source_message_id,
-                     agent_task=agent_task),
+                     agent_task=agent_task, agent_run_id=agent_run_id),
             name=f"image-studio-{task_id}",
         )
         with _lock:
@@ -595,14 +613,15 @@ def _publish(task_id: str, cid: int, result: dict, provider: str, source_message
 
 async def _execute(task_id: str, cid: int, connection: dict,
                    renderer: AbstractAsyncContextManager[tuple[Callable[[], Awaitable[ModelResponse]], str, str]],
-                   *, source_message_id: int | None = None, agent_task: bool = False) -> None:
+                   *, source_message_id: int | None = None, agent_task: bool = False,
+                   agent_run_id: str | None = None) -> None:
     def record_error(status: str, message: str) -> None:
         _set_error(task_id, status, message, source_message_id, agent_task=agent_task)
 
     sent = False
     try:
         async with renderer as (render, provider_name, prompt):
-            cached = begin_generation(task_id, cid, connection)
+            cached = begin_generation(task_id, cid, connection, agent_run_id=agent_run_id)
             if cached is None:
                 with model_call_scope(connection, task_id, selection_reason=connection.get("selection_reason", "")):
                     sent = True
@@ -616,13 +635,21 @@ async def _execute(task_id: str, cid: int, connection: dict,
                 cached = persist_images(task_id, response, connection["model_name"], prompt=prompt)
             _publish(task_id, cid, cached, provider_name, source_message_id, agent_task=agent_task)
     except asyncio.CancelledError:
-        record_error("uncertain" if sent else "failed", _UNCERTAIN if sent else "任务已在调用前停止。")
+        # 进程关闭时保留尚未登记的显式任务。主动停止由运行的持久取消标记控制。
+        if sent or agent_run_id is None:
+            record_error("uncertain" if sent else "failed", _UNCERTAIN if sent else "任务已在调用前停止。")
         raise
     except Exception as exc:
         # 下游保存或解码失败，以及网络中断和 5xx，都不能证明服务没有执行。
         if isinstance(exc, ImageRequestError):
             record_error("failed" if exc.definitely_rejected else "uncertain", str(exc))
             return
+        if not sent and agent_run_id is not None and isinstance(exc, ModelProviderError):
+            if exc.code in {"image_generation_uncertain", "image_operation_conflict"}:
+                return  # 已有发送登记，落库由持有发送权的执行器负责。
+            if exc.code == "image_run_stopped":
+                record_error("failed", str(exc))
+                return
         if not sent:
             record_error("failed", "尚未调用生图服务，请检查模型配置。")
             return

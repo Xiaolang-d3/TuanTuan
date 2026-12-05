@@ -33,7 +33,7 @@ def _activity(stage: str) -> str | None:
 
 
 def public_progress(job: dict) -> dict:
-    """Never consult project files, providers, credentials or raw model bodies."""
+    """按传入的任务版本投影进度，只从调用账本读取不可变元数据。"""
     checkpoint = job["checkpoint"]
     production = checkpoint.get("production", {})
     completed = production.get("pages_completed")
@@ -49,7 +49,7 @@ def public_progress(job: dict) -> dict:
         with connect() as conn:
             call = conn.execute(
                 "SELECT stage,created_at FROM presentation_model_calls "
-                "WHERE id=? AND job_id=? AND state='reserved'",
+                "WHERE id=? AND job_id=?",
                 (request_id, job["id"]),
             ).fetchone()
         if call:

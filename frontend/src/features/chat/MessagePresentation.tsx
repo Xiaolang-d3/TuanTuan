@@ -416,7 +416,7 @@ export function RunProcess({ agent, streaming, stopping = false, content = "" }:
     && (EVIDENCE_CHECK_TOOLS.includes(latestEntry.tool) || latestEntry.event.data?.evidence_replan === true)
     ? latestEntry.text : "";
   const deliveryReview = latestEntry?.tool === "agent_delivery_review" ? latestEntry.text : "";
-  const title = streaming ? stopping ? "正在停止生成" : deliveryReview || (generating ? "正在生成回复" : liveEntry?.text || evidenceDecision || current.currentTask || current.title)
+  const title = streaming ? stopping ? "正在停止生成" : agent?.progress?.message || deliveryReview || (generating ? "正在生成回复" : liveEntry?.text || evidenceDecision || current.currentTask || current.title)
     : elapsed !== null ? `用时 ${formatExecutionTime(elapsed)}` : "思考与执行过程";
   // The header already describes the active image operation. Keep other
   // records, and restore this operation's record when it finishes.

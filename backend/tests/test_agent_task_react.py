@@ -187,6 +187,64 @@ def test_library_checkpoint_carries_evidence_and_avoids_repeating_completed_read
     assert [event.data["step_id"] for event in result.events if event.tool_name == "read_library_source"] == ["deadline", "owner"]
 
 
+@pytest.mark.parametrize("old_decision", ["continue", "deliver"])
+def test_checkpoint_rechecks_revoked_source_and_delivers_remaining_evidence(tmp_path, old_decision):
+    from app.domain import AgentMessage, AgentPlan, AgentPlanStep, ExecutionBudgetState, ToolEvent
+    from app.library.evidence import target_evidence
+    from app.library.sources import update_source
+    from app.documents.blocks import DocumentTarget
+    from app.workspace import resolve_db_path
+
+    with use_workspace(1, tmp_path):
+        init_db()
+        retained = versioned_fixture(resolve_db_path(None), FIRST)
+        revoked = versioned_fixture(resolve_db_path(None), SECOND)
+        targets = [identity(source) for source in (retained, revoked)]
+        cards = [target_evidence(DocumentTarget(**target))[0] for target in targets]
+        keep_id, revoked_id = [card["citation_id"] for card in cards]
+        step = AgentPlanStep(id="read", tool_name="read_library_source", title="核对资料", status="done", risk="read_only")
+        plan = AgentPlan(goal=GOAL, route="library_search", steps=[step], review_task_evidence=True,
+                         success_criteria=["找到验收期限", "确认签收人"])
+        messages = [AgentMessage(role="user", content=GOAL)]
+        events = []
+        for index, card in enumerate(cards):
+            payload = {"tool_name": step.tool_name, "status": "done", "task_observation": True,
+                       "step_id": step.id, "fingerprint": f"fingerprint-{index}", "evidence": [card],
+                       "observed_arguments": {"source_id": card["source_id"]}}
+            messages.append(AgentMessage(role="tool", tool_call_id=f"read-{index}", content=card["excerpt"], payload=payload))
+            events.append(ToolEvent(round=index + 1, tool_call_id=f"read-{index}", tool_name=step.tool_name,
+                                    status="done", message=card["excerpt"], data=payload))
+        gap = f"旧核对信息：{SECOND}"
+        events.append(ToolEvent(round=3, tool_call_id="task-check-read-1", tool_name="task_evidence_check",
+                                status="done", message=gap, data={"decision": old_decision, "gap": gap,
+                                    "has_evidence": True, "support": {1: [keep_id], 2: [revoked_id]},
+                                    "next_call": {"id": "old-follow-up", "name": step.tool_name,
+                                                  "arguments": targets[1]} if old_decision == "continue" else None}))
+        if old_decision == "deliver":
+            messages.append(AgentMessage(role="system", content=f"按以下核对结果整理交付。{gap}"))
+        snapshot = AgentRunSnapshot(resume_mode="checkpoint", route_kind="library_search", needs_plan=True,
+            allowed_tools=[step.tool_name], completed_tools=[step.tool_name], required_tools=[step.tool_name],
+            plan=plan, messages=messages, task_review_events=events, rounds_used=2,
+            execution_budget=ExecutionBudgetState(finalization_reason="task_evidence_ready" if old_decision == "deliver" else ""))
+        update_source(revoked["id"], enabled=False)
+        model = ScriptedModel([
+            ModelResponse(content=json.dumps({"action": "partial", "gap": "签收人没有可核对资料",
+                "support": [{"criterion": 1, "source_id": keep_id, "quote": FIRST}]})),
+            ModelResponse(content=f"{FIRST} [[cite:{keep_id}]]"), FINAL_EVIDENCE_VERIFIED,
+        ])
+        result = asyncio.run(runtime_for(model, ReadLibrarySourceTool()).run(GOAL, resume=snapshot))
+    assert result.status == "failed" and result.stop_reason == "partial_result"
+    assert FIRST in result.content and "仍待核实" in result.content
+    assert result.evidence == [cards[0]]
+    assert len(model.requests) == 3
+    review = json.loads(model.requests[0].messages[-1].content)
+    assert review["previously_supported"] == {}
+    assert [event.data["decision"] for event in result.events if event.tool_name == "task_evidence_check"] == ["partial"]
+    assert [event.tool_call_id for event in result.events if event.tool_name == step.tool_name] == ["read-0", "read-1"]
+    for output in [result.model_dump_json(), *(request.model_dump_json() for request in model.requests)]:
+        assert SECOND not in output and revoked_id not in output
+
+
 def test_saved_preference_reaches_planning_and_explicit_request_has_priority(tmp_path):
     with use_workspace(1, tmp_path):
         init_db()

@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatRetryDraft } from "./features/chat/types";
+import type { ChatMessage, ChatRetryDraft, RunProgress } from "./features/chat/types";
 import { webSearchOptionsFromMessage } from "./features/chat/webSearchOptions";
 
 export type DurableAgentRunSummary = {
@@ -6,6 +6,7 @@ export type DurableAgentRunSummary = {
   user_message_id?: number | null;
   status: "queued" | "running" | "waiting_user" | "completed" | "failed" | "cancelled" | "interrupted";
   can_resume: boolean;
+  progress?: RunProgress;
 };
 
 export function interruptedRunRetryDraft(
@@ -30,6 +31,7 @@ export function interruptedRunRetryDraft(
     webSearchSourcePreference: search.source_preference,
     ...(search.provider ? { webSearchProvider: search.provider } : {}),
     runId: run.run_id,
+    ...(run.progress?.version === 1 && run.progress.run_id === run.run_id ? { progress: run.progress } : {}),
     reason: "interrupted"
   };
 }

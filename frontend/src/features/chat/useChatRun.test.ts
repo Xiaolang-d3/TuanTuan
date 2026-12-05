@@ -93,6 +93,26 @@ describe("attachment original loading", () => {
 });
 
 describe("useChatRun stream reconciliation", () => {
+  it("keeps the latest progress when stale or foreign snapshots arrive", async () => {
+    const { result, finish } = setup("imagegen");
+    let sending!: Promise<unknown>;
+    act(() => { sending = result.current.sendChatMessage("画一张夏日海报"); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+    const { runId } = client.runAgent.mock.calls[0][0];
+    const progress = { version: 1, run_id: runId, stage: "reviewing", revision: 4, message: "正在视觉检查" };
+    act(() => {
+      for (const value of [progress, { ...progress, revision: 2, message: "正在生成" }, { ...progress, run_id: "other", revision: 7 }]) {
+        emit("onCustomEvent", { event: { name: "tuantuan.progress", value } });
+      }
+    });
+    expect(result.current.chatMessages.at(-1)?.payload?.agent?.progress).toEqual(progress);
+    await act(async () => {
+      emit("onStateSnapshotEvent", { event: { snapshot } });
+      finish();
+      await sending;
+    });
+    expect(result.current.chatMessages.at(-1)).toEqual(assistantMessage);
+  });
   it("keeps all search options and the run ID after a failed stream, including a server-bound provider", async () => {
     const { result, fetchJson } = setup();
     client.runAgent.mockImplementationOnce(async () => {

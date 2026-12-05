@@ -52,7 +52,9 @@ export function ChatComposerStatus(props: ChatComposerStatusProps) {
           <TriangleAlert size={14} />
           <span>{props.modelUnavailable || props.sendError
             ? `${props.modelUnavailable || props.sendError}${props.retryDraft ? " 输入内容已保留。" : ""}`
-            : props.retryDraft?.reason === "interrupted" ? "上次任务意外中断，可从最近检查点继续" : "上一条消息未发送成功"}</span>
+            : props.retryDraft?.reason === "interrupted"
+              ? props.retryDraft.progress ? `上次中断时${props.retryDraft.progress.message}` : "上次任务意外中断，可从最近检查点继续"
+              : "上一条消息未发送成功"}</span>
           {props.modelUnavailable ? <button type="button" onClick={props.onOpenModelSettings}>去设置模型</button> : null}
           {props.retryDraft && !props.chatBusy ? <button type="button" onClick={() => {
             const draft = props.retryDraft;

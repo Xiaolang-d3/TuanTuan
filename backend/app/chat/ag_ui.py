@@ -105,6 +105,9 @@ async def event_stream(queue, worker, ag_ui_input: RunAgentInput, accept: str | 
                     yield started
                 yield encode(TextMessageContentEvent(messageId=assistant_message_id, delta=delta))
                 continue
+            if event_name == "progress":
+                yield encode(CustomEvent(name="tuantuan.progress", value=data))
+                continue
             if event_name == "agent_event":
                 tool_event = data["event"]
                 tool_call_id = tool_event["tool_call_id"]

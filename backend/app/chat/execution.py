@@ -132,14 +132,18 @@ def _durable_run_payload(run: dict[str, Any]) -> dict[str, Any]:
         }
         for item in AgentRunStore().list_tool_executions(run_id)
     ]
-    resumable = False
+    resumable = bool(
+        run.get("route_kind") == "image_skill" and run.get("result") is not None
+        and run.get("user_message_id") and not run.get("assistant_message_id")
+    )
     if run.get("status") == "interrupted" and not run.get("cancel_requested"):
         resumable = run.get("checkpoint") is not None
         conversation_id = run.get("conversation_id")
         if not resumable and conversation_id is not None and run.get("user_message_id"):
             selection = run.get("model_selection") or {}
             resumable = (
-                _has_pending_image_proposal(run)
+                run.get("route_kind") == "image_skill"
+                or _has_pending_image_proposal(run)
                 or selection.get("image_intent") in {"direct", "mixed"}
             )
             if not resumable:
@@ -157,6 +161,7 @@ def _durable_run_payload(run: dict[str, Any]) -> dict[str, Any]:
         "stop_reason": run.get("stop_reason"),
         "cancel_requested": bool(run.get("cancel_requested")),
         "can_resume": resumable,
+        **({"progress": run["progress"]} if run.get("progress") else {}),
         "parent_run_id": run.get("parent_run_id"),
         "resumed_by_run_id": run.get("resumed_by_run_id"),
         "steps": AgentRunStore().list_steps(run_id),
@@ -337,9 +342,11 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
             raise HTTPException(status_code=409, detail="本次任务已取消")
     fresh_builtin = persisted_run is None and resume_snapshot is None and conversation_kernel == 'tuantuan'
     image_skill_selected = persisted_run is None and conversation_kernel == 'tuantuan' and payload.skill_id == IMAGE_SKILL_ID
-    image_skill_request = (recovered_user.get('payload') or {}).get('image_skill_request') if (
-        recovered_user is not None and persisted_run.get('route_kind') == 'image_skill'
-    ) else None
+    image_skill_request = None
+    if recovered_user is not None and persisted_run.get('route_kind') == 'image_skill':
+        image_skill_request = (recovered_user.get('payload') or {}).get('image_skill_request')
+        if not image_skill_request and not recovery.recovering_terminal_result:
+            raise HTTPException(status_code=409, detail="原生图请求不可用，无法恢复本次执行")
     image_skill_binding = None
     if image_skill_selected:
         image_skill_binding = _resolve_skill_binding(payload, recovery, resume_snapshot, resume.dsh_waiting)
@@ -493,6 +500,9 @@ def _publish_run_result(
     if completed is None:
         queue.put_nowait(("result_persist_failed", {}))
         return
+    if context.image_skill_request is not None:
+        if progress := (context.run_store.get_run(context.run_id) or {}).get('progress'):
+            queue.put_nowait(('progress', progress))
     queue.put_nowait((event_name, completed))
 
 
@@ -561,6 +571,9 @@ async def _execute_run(
                 reason = "原图片任务未提交，请重新发送生成请求。"
                 if record_chat_submission_failure(assistant["id"], proposal["request_id"], reason):
                     completed = {**completed, "assistant_message": fail_image_proposal(assistant, reason)}
+            if recovery.persisted_run.get('progress'):
+                if progress := (run_store.get_run(run_id) or {}).get('progress'):
+                    queue.put_nowait(('progress', progress))
             await queue.put(("completed", completed))
             return
 
@@ -573,11 +586,21 @@ async def _execute_run(
             return
 
         if context.image_skill_request is not None:
-            async def emit_image_stage(event: ToolEvent) -> None:
+            saved_progress = (recovery.persisted_run or {}).get('progress')
+            if saved_progress:
+                queue.put_nowait(('progress', saved_progress))
+
+            async def emit_image_stage(event: ToolEvent, stage: str) -> None:
                 streamed_events[event.tool_call_id] = event
+                progress = run_store.record_image_progress(run_id, stage)
+                if progress:
+                    queue.put_nowait(('progress', progress))
                 await queue.put(('agent_event', {'event': event.model_dump(mode='json')}))
 
             result = await run_image_skill(run_id, conversation_id, context.image_skill_request, emit_image_stage)
+            progress = run_store.record_image_progress(run_id, 'delivering')
+            if progress:
+                queue.put_nowait(('progress', progress))
             await queue.put(('text_delta', {'delta': result.content}))
             _publish_run_result(context, queue, result)
             return
@@ -635,6 +658,10 @@ async def _execute_run(
             return
         _publish_run_result(context, queue, result, "cancelled" if result.status == "cancelled" else "completed")
     except asyncio.CancelledError:
+        if (context.image_skill_request is not None or (recovery.persisted_run or {}).get('route_kind') == 'image_skill') and (
+            recovery.cached_execution is not None or recovery.recovering_terminal_result or run_store.interrupt_run(run_id)
+        ):
+            return
         cancel_event = ToolEvent(
             round=0,
             tool_call_id="user-cancelled",

@@ -142,6 +142,21 @@ def test_get_presentation_tool_reads_bound_context(scope, monkeypatch):
     assert context.conversation_id == 7
 
 
+@pytest.mark.parametrize("kind", ["ppt.generate", "ppt.quick_generate"])
+def test_get_presentation_tool_enforces_conversation_access(scope, kind):
+    repository = presentation_tools.presentation_service.jobs.repository
+    request = {"topic": "同一工作区的演示", "sources": [], "conversation_id": 7}
+    job = repository.enqueue(kind, request, {"model_selection": {}}, scope, "tool-job")
+    tool = presentation_tools.GetPresentationTool()
+    arguments = {"job_id": job["id"]}
+    allowed = asyncio.run(tool.execute(arguments, tool_context()))
+    denied = asyncio.run(tool.execute(arguments, ToolContext(platform_name="local", conversation_id=8)))
+    missing = asyncio.run(tool.execute({"job_id": "b" * 32}, tool_context()))
+    assert allowed.ok and allowed.data["job"]["id"] == job["id"]
+    assert not denied.ok and denied.error.code == missing.error.code == "presentation_not_found"
+    assert not denied.data
+
+
 def test_bootstrap_registers_presentation_tool_surface(scope):
     from app.agent.bootstrap import _build_tool_registry
 

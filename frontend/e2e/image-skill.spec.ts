@@ -12,7 +12,7 @@ async function readJson<T>(response: APIResponse): Promise<T> {
 
 type Catalog = { connections: { id: string; name: string }[]; profiles: { id: string; model_name: string }[]; purpose_version: number };
 
-test("built-in image skill generates, references and edits with same-run review and history", async ({ page, baseURL }) => {
+test("built-in image skill generates, references and edits with review and disconnect recovery", async ({ page, baseURL }, testInfo) => {
   test.setTimeout(60_000);
   const email = `image-skill-${randomUUID()}@local.test`;
   const session = await readJson<{ session_id: string }>(await page.request.post("/auth/register", {
@@ -133,4 +133,51 @@ test("built-in image skill generates, references and edits with same-run review 
       { tool_name: "image_review", status: "done" }
     ] } } }
   ]));
+
+  await skillTrigger.click();
+  await skill.click();
+  const interruptedPrompt = "画一张夏日海报，标题为「断线恢复」";
+  await page.getByRole("textbox", { name: "输入消息", exact: true }).fill(interruptedPrompt);
+  const imageRun = page.waitForResponse(response => new URL(response.url()).pathname === "/ag-ui");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  const runId = (await imageRun).request().postDataJSON().runId;
+  const readRun = async () => (await readJson<{ run: { run_id: string; status: string; can_resume: boolean } }>(
+    await page.request.get(`/agent/runs/current?conversation_id=${conversationId}`, { headers })
+  )).run;
+  await expect.poll(async () => readJson<boolean>(
+    await page.request.get("/__e2e/image-review-started", { headers })
+  )).toBe(true);
+  const beforeDisconnect = await readJson<{ items: { id: string; assets: { id: string }[] }[] }>(
+    await page.request.get("/image-studio/history", { headers })
+  );
+  const originalTask = beforeDisconnect.items.find(item => !assets.some(asset => asset.taskId === item.id));
+  expect(originalTask?.assets).toHaveLength(1);
+  const chatUrl = page.url();
+  await page.goto("about:blank");
+  await expect.poll(readRun).toMatchObject({
+    run_id: runId, status: "interrupted", can_resume: true, progress: { stage: "reviewing", revision: 4 }
+  });
+  await page.goto(chatUrl);
+  await expect(page.getByRole("region", { name: "任务恢复提示" })).toContainText("正在检查主体、构图和画面文字");
+  await page.screenshot({ path: testInfo.outputPath("image-progress.png") });
+  const resumed = page.waitForResponse(response => new URL(response.url()).pathname === "/ag-ui");
+  await page.getByRole("button", { name: "继续执行", exact: true }).click();
+  const resumedResponse = await resumed;
+  expect(resumedResponse.request().postDataJSON().runId).toBe(runId);
+  const progress = (await resumedResponse.text()).split("\n").filter(line => line.startsWith("data: "))
+    .map(line => JSON.parse(line.slice(6))).filter(event => event.name === "tuantuan.progress");
+  expect(progress.map(event => event.value.revision)).toEqual([4, 5, 6, 7]);
+  expect((await readRun()).progress).toEqual(progress.at(-1).value);
+  await expect(outputs.getByText(reviewText, { exact: true })).toHaveCount(4);
+  await expect(figures).toHaveCount(4);
+  await expect(figures.last().locator("img")).toHaveJSProperty("naturalWidth", 48);
+  await expect(log.getByText(interruptedPrompt, { exact: true })).toHaveCount(1);
+  const finalStudio = await readJson<{ items: unknown[] }>(await page.request.get("/image-studio/history", { headers }));
+  expect(finalStudio.items).toHaveLength(4);
+  expect(finalStudio.items).toContainEqual(expect.objectContaining({
+    id: originalTask?.id,
+    assets: [expect.objectContaining({ id: originalTask?.assets[0].id })]
+  }));
+  await figures.last().scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("image-recovery.png") });
 });

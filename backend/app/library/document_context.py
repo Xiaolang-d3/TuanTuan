@@ -105,7 +105,8 @@ def document_targets_in_messages(messages, conversation_id):
     return list(targets.values())
 
 
-def bounded_document_messages(messages, conversation_id, *, library_read_allowed=True, db_path=None):
+def bounded_document_messages(messages, conversation_id, *, library_read_allowed=True, db_path=None, revalidate_history=False):
+    """Limit document context, dropping unproven legacy data on recovery."""
     remaining, result = DOCUMENT_CONTEXT_CHARACTERS, []
     scope_checked = False
     selected_sources = None
@@ -130,11 +131,13 @@ def bounded_document_messages(messages, conversation_id, *, library_read_allowed
                 selected_sources = project_source_ids(conversation_id, db_path)
                 scope_checked = True
             settings = get_agent_settings(db_path)
+            library_allowed = library_read_allowed and settings["library_memory_enabled"] and settings["knowledge_memory_enabled"]
             permitted, used = [], 0
             for card in payload.get("evidence", []):
                 try:
                     target = DocumentTarget(**{k: card[k] for k in ("source_kind", "source_id", "attachment_id", "source_revision") if k in card})
-                    if target.source_kind == "library" and (not library_read_allowed or not settings["library_memory_enabled"] or not settings["knowledge_memory_enabled"]):
+                    if (target.source_kind == "library" and not library_allowed
+                            or target.source_kind == "attachment" and conversation_id is None):
                         continue
                     source, version, original = _resolve(target, db_path, conversation_id=conversation_id, automatic=target.source_kind == "library")
                     block = next(b for b in version["blocks"] if b["block_id"] == card["block_id"])
@@ -150,10 +153,12 @@ def bounded_document_messages(messages, conversation_id, *, library_read_allowed
             if selected_sources is None and payload.get("tool_name") == "read_library_source" and len(permitted) == len(payload.get("evidence", [])) and permitted:
                 remaining -= used
             else:
-                extras = payload if library_read_allowed and selected_sources is None else {}
+                extras = payload if library_allowed and selected_sources is None and not revalidate_history and permitted == payload.get("evidence", []) else {}
                 data = {**bounded_evidence_data(permitted, extras), "tool_name": payload.get("tool_name"), "status": payload.get("status")}
                 if payload.get("task_observation"):
-                    data.update({key: payload[key] for key in ("task_observation", "fingerprint", "step_id", "observed_arguments")})
+                    data.update({key: payload[key] for key in ("task_observation", "fingerprint", "step_id")})
+                    if permitted == payload.get("evidence", []):
+                        data["observed_arguments"] = payload.get("observed_arguments", {})
                     # 游标指向整页之后，只有整页证据仍在授权范围内时才转交。
                     if payload.get("tool_name") == "read_library_source" and permitted and data["evidence"] == payload["evidence"]:
                         data.update({key: payload[key] for key in ("next_cursor", "has_more", "extraction_complete") if key in payload})

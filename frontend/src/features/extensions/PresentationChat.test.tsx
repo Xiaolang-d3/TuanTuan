@@ -140,6 +140,22 @@ it("polls restored active tasks promptly instead of waiting for the idle interva
   expect(service.list).toHaveBeenCalledTimes(2);
 });
 
+it.each([3, 4])("discards a delayed status read at revision %i after a newer poll", async revision => {
+  const early = { ...waiting, status: "running" as const, confirmation_required: false, stage: "page_1_ready", revision: 3 };
+  const latest = { ...early, stage: "page_3_ready", revision: 4 };
+  const service = fixture([early]);
+  service.list.mockResolvedValueOnce({ jobs: [early], next_cursor: null });
+  service.list.mockResolvedValue({ jobs: [latest], next_cursor: null });
+  let respond!: (job: PresentationJob) => void;
+  service.get.mockReturnValueOnce(new Promise<PresentationJob>(resolve => { respond = resolve; }));
+  render(view(service));
+  fireEvent.click(await screen.findByRole("button", { name: "刷新状态" }));
+  await screen.findByText("已编排 3 页，正在继续制作。", {}, { timeout: 3000 });
+  await act(async () => respond({ ...early, revision }));
+  expect(screen.getByText("已编排 3 页，正在继续制作。")).toBeVisible();
+  expect(screen.queryByText("已编排 1 页，正在继续制作。")).not.toBeInTheDocument();
+});
+
 it("keeps a failed PPT-only restoration visible so the user can retry", async () => {
   const service = fixture([]);
   service.list.mockRejectedValueOnce(new Error("offline"));

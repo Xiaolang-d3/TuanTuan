@@ -101,7 +101,7 @@ class ProjectManifestStore:
                 checkpoint[self.namespace] = updated
             else:
                 checkpoint = updated
-            conn.execute("UPDATE background_jobs SET checkpoint_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", (encoded(checkpoint), job_id))
+            conn.execute("UPDATE background_jobs SET checkpoint_json=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=?", (encoded(checkpoint), job_id))
         return {"path": name, "sha256": digest, "source_version": version}
 
     def load(self) -> dict:

@@ -6,6 +6,7 @@ import re
 from collections.abc import Awaitable, Callable
 from uuid import NAMESPACE_URL, uuid5
 
+from ..agent.run_store import AgentRunStore
 from ..domain import AgentRunResult, ToolError, ToolEvent
 from ..models.base import ModelProviderError
 from ..secret_store import SecretStoreUnavailable
@@ -65,46 +66,54 @@ async def run_image_skill(
     run_id: str,
     conversation_id: int,
     request: dict,
-    emit: Callable[[ToolEvent], Awaitable[None]],
+    emit: Callable[[ToolEvent, str], Awaitable[None]],
 ) -> AgentRunResult:
     """Submit once, wait for an asset receipt, and run a visual check before delivery."""
     from ..agent.image_review import review_image_assets
 
     events: list[ToolEvent] = []
 
-    async def stage(name: str, status: str, message: str, **data) -> None:
+    async def stage(name: str, status: str, message: str, progress: str, **data) -> None:
         event = ToolEvent(round=1, tool_call_id=f"{run_id}:{name}", tool_name=name,
                           status=status, message=message, data=data)
         events[:] = [item for item in events if item.tool_name != name]
         events.append(event)
-        await emit(event)
+        await emit(event, progress)
 
     operation_id = uuid5(NAMESPACE_URL, f"tuantuan:imagegen:{run_id}")
     task_id = str(operation_id)
-    await stage("image_generation", "running", "正在提交图片任务", task_id=task_id)
+    await stage("image_generation", "running", "正在提交图片任务", "submitting", task_id=task_id)
     try:
         await submit(GenerateIn(request_id=operation_id, prompt=request['prompt']),
-                     conversation_id=conversation_id, agent_mode=request['mode'], agent_source=request['source'])
+                     conversation_id=conversation_id, agent_mode=request['mode'], agent_source=request['source'],
+                     agent_run_id=run_id)
     except (ValueError, ModelProviderError, SecretStoreUnavailable) as error:
         message = submission_error_message(error)
-        await stage("image_generation", "failed", message, task_id=task_id)
+        await stage("image_generation", "failed", message, "generation_failed", task_id=task_id)
         return AgentRunResult(content=message, provider="local", platform="local", rounds=1, events=events,
                               status="failed", error=ToolError(code="image_submit_failed", message=message))
 
-    await stage("image_generation", "running", "图片任务已提交，正在等待成品", task_id=task_id)
+    await stage("image_generation", "running", "图片任务已提交，正在等待成品", "generating", task_id=task_id)
+    store = AgentRunStore()
     while (task := history_item(task_id)) and task['status'] == 'running':
+        if store.is_cancel_requested(run_id):
+            raise asyncio.CancelledError
         await asyncio.sleep(1)
+    if store.is_cancel_requested(run_id):
+        raise asyncio.CancelledError
     if not task or task['status'] != 'done' or not task['assets']:
         status = task['status'] if task else 'unknown'
         message = (task and task['error']) or "暂未确认图片结果，请查看图片任务。"
-        await stage("image_generation", "failed", message, task_id=task_id, task_status=status)
+        await stage("image_generation", "failed", message, "generation_failed", task_id=task_id, task_status=status)
         return AgentRunResult(content=message, provider="local", platform="local", rounds=1, events=events,
                               status="failed", error=ToolError(code=f"image_task_{status}", message=message))
 
     assets = task['assets']
-    await stage("image_generation", "done", "成品已就绪", task_id=task_id, asset_ids=[asset['id'] for asset in assets])
-    await stage("image_review", "running", "正在检查主体、构图和画面文字", task_id=task_id)
+    await stage("image_generation", "done", "成品已就绪", "image_ready", task_id=task_id, asset_ids=[asset['id'] for asset in assets])
+    await stage("image_review", "running", "正在检查主体、构图和画面文字", "reviewing", task_id=task_id)
     review = await review_image_assets(conversation_id, assets, requirements=request['requirements'], source=request['source'])
+    if store.is_cancel_requested(run_id):
+        raise asyncio.CancelledError
     verdict = review['status']
     titles = {"pass": "图片已生成，主体、构图和画面文字已检查。",
               "needs_revision": "图片已生成，视觉检查发现需要修改的地方。",
@@ -115,7 +124,8 @@ async def run_image_skill(
         details.append(_REVIEW_REASONS.get(review['reason'], '视觉检查暂不可用。'))
     if details:
         message += "\n\n" + "\n".join(f"- {detail}" for detail in details)
-    await stage("image_review", "done" if verdict == 'pass' else "failed", titles[verdict], task_id=task_id, review=review)
+    await stage("image_review", "done" if verdict == 'pass' else "failed", titles[verdict],
+                "review_unverified" if verdict == 'unverified' else "reviewed", task_id=task_id, review=review)
     return AgentRunResult(content=message, provider="local", platform="local", rounds=1, events=events,
                           assets=assets, image_generation_prompt=request['prompt'],
                           output_blocks=[{"type": "text", "text": message},

@@ -142,6 +142,11 @@ async def test_hosted_worker_exports_real_pptx_without_docker(hosted, monkeypatc
     assert job["status"] == "succeeded", job["error"]
     result = owner.get(f"/presentations/{job['id']}").json()
     assert result["page_count"] == page_count and result["preview_available"] is False
+    assert result["revision"] > submission.json()["revision"]
+    replay = owner.post("/presentations/quick", json=body).json()
+    assert replay["id"] == result["id"]
+    assert replay["revision"] == result["revision"]
+    assert replay["delivery_artifacts"] == result["delivery_artifacts"]
     artifact, = result["delivery_artifacts"]
     route = f"/artifacts/{artifact['id']}/versions/{artifact['version']}/file"
     response = owner.get(route)

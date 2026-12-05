@@ -491,13 +491,21 @@ def build_direct_image_recovery_result(
                           stop_reason=code, events=[event], **attrs)
 
 
-def begin_generation(operation_id: str, conversation_id: int, selection: dict[str, Any], db_path=None) -> dict | None:
+def begin_generation(operation_id: str, conversation_id: int, selection: dict[str, Any], db_path=None,
+                     *, agent_run_id: str | None = None) -> dict | None:
+    """登记供应商调用或读取原回执。显式生图需在同一事务内核对停止状态。"""
     selection = _operation_selection(selection)
     with connect(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         cached = _read_generation(conn, operation_id, conversation_id, selection)
         if cached is not None:
             return cached
+        if agent_run_id is not None and conn.execute(
+            "SELECT 1 FROM agent_execution_runs WHERE run_id=? AND conversation_id=? "
+            "AND route_kind='image_skill' AND status IN ('running','interrupted') AND cancel_requested=0",
+            (agent_run_id, conversation_id),
+        ).fetchone() is None:
+            raise ModelProviderError("image_run_stopped", "图片任务已在调用前停止。")
         conn.execute("INSERT INTO chat_image_operations (id,conversation_id,selection_json) VALUES (?,?,?)",
                      (operation_id, conversation_id, json_dump(selection)))
     return None

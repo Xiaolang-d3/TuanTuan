@@ -4,6 +4,7 @@ Model generation and public feeds are replaced; no external requests are made.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -98,9 +99,26 @@ def main() -> None:
         import httpx
         import uvicorn
         from openai import AsyncOpenAI
+        from starlette.responses import JSONResponse
+        from starlette.routing import Route
+
+        review_started = False
+
+        async def image_review_started(request):
+            return JSONResponse(review_started)
+
+        # 测试探针要在前端的根路径静态挂载之前匹配。
+        app.router.routes.insert(0, Route('/__e2e/image-review-started', image_review_started))
+
+        async def image_provider_response(request):
+            nonlocal review_started
+            if not review_started and request.url.path == '/v1/chat/completions' and '断线恢复'.encode() in request.content:
+                review_started = True
+                await asyncio.Future()
+            return _image_provider_response(request)
 
         def test_openai_client(**kwargs):
-            with_transport = httpx.AsyncClient(transport=httpx.MockTransport(_image_provider_response))
+            with_transport = httpx.AsyncClient(transport=httpx.MockTransport(image_provider_response))
             return AsyncOpenAI(**{**kwargs, "http_client": with_transport})
 
         openai_compatible.AsyncOpenAI = test_openai_client
