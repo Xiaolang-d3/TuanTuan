@@ -52,6 +52,7 @@ def prepare_run_messages(
     route_kind: str = "",
     image_proposal: dict[str, Any] | None = None,
     restore_history: bool = False,
+    image_skill_request: dict[str, Any] | None = None,
 ) -> RunMessages:
     """恢复已绑定的用户消息，或记录新一轮的消息并加载此前历史。"""
     cached_execution = recovery.cached_execution
@@ -76,6 +77,8 @@ def prepare_run_messages(
             user_payload["image_edit_source"] = image_proposal["image_edit_source"]
     if skill_binding is not None:
         user_payload["skill_binding"] = skill_binding
+    if image_skill_request is not None:
+        user_payload["image_skill_request"] = image_skill_request
     if attachment_summaries:
         user_payload["attachments"] = attachment_summaries
     user_payload["web_search_options"] = search_options.model_dump()
