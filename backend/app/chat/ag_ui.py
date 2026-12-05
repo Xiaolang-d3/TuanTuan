@@ -112,6 +112,9 @@ async def event_stream(queue, worker, ag_ui_input: RunAgentInput, accept: str | 
                 tool_event = data["event"]
                 tool_call_id = tool_event["tool_call_id"]
                 tool_name = tool_event["tool_name"]
+                if tool_name == "agent_run_state":
+                    yield encode(CustomEvent(name="tuantuan.agent_event", value=tool_event))
+                    continue
                 if tool_name == "agent_thinking":
                     reasoning_id = f"reasoning:{tool_call_id}"
                     yield encode(ReasoningStartEvent(messageId=reasoning_id))

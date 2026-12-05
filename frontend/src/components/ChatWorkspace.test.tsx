@@ -1087,7 +1087,7 @@ describe("ChatWorkspace", () => {
       round: 1, tool_call_id: "search-1", tool_name: "search_library", status: "running", message: "正在查阅项目资料"
     }] };
     renderChat([message, { ...assistantMessage("", -1), payload: { agent } }], { chatBusy: true, latestAgent: agent });
-    expect(screen.getAllByText("正在查阅项目资料")).toHaveLength(2);
+    expect(within(screen.getByRole("region", { name: "执行任务" })).getByText("正在查阅项目资料")).toBeVisible();
     expect(screen.getByRole("status")).toHaveTextContent("正在查阅项目资料");
     const process = screen.getByRole("region", { name: "思考与执行过程" });
     expect(within(process).getByRole("button", { name: "收起思考与执行过程" })).toHaveAttribute("aria-expanded", "true");
@@ -1898,8 +1898,8 @@ describe("ChatWorkspace", () => {
       }
     ], { chatBusy: true });
 
-    expect(screen.getAllByText("正在等待模型响应").length).toBeGreaterThan(0);
-    expect(screen.queryByRole("button", { name: "正在等待模型响应" })).not.toBeInTheDocument();
+    expect(screen.getAllByText("尚未收到当前步骤进度").length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: "尚未收到当前步骤进度" })).not.toBeInTheDocument();
     expect(screen.queryByText(/已识别为/)).not.toBeInTheDocument();
     expect(document.querySelector(".thinking-process-scroll")).not.toBeInTheDocument();
   });
@@ -2028,7 +2028,7 @@ describe("ChatWorkspace", () => {
   it("shows a specific thinking placeholder while waiting for the first assistant token", async () => {
     const props = renderChat([message], { chatBusy: true });
 
-    expect(screen.getAllByText("正在等待模型响应")).toHaveLength(1);
+    expect(screen.getAllByText("尚未收到当前步骤进度")).toHaveLength(1);
     const process = screen.getByRole("region", { name: "思考与执行过程" });
     expect(process.closest(".chat-thread")).not.toBeNull();
     expect(process.closest(".chat-composer")).toBeNull();
@@ -2140,7 +2140,7 @@ describe("ChatWorkspace", () => {
       }
     ], { chatBusy: true });
 
-    expect(screen.getAllByText("正在从简历中定位项目证据")).toHaveLength(2);
+    expect(within(screen.getByRole("region", { name: "执行任务" })).getByText("正在从简历中定位项目证据")).toBeVisible();
     expect(screen.getByRole("button", { name: "收起思考与执行过程" })).toHaveTextContent("正在从简历中定位项目证据");
   });
 
