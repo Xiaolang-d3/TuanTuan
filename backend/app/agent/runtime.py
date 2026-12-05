@@ -561,7 +561,8 @@ class AgentRuntime:
         expects_draft = requests_writing_output(routing_text)
         requested_web = requests_public_web(routing_text)
         needs_public_web = requested_web
-        if task_context is not None or should_classify_kind(route, routing_text):
+        presentation_workflow = (self._skill_context.get() or {}).get("id") == "ppt-master"
+        if not presentation_workflow and (task_context is not None or should_classify_kind(route, routing_text)):
             try:
                 classified = await self._generate_for_stage(
                     provider, "classify",
@@ -596,7 +597,7 @@ class AgentRuntime:
             except Exception:
                 pass
         brief_delivery = None
-        if (not web_forbidden and (requested_web or needs_public_web)
+        if (not presentation_workflow and not web_forbidden and (requested_web or needs_public_web)
                 and ((requests_writing_output(routing_text) and requests_brief_output(routing_text))
                      or (expects_draft and (requests_brief_output(task_goal)
                                             or requests_brief_output(task_context or ""))))):
@@ -626,10 +627,10 @@ class AgentRuntime:
         verify_web_claims = requests_web_fact_check(task_goal)
         review_web_evidence = (route.allowed_tools == (SEARCH_TOOL_NAME,) and not private_context
                                and not expects_draft and not verify_web_claims)
-        review_task = review_web_evidence or (
+        review_task = not presentation_workflow and (review_web_evidence or (
             bool(route.allowed_tools) and set(route.allowed_tools) <= LOCAL_READ_TOOLS
             and not expects_draft and not verify_web_claims
-        )
+        ))
         from .memory.context import memory_context_messages
         try:
             memory_messages = [] if review_web_evidence else memory_context_messages(user_content, db_path=self._document_db_path)
@@ -2395,6 +2396,16 @@ class AgentRuntime:
             started_at=tool_started_at,
         )
         await self._publish(ctx.event_callback, AgentStreamEvent(type="agent_event", event=progress))
+        document_attachment_ids = ()
+        if tool_call.name == "create_presentation":
+            # 技能说明位于当前任务之前，确认回复可以沿用该任务的附件，不能捎带历史任务的资料。
+            attachment_payload = next((message.payload for message in reversed(ctx.messages)
+                                       if message.role == "user" and (message.payload.get("document_targets")
+                                                                     or message.payload.get("skill_binding"))), {})
+            document_attachment_ids = tuple(dict.fromkeys(
+                target["attachment_id"] for target in attachment_payload.get("document_targets", ())
+                if target.get("source_kind") == "attachment"
+            ))
         result = await self._execute_tool_with_retry(
             tool_call,
             ToolContext(
@@ -2404,6 +2415,7 @@ class AgentRuntime:
                 library_read_allowed=ctx.library_read_allowed,
                 task_id=ctx.task_id,
                 user_content=ctx.user_content,
+                document_attachment_ids=document_attachment_ids,
                 web_search_mode=ctx.web_search_mode,
                 web_search_options=self._search_context.get(),
                 require_external_query_approval=bool(egress and egress.mixed),

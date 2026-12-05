@@ -4,8 +4,8 @@
 #
 #   install_deps.sh [VENV] [runtime|dev|build]
 #
-#   runtime  requirements-lock.txt                        (production)
-#   dev      requirements-dev-lock.txt (runtime + tests)   (dev.sh, CI tests)
+#   runtime  requirements-lock.txt + quick PPTX           (production)
+#   dev      requirements-dev-lock.txt + quick PPTX        (dev.sh, CI tests)
 #   build    runtime + requirements-build-lock.txt         (desktop sidecar build)
 #
 # When the selected locks or the mode change, the venv is recreated (--clear)
@@ -26,8 +26,17 @@ case "$MODE" in
   *) echo "usage: $0 [VENV] [runtime|dev|build]" >&2; exit 2 ;;
 esac
 STAMP="$VENV/.requirements-lock.sha256"
+PPT_REQUIREMENTS=""
+if [ "$MODE" != build ]; then
+  PPT_LOCK="requirements-ppt-lock.txt"
+  if [ ! -f "$BACKEND_DIR/$PPT_LOCK" ]; then
+    PPT_LOCK="scripts/$PPT_LOCK"
+  fi
+  # 原锁包含 Windows 专用 wheel，只选取与容器相同的两个通用 wheel。
+  PPT_REQUIREMENTS=$(grep -E '^(python_pptx|xlsxwriter)==' "$BACKEND_DIR/$PPT_LOCK")
+fi
 
-SUM=$(cd "$BACKEND_DIR" && { echo "$MODE"; cat $LOCKS; } | { shasum -a 256 2>/dev/null || sha256sum; } | cut -d ' ' -f 1)
+SUM=$(cd "$BACKEND_DIR" && { echo "$MODE"; cat $LOCKS; printf '%s' "$PPT_REQUIREMENTS"; } | { shasum -a 256 2>/dev/null || sha256sum; } | cut -d ' ' -f 1)
 if [ ! -x "$VENV/bin/python" ] || [ "$(cat "$STAMP" 2>/dev/null || true)" != "$SUM" ]; then
   rm -f "$STAMP"
   "${TUANTUAN_BASE_PYTHON-${CAREERLOOP_BASE_PYTHON:-python3}}" -m venv --clear "$VENV"
@@ -35,6 +44,13 @@ if [ ! -x "$VENV/bin/python" ] || [ "$(cat "$STAMP" 2>/dev/null || true)" != "$S
     env -u PYTHONPATH -u VIRTUAL_ENV -u PYTHONHOME "$VENV/bin/python" -m pip install -q --disable-pip-version-check \
       --require-hashes --no-deps --only-binary :all: --force-reinstall -r "$BACKEND_DIR/$LOCK"
   done
+  if [ "$MODE" != build ]; then
+    ppt_requirements_file=$(mktemp)
+    trap 'rm -f "$ppt_requirements_file"' EXIT
+    printf '%s\n' "$PPT_REQUIREMENTS" > "$ppt_requirements_file"
+    env -u PYTHONPATH -u VIRTUAL_ENV -u PYTHONHOME "$VENV/bin/python" -m pip install -q --disable-pip-version-check \
+      --require-hashes --no-deps --only-binary :all: --force-reinstall -r "$ppt_requirements_file"
+  fi
   # ensurepip adds an unpinned setuptools on Python <= 3.11; keep only locked packages (+ pip).
   if ! (cd "$BACKEND_DIR" && cat $LOCKS) | grep -q '^setuptools=='; then
     "$VENV/bin/python" -m pip uninstall -q -y setuptools >/dev/null 2>&1 || true

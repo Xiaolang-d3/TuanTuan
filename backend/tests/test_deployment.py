@@ -35,7 +35,7 @@ def deployment_root(tmp_path, monkeypatch):
 def test_bundle_excludes_runtime_directories_and_retains_built_frontend(tmp_path):
     source = tmp_path / "source"
     for filename in ("backend/app/main.py", "backend/scripts/install_deps.sh",
-                     "backend/requirements-lock.txt", "frontend/dist/index.html", "admin/dist/index.html"):
+                     "backend/requirements-lock.txt", "backend/requirements-ppt-lock.txt", "frontend/dist/index.html", "admin/dist/index.html"):
         path = source / filename
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("fixture")
@@ -47,6 +47,7 @@ def test_bundle_excludes_runtime_directories_and_retains_built_frontend(tmp_path
     deployment.extract_bundle(tmp_path / "output/app.tar.gz", release)
     assert (release / "frontend/dist/index.html").read_text() == "fixture"
     assert (release / "admin/dist/index.html").read_text() == "fixture"
+    assert (release / "backend/scripts/requirements-ppt-lock.txt").read_text() == "fixture"
     assert not (release / "backend/.env").exists()
     assert not (release / "backend/data").exists()
     assert json.loads((tmp_path / "output/release.json").read_text())["revision"] == NEW
@@ -55,7 +56,7 @@ def test_bundle_excludes_runtime_directories_and_retains_built_frontend(tmp_path
 def test_bundle_requires_built_admin_console(tmp_path):
     source = tmp_path / "source"
     for filename in ("backend/app/main.py", "backend/scripts/install_deps.sh",
-                     "backend/requirements-lock.txt", "frontend/dist/index.html"):
+                     "backend/requirements-lock.txt", "backend/requirements-ppt-lock.txt", "frontend/dist/index.html"):
         path = source / filename
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("fixture")

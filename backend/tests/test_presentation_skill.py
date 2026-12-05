@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from importlib.util import find_spec
+from io import BytesIO
 
 import pytest
 
@@ -207,3 +209,152 @@ def test_ppt_skill_bypasses_route_planning(scope):
         assert runtime._plan_mode(route, None) == "none"
     finally:
         runtime._skill_context.reset(token)
+
+
+@pytest.mark.parametrize("request_text,expected", [
+    ("帮我做个PPT，介绍产品规划", True),
+    ("请根据附件制作一份季度汇报演示文稿", True),
+    ("Create a slide deck about our project", True),
+    ("怎么制作 PPT？", False),
+    ("制作 PPT 的方法有哪些？", False),
+    ("生成一张 PPT 封面图", False),
+])
+def test_online_chat_selects_presentation_skill_for_creation_only(scope, monkeypatch, request_text, expected):
+    from app.chat.contracts import ChatMessageIn
+    from app.chat.execution import _resolve_skill_binding
+    from app.chat.run_recovery import RunRecovery
+
+    monkeypatch.setenv("TUANTUAN_DEPLOYMENT_MODE", "hosted")
+    payload = ChatMessageIn(content=request_text, skill_id=None)
+    recovery = RunRecovery(None, None, None, False)
+    binding = _resolve_skill_binding(payload, recovery, None, False)
+    assert (binding is not None) is expected
+    if binding:
+        assert binding["id"] == "ppt-master"
+        assert binding["auto_selected"] is True
+
+
+@pytest.mark.parametrize("pages", [None, 5])
+def test_online_chat_tool_queues_quick_job_with_current_attachments(scope, monkeypatch, pages):
+    from app.chat.conversations import create_conversation
+    from app.jobs.service import JobService
+    from app.presentations import quick_worker
+    from app.presentations.service import PresentationService
+
+    monkeypatch.setenv("TUANTUAN_DEPLOYMENT_MODE", "hosted")
+    monkeypatch.delenv("TUANTUAN_QUICK_PPT_IMAGE", raising=False)
+    monkeypatch.setattr(presentation_tools.quick_service, "find_spec", lambda name: object())
+    jobs = JobService()
+    quick_worker.register_quick_handler(jobs)
+    service = PresentationService(jobs)
+    monkeypatch.setattr(presentation_tools, "presentation_service", service)
+    monkeypatch.setattr(service, "_model", lambda profile: {"model_name": "test"})
+    monkeypatch.setattr(presentation_tools.quick_service, "resolve_sources", lambda conversation_id, refs, topic: (
+        [{"id": ref["id"], "revision": "revision-1"} for ref in refs], [],
+    ))
+    conversation = create_conversation("产品汇报")
+    context = tool_context().model_copy(update={"conversation_id": conversation["id"], "document_attachment_ids": ("source",)})
+    from app.tools.base import ToolRegistry
+
+    arguments = {"topic": "季度产品复盘", **({"page_count": pages} if pages else {})}
+    tool = presentation_tools.CreatePresentationTool()
+    registry = ToolRegistry()
+    registry.register_handler(tool)
+    normalized = registry.validate_arguments("create_presentation", arguments)
+    result = asyncio.run(tool.execute(normalized, context))
+    replay = asyncio.run(tool.execute(normalized, context))
+    assert result.ok, result.message
+    assert result.data["job"]["kind"] == "ppt.quick_generate"
+    assert replay.data["job"]["id"] == result.data["job"]["id"]
+    [job] = jobs.repository.list(scope)
+    assert job["request"].get("page_count") == pages
+    assert job["request"]["sources"] == [{"id": "source", "revision": "revision-1"}]
+
+
+@pytest.mark.parametrize("render_file", [False, pytest.param(True, marks=pytest.mark.skipif(
+    find_spec("pptx") is None, reason="requires the locked python-pptx renderer",
+))])
+def test_online_ag_ui_request_queues_job_visible_to_presentation_card(tmp_path, monkeypatch, render_file):
+    from app.agent.runtime import AgentRuntime
+    from app.api import presentations
+    from app.chat import execution
+    from app.domain import ModelResponse, ToolCall
+    from app.jobs.service import JobService
+    from app.main import app
+    from app.models import ModelProviderRegistry
+    from app.presentations import quick_worker
+    from app.presentations.service import PresentationService
+    from app.tools.base import ToolRegistry
+    from api_client import register_authenticated_client
+    from test_agent_runtime import ScriptedModel
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "accounts.db")
+    monkeypatch.setenv("TUANTUAN_DEPLOYMENT_MODE", "hosted")
+    monkeypatch.delenv("TUANTUAN_QUICK_PPT_IMAGE", raising=False)
+    monkeypatch.setattr(presentation_tools.quick_service, "find_spec", lambda name: object())
+    monkeypatch.setattr("app.jobs.worker.JobWorkerManager.start", lambda self: None)
+    db.init_db()
+    jobs = JobService()
+    quick_worker.register_quick_handler(jobs)
+    service = PresentationService(jobs)
+    monkeypatch.setattr(service, "_model", lambda profile: {"model_name": "test"})
+    monkeypatch.setattr(presentation_tools, "presentation_service", service)
+    monkeypatch.setattr(presentations, "presentation_service", service)
+    models = ModelProviderRegistry()
+    model = ScriptedModel([
+        ModelResponse(tool_calls=[ToolCall(id="ppt", name="create_presentation", arguments={"topic": "季度产品复盘", "page_count": 5})]),
+        ModelResponse(content="制作任务已提交。"),
+    ])
+    models.register("scripted", model)
+    tools = ToolRegistry()
+    tools.register_handler(presentation_tools.CreatePresentationTool())
+    runtime = AgentRuntime(models=models, tools=tools, model_provider="scripted", platform_name="manual", max_tool_rounds=3)
+    monkeypatch.setattr(execution, "get_agent_runtime", lambda *args, **kwargs: runtime)
+
+    with register_authenticated_client(app, "ppt-chat@example.com") as client:
+        conversation_id = client.post("/conversations", json={"title": "季度汇报"}).json()["id"]
+        upload = client.post("/attachments", data={"conversation_id": str(conversation_id), "kind": "document"},
+                             files={"file": ("notes.txt", b"The main release shipped this quarter.", "text/plain")})
+        assert upload.status_code in {200, 201}, upload.text
+        attachment_id = upload.json()["id"]
+        assert client.post(f"/attachments/{attachment_id}/parse", data={"mode": "fast"}).status_code == 200
+        response = client.post("/ag-ui", json={
+            "threadId": str(conversation_id), "runId": "ppt-chat-run", "state": {},
+            "messages": [{"id": "user-ppt", "role": "user", "content": "帮我制作一份5页PPT，介绍季度产品复盘"}],
+            "tools": [], "context": [], "forwardedProps": {"skillId": None, "attachmentIds": [attachment_id]},
+        })
+        assert response.status_code == 200
+        assert {tool.name for tool in model.requests[0].tools} == {"create_presentation"}
+        assert "RUN_ERROR" not in response.text
+        [job] = client.get(f"/presentations?conversation_id={conversation_id}").json()["jobs"]
+        assert job["kind"] == "ppt.quick_generate" and job["status"] == "queued"
+        assert job["source_count"] == 1
+        assert job["id"] in response.text
+        if not render_file:
+            return
+
+        from app.jobs.worker import JobWorker
+        from app.workspace import ensure_workspace
+        from pptx import Presentation
+
+        async def generate(model, stage, inputs, selection, *, instructions, retry_attempts):
+            assert inputs["page_count"] == 5
+            assert "The main release shipped this quarter." in inputs["sources"][0]["text"]
+            item = {"label": "交付", "text": "本季度已发布主版本"}
+            return {"title": "季度产品复盘", "slides": [
+                {"layout": "cover", "title": "季度产品复盘", "takeaway": "回顾交付", "items": []},
+                *[{"layout": "points", "title": title, "takeaway": "关注实际交付", "items": [item, {"label": "核对", "text": "回看发布记录"}]}
+                  for title in ("项目进展", "重点工作", "后续计划")],
+                {"layout": "summary", "title": "下一步", "takeaway": "复核优先事项", "items": [item]},
+            ]}
+
+        monkeypatch.setattr(quick_worker.PptModelRunner, "generate_stage", generate)
+        user_id = client.get("/auth/me").json()["user"]["id"]
+        finished = asyncio.run(JobWorker(jobs).run_once(user_id, ensure_workspace(user_id)))
+        assert finished["status"] == "succeeded", finished["error"]
+        item, = client.get(f"/presentations/{job['id']}").json()["delivery_artifacts"]
+        download = client.get(f"/artifacts/{item['id']}/versions/{item['version']}/file")
+        assert download.status_code == 200
+        deck = Presentation(BytesIO(download.content))
+        assert len(deck.slides) == 5
+        assert any(shape.has_text_frame and shape.text == "本季度已发布主版本" for shape in deck.slides[1].shapes)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -46,6 +47,14 @@ from .studio_generate import record_chat_submission_failure, resume_chat_proposa
 
 log = logging.getLogger(__name__)
 _IMAGE_PROPOSAL_ROUTE = "image_proposal"
+_PPT_CREATION_REQUEST = re.compile(
+    r"^\s*(?:请(?:你)?\s*)?(?:帮我|给我|能不能|可以)?\s*"
+    r"(?:(?:用|根据|基于|把|将)[^。！？；\n]{1,80}?)?"
+    r"(?:做|制作|生成|创建|准备|整理成|create\b|make\b|generate\b)"
+    r"[^。！？；\n]{0,160}?(?:(?<![a-z0-9])pptx?(?![a-z0-9])|PowerPoint|演示文稿|幻灯片|slide deck)"
+    r"(?!\s*(?:的(?:方法|教程)|需要什么|怎么|能不能|封面图|配图|海报|图片|大纲|提纲))",
+    re.IGNORECASE,
+)
 _active_chat_runs: dict[tuple[int, int], asyncio.Task[None]] = {}
 
 
@@ -249,16 +258,27 @@ def _resolve_skill_binding(
         skill_binding = (cached_execution["user_message"].get("payload") or {}).get("skill_binding")
     elif recovered_user_message is not None:
         skill_binding = (recovered_user_message.get("payload") or {}).get("skill_binding")
-    elif resume_snapshot is not None and (dsh_waiting or "skill_id" not in payload.model_fields_set or (resume_snapshot.skill_binding is not None and payload.skill_id == resume_snapshot.skill_binding.get("id"))):
+    elif resume_snapshot is not None and (dsh_waiting or "skill_id" not in payload.model_fields_set or (
+        resume_snapshot.skill_binding is not None and (payload.skill_id == resume_snapshot.skill_binding.get("id")
+        or (payload.skill_id is None and resume_snapshot.skill_binding.get("auto_selected")))
+    )):
         skill_binding = resume_snapshot.skill_binding
-    elif payload.skill_id:
+    elif payload.skill_id or (resume_snapshot is None and current_user_id() is not None
+                              and _PPT_CREATION_REQUEST.match(payload.content)):
         from ..extensions.contracts import ExtensionContext
         from ..extensions.skills import SkillService
         from ..extensions.repository import ExtensionNotFound, ExtensionUnavailable
+        from ..presentations.quick_service import uses_composer
+
+        if payload.skill_id is None and not uses_composer():
+            return None
         try:
-            skill_binding = SkillService().binding(payload.skill_id, ExtensionContext.current())
+            skill_binding = SkillService().binding(payload.skill_id or "ppt-master", ExtensionContext.current())
+            if payload.skill_id is None:
+                skill_binding["auto_selected"] = True
         except (ExtensionNotFound, ExtensionUnavailable) as exc:
-            raise HTTPException(409, str(exc)) from None
+            if payload.skill_id:
+                raise HTTPException(409, str(exc)) from None
     return skill_binding
 
 
