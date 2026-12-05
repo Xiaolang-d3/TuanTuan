@@ -1,4 +1,5 @@
 import json
+from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -81,9 +82,74 @@ def test_hosted_attachment_only_and_idempotency(hosted, monkeypatch):
     assert owner.get(f"/presentations?conversation_id={conversation}").json()["jobs"] == [job]
 
     monkeypatch.delenv("TUANTUAN_QUICK_PPT_IMAGE")
-    assert owner.get(capability).json()["available"] is False
+    monkeypatch.setattr(quick_service, "find_spec", lambda _: None)
+    assert owner.get(capability).json()["code"] == "runner_unavailable"
     assert owner.post("/presentations/quick", json=body).json()["id"] == job["id"]
     assert owner.post("/presentations/quick", json={**body, "topic": "不同主题"}).status_code == 409
+
+    native_body = {**body, "idempotency_key": "native-attachment-only"}
+    assert owner.post("/presentations/quick", json=native_body).status_code == 409
+    monkeypatch.setattr(quick_service, "find_spec", lambda _: object())
+    assert owner.get(capability).json()["available"] is True
+    assert owner.post("/presentations/quick", json=native_body).status_code == 201
+
+
+@pytest.mark.skipif(find_spec("pptx") is None, reason="requires the locked python-pptx renderer")
+@pytest.mark.anyio
+@pytest.mark.parametrize("page_count", [3, 4])
+async def test_hosted_worker_exports_real_pptx_without_docker(hosted, monkeypatch, page_count):
+    from pptx import Presentation
+
+    owner, other, conversation, user_id, jobs = hosted
+    monkeypatch.delenv("TUANTUAN_QUICK_PPT_IMAGE")
+
+    def unexpected_container(*args, **kwargs):
+        pytest.fail("Image-less hosted export must not construct a Docker backend")
+
+    monkeypatch.setattr(quick_service, "ContainerBackend", unexpected_container)
+    monkeypatch.setattr(quick_worker, "ContainerBackend", unexpected_container)
+    assert owner.get(f"/presentations/quick/capabilities?conversation_id={conversation}").json()["available"] is True
+    body = {"topic": "智能体架构", "conversation_id": conversation,
+            "idempotency_key": "hosted-native-export", "page_count": page_count}
+    for invalid_count in (2, 11, "3"):
+        invalid = owner.post("/presentations/quick", json={**body, "page_count": invalid_count})
+        assert invalid.status_code == 422
+    submission = owner.post("/presentations/quick", json=body)
+    assert submission.status_code == 201, submission.text
+    assert owner.post("/presentations/quick", json=body).json()["id"] == submission.json()["id"]
+    assert owner.post("/presentations/quick", json={**body, "page_count": 5}).status_code == 409
+
+    async def generate(model, stage, inputs, selection, *, instructions, retry_attempts):
+        assert stage == "quick_plan" and retry_attempts == 1
+        assert inputs == {"requirements": "智能体架构", "sources": [], "page_count": page_count}
+        assert "恰好指定的页数" in instructions
+        item = {"label": "拆解", "text": "明确边界"}
+        return {"title": "智能体架构", "slides": [
+            {"layout": "cover", "title": "智能体架构", "takeaway": "执行与核验", "items": []},
+            {"layout": "points", "title": "核心步骤", "takeaway": "任务需要边界", "items": [item, {"label": "核验", "text": "检查结果"}]},
+            {"layout": "summary", "title": "下一步", "takeaway": "先验证流程", "items": [item]},
+        ]}
+
+    monkeypatch.setattr(quick_worker.PptModelRunner, "generate_stage", generate)
+    job = await JobWorker(jobs).run_once(user_id, ensure_workspace(user_id))
+    assert job["snapshot"]["dependency_digest"] == quick_service.NATIVE_RUNNER
+    assert not job["execution"]
+    if page_count == 4:
+        assert job["status"] == "failed", job
+        assert job["checkpoint"]["presentation_error_code"] == "quick_plan_invalid"
+        assert owner.get(f"/jobs/{job['id']}/artifacts").json()["artifacts"] == []
+        return
+    assert job["status"] == "succeeded", job["error"]
+    result = owner.get(f"/presentations/{job['id']}").json()
+    assert result["page_count"] == page_count and result["preview_available"] is False
+    artifact, = result["delivery_artifacts"]
+    route = f"/artifacts/{artifact['id']}/versions/{artifact['version']}/file"
+    response = owner.get(route)
+    assert response.status_code == 200
+    presentation = Presentation(BytesIO(response.content))
+    assert len(presentation.slides) == page_count
+    assert "检查结果" in [shape.text for shape in presentation.slides[1].shapes if shape.has_text_frame]
+    assert other.get(route).status_code == 404
 
 
 def test_rejects_empty_cross_conversation_and_oversized_inputs(hosted, monkeypatch):
@@ -149,8 +215,7 @@ async def test_worker_verifies_editable_deck_before_publishing(hosted, monkeypat
 
     async def generate(model, stage, inputs, selection, *, instructions, retry_attempts):
         calls.append(stage)
-        assert inputs["requirements"] == "智能体架构"
-        assert inputs["sources"] == [{"source": 1, "text": "任务拆解；联系邮箱：[邮箱已隐藏]"}]
+        assert inputs == {"requirements": "智能体架构", "sources": [{"source": 1, "text": "任务拆解；联系邮箱：[邮箱已隐藏]"}]}
         assert retry_attempts == 1
         item = {"label": "拆解", "text": "明确边界"}
         return {"title": "智能体架构", "slides": [

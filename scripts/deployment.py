@@ -95,7 +95,8 @@ def bundle(source: Path, output: Path, revision: str) -> None:
         raise ValueError("A full commit SHA is required")
     output.mkdir(parents=True, exist_ok=True)
     archive = output / "app.tar.gz"
-    includes = ["backend/app", "backend/scripts", "backend/requirements-lock.txt", "frontend/dist", "admin/dist"]
+    includes = ["backend/app", "backend/scripts", "backend/requirements-lock.txt",
+                "backend/requirements-ppt-lock.txt", "frontend/dist", "admin/dist"]
     with tarfile.open(archive, "w:gz") as tar:
         for name in includes:
             path = source / name
@@ -109,7 +110,10 @@ def bundle(source: Path, output: Path, revision: str) -> None:
                     continue
                 if file.name.startswith(".env") or file.suffix in {".db", ".sqlite", ".sqlite3"}:
                     raise RuntimeError("Runtime secrets/data must not enter a release")
-                tar.add(file, arcname=str(relative), recursive=False)
+                # 旧版部署管理器已允许 backend/scripts 下的普通文件。
+                if name == "backend/requirements-ppt-lock.txt":
+                    relative = Path("backend/scripts") / file.name
+                tar.add(file, arcname=relative.as_posix(), recursive=False)
     write_json(output / "release.json", {
         "format": 1, "repository": REPOSITORY, "revision": revision,
         "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(), "bytes": archive.stat().st_size,

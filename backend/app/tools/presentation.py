@@ -6,7 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..domain import ToolDefinition, ToolError, ToolResult
 from ..extensions.contracts import ExtensionContext
-from ..jobs.repository import JobNotFound
+from ..jobs.repository import JobConflict, JobNotFound
+from ..presentations import quick_service
 from ..presentations.contracts import PresentationOptions, PresentationRequest
 from ..presentations.service import PresentationUnavailable, presentation_service, public_presentation
 from ..tooling import ToolSpec
@@ -19,7 +20,7 @@ class CreatePresentationArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     topic: str = Field(min_length=1, max_length=_MAX_TOPIC)
-    page_count: int = Field(default=8, ge=1, le=20)
+    page_count: int | None = Field(default=None, ge=1, le=20)
 
 
 class GetPresentationArguments(BaseModel):
@@ -47,8 +48,9 @@ class CreatePresentationTool:
         self.definition = ToolDefinition(
             name="create_presentation",
             description=(
-                "为当前对话创建一个 PPT 后台制作任务。先向用户确认主题和页数（1–20，默认 8 页），"
-                "再调用本工具。任务进度由聊天中的 PPT 任务卡展示，本工具只返回任务信息。"
+                "为当前对话创建一个 PPT 后台制作任务。主题明确时直接调用，并保留用户给出的用途和受众。"
+                "快捷制作支持 3–10 页，本地确认流程支持 1–20 页。只有用户指定页数时才填写 page_count。"
+                "任务进度由聊天中的 PPT 任务卡展示，本工具只返回任务信息。"
             ),
             input_schema=self.arguments_model.model_json_schema(),
         )
@@ -71,16 +73,29 @@ class CreatePresentationTool:
                 message="请先确定演示主题。",
                 error=ToolError(code="presentation_topic_missing", message="演示主题不能为空", retryable=True),
             )
-        request = PresentationRequest(
-            topic=topic,
-            conversation_id=extension.conversation_id,
-            options=PresentationOptions(page_count=parsed.page_count),
-        )
+        quick = quick_service.uses_composer()
+        page_count = parsed.page_count if quick else parsed.page_count or 8
         key = hashlib.sha256(
-            f"{context.agent_run_id or ''}\n{extension.conversation_id}\n{topic}\n{parsed.page_count}".encode()
+            f"{context.agent_run_id or ''}\n{extension.conversation_id}\n{topic}\n{page_count}".encode()
         ).hexdigest()
         try:
-            job = presentation_service.create(request, extension, key)
+            if quick:
+                # 同一次聊天运行只提交一个任务，重连后的同一请求复用原任务。
+                if context.agent_run_id:
+                    key = hashlib.sha256(f"quick-ppt\n{extension.conversation_id}\n{context.agent_run_id}".encode()).hexdigest()
+                if page_count is not None and not 3 <= page_count <= 10:
+                    raise ValueError("快捷 PPT 支持 3–10 页，请调整页数后重试。")
+                job = await quick_service.create(
+                    quick_service.QuickInput(topic=topic, conversation_id=extension.conversation_id,
+                                            attachment_ids=list(context.document_attachment_ids),
+                                            idempotency_key=key, page_count=page_count),
+                    extension, service=presentation_service,
+                )
+            else:
+                job = presentation_service.create(PresentationRequest(
+                    topic=topic, conversation_id=extension.conversation_id,
+                    options=PresentationOptions(page_count=page_count),
+                ), extension, key)
         except PresentationUnavailable as error:
             return ToolResult(
                 ok=False,
@@ -88,7 +103,7 @@ class CreatePresentationTool:
                 message=str(error),
                 error=ToolError(code=error.code, message=str(error), retryable=False),
             )
-        except ValueError as error:
+        except (JobConflict, JobNotFound, ValueError) as error:
             return ToolResult(
                 ok=False,
                 status="failed",
@@ -99,7 +114,8 @@ class CreatePresentationTool:
         return ToolResult(
             ok=True,
             status="done",
-            message=f"已开始制作演示文稿《{topic}》，共 {parsed.page_count} 页。任务卡会自动显示进度；需要时可查询任务状态。",
+            message="演示文稿任务已提交，任务卡会显示进度及文件。需要时可查询任务状态。" if quick else
+                    f"已开始制作演示文稿《{topic}》，共 {page_count} 页。任务卡会自动显示进度；需要时可查询任务状态。",
             data={"job": started},
         )
 

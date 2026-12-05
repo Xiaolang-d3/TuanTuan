@@ -18,6 +18,7 @@ class ToolContext(BaseModel):
     library_read_allowed: bool = True
     task_id: int | None = None
     user_content: str = ""
+    document_attachment_ids: tuple[str, ...] = ()
     web_search_mode: Literal["auto", "technical", "general"] = "auto"
     web_search_options: WebSearchOptions | None = None
     require_external_query_approval: bool = False
