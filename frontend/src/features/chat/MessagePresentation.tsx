@@ -120,6 +120,7 @@ const TOOL_ACTIVITY_LABELS: Record<string, string> = {
   web_evidence_check: "正在核对检索证据",
   task_evidence_check: "正在核对任务结果",
   image_generation: "正在生成图片",
+  image_review: "正在检查图片",
   get_library_context: "正在读取知识库",
   search_library: "正在检索资料",
   propose_library_knowledge: "正在添加待确认知识",
@@ -287,6 +288,7 @@ export function thinkingHeaderCopy(agent: AgentRunResult | undefined, streaming:
 
 const COMPLETED_ACTIVITY_LABELS: Record<string, string> = {
   image_generation: "已生成图片",
+  image_review: "已检查图片",
   search_public_web: "已检索公开资料", web_evidence_check: "已核对检索证据", task_evidence_check: "已核对任务证据",
   get_library_context: "已读取知识库",
   search_library: "已检索资料", propose_library_knowledge: "已提交待确认知识",
@@ -336,7 +338,7 @@ function processEntries(agent: AgentRunResult | undefined, streaming: boolean) {
 
 function isImagePending(agent: AgentRunResult | undefined, streaming: boolean, stopping: boolean) {
   return streaming && !stopping && !agent?.assets?.length
-    && latestEvents(agent).some((event) => event.tool_name === "image_generation");
+    && latestEvents(agent).some((event) => event.tool_name === "image_generation" && event.status === "running");
 }
 
 const taskStatusLabels: Record<string, string> = {

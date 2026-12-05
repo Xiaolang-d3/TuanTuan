@@ -7,12 +7,15 @@ import json
 import logging
 import threading
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from functools import partial
 from pathlib import Path
 from sqlite3 import Connection, Row
+from typing import Literal
 from uuid import UUID
 
 from openai import APIError
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ModelWrapValidatorHandler, PrivateAttr, field_validator, model_validator
 
 from ..agent.image_design_skill import image_design_prompt
 from ..agent.image_selection import ImageModelCredentialsUnavailable, bind_image_selection
@@ -64,6 +67,16 @@ class GenerateIn(BaseModel):
     profile_id: str | None = Field(default=None, min_length=1, max_length=120)
     size: ImageSize = "auto"
     comparison_key: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    _raw_prompt: str | None = PrivateAttr(default=None)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _preserve_agent_prompt(cls, value: object, handler: ModelWrapValidatorHandler[GenerateIn]) -> GenerateIn:
+        # 保留工作台现有的去空白行为，同时让 Agent 使用提交的原文。
+        request = handler(value)
+        if isinstance(value, dict) and isinstance(value.get("prompt"), str):
+            request._raw_prompt = value["prompt"]
+        return request
 
     @field_validator("prompt")
     @classmethod
@@ -71,6 +84,13 @@ class GenerateIn(BaseModel):
         if not value.strip():
             raise ValueError("请填写画面描述")
         return value.strip()
+
+
+class _AgentImageSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["attachment", "generated"]
+    id: str = Field(min_length=1)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 def studio_options() -> dict:
@@ -397,30 +417,95 @@ async def submit_chat_proposal(message_id: int, request_id: str) -> str:
     return request_id
 
 
-async def submit(request: GenerateIn, *, source_message_id: int | None = None, conversation_id: int | None = None) -> str:
+@asynccontextmanager
+async def _open_generation(adapter: ImageAdapter, connection: dict, prompt: str,
+                           wire_size: str | None, reference_image: bytes | None, *, apply_design: bool):
+    if reference_image is not None:
+        async with adapter.open_reference_generator(connection) as provider:
+            yield partial(provider.generate_with_reference, reference_image, prompt, size=wire_size), provider.name, prompt
+        return
+    effective_prompt = image_design_prompt(prompt) if apply_design else prompt
+    call = ModelRequest(messages=[AgentMessage(role="user", content=effective_prompt)], image_generation=True,
+                        image_size=wire_size, allow_option_fallback=False)
+    async with adapter.open(connection) as provider:
+        yield partial(provider.generate, call), provider.name, effective_prompt
+
+
+async def submit(request: GenerateIn, *, source_message_id: int | None = None, conversation_id: int | None = None,
+                 agent_source: dict | None = None, agent_mode: Literal["generate", "edit"] | None = None) -> str:
+    """提交一次后台图片任务并返回任务编号，重复提交返回原编号。
+
+    Agent 调用须指定会话和操作。生成可带一张已授权参考图，编辑须带原图并沿用对话编辑选模和自动画幅。
+    输入、图片授权或模型能力无效时抛出 ValueError，工作区忙时抛出 StudioBusy。
+    """
+    if agent_mode not in (None, "generate", "edit") or (agent_source is not None and agent_mode is None):
+        raise ValueError("请指定有效的智能体图片操作")
+    agent_task = agent_mode is not None
+    if agent_task and conversation_id is None:
+        raise ValueError("智能体图片任务必须指定所属对话")
+    if agent_mode == "edit":
+        if agent_source is None:
+            raise ValueError("编辑图片需要一张原图")
+        if request.profile_id is not None or request.size != "auto" or request.comparison_key is not None:
+            raise ValueError("智能体图片编辑使用对话选模和自动画幅")
+    source = _AgentImageSource.model_validate(agent_source) if agent_source is not None else None
+    prompt = (request._raw_prompt or request.prompt) if agent_task else request.prompt
     workspace = resolve_db_path()
     task_id = str(request.request_id)
-    # Do not re-resolve the image model during replay. A Chat image turn also
-    # binds the idempotency key to the exact saved request and its source reply.
-    digest = _request_digest(request.prompt, request.profile_id, request.size, source_message_id)
+    # 重放只核对任务身份，不重新读取图片或绑定模型。
+    digest = _request_digest(prompt, request.profile_id, request.size, source_message_id)
+    if agent_task:
+        identity = [digest, agent_mode, conversation_id, source.model_dump() if source else None]
+        digest = "agent-v1:" + hashlib.sha256(json_dump(identity).encode()).hexdigest()
     with connect() as conn:
         if _existing(conn, task_id, digest):
             return task_id
-    connection = bind_image_selection("image.generate", request.profile_id,
-                                      comparison_key=request.comparison_key, resolver=resolve_purpose_connection)
-    adapter = connection_image_adapter(connection)
-    wire_size = adapter.size_for_wire("generate", request.size)
+    generated_asset_id = source.id if source and source.kind == "generated" else None
+    if agent_mode == "edit":
+        from .chat_image_edit import prepare_chat_edit
+        connection, render = prepare_chat_edit(source=source.model_dump(), conversation_id=conversation_id,
+                                               operation_id=task_id, prompt=prompt)
+        renderer = nullcontext((render, connection["model_protocol"], prompt))
+    else:
+        # 会话生成图的外发遵循原图编辑的数据边界，避免换服务时静默发送已有图片。
+        connection = bind_image_selection("image.edit" if generated_asset_id else "image.generate", request.profile_id,
+                                          asset_id=generated_asset_id, comparison_key=request.comparison_key,
+                                          resolver=resolve_purpose_connection)
+        adapter = connection_image_adapter(connection)
+        reference_image = None
+        if source is not None:
+            from .chat_image_edit import _read_source
+            wire_size = adapter.size_for_reference(request.size)
+            try:
+                reference_image = _read_source(source.model_dump(), conversation_id)
+            except ValueError:
+                raise
+            except Exception as exc:
+                raise ValueError("参考图读取失败，请重新发送参考图") from exc
+        else:
+            wire_size = adapter.size_for_wire("generate", request.size)
+        renderer = _open_generation(adapter, connection, prompt, wire_size, reference_image,
+                                    apply_design=not agent_task and source_message_id is None)
 
     reserved = False
     try:
         with connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            if source_message_id is not None and _proposal_prompt(conn, source_message_id, task_id) != request.prompt:
-                raise StudioConflict("图片建议已变化，请重新核对后再提交")
+            if source_message_id is not None and not agent_task:
+                if _proposal_prompt(conn, source_message_id, task_id) != prompt:
+                    raise StudioConflict("图片建议已变化，请重新核对后再提交")
             if _existing(conn, task_id, digest):
                 return task_id
             if conn.execute("SELECT 1 FROM chat_image_operations WHERE id=?", (task_id,)).fetchone():
                 raise StudioConflict("此请求编号已用于其他图片操作")
+            if agent_task:
+                if conn.execute("SELECT 1 FROM conversations WHERE id=?", (conversation_id,)).fetchone() is None:
+                    raise ValueError("图片任务所属对话不存在")
+                if source_message_id is not None and conn.execute(
+                    "SELECT 1 FROM chat_messages WHERE id=? AND conversation_id=? AND role='assistant'",
+                    (source_message_id, conversation_id),
+                ).fetchone() is None:
+                    raise ValueError("图片任务所属回复不存在")
             # Make creation of the conversation, user turn and receipt atomic.
             # A Chat image turn reuses its own conversation; only the standalone
             # Studio workspace creates a dedicated one.
@@ -434,12 +519,14 @@ async def submit(request: GenerateIn, *, source_message_id: int | None = None, c
                 conn.execute("INSERT INTO conversation_tasks(conversation_id,title) VALUES (?,'当前任务')", (cid,))
                 conn.execute("INSERT INTO chat_messages(conversation_id,role,content,payload_json) VALUES (?,'user',?,'{}')",
                              (cid, request.prompt))
-            conn.execute("INSERT INTO image_studio_tasks(id,request_hash,conversation_id,prompt,profile_id,model_name,size,status) "
-                         "VALUES (?,?,?,?,?,?,?,'running')", (task_id, digest, cid, request.prompt,
-                         request.profile_id, connection["model_name"], request.size))
+            conn.execute("INSERT INTO image_studio_tasks(id,request_hash,conversation_id,prompt,profile_id,model_name,size,source_asset_id,status) "
+                         "VALUES (?,?,?,?,?,?,?,?,'running')", (task_id, digest, cid, prompt,
+                         request.profile_id, connection["model_name"], request.size,
+                         generated_asset_id if agent_mode == "edit" else None))
         # create_task copies contextvars, including the authenticated workspace.
         task = asyncio.create_task(
-            _execute(task_id, cid, request, connection, adapter, wire_size, source_message_id=source_message_id),
+            _execute(task_id, cid, connection, renderer, source_message_id=source_message_id,
+                     agent_task=agent_task),
             name=f"image-studio-{task_id}",
         )
         with _lock:
@@ -462,13 +549,14 @@ def _retire(workspace: Path, task: asyncio.Task) -> None:
         log.error("图片任务未能写入最终状态")
 
 
-def _set_error(task_id: str, status: str, message: str, source_message_id: int | None = None) -> None:
+def _set_error(task_id: str, status: str, message: str, source_message_id: int | None = None,
+               *, agent_task: bool = False) -> None:
     with connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         changed = conn.execute("UPDATE image_studio_tasks SET status=?,error=? WHERE id=? AND status='running'",
                                (status, message, task_id))
         # 对话里的图片请求由原回复展示任务状态，不再另插一条说明消息。
-        if changed.rowcount and source_message_id is None:
+        if changed.rowcount and source_message_id is None and not agent_task:
             # The linked conversation must not look unanswered, but an unknown
             # outcome is not proof of failure. Publish the same safe explanation.
             conn.execute("INSERT INTO chat_messages(conversation_id,role,content,payload_json) "
@@ -476,51 +564,55 @@ def _set_error(task_id: str, status: str, message: str, source_message_id: int |
                          (message, task_id))
 
 
-def _publish(task_id: str, cid: int, result: dict, provider: str, source_message_id: int | None = None) -> None:
+def _publish(task_id: str, cid: int, result: dict, provider: str, source_message_id: int | None = None,
+             *, agent_task: bool = False) -> None:
     with connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        agent = {**result, "provider": provider, "platform": "local", "rounds": 1, "status": "done", "events": []}
-        # 对话里的图片直接归属原回复，不另插结果消息；仅独立工作台任务需要新回复。
-        message_id = source_message_id or conn.execute(
-            "INSERT INTO chat_messages(conversation_id,role,content,payload_json) VALUES (?,'assistant',?,?)",
-            (cid, result["content"], json_dump({"agent": agent})),
-        ).lastrowid
-        conn.execute("UPDATE chat_image_assets SET message_id=? WHERE operation_id=?", (message_id, task_id))
+        # Agent 运行的最终回复会自行绑定资产。只有独立工作台创建结果消息。
+        message_id = source_message_id
+        if message_id is None and not agent_task:
+            agent = {**result, "provider": provider, "platform": "local", "rounds": 1, "status": "done", "events": []}
+            message_id = conn.execute(
+                "INSERT INTO chat_messages(conversation_id,role,content,payload_json) VALUES (?,'assistant',?,?)",
+                (cid, result["content"], json_dump({"agent": agent})),
+            ).lastrowid
+        if message_id is not None:
+            conn.execute("UPDATE chat_image_assets SET message_id=? WHERE operation_id=?", (message_id, task_id))
         conn.execute("UPDATE conversations SET updated_at=CURRENT_TIMESTAMP WHERE id=?", (cid,))
         conn.execute("UPDATE image_studio_tasks SET status='done',error='' WHERE id=?", (task_id,))
 
 
-async def _execute(task_id: str, cid: int, request: GenerateIn, connection: dict,
-                   adapter: ImageAdapter, wire_size: str | None, *, source_message_id: int | None = None) -> None:
+async def _execute(task_id: str, cid: int, connection: dict,
+                   renderer: AbstractAsyncContextManager[tuple[Callable[[], Awaitable[ModelResponse]], str, str]],
+                   *, source_message_id: int | None = None, agent_task: bool = False) -> None:
+    def record_error(status: str, message: str) -> None:
+        _set_error(task_id, status, message, source_message_id, agent_task=agent_task)
+
     sent = False
     try:
-        # 对话里的图片请求使用已落库的原样提示词；工作台输入会先经过画面设计提示词。
-        effective_prompt = request.prompt if source_message_id is not None else image_design_prompt(request.prompt)
-        call = ModelRequest(messages=[AgentMessage(role="user", content=effective_prompt)], image_generation=True,
-                            image_size=wire_size, allow_option_fallback=False)
-        async with adapter.open(connection) as provider:
+        async with renderer as (render, provider_name, prompt):
             cached = begin_generation(task_id, cid, connection)
             if cached is None:
                 with model_call_scope(connection, task_id, selection_reason=connection.get("selection_reason", "")):
                     sent = True
                     try:
-                        response = await provider.generate(call)
+                        response = await render()
                     except (ModelProviderError, APIError) as exc:
                         upstream = exc if isinstance(exc, APIError) else exc.__cause__
                         if isinstance(upstream, APIError):
                             raise image_request_error(upstream) from None
                         raise
-                cached = persist_images(task_id, response, connection["model_name"], prompt=effective_prompt)
-            _publish(task_id, cid, cached, provider.name, source_message_id)
+                cached = persist_images(task_id, response, connection["model_name"], prompt=prompt)
+            _publish(task_id, cid, cached, provider_name, source_message_id, agent_task=agent_task)
     except asyncio.CancelledError:
-        _set_error(task_id, "uncertain" if sent else "failed", _UNCERTAIN if sent else "任务已在调用前停止。", source_message_id)
+        record_error("uncertain" if sent else "failed", _UNCERTAIN if sent else "任务已在调用前停止。")
         raise
     except Exception as exc:
-        # Downstream storage/decoding failures, timeout, disconnect and 5xx do
-        # not prove non-execution. Never store arbitrary upstream error strings.
+        # 下游保存或解码失败，以及网络中断和 5xx，都不能证明服务没有执行。
         if isinstance(exc, ImageRequestError):
-            _set_error(task_id, "failed" if exc.definitely_rejected else "uncertain", str(exc), source_message_id)
-        elif not sent:
-            _set_error(task_id, "failed", "尚未调用生图服务，请检查模型配置。", source_message_id)
-        else:
-            _set_error(task_id, "uncertain", _UNCERTAIN, source_message_id)
+            record_error("failed" if exc.definitely_rejected else "uncertain", str(exc))
+            return
+        if not sent:
+            record_error("failed", "尚未调用生图服务，请检查模型配置。")
+            return
+        record_error("uncertain", _UNCERTAIN)

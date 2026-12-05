@@ -304,6 +304,14 @@ describe("RunProcess", () => {
     expect(screen.queryByText("未记录")).not.toBeInTheDocument();
   });
 
+  it("shows visual review after the image generation stage finishes", () => {
+    const image = event("image", "成品已就绪", { tool_name: "image_generation", status: "done" });
+    const review = event("review", "正在检查主体、构图和画面文字", { tool_name: "image_review", status: "running" });
+    render(<RunProcess streaming agent={run({ events: [image, review] })} />);
+    expect(screen.getByRole("button", { name: "收起思考与执行过程" })).toHaveTextContent(review.message);
+    expect(screen.queryByRole("status", { name: "正在生成图片" })).not.toBeInTheDocument();
+  });
+
   it("keeps earlier reasoning and image failures while removing only the live duplicate", () => {
     const thought = event("thought", "按用户描述安排构图。");
     const image = event("image", "正在生成图片", { tool_name: "image_generation", status: "running" });

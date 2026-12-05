@@ -5,7 +5,7 @@ from pathlib import Path
 from .repository import ExtensionRepository
 from .skills import parse_skill
 
-BUILTIN_SKILLS: tuple[str, ...] = ("ppt-master",)
+BUILTIN_SKILLS: tuple[str, ...] = ("ppt-master", "imagegen")
 BUILTIN_DIR = Path(__file__).parent / "builtin"
 
 
