@@ -36,8 +36,8 @@ class OpenAIImagesProvider(OpenAICompatibleProvider):
             raise ModelProviderError("image_prompt_required", "当前选择的是图片模型，请发送明确的生图指令，或切换聊天模型")
         if any(message.payload.get("image_urls") for message in request.messages):
             raise ModelProviderError("image_edit_not_supported", "当前支持文字生图；基于附件的图片编辑尚未接入")
-        prompt = next((message.content.strip() for message in reversed(request.messages) if message.role == "user"), "")
-        if not prompt:
+        prompt = next((message.content for message in reversed(request.messages) if message.role == "user"), "")
+        if not prompt.strip():
             raise ModelProviderError("image_prompt_required", "请填写图片描述")
         started_at = perf_counter()
         try:
@@ -64,6 +64,11 @@ class OpenAIImagesProvider(OpenAICompatibleProvider):
         self._record_event("generate", started_at, usage=result.usage,
                            total_tokens=result.usage.total_tokens if result.usage else 0)
         return result
+
+    async def generate_with_reference(self, image: bytes, prompt: str, *, size: str | None = None) -> ModelResponse:
+        """Generate one new composition from one PNG via the Images edits endpoint."""
+        instruction = "Create a new composition according to the request below. Use the attached image only as a visual reference."
+        return await self.edit_image(image, f"{instruction}\n\n{prompt}", size=size)
 
     async def edit_image(self, image: bytes, prompt: str, *, mask: bytes | None = None,
                          transparent: bool = False, size: str | None = None) -> ModelResponse:

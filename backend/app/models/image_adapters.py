@@ -32,6 +32,23 @@ class ImageAdapter:
     provider: type[OpenAIImagesProvider] | type[OpenAIResponsesProvider]
     generate_sizes: tuple[ImageSize, ...]
     edit_sizes: tuple[ImageSize, ...] = ()
+    reference_sizes: tuple[ImageSize, ...] = ()
+
+    def size_for_reference(self, size: ImageSize) -> str | None:
+        """Return the wire size for one reference image, or reject unsupported models and sizes."""
+        if not self.reference_sizes:
+            raise ValueError("所选模型不支持参考图生图")
+        if size not in self.reference_sizes:
+            raise ValueError("所选模型不支持此画幅，请重新选择")
+        return None if size == "auto" else size
+
+    @asynccontextmanager
+    async def open_reference_generator(self, connection: dict):
+        """Open the Images provider for reference-conditioned generation after size validation."""
+        async with self.open(connection) as provider:
+            if not isinstance(provider, OpenAIImagesProvider):
+                raise RuntimeError("参考图生图能力与接口配置不一致")
+            yield provider
 
     def size_for_wire(self, operation: ImageOperation, size: str) -> str | None:
         sizes = self.generate_sizes if operation == "generate" else self.edit_sizes
@@ -76,7 +93,8 @@ def image_adapter(model: str, protocol: str, base_url: str) -> ImageAdapter | No
         elif name in {"dall-e-2", "dall-e-3"}:
             sizes = _SQUARE_SIZES
         edit_sizes = sizes if supports_image_edit(model, "images", base_url) else ()
-        return ImageAdapter(OpenAIImagesProvider, sizes, edit_sizes)
+        reference_sizes = sizes if name in _GPT_IMAGE_MODELS else ()
+        return ImageAdapter(OpenAIImagesProvider, sizes, edit_sizes, reference_sizes)
     if is_image_generation_model(model, protocol, base_url):
         return ImageAdapter(OpenAIResponsesProvider, _AUTO)
     return None
