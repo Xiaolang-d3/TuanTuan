@@ -116,7 +116,7 @@ def _failed_stage(job: dict) -> str:
 
 
 def public_presentation(job: dict) -> dict:
-    """An allowlist, unlike generic jobs' diagnostic checkpoint representation."""
+    """返回公开任务快照，revision 同时标识状态、阶段和进度的版本。"""
     error_code = _model_failure_code(job) or _output_failure_code(job)
     from .retry import public_retry
     delivered = (job.get("result") or {}).get("artifacts") if job["status"] == "succeeded" else None
@@ -254,8 +254,10 @@ class PresentationService:
         return self.jobs.repository.enqueue("ppt.generate", request.model_dump(mode="json"), snapshot.model_dump(mode="json"), context, idempotency_key)
 
     def get(self, job_id: str, context: ExtensionContext) -> dict:
+        """读取工作区中的 PPT 任务；绑定对话时，其他对话的任务视为不存在。"""
         job = self.jobs.get(job_id, context)
-        if job["kind"] not in {"ppt.generate", "ppt.quick_generate"}:
+        if (job["kind"] not in {"ppt.generate", "ppt.quick_generate"}
+                or (context.conversation_id is not None and job["request"].get("conversation_id") != context.conversation_id)):
             raise JobNotFound("制作任务不存在")
         return job
 

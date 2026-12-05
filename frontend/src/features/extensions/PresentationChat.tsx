@@ -70,7 +70,7 @@ function ConversationPresentations({ service, conversationId, request, modelScop
       for (const next of incoming) {
         if (next.conversation_id !== conversationId) continue;
         const old = values.get(next.id);
-        if (!old || next.revision >= old.revision) values.set(next.id, next);
+        if (!old || next.revision > old.revision) values.set(next.id, next);
       }
       return [...values.values()].sort((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? "") || a.id.localeCompare(b.id));
     });

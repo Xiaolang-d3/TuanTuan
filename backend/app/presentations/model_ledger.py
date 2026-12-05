@@ -67,7 +67,7 @@ class ModelCallLedger:
                 raise PresentationBudgetExceeded("已达到 48 次模型请求上限")
             checkpoint = json.loads(conn.execute("SELECT checkpoint_json FROM background_jobs WHERE id=?", (job_id,)).fetchone()[0])
             checkpoint.update(external_outcome="unknown", model_request_id=request_id)
-            conn.execute("UPDATE background_jobs SET checkpoint_json=? WHERE id=?", (encoded(checkpoint), job_id))
+            conn.execute("UPDATE background_jobs SET checkpoint_json=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=?", (encoded(checkpoint), job_id))
             conn.execute("UPDATE presentation_job_budgets SET calls_used=calls_used+1 WHERE job_id=?", (job_id,))
             conn.execute("INSERT INTO presentation_model_calls(id,job_id,attempt,stage,state) VALUES(?,?,?,?,'reserved')", (request_id, job_id, attempt, stage))
         return request_id
@@ -100,7 +100,7 @@ class ModelCallLedger:
             checkpoint.pop("model_request_id")
             checkpoint.pop("external_outcome", None)
             conn.execute("UPDATE presentation_model_calls SET state='completed',result_hash=?,usage_json=?,completed_at=CURRENT_TIMESTAMP WHERE id=?", (result_hash, encoded(usage), request_id))
-            conn.execute("UPDATE background_jobs SET checkpoint_json=? WHERE id=?", (encoded(checkpoint), call["job_id"]))
+            conn.execute("UPDATE background_jobs SET checkpoint_json=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=?", (encoded(checkpoint), call["job_id"]))
 
     def mark_unknown(self, request_id: str, attempt: str, context: ExtensionContext) -> None:
         context.check_workspace()
@@ -109,6 +109,8 @@ class ModelCallLedger:
             call = self._call(conn, request_id, attempt)
             if call["state"] == "reserved":
                 conn.execute("UPDATE presentation_model_calls SET state='unknown' WHERE id=?", (request_id,))
+                conn.execute("UPDATE background_jobs SET checkpoint_json=json_remove(checkpoint_json,'$.model_request_id'),"
+                             "revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=?", (call["job_id"],))
 
     def mark_failed(self, request_id: str, attempt: str, context: ExtensionContext) -> None:
         """Resolve a reservation whose provider answered with a definite error.
@@ -131,7 +133,7 @@ class ModelCallLedger:
             checkpoint.pop("model_request_id")
             checkpoint.pop("external_outcome", None)
             conn.execute("UPDATE presentation_model_calls SET state='unknown', definite_failure=1 WHERE id=?", (request_id,))
-            conn.execute("UPDATE background_jobs SET checkpoint_json=? WHERE id=?", (encoded(checkpoint), call["job_id"]))
+            conn.execute("UPDATE background_jobs SET checkpoint_json=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=?", (encoded(checkpoint), call["job_id"]))
 
     def start_activity(self, job_id: str, attempt: str, context: ExtensionContext) -> None:
         self._activity(job_id, attempt, context, operation="start")

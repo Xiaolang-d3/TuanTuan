@@ -4,7 +4,7 @@ import { createApiClient, fetchWithTimeout } from "../../api/client";
 import { sessionHeaders } from "../../api/sessionHeaders";
 import { createClientId } from "../../api/clientId";
 import { interruptedRunRetryDraft, type DurableAgentRunSummary } from "../../durable-agent-run";
-import type { AgentRunResult, ChatAttachment, ChatMessage, ChatRetryDraft, WebSearchSourcePreference, WebSearchTopic } from "../../features/chat/types";
+import type { AgentRunResult, ChatAttachment, ChatMessage, ChatRetryDraft, RunProgress, WebSearchSourcePreference, WebSearchTopic } from "../../features/chat/types";
 import { webSearchOptionsFromMessage, webSearchConfigurationIssue } from "./webSearchOptions";
 import { chatAttachmentKind } from "./attachment-formats";
 import type { AgentCapabilities } from "../../types";
@@ -297,6 +297,16 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     const subscriber: AgentSubscriber = {
       onCustomEvent: ({ event }) => {
         if (!acceptsStreamEvents()) return;
+        if (event.name === "tuantuan.progress") {
+          const progress = event.value as RunProgress;
+          if (progress?.version !== 1 || progress.run_id !== executionRunId) return;
+          setChatMessages((current) => current.map((message) => {
+            const agent = message.payload?.agent;
+            if (message.id !== optimisticAssistantId || !agent || (agent.progress?.revision ?? 0) >= progress.revision) return message;
+            return { ...message, payload: { ...message.payload, agent: { ...agent, progress } } };
+          }));
+          return;
+        }
         if (event.name === "tuantuan.user_message") {
           const userMessage = event.value as ChatMessage;
           runAcknowledged = true;

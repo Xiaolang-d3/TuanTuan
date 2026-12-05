@@ -88,7 +88,7 @@ export function PresentationJobCard({ job, service, onChange, onRecreate, onOpen
   const operating = useRef(false);
   const latest = useRef(job); latest.current = job;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useEffect(() => { setConfirmation(""); setOpened(false); }, [job.stage, job.confirmation_required, job.status]);
+  useEffect(() => { setConfirmation(""); setOpened(false); }, [job.revision, job.confirmation_required, job.status]);
   useEffect(() => { setConfirmRetry(false); retryKey.current = crypto.randomUUID(); }, [job.id, job.revision]);
   useEffect(() => {
     if (job.status !== "succeeded") { setArtifacts([]); setExpanded(false); return; }
@@ -150,7 +150,7 @@ export function PresentationJobCard({ job, service, onChange, onRecreate, onOpen
       {job.confirmation_required && active && !job.cancel_requested ? <button type="button" className="extension-button primary" disabled={busy} onClick={() => void operate(async () => {
         // Keep this call in the click stack so cross-origin popups retain user activation.
         const url = await service.confirmation(job.id);
-        if (mounted.current && latest.current.stage === job.stage && latest.current.confirmation_required && !latest.current.cancel_requested) { setConfirmation(url); setOpened(!url); }
+        if (mounted.current && latest.current.id === job.id && latest.current.revision === job.revision) { setConfirmation(url); setOpened(!url); }
       })}>{job.stage === "stage1_recommended" ? "确认需求" : "确认设计"}</button> : null}
       {job.status === "succeeded" && pptx ? <button type="button" className="extension-button primary" disabled={busy} onClick={() => void operate(() => service.activity.download(pptx))}><Download size={15} />下载 PPTX</button> : null}
       {job.status === "succeeded" && pptx && service.archiveFinal ? <button type="button" className="extension-button" disabled={busy || finalArchive === `${pptx.id}:${pptx.version}`} onClick={() => void operate(async () => {

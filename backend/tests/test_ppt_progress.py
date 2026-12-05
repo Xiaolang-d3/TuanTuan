@@ -52,6 +52,24 @@ def test_only_current_whitelisted_model_activity_is_public(running, stage, activ
         assert conn.execute("SELECT state FROM presentation_model_calls WHERE id=?", (request_id,)).fetchone()[0] == "reserved"
 
 
+@pytest.mark.parametrize("outcome", ["completed", "failed", "unknown"])
+def test_model_activity_changes_revision_within_the_same_stage(running, outcome):
+    ledger, repository, context, job, _ = running
+    job_id, attempt = job["id"], job["owner_token"]
+    request_id = ledger.reserve(job_id, attempt, "design_spec", context)
+    active = repository.get(job_id, context)
+    if outcome == "completed":
+        ledger.complete(request_id, attempt, "a" * 64, {}, context)
+    if outcome == "failed":
+        ledger.mark_failed(request_id, attempt, context)
+    if outcome == "unknown":
+        ledger.mark_unknown(request_id, attempt, context)
+    stopped = public_job(repository, context, job)
+    assert job["revision"] < active["revision"] < stopped["revision"]
+    assert public_presentation(active)["progress"]["activity"] == "正在编写设计规格"
+    assert stopped["progress"]["activity"] is None
+
+
 def test_request_id_cannot_project_another_jobs_activity(running):
     ledger, repository, context, job, _ = running
     request_id = ledger.reserve(job["id"], job["owner_token"], "design_spec", context)
@@ -105,7 +123,9 @@ def test_production_commit_projects_only_hashed_page_files_and_validated_plan(ma
     files.write("candidates/P04.svg", b"rejected candidate")
     store = ProjectManifestStore(repository, job, original.context, root, namespace="production")
     store.commit("page_2_ready", ["production/plan.json", "svg_output/P01.svg", "svg_output/P02.svg", "candidates/P04.svg"])
-    checkpoint = repository.get(job["id"], original.context)["checkpoint"]["production"]
+    committed = repository.get(job["id"], original.context)
+    assert committed["revision"] > job["revision"]
+    checkpoint = committed["checkpoint"]["production"]
     assert checkpoint["pages_completed"] == 2
     assert checkpoint["pages_total"] == 3
     record = repository.get(job["id"], original.context)

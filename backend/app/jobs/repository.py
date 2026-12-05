@@ -114,7 +114,7 @@ class JobRepository:
         with connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             self.assert_owner(conn, job_id, token)
-            conn.execute("UPDATE background_jobs SET checkpoint_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", (serialized, job_id))
+            conn.execute("UPDATE background_jobs SET checkpoint_json=?,revision=revision+(kind IN ('ppt.generate','ppt.quick_generate')),updated_at=CURRENT_TIMESTAMP WHERE id=?", (serialized, job_id))
 
     def finish(self, job_id: str, token: str, result: dict, context: ExtensionContext) -> dict:
         context.check_workspace()
@@ -226,8 +226,10 @@ class JobRepository:
             execution = json.loads(row["execution_json"])
             if execution.get("attempt") != attempt:
                 return
+            was_stopped = execution.get("stopped", False)
             execution["stopped"] = True
-            conn.execute("UPDATE background_jobs SET execution_json=? WHERE id=?", (encoded(execution), job_id))
+            conn.execute("UPDATE background_jobs SET execution_json=?,revision=revision+(? AND kind='ppt.generate' AND status IN ('failed','interrupted')) WHERE id=?",
+                         (encoded(execution), not was_stopped and not row["cancel_requested"], job_id))
             if row["status"] != "running" and row["cancel_requested"]:
                 conn.execute("UPDATE background_jobs SET status='cancelled',revision=revision+1 WHERE id=?", (job_id,))
                 self.event(conn, job_id, "cancelled")

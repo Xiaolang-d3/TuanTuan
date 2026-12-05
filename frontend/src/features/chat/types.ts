@@ -34,7 +34,17 @@ export type ModelSelection = {
 };
 
 /** 执行记录及任务计划，兼容缺少步骤关联和预期结果的历史记录。 */
+/** 服务端保存的公开阶段。同一运行只接受较大的 revision。 */
+export type RunProgress = {
+  version: 1;
+  run_id: string;
+  stage: string;
+  revision: number;
+  message: string;
+};
+
 export type AgentRunResult = {
+  progress?: RunProgress;
   evidence?: import("./local-evidence").LocalEvidence[];
   citations?: Array<{ citation_id: string; status: "verified" | "unverified" }>;
   image_generation_prompt?: string | null;
@@ -145,6 +155,7 @@ export type ChatRetryDraft = {
   runId?: string;
   runAcknowledged?: boolean;
   rewindMessageId?: number;
+  progress?: RunProgress;
   reason?: "send_failed" | "interrupted";
 };
 
