@@ -26,11 +26,11 @@ html:has(.content.chat-content) { scrollbar-gutter: auto; }
 .brand-mark {
   position: relative;
   overflow: hidden;
-  border-radius: 12px;
+  border: 0;
   background: transparent;
   box-shadow: none;
 }
-.brand-mark-image { display: block; width: 100%; height: 100%; object-fit: cover; }
+.brand-mark-image { display: block; width: 100%; height: 100%; object-fit: contain; }
 .brand strong {
   color: #fbfbfb;
   font-family: var(--font-sans);

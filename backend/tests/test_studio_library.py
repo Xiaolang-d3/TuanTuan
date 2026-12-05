@@ -48,6 +48,58 @@ def clients(tmp_path, monkeypatch):
         other.close()
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize('anyio_backend', ['asyncio'])
+async def test_completion_waits_for_generation_without_cancelling_it(clients, monkeypatch):
+    import asyncio
+
+    from fastapi import Response
+    from app.api.studio_library import studio_task_completion
+    from app.chat import studio_generate as studio
+
+    task_id = str(uuid4())
+    release = asyncio.Event()
+    with use_workspace(1):
+        cid = create_conversation('完成通知')['id']
+        with connect() as conn:
+            conn.execute("""INSERT INTO image_studio_tasks
+                    (id,request_hash,conversation_id,prompt,size,model_name,status)
+                    VALUES (?, 'chat-v1:test', ?, '猫', 'auto', 'test', 'running')""", (task_id, cid))
+
+        async def generate():
+            await release.wait()
+            _image(task_id, cid, studio=False)
+            studio._publish(task_id, cid, {}, 'test', agent_task=True)
+
+        assert (await studio_task_completion(task_id, Response())).status_code == 204
+        waiter_entered = asyncio.Event()
+        original_wait = studio.wait_for_generation
+
+        async def wait_for_generation(task_id):
+            waiter_entered.set()
+            return await original_wait(task_id)
+
+        monkeypatch.setattr(studio, 'wait_for_generation', wait_for_generation)
+        worker = asyncio.create_task(generate())
+        monkeypatch.setitem(studio._active, resolve_db_path(), (task_id, cid, worker))
+        disconnected = asyncio.create_task(studio_task_completion(task_id, Response()))
+        await asyncio.wait_for(waiter_entered.wait(), timeout=5)
+        waiter_entered.clear()
+        waiting = asyncio.create_task(studio_task_completion(task_id, Response()))
+        try:
+            await asyncio.wait_for(waiter_entered.wait(), timeout=5)
+            assert not waiting.done()
+            disconnected.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await disconnected
+            assert not worker.done()
+            release.set()
+            assert (await asyncio.wait_for(waiting, timeout=1))['status'] == 'done'
+        finally:
+            release.set()
+            await worker
+
+
 def test_chat_image_generates_directly_and_stays_server_owned(clients, monkeypatch):
     from contextlib import asynccontextmanager
 

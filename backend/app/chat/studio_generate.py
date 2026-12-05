@@ -160,6 +160,17 @@ def is_conversation_running(conversation_id: int) -> bool:
     return bool(item and item[1] == conversation_id)
 
 
+async def wait_for_generation(task_id: str) -> bool:
+    """等待当前工作区的生成任务最多 15 秒，返回是否接上本地任务。"""
+    with _lock:
+        item = _live_generation(resolve_db_path())
+    if not item or item[0] != task_id or item[2].get_loop() is not asyncio.get_running_loop():
+        return False
+    # 客户端断开或等待超时时，生成任务必须继续执行。
+    await asyncio.wait({item[2]}, timeout=15)
+    return True
+
+
 async def shutdown_generations() -> None:
     loop = asyncio.get_running_loop()
     with _lock:

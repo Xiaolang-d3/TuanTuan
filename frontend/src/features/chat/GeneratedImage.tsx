@@ -17,14 +17,12 @@ export function GeneratedImage({ asset, prompt }: { asset: ChatAttachment; promp
   const latestImageId = useContext(LatestGeneratedImageContext);
   const preview = useContext(AttachmentPreviewContext);
   const [copyState, setCopyState] = useState("");
-  const imageWidth = asset.width && asset.height && asset.width > 0 && asset.height > 0
-    ? Math.min(400, 320 * asset.width / asset.height) : undefined;
   async function copyPrompt() {
     if (!prompt) return;
     try { await navigator.clipboard.writeText(prompt); setCopyState("已复制提示词"); }
     catch { setCopyState("复制失败，请选择提示词后手动复制"); }
   }
-  return <figure className="chat-generated-image" data-actions={latestImageId === undefined || latestImageId === asset.id ? "always" : "hover"} aria-label="模型生成图片" style={imageWidth ? { maxWidth: imageWidth } : undefined}>
+  return <figure className="chat-generated-image" data-actions={latestImageId === undefined || latestImageId === asset.id ? "always" : "hover"} aria-label="模型生成图片">
     <HistoryAttachment variant="generated" attachment={asset} onPreview={() => preview?.(asset)} />
     {prompt?.trim() ? <details className="generated-image-prompt" onToggle={() => setCopyState("")}>
       <summary><ChevronRight size={13} aria-hidden="true" />生成提示词</summary>
