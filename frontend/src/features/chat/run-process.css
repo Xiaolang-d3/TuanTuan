@@ -33,8 +33,18 @@
 @keyframes run-loading-pulse { 0%, 65%, 100% { opacity: .4; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
 .chat-workspace .run-elapsed { margin-inline-start: 2px; font-size: 11px; }
 .run-task-rows { margin: 0 0 8px; padding: 8px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-surface-subtle); font-size: 12px; }
+.composer-task-steps:empty { display: none; }
+.composer-task-steps .run-task-rows ol { max-height: min(112px, 20dvh); overflow-y: auto; overscroll-behavior: contain; }
 .run-task-heading { display: flex; align-items: center; gap: 6px; }
 .run-task-heading small { margin-inline-start: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.run-task-rows summary { cursor: pointer; min-height: 24px; }
+.run-task-rows summary:focus { outline: none; box-shadow: none; }
+.run-task-rows summary > strong, .run-task-rows summary > svg { flex: none; }
+.run-task-rows summary > svg:last-child { margin-inline-start: auto; }
+.run-task-rows details[open] summary > svg:last-child { transform: rotate(180deg); }
+.run-task-rows details[open] .run-task-current { display: none; }
+.run-task-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-task-rows summary::-webkit-details-marker { display: none; }
 .run-task-rows ol { list-style: none; margin: 5px 0 0; padding: 0; }
 .run-task-rows li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 7px; padding: 5px 0; overflow-wrap: anywhere; }
 .run-task-rows li + li { border-top: 1px solid var(--color-border); }

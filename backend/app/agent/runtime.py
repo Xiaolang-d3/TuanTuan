@@ -3032,8 +3032,19 @@ class AgentRuntime:
         from ..library.document_context import bounded_document_messages
         request = request.model_copy(update={"messages": bounded_document_messages(request.messages, self._document_conversation.get(), library_read_allowed=self._document_library_permission.get(), db_path=self._document_db_path)})
         provider, selection, request = self._select_stage_model(provider, "execute", request, streaming=event_callback is not None)
-        with model_call_scope(selection, self._run_context.get(), stage="execute"):
-            return await self._generate_response_unscoped(provider, request, event_callback, stream_text=stream_text)
+        progress = ToolEvent(round=0, tool_call_id=f"model-stage-execute-{uuid.uuid4().hex}", tool_name="agent_run_state",
+                             status="running", message="正在等待模型响应", data={"stage": "execute"})
+        await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=progress))
+        succeeded = False
+        try:
+            with model_call_scope(selection, self._run_context.get(), stage="execute"):
+                response = await self._generate_response_unscoped(provider, request, event_callback, stream_text=stream_text)
+            succeeded = True
+            return response
+        finally:
+            await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=progress.model_copy(update={
+                "status": "done" if succeeded else "failed", "message": "模型已响应" if succeeded else "模型调用未完成",
+            })))
 
     async def _generate_response_unscoped(
         self,

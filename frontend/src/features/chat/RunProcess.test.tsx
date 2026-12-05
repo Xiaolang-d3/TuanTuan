@@ -231,21 +231,27 @@ describe("RunProcess", () => {
   it("shows live internal phases immediately without adding empty execution nodes", () => {
     const classify = event("model-stage-classify", "正在理解你的请求", { tool_name: "agent_run_state", status: "running", data: { stage: "classify" } });
     const view = render(<RunProcess streaming agent={run({ events: [classify] })} />);
-    expect(screen.getByRole("status")).toHaveTextContent("正在理解你的请求");
-    expect(screen.queryByRole("region", { name: "执行记录，可滚动查看" })).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("分析任务 · 正在理解你的请求");
+    expect(screen.getByRole("region", { name: "分析任务" })).toBeVisible();
     const plan = event("model-stage-plan", "正在规划步骤", { tool_name: "agent_run_state", status: "running", data: { stage: "plan" } });
     view.rerender(<RunProcess streaming agent={run({ events: [classify, { ...classify, status: "done" }, plan] })} />);
-    expect(screen.getByRole("status")).toHaveTextContent("正在规划步骤");
-    expect(screen.queryByText("正在理解你的请求")).not.toBeInTheDocument();
-    view.rerender(<RunProcess streaming agent={run({ events: [classify, { ...classify, status: "done" }, plan, { ...plan, status: "done" }] })} />);
-    expect(screen.getByRole("status")).toHaveTextContent("正在等待模型响应");
+    expect(screen.getByRole("status")).toHaveTextContent("规划步骤 · 正在规划步骤");
+    expect(screen.getByRole("region", { name: "规划步骤" })).toBeVisible();
+    const past = [{ ...classify, status: "done" as const, message: "已理解请求" }, { ...plan, status: "done" as const, message: "已完成规划" }];
+    view.rerender(<RunProcess streaming agent={run({ events: past })} />);
+    expect(screen.getByRole("status")).toHaveTextContent("尚未收到当前步骤进度");
+    const call = event("model-stage-execute", "正在等待模型响应", { tool_name: "agent_run_state", status: "running", data: { stage: "execute" } });
+    view.rerender(<RunProcess streaming agent={run({ events: [...past, call] })} />);
+    expect(screen.getByRole("status")).toHaveTextContent("执行任务 · 正在等待模型响应");
+    view.rerender(<RunProcess streaming agent={run({ events: [...past, call] })} content="这是回答" />);
+    expect(screen.getByRole("status")).toHaveTextContent("核对与交付 · 正在生成回复");
   });
 
   it("shows one truthful status without an empty disclosure while waiting for the model", () => {
     render(<RunProcess streaming />);
     const process = screen.getByRole("region", { name: "思考与执行过程" });
     expect(within(process).queryByRole("button")).not.toBeInTheDocument();
-    expect(within(process).getByRole("status")).toHaveTextContent("正在等待模型响应");
+    expect(within(process).getByRole("status")).toHaveTextContent("尚未收到当前步骤进度");
     expect(screen.queryByText("等待模型响应…")).not.toBeInTheDocument();
     expect(process).not.toHaveTextContent("已用时");
   });
@@ -256,7 +262,7 @@ describe("RunProcess", () => {
     expect(screen.getByRole("status")).toHaveTextContent("正在读取知识库");
     const agent = run({ events: [read, { ...read, status: "done", message: "已读取知识库" }] });
     view.rerender(<RunProcess streaming agent={agent} />);
-    expect(screen.getByRole("status")).toHaveTextContent("正在等待模型响应");
+    expect(screen.getByRole("status")).toHaveTextContent("尚未收到当前步骤进度");
     expect(screen.getByText("已读取知识库")).toBeVisible();
     view.rerender(<RunProcess streaming agent={agent} content="这是回答" />);
     expect(screen.getByRole("status")).toHaveTextContent("正在生成回复");
@@ -265,13 +271,14 @@ describe("RunProcess", () => {
   it("shows the current activity in the header and its expandable record", () => {
     const agent = run({ events: [event("search", "正在检索公开资料", { tool_name: "search_public_web", status: "running" })] });
     render(<RunProcess streaming agent={agent} />);
-    expect(screen.getAllByText("正在检索公开资料")).toHaveLength(2);
+    expect(screen.getByRole("status")).toHaveTextContent("执行任务 · 正在检索公开资料");
+    expect(within(screen.getByRole("region", { name: "执行任务" })).getByText("正在检索公开资料")).toBeVisible();
   });
 
   it("shows the specific tool task in the current execution header", () => {
     const agent = run({ events: [event("search", "正在检索：Python 异步任务", { tool_name: "search_public_web", status: "running" })] });
     render(<RunProcess streaming agent={agent} />);
-    expect(screen.getAllByText("正在检索：Python 异步任务")).toHaveLength(2);
+    expect(within(screen.getByRole("region", { name: "执行任务" })).getByText("正在检索：Python 异步任务")).toBeVisible();
     expect(screen.getByRole("button", { name: "收起思考与执行过程" })).toHaveTextContent("Python 异步任务");
   });
 

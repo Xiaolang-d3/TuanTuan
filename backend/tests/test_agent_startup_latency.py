@@ -72,7 +72,7 @@ def test_failed_classification_ends_the_phase_before_using_existing_route_fallba
     async def scenario():
         captured = []
         async def capture(event):
-            if event.type == "agent_event" and event.event.tool_name == "agent_run_state":
+            if event.type == "agent_event" and event.event.tool_call_id == "model-stage-classify":
                 captured.append(event.event)
         model = ScriptedModel([ModelProviderError("service_unavailable", "分类暂不可用"), ModelResponse(content="直接回答")])
         result = await runtime_for(model).run("解释一下事件循环", event_callback=capture)
@@ -86,4 +86,29 @@ def test_simple_greetings_keep_the_single_call_fast_path():
         model = ScriptedModel([ModelResponse(content="你好")])
         assert (await runtime_for(model).run("你好")).status == "done"
         assert len(model.requests) == 1 and model.requests[0].reasoning_effort is None
+    asyncio.run(scenario())
+
+
+def test_execute_phase_matches_pending_model_call():
+    async def scenario():
+        entered, release = asyncio.Event(), asyncio.Event()
+        captured = []
+
+        class Gated(ScriptedModel):
+            async def generate(self, request):
+                entered.set()
+                await release.wait()
+                return await super().generate(request)
+
+        async def capture(event):
+            if event.type == "agent_event" and event.event.data.get("stage") == "execute":
+                captured.append(event.event)
+
+        task = asyncio.create_task(runtime_for(Gated([ModelResponse(content="你好")])).run("你好", event_callback=capture))
+        await asyncio.wait_for(entered.wait(), 2)
+        assert [(item.status, item.message) for item in captured] == [("running", "正在等待模型响应")]
+        release.set()
+        assert (await task).status == "done"
+        assert [item.status for item in captured] == ["running", "done"]
+        assert captured[0].tool_call_id == captured[1].tool_call_id
     asyncio.run(scenario())

@@ -24,7 +24,7 @@ const text = {
 };
 
 for (const routeName of ["web", "local"] as const) {
-  test(`ReAct progress and reopened history for ${routeName} tasks`, async ({ page, baseURL }) => {
+  test(`ReAct progress and reopened history for ${routeName} tasks`, async ({ page, baseURL }, testInfo) => {
     const fixture = text[routeName];
     const partial = routeName === "local";
     const origin = new URL(baseURL!).origin;
@@ -112,7 +112,7 @@ for (const routeName of ["web", "local"] as const) {
       custom(planner), custom(first), custom(second)]);
 
     const process = page.getByRole("region", { name: "思考与执行过程" });
-    const tasks = process.getByRole("region", { name: "任务步骤" });
+    const tasks = page.getByRole("region", { name: "任务步骤" });
     const rows = tasks.getByRole("listitem");
     const log = process.getByRole("region", { name: "执行记录，可滚动查看" });
     const records = log.locator("[data-tool-call]");
@@ -121,26 +121,51 @@ for (const routeName of ["web", "local"] as const) {
     await expect(rows.nth(1)).toHaveAttribute("aria-current", "step");
     await expect(rows.nth(1)).toContainText(`预期结果：${fixture.expected}`);
     await expect(rows.nth(1)).toContainText(`依赖步骤：${fixture.steps[0]}`);
-    await expect(process.getByRole("status")).toHaveText(`正在进行：${fixture.steps[1]}`);
+    await expect(process.getByRole("status")).toHaveText(`执行任务 · 正在进行：${fixture.steps[1]}`);
+    await expect(log.getByRole("region", { name: "执行任务" })).toContainText(fixture.steps[1]);
+    await expect(page.locator(".chat-composer").getByRole("region", { name: "任务步骤" })).toBeVisible();
+    await expect(process.getByRole("region", { name: "任务步骤" })).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath("pinned-task-steps.png") });
 
+    const stepToggle = tasks.locator("summary");
+    const stepSummary = tasks.locator(".run-task-current");
+    await expect(stepSummary).toBeHidden();
+    await stepToggle.press("Enter");
+    await expect(rows.nth(1)).toBeHidden();
+    await expect(stepSummary.locator(".run-task-current-title")).toHaveText(fixture.steps[1]);
+    await expect(stepSummary.locator(".run-task-status")).toHaveText("进行中");
+    await page.screenshot({ path: testInfo.outputPath("pinned-task-steps-collapsed.png") });
     await push([custom(secondFinished), custom(checking)]);
-    await expect(process.getByRole("status")).toHaveText(fixture.checking);
+    await expect(process.getByRole("status")).toHaveText(`核对与交付 · ${fixture.checking}`);
     await expect(tasks).toContainText(partial ? "已完成 1/2" : "已完成 2/2");
+    await expect(stepSummary.locator(".run-task-status")).toHaveText(partial ? "失败" : "已完成");
+    await expect(rows.nth(1)).toBeHidden();
+    await stepToggle.click();
+    await expect(rows.nth(1)).toBeVisible();
     await expect(rows.nth(1)).not.toHaveAttribute("aria-current", "step");
     await push([custom(checked)]);
-    await expect(process.getByRole("status")).toHaveText(fixture.checked);
+    await expect(process.getByRole("status")).toHaveText(`核对与交付 · ${fixture.checked}`);
     await expect(records).toHaveText([/已规划 2 个步骤/, /首轮读取完成/, new RegExp(secondFinished.message), new RegExp(fixture.checked)]);
 
     await push([custom(organizing)]);
-    await expect(process.getByRole("status")).toHaveText(organizing.message);
+    await expect(process.getByRole("status")).toHaveText(`核对与交付 · ${organizing.message}`);
     await process.getByRole("button", { name: "收起思考与执行过程" }).click();
     await push([custom(reviewing)]);
-    await expect(process.getByRole("status")).toHaveText(reviewing.message);
+    await expect(process.getByRole("status")).toHaveText(`核对与交付 · ${reviewing.message}`);
+    await expect(process.locator(".run-current-content")).toHaveText(`核对与交付 · ${reviewing.message}`);
     await expect(log).toBeHidden();
+    await expect(tasks).toBeVisible();
+    await process.screenshot({ path: testInfo.outputPath("run-collapsed.png") });
     await process.getByRole("button", { name: "展开思考与执行过程" }).press("Enter");
-    await expect(log.getByText(reviewing.message)).toBeVisible();
+    const activePhase = log.getByRole("region", { name: "核对与交付" });
+    await expect(activePhase).toHaveAttribute("aria-current", "step");
+    await expect(activePhase.getByText("进行中", { exact: false })).toBeVisible();
+    await expect(activePhase.getByText(reviewing.message)).toBeVisible();
+    await expect(process.getByRole("status")).toHaveClass("sr-only");
+    await expect(process.locator(".run-current-content")).toHaveText("思考与执行过程");
+    await process.screenshot({ path: testInfo.outputPath("run-phases.png") });
     await push([custom(reviewed), custom(organized)]);
-    await expect(process.getByRole("status")).toHaveText(reviewed.message);
+    await expect(process.getByRole("status")).toHaveText(`核对与交付 · ${reviewed.message}`);
 
     persisted = true;
     await push([{ type: "STATE_SNAPSHOT", snapshot: { tuantuan: { status: runStatus, userMessage, assistantMessage } } },
@@ -150,10 +175,13 @@ for (const routeName of ["web", "local"] as const) {
     await expect(page.getByText(fixture.answer, { exact: true })).toBeVisible();
     const reopen = process.getByRole("button", { name: "展开思考与执行过程" });
     await expect(reopen).toHaveAttribute("aria-expanded", "false");
+    await expect(reopen).toContainText("用时 8s");
+    await expect(log).toBeHidden();
     if (partial) await expect(reopen).toContainText("部分结果");
     await reopen.focus();
     await page.keyboard.press("Enter");
     await expect(rows.nth(1)).toContainText(partial ? "失败" : "已完成");
+    await expect(process.getByRole("region", { name: "任务步骤" })).toBeVisible();
     await expect(records).toHaveText([/已规划 2 个步骤/, /首轮读取完成/, new RegExp(secondFinished.message), new RegExp(fixture.checked),
       new RegExp(organized.message), new RegExp(reviewed.message)]);
     if (partial) {
