@@ -3,6 +3,7 @@ import { readStorageItem, writeStorageItem } from "../../storage";
 
 /** 图片生成中动画的组成方式；每一项决定显示哪些叠加层。 */
 export const IMAGE_PROGRESS_STYLES = [
+  { value: "waterfall", title: "瀑布扫描", description: "一条柔和的点阵光带从上往下扫过。" },
   { value: "ridge-glow", title: "山脊 + 柔光", description: "山脊光线起伏，上面叠一层缓慢漂移的紫粉青柔光。" },
   { value: "all", title: "全叠加", description: "山脊光线、柔光、淡网格、扫描光带，上方有呼吸的图标。" },
   { value: "glow", title: "柔光流动", description: "只有紫、粉、青三团柔光缓慢漂移。" },
@@ -12,7 +13,7 @@ export const IMAGE_PROGRESS_STYLES = [
 
 export type ImageProgressStyle = (typeof IMAGE_PROGRESS_STYLES)[number]["value"];
 export const IMAGE_PROGRESS_STYLE_KEY = "tuantuan-image-progress-style";
-export const DEFAULT_IMAGE_PROGRESS_STYLE: ImageProgressStyle = "ridge-glow";
+export const DEFAULT_IMAGE_PROGRESS_STYLE: ImageProgressStyle = "waterfall";
 
 const listeners = new Set<() => void>();
 

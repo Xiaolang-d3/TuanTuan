@@ -41,27 +41,125 @@ test("chat image request generates directly without a confirmation card", async 
   const origin = new URL(baseURL!).origin;
   await context.route(url => url.origin !== origin, route => route.abort());
   let reads = 0;
-  await context.route(`${baseURL}/**`, route => {
+  const firstRead = Promise.withResolvers<void>();
+  const waitingForCompletion = Promise.withResolvers<void>();
+  const complete = Promise.withResolvers<void>();
+  const thumbnailRequested = Promise.withResolvers<void>();
+  const thumbnailReady = Promise.withResolvers<void>();
+  await page.addInitScript(() => {
+    const decode = HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode = async function () {
+      await decode.call(this);
+      if (!this.src.startsWith("blob:")) return;
+      await new Promise<void>(resolve => {
+        window.addEventListener("test:preview-decoded", () => resolve(), { once: true });
+        document.documentElement.dataset.testPreviewDecoding = "true";
+      });
+    };
+  });
+  await context.route(`${baseURL}/**`, async route => {
     const request = route.request();
     if (!["fetch", "xhr"].includes(request.resourceType())) return route.continue();
     const path = new URL(request.url()).pathname.replace(/^\/api(?=\/)/, "");
     if (path === taskPath) {
       reads += 1;
-      return route.fulfill({ json: reads === 1 ? baseTask : doneTask });
+      if (reads === 1) await firstRead.promise;
+      return route.fulfill({ json: baseTask });
     }
-    if (path === "/chat-assets/generated/thumbnail") return route.fulfill({ contentType: "image/svg+xml", body: thumbnail });
+    if (path === `${taskPath}/completion`) {
+      waitingForCompletion.resolve();
+      await complete.promise;
+      return route.fulfill({ json: doneTask });
+    }
+    if (path === "/chat-assets/generated/thumbnail") {
+      thumbnailRequested.resolve();
+      await thumbnailReady.promise;
+      return route.fulfill({ contentType: "image/svg+xml", body: thumbnail });
+    }
     if (path in fixtures) return route.fulfill({ json: fixtures[path] });
     return route.fulfill({ status: 404, json: { detail: "Not found" } });
   });
 
   await page.goto("/#/chat/9");
-  await expect(page.getByRole("status", { name: "正在生成图片" })).toBeVisible();
-  await expect(page.getByRole("region", { name: "图片生成提案" })).toContainText(prompt);
+  const checking = page.getByRole("status", { name: "正在查询图片任务" });
+  await expect(checking.locator(".image-generation-waterfall")).toBeVisible();
+  await expect(page.getByText("正在查询图片任务…")).toHaveCount(0);
+  const initialCard = await checking.elementHandle();
+  firstRead.resolve();
+  const progress = page.getByRole("status", { name: "正在生成图片" });
+  await expect(progress).toBeVisible();
+  expect(await progress.evaluate((card, initial) => card === initial, initialCard)).toBe(true);
+  const logo = page.locator(".brand-mark");
+  await expect(logo.locator("img")).toBeVisible();
+  await expect(logo).toHaveCSS("border-top-width", "0px");
+  await expect(logo).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  const waterfall = progress.locator(".image-generation-waterfall");
+  await expect(waterfall).toBeVisible();
+  expect(await waterfall.evaluate(node => {
+    const animation = getComputedStyle(node, "::after");
+    return { name: animation.animationName, duration: animation.animationDuration };
+  })).toEqual({ name: "image-generation-waterfall-scan", duration: "3.4s" });
+  const waitingSizes = new Map<number, { width: number; height: number }>();
+  for (const width of [375, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    const { width: cardWidth, height: cardHeight } = (await progress.boundingBox())!;
+    waitingSizes.set(width, { width: cardWidth, height: cardHeight });
+    const radius = await progress.evaluate(card => getComputedStyle(card).borderTopLeftRadius);
+    expect(parseFloat(radius)).toBeGreaterThan(0);
+    const layers = progress.locator(".image-generation-edge span");
+    await expect(layers).toHaveCount(2);
+    for (const layer of await layers.all()) {
+      expect(await layer.boundingBox()).toEqual(await progress.boundingBox());
+      await expect(layer).toHaveCSS("border-radius", radius);
+      const beam = layer.locator("i").first();
+      await expect(beam).toHaveCSS("offset-path", new RegExp(`round ${radius}`));
+      await expect(beam).toHaveCSS("offset-rotate", "0deg");
+      await expect(beam).toHaveCSS("animation-timing-function", "linear");
+      await expect(beam).toHaveCSS("background-image", /^radial-gradient\(/);
+    }
+  }
+  for (const [theme, accent] of [["light", "rgb(38, 38, 38)"], ["dark", "rgb(237, 237, 237)"], ["blue", "rgb(46, 144, 224)"]]) {
+    await page.locator("html").evaluate((root, value) => { root.dataset.theme = value; }, theme);
+    await expect(progress).toHaveCSS("color", accent);
+    const dots = await waterfall.evaluate(node => getComputedStyle(node, "::after").backgroundImage);
+    expect(dots).toContain(accent);
+    const edge = await progress.locator(".image-generation-edge i").first().evaluate(node => getComputedStyle(node).backgroundImage);
+    expect(edge).toContain(accent);
+  }
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await waterfall.evaluate(node => getComputedStyle(node, "::after").display)).toBe("none");
+  await expect(progress.locator(".image-generation-edge i").first()).toHaveCSS("animation-name", "none");
   await expect(page.getByRole("button", { name: "确认生成图片" })).toHaveCount(0);
   await expect(page.getByText("图片模型")).toHaveCount(0);
   await expect(page.getByLabel("生成画幅")).toHaveCount(0);
-  await expect(page.getByRole("figure", { name: "模型生成图片" })).toBeVisible();
-  expect(reads).toBeGreaterThan(1);
+  await waitingForCompletion.promise;
+  complete.resolve();
+  await thumbnailRequested.promise;
+  const preparing = page.getByRole("status", { name: "正在准备图片预览" });
+  await expect(preparing.locator(".image-generation-waterfall")).toBeVisible();
+  const preparedFrame = await preparing.boundingBox();
+  expect(preparedFrame).not.toBeNull();
+  await expect(page.getByRole("button", { name: "预览 生成图片.png" })).toBeDisabled();
+  thumbnailReady.resolve();
+  await expect(page.locator("html")).toHaveAttribute("data-test-preview-decoding", "true");
+  await expect(preparing).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("test:preview-decoded")));
+  await expect(page.getByRole("figure", { name: "模型生成图片" }).locator("img")).toBeVisible();
+  await expect(preparing).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "图片生成提案" })).toContainText(prompt);
+  const preview = page.getByRole("button", { name: "预览 生成图片.png" });
+  expect(await preview.boundingBox()).toEqual(preparedFrame);
+  for (const [width, size] of waitingSizes) {
+    await page.setViewportSize({ width, height: 844 });
+    const { width: previewWidth, height: previewHeight } = (await preview.boundingBox())!;
+    expect({ width: previewWidth, height: previewHeight }).toEqual(size);
+  }
+  await expect(preview.locator("img")).toHaveCSS("object-fit", "contain");
+  await expect(preview.locator("img")).toHaveCSS("animation-name", "none");
+  const reply = page.locator(".message.assistant");
+  await expect(reply.getByRole("button", { name: "复制图片", exact: true })).toHaveCount(1);
+  await expect(reply.getByRole("button", { name: /复制回答|复制文字/ })).toHaveCount(0);
+  expect(reads).toBe(1);
 });
 
 test("上传单图编辑后刷新只查询原任务", async ({ page, context, baseURL }) => {

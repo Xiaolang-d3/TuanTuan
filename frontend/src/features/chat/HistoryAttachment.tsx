@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { FileText, ImagePlus } from "lucide-react";
+import { ImageGenerationProgress } from "./ImageGenerationProgress";
 import type { ChatAttachment, ChatWorkspaceProps } from "./types";
 import "./results.css";
 
@@ -28,18 +29,26 @@ export function HistoryAttachment({ attachment, onPreview, variant = "attachment
     const abort = new AbortController();
     let objectUrl = "";
     setUrl(""); setFailed(false);
-    void loaderRef.current(attachment, abort.signal).then(blob => {
+    void loaderRef.current(attachment, abort.signal).then(async blob => {
       if (abort.signal.aborted) return;
-      objectUrl = URL.createObjectURL(blob); setUrl(objectUrl);
+      objectUrl = URL.createObjectURL(blob);
+      if (variant === "generated" && typeof Image.prototype.decode === "function") {
+        const image = new Image();
+        image.src = objectUrl;
+        await image.decode();
+      }
+      if (!abort.signal.aborted) setUrl(objectUrl);
     }).catch(() => { if (!abort.signal.aborted) setFailed(true); });
     return () => { abort.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [attachment.id, attachment.kind, visible, attempt]);
+  }, [attachment.id, attachment.kind, visible, attempt, variant]);
   const imageAttachment = attachment.kind === "image" && variant !== "generated";
+  const preparingPreview = variant === "generated" && attachment.kind === "image" && loader && !url && !failed;
   return <div className={variant === "generated" ? "generated-image-preview" : `chat-history-attachment${attachment.kind === "image" ? " is-image" : ""}`} ref={ref}>
-    <button type="button" onClick={onPreview} aria-label={`预览 ${attachment.original_filename}`}>
+    <button type="button" onClick={onPreview} disabled={Boolean(preparingPreview)} aria-label={`预览 ${attachment.original_filename}`}>
       {url && !failed ? <img src={url} alt="" onError={() => setFailed(true)} /> : attachment.kind === "image" ? <ImagePlus size={16} /> : <FileText size={16} />}
       {variant !== "generated" && !imageAttachment ? <span>{attachment.original_filename}</span> : null}
     </button>
+    {preparingPreview ? <ImageGenerationProgress statusLabel="正在准备图片预览" /> : null}
     {imageAttachment ? <div className="chat-history-attachment-meta">
       <span className="chat-history-attachment-name" title={attachment.original_filename}>{attachment.original_filename}</span>
       {attachment.vision_status === "consented" ? <em>模型看图</em> : null}

@@ -3,6 +3,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 from ..chat.artifacts import ArtifactConflict
 from ..chat.studio_library import archive_work, history, history_item, list_works, work_file
@@ -22,6 +23,22 @@ def studio_task(task_id: str):
     item = history_item(task_id)
     if item is None:
         raise HTTPException(404, '图片任务不存在')
+    return item
+
+
+@router.get('/image-studio/tasks/{task_id}/completion')
+async def studio_task_completion(task_id: str, response: Response):
+    """返回任务的最新状态，运行中优先等待本进程的生成任务结束。"""
+    from ..chat.studio_generate import wait_for_generation
+
+    response.headers['Cache-Control'] = 'no-store'
+    item = await run_in_threadpool(studio_task, task_id)
+    if item['status'] != 'running':
+        return item
+    attached = await wait_for_generation(task_id)
+    item = await run_in_threadpool(studio_task, task_id)
+    if not attached and item['status'] == 'running':
+        return Response(status_code=204, headers={'Cache-Control': 'no-store'})
     return item
 
 

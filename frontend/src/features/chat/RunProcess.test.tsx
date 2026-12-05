@@ -275,13 +275,13 @@ describe("RunProcess", () => {
     expect(screen.getByRole("button", { name: "收起思考与执行过程" })).toHaveTextContent("Python 异步任务");
   });
 
-  it("shows only the accessible ridge animation during image generation", () => {
+  it("shows only the accessible waterfall animation during image generation", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-17T12:00:08Z"));
     const image = event("image", "正在生成图片", { tool_name: "image_generation", status: "running" });
     const view = render(<><RunProcess streaming agent={run({ started_at: "2026-10-17T12:00:00Z", events: [image] })} /><ImageGenerationProgress /></>);
     expect(screen.getByRole("status", { name: "正在生成图片" })).toHaveTextContent("");
-    expect(view.container.querySelector(".image-generation-ridge")).toHaveAttribute("aria-hidden", "true");
+    expect(view.container.querySelector(".image-generation-waterfall")).toHaveAttribute("aria-hidden", "true");
     expect(screen.queryByText("正在生成图片")).not.toBeInTheDocument();
     expect(screen.queryByText("已用时 8s")).not.toBeInTheDocument();
     expect(view.container.querySelector(".spinning")).toBeNull();
@@ -330,11 +330,11 @@ describe("RunProcess", () => {
     const view = render(<RunProcess streaming agent={agent} />);
     expect(view.container).toBeEmptyDOMElement();
     view.rerender(<RunProcess streaming stopping agent={agent} />);
-    expect(view.container.querySelector(".image-generation-ridge")).toBeNull();
+    expect(view.container.querySelector(".image-generation-waterfall")).toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent("正在停止生成");
     view.rerender(<RunProcess streaming={false} agent={{ ...agent, status: "cancelled", duration_ms: 3000 }} />);
     expect(screen.getByText("已停止")).toBeVisible();
-    expect(view.container.querySelector(".image-generation-ridge")).toBeNull();
+    expect(view.container.querySelector(".image-generation-waterfall")).toBeNull();
   });
 
   it("shows action nodes without exposing raw provider reasoning or routing text", () => {

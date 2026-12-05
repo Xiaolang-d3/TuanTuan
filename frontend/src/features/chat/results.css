@@ -46,19 +46,27 @@
 .chat-workspace .message-attachments .chat-history-attachment-name { display: block; flex: 1; min-width: 0; padding: 0; overflow: hidden; border: 0; border-radius: 0; color: var(--color-text-muted); background: transparent; font-size: 11px; line-height: 1.6; text-overflow: ellipsis; white-space: nowrap; }
 .chat-workspace .chat-history-attachment-meta em { flex: none; padding: 2px 6px; border-radius: 5px; color: var(--color-success); background: var(--color-success-soft); font-size: 10px; font-style: normal; font-weight: 500; line-height: 1.5; }
 
-.chat-generated-image { margin: 0; width: min(100%, 400px); min-width: 0; }
+/* 等待框与结果画布共用尺寸，缩略图加载时也预留同样的空间。 */
+.message-image-output { --chat-image-ratio: 5 / 4; }
+.message-image-output > .image-generation-progress, .chat-generated-image { width: 400px; max-width: 100%; }
+.message-image-output > .image-generation-progress { aspect-ratio: var(--chat-image-ratio); }
+.chat-generated-image { margin: 0; min-width: 0; }
 .chat-workspace .message-image-output { display: grid; justify-items: start; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
 .chat-image-proposal { display: grid; gap: 8px; min-width: 0; margin-top: 10px; padding: 12px; border: 1px solid var(--color-border); border-radius: 12px; font-size: 13px; }
 .chat-image-proposal > p { margin: 0; line-height: 1.55; }
 .chat-image-proposal-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-image-proposal-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.chat-generated-image .generated-image-preview { display: flex; flex-direction: column; align-items: flex-start; width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
-.chat-workspace .chat-generated-image .generated-image-preview > button:first-child { position: relative; display: grid; place-items: center; box-sizing: border-box; width: 100%; min-width: 0; gap: 0; padding: 0; overflow: hidden; border: 0; border-radius: 12px; background: transparent; box-shadow: none; color: var(--color-text-muted); cursor: zoom-in; }
+.chat-generated-image .generated-image-preview { position: relative; display: flex; flex-direction: column; align-items: flex-start; width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
+.chat-workspace .chat-generated-image .generated-image-preview > button:first-child { position: relative; display: grid; place-items: center; box-sizing: border-box; width: 100%; min-width: 0; aspect-ratio: var(--chat-image-ratio, 5 / 4); gap: 0; padding: 0; overflow: hidden; border: 0; border-radius: 16px; background: var(--color-surface-subtle); box-shadow: none; color: var(--color-text-muted); cursor: zoom-in; }
+.generated-image-preview > .image-generation-progress { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .chat-workspace .chat-generated-image .generated-image-preview > button:first-child > span { display: none; }
-.chat-workspace .chat-generated-image .generated-image-preview > button:first-child > svg { margin: 56px auto; }
-.chat-workspace .chat-generated-image .generated-image-preview > button:first-child:is(:hover, :focus-visible) { background: transparent; box-shadow: none; }
+.chat-workspace .chat-generated-image .generated-image-preview > button:first-child:is(:hover, :focus-visible) { background: var(--color-surface-subtle); box-shadow: none; }
 .chat-workspace .chat-generated-image .generated-image-preview > button:first-child:focus-visible { border-color: transparent; outline: 2px solid var(--color-brand); outline-offset: -2px; box-shadow: none; }
-.chat-generated-image .generated-image-preview img { display: block; width: auto; max-width: 100%; height: auto; max-height: 320px; object-fit: contain; border-radius: 0; }
+.chat-generated-image .generated-image-preview img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain; border-radius: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .chat-generated-image .generated-image-preview img { animation: generated-image-reveal 180ms ease-out; }
+}
+@keyframes generated-image-reveal { from { opacity: 0; } }
 .chat-generated-image .generated-image-preview > button:not(:first-child) { margin-top: 6px; padding: 5px 0; border: 0; color: var(--color-text-muted); background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
 .chat-generated-image button:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 3px; }
 .chat-result-notice { color: var(--color-text-muted); font-size: 12px; padding: 0 24px; }

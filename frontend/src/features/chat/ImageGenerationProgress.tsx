@@ -44,7 +44,8 @@ const ICON = <svg className="image-generation-icon" viewBox="0 0 24 24" fill="no
 </svg>;
 
 /** 每种样式包含的叠加层：山脊、柔光、网格与扫描光带、图标（居中或在上方）。 */
-const LAYERS: Record<ImageProgressStyle, { ridge?: true; glow?: true; scan?: true; icon?: "mid" | "top" }> = {
+const LAYERS: Record<ImageProgressStyle, { waterfall?: true; ridge?: true; glow?: true; scan?: true; icon?: "mid" | "top" }> = {
+  waterfall: { waterfall: true },
   "ridge-glow": { ridge: true, glow: true },
   all: { ridge: true, glow: true, scan: true, icon: "top" },
   glow: { glow: true },
@@ -55,8 +56,9 @@ const LAYERS: Record<ImageProgressStyle, { ridge?: true; glow?: true; scan?: tru
 /**
  * 图片生成中的占位动画：深色面板内按个性化设置叠加山脊光线、柔光、扫描网格与图标，外圈两道光束环绕；无文字。
  * @param variant 指定样式用于设置页预览；预览不是状态提示，对辅助技术隐藏。省略时使用用户保存的样式。
+ * @param statusLabel 向辅助技术说明等待阶段，默认为正在生成图片。
  */
-export function ImageGenerationProgress({ variant }: { variant?: ImageProgressStyle }) {
+export function ImageGenerationProgress({ variant, statusLabel = "正在生成图片" }: { variant?: ImageProgressStyle; statusLabel?: string }) {
   const saved = useImageProgressStyle();
   const style = variant ?? saved;
   const layers = LAYERS[style];
@@ -80,7 +82,8 @@ export function ImageGenerationProgress({ variant }: { variant?: ImageProgressSt
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
   }, [ridge]);
-  return <div className={`image-generation-progress is-${style}`} {...(variant ? { "aria-hidden": true } : { role: "status", "aria-label": "正在生成图片", "aria-live": "polite" as const })}>
+  return <div className={`image-generation-progress is-${style}`} {...(variant ? { "aria-hidden": true } : { role: "status", "aria-label": statusLabel, "aria-live": "polite" as const })}>
+    {layers.waterfall ? <div className="image-generation-waterfall" aria-hidden="true" /> : null}
     {ridge ? <canvas ref={canvas} className="image-generation-ridge" width={WIDTH * 2} height={HEIGHT * 2} aria-hidden="true" /> : null}
     {layers.glow ? <div className="image-generation-glow" aria-hidden="true"><i /><i /><i /></div> : null}
     {layers.scan ? <div className="image-generation-sweep" aria-hidden="true"><div className="image-generation-grid" /><div className="image-generation-scan" /></div> : null}

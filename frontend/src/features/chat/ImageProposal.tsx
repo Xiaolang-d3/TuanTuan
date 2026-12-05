@@ -16,7 +16,7 @@ const MAX_READ_FAILURES = 4;
 
 export function ImageProposal({ proposal, api, onOpenHistory, onAssets }: {
   proposal: ChatImageProposal;
-  api: Pick<StudioApi, "task">;
+  api: Pick<StudioApi, "task"> & Partial<Pick<StudioApi, "waitForTask">>;
   onOpenHistory: () => void;
   onAssets?: (assets: ChatAttachment[]) => void;
 }) {
@@ -38,7 +38,21 @@ export function ImageProposal({ proposal, api, onOpenHistory, onAssets }: {
         if (task.id !== requestId) throw new Error("任务编号不一致");
         failures = 0;
         setStatus({ kind: "task", task });
-        if (task.status === "running") timer = window.setTimeout(read, 2000);
+        if (task.status !== "running") return;
+        // 首次读取可恢复历史任务，在线等待可以在下一轮轮询之前拿到最终状态。
+        try {
+          while (!controller.signal.aborted && api.waitForTask) {
+            const update = await api.waitForTask(requestId, controller.signal);
+            if (controller.signal.aborted) return;
+            if (update?.id !== requestId) break;
+            if (update.status === "running") continue;
+            setStatus({ kind: "task", task: update });
+            return;
+          }
+        } catch {
+          // 通知连接断开时，用同一任务编号恢复查询。
+        }
+        if (!controller.signal.aborted) timer = window.setTimeout(read, 2000);
       } catch (error) {
         if (controller.signal.aborted) return;
         if (error instanceof ApiError && error.status === 404) { setStatus({ kind: "missing" }); return; }
@@ -62,12 +76,15 @@ export function ImageProposal({ proposal, api, onOpenHistory, onAssets }: {
   }
 
   const task = status.kind === "task" ? status.task : null;
-  if (task?.status === "running") return <section className="message-image-output" aria-label="图片生成提案"><ImageGenerationProgress /></section>;
+  if (status.kind === "checking" || task?.status === "running") {
+    return <section className="message-image-output" aria-label="图片生成提案">
+      <ImageGenerationProgress statusLabel={status.kind === "checking" ? "正在查询图片任务" : undefined} />
+    </section>;
+  }
   if (task?.status === "done") return <section className="message-image-output" aria-label="图片生成提案">{task.assets.map(asset => <GeneratedImage key={asset.id} asset={asset} prompt={task.prompt} />)}</section>;
   const canCheck = status.kind === "missing" || status.kind === "readError" || task?.status === "uncertain";
   return (
     <section className="chat-image-proposal" aria-label="图片生成提案">
-      {status.kind === "checking" && <p role="status">正在查询图片任务…</p>}
       {status.kind === "missing" && <p role="status">暂未查到原任务，无法确认是否已受理。</p>}
       {status.kind === "readError" && <p role="alert">无法查询图片任务，请稍后查询原任务。</p>}
       {task && <p role="status">图片{statusText[task.status]}{task.error ? `：${task.error}` : ""}</p>}

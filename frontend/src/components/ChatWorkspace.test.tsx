@@ -226,18 +226,24 @@ describe("ChatWorkspace image proposals", () => {
     expect(fetchJson.mock.calls.map(([path]) => path)).toEqual([taskPath]);
   });
 
-  it("keeps polling a running task until the image is ready", async () => {
-    const running: StudioTask = { ...receipt, status: "running", assets: [] };
-    let reads = 0;
-    const fetchJson = vi.fn(async (_path: string) => {
-      reads += 1;
-      return reads === 1 ? running : receipt;
-    });
-    renderProposal(fetchJson);
-    expect(await screen.findByRole("status", { name: "正在生成图片" })).toBeVisible();
-    expect(await screen.findByRole("figure", { name: "模型生成图片" }, { timeout: 3000 })).toBeVisible();
-    expect(fetchJson.mock.calls.map(([path]) => path)).toEqual([taskPath, taskPath]);
-  }, 5000);
+  it("polls the original task if its completion connection drops", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const running: StudioTask = { ...receipt, status: "running", assets: [] };
+      let reads = 0;
+      const fetchJson = vi.fn(async (path: string) => {
+        if (path === `${taskPath}/completion`) throw new TypeError("连接断开");
+        reads += 1;
+        return reads === 1 ? running : receipt;
+      });
+      renderProposal(fetchJson);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(screen.getByRole("status", { name: "正在生成图片" })).toBeVisible();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await screen.findByRole("figure", { name: "模型生成图片" })).toBeVisible();
+      expect(fetchJson.mock.calls.map(([path]) => path)).toEqual([taskPath, `${taskPath}/completion`, taskPath]);
+    } finally { vi.useRealTimers(); }
+  });
 
   it("shows a failed task status with no image and no re-check button", async () => {
     const failed: StudioTask = { ...receipt, status: "failed", assets: [], error: "模型服务不可用" };
@@ -534,7 +540,8 @@ describe("ChatWorkspace", () => {
     const mixed: ChatMessage = { ...assistantMessage("前言\n后记"), payload: { agent: { provider: "responses", platform: "local", rounds: 1, status: "done", events: [], assets: [asset], output_blocks: [{ type: "text", text: "前言" }, { type: "image", asset_id: asset.id }, { type: "image", asset_id: asset.id }, { type: "text", text: "后记" }] } } };
     const p = renderChat([message, mixed], { onEditDocument: vi.fn(), onLoadAttachment: vi.fn() });
     expect(screen.queryByRole("button", { name: "编辑文档" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "复制文字" })).toBeEnabled();
+    expect(screen.getAllByRole("button", { name: "复制图片" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /复制文字|复制回答/ })).not.toBeInTheDocument();
     expect(screen.getAllByText("前言")).toHaveLength(1);
     expect(screen.getAllByText("后记")).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "预览 生成图片.png" })).toHaveLength(1);
@@ -542,7 +549,7 @@ describe("ChatWorkspace", () => {
     expect([...output.children].map(child => child.tagName)).toEqual(["DIV", "FIGURE", "DIV"]);
   });
 
-  it("replaces the image-slot animation with a frameless image in the same result container", async () => {
+  it("replaces the image-slot animation with the image preview in the same result container", async () => {
     const imageEvent = { round: 1, tool_call_id: "image-1", tool_name: "image_generation", status: "running", message: "正在生成图片" };
     const pending: ChatMessage = { ...assistantMessage("", -1), payload: { agent: { provider: "images", platform: "local", rounds: 1, status: "done", events: [imageEvent] } } };
     const props = renderChat([message, pending], { chatBusy: true });
@@ -561,7 +568,6 @@ describe("ChatWorkspace", () => {
     expect(completedOutput).toHaveClass("message-image-output");
     expect(completedOutput).not.toHaveClass("message-dialog", "message-result");
     expect(screen.getByRole("figure", { name: "模型生成图片" }).parentElement).toBe(completedOutput);
-    expect(screen.getByRole("figure", { name: "模型生成图片" })).toHaveStyle({ maxWidth: `${320 * 1402 / 1122}px` });
     expect(completedOutput.querySelector(".generated-image-preview")).not.toBeNull();
     expect(completedOutput.querySelector(".chat-history-attachment")).toBeNull();
   });
