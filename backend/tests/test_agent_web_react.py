@@ -88,6 +88,52 @@ def test_observations_drive_the_next_operation(case):
             assert GAP in result.content
 
 
+@pytest.mark.parametrize(("case", "issue"), [
+    ("invalid", "invalid_review_response"),
+    ("citation", "invalid_review_citation"),
+    ("rejected", "review_action_rejected"),
+    ("budget", "invalid_review_response"),
+    ("duplicate", "invalid_review_response"),
+    ("partial", None),
+])
+def test_planned_search_recovers_from_unusable_review(case, issue):
+    plan = ModelResponse(content=json.dumps({
+        "success_criteria": ["核实能否修改模型"],
+        "steps": [
+            {"id": "overview", "tool_name": "search_public_web", "title": "查基础功能"},
+            {"id": "impact", "tool_name": "search_public_web", "title": "查修改能力", "depends_on": ["overview"],
+             "search_query": FIRST_QUERY if case == "duplicate" else FOLLOW_UP},
+            {"id": "optional", "tool_name": "search_public_web", "title": "有冲突时再补查"},
+        ],
+    }))
+    first = ModelResponse(tool_calls=[ToolCall(id="first", name="search_public_web", arguments={"query": FIRST_QUERY})])
+    continue_review = {"action": "continue", "step_id": "impact", "tool": "search_public_web",
+                       "arguments": {"query": "另一条补查查询"}, "gap": GAP}
+    review = {
+        "citation": json.dumps({**continue_review, "support": [{"criterion": 1, "source_id": "W1", "quote": "无效原文"}]}),
+        "rejected": json.dumps({**continue_review, "step_id": "unknown"}),
+        "partial": json.dumps({"action": "partial", "gap": GAP}),
+    }.get(case, "invalid")
+    recovers = case in {"invalid", "citation", "rejected"}
+    replies = [plan, first, ModelResponse(content=review)]
+    if recovers:
+        replies.append(web_evidence_ready(QUOTES[1], "W2"))
+    replies.append(ModelResponse(content=f"核对结果。[[web:{'W2' if recovers else 'W1'}]]"))
+    if recovers:
+        replies.append(FINAL_EVIDENCE_VERIFIED)
+    search = WebTool()
+    runtime = runtime_for(ScriptedModel(replies), search)
+    if case == "budget":
+        runtime._execution_limits = ExecutionLimits(max_web_search_calls=1)
+    result = asyncio.run(runtime.run(GOAL, web_search_options=WebSearchOptions(enabled=True)))
+    assert search.queries == ([FIRST_QUERY, FOLLOW_UP] if recovers else [FIRST_QUERY])
+    assert result.status == ("done" if recovers else "failed")
+    assert [step.status for step in result.plan.steps] == ["done", "done" if recovers else "pending", "pending"]
+    checks = [event.data for event in result.events if event.tool_name == "web_evidence_check"]
+    assert checks[0].get("review_issue") == issue
+    assert [check["decision"] for check in checks] == (["search", "answer"] if recovers else ["partial"])
+
+
 @pytest.mark.parametrize("verdict", ['{"verified":false}', '{"verified":1}', 'invalid'])
 def test_real_citation_does_not_clear_unsupported_final_facts(verdict):
     invented = "验收期限是周一，签收人是张三。[[web:W1]]"

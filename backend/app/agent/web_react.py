@@ -23,6 +23,7 @@ class EvidenceDecision:
     next_call: ToolCall | None = None
     step_id: str = ""
     title: str = ""
+    issue: str = ""
 
 
 def review_request(
@@ -77,24 +78,24 @@ def parse_evidence_decision(raw: str, excerpts: dict[str, str], plan: AgentPlan,
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
-        return EvidenceDecision()
+        return EvidenceDecision(issue="invalid_review_response")
     if not isinstance(payload, dict):
-        return EvidenceDecision()
+        return EvidenceDecision(issue="invalid_review_response")
     action = payload.get("action")
     conditions = set(range(1, len(plan.success_criteria) + 1))
     support: dict[int, list[str]] = {}
     items = payload.get("support", [])
     if not isinstance(items, list) or len(items) > 24:
-        return EvidenceDecision()
+        return EvidenceDecision(issue="invalid_review_response")
     for item in items:
         if not isinstance(item, dict):
-            return EvidenceDecision()
+            return EvidenceDecision(issue="invalid_review_response")
         criterion, source, quote = item.get("criterion"), item.get("source_id"), item.get("quote")
         if legacy_web and action == "answer" and criterion is None and len(conditions) == 1:
             criterion = 1
         if (type(criterion) is not int or criterion not in conditions or not isinstance(source, str)
                 or not isinstance(quote, str) or len(quote.strip()) < 4 or quote.strip() not in excerpts.get(source, "")):
-            return EvidenceDecision()
+            return EvidenceDecision(issue="invalid_review_citation")
         support.setdefault(criterion, []).append(source)
     if action == "deliver" or legacy_web and action == "answer":
         if support and set(support) == conditions:
@@ -103,17 +104,17 @@ def parse_evidence_decision(raw: str, excerpts: dict[str, str], plan: AgentPlan,
         return EvidenceDecision(gap=gap[:240], support=support)
     gap = payload.get("gap")
     if not isinstance(gap, str) or not gap.strip():
-        return EvidenceDecision(support=support)
+        return EvidenceDecision(support=support, issue="invalid_review_response")
     gap = gap.strip()[:240]
     name, arguments, step_id = payload.get("tool"), payload.get("arguments"), payload.get("step_id")
     if legacy_web and action == "search":
         action, name, arguments, step_id = "continue", WEB_TOOL, {"query": payload.get("query")}, plan.steps[0].id
     if action in ("continue", "replan") and isinstance(name, str) and isinstance(arguments, dict):
         if name == WEB_TOOL and (not isinstance(arguments.get("query"), str) or not 0 < len(arguments["query"].strip()) <= 500):
-            return EvidenceDecision(gap=gap, support=support)
+            return EvidenceDecision(gap=gap, support=support, issue="invalid_review_action")
         title = payload.get("title")
         return EvidenceDecision(action=action, gap=gap, support=support,
                                 next_call=ToolCall(id="evidence-follow-up", name=name, arguments=arguments),
                                 step_id=step_id if isinstance(step_id, str) else "",
                                 title=title.strip()[:100] if isinstance(title, str) else "")
-    return EvidenceDecision(gap=gap, support=support)
+    return EvidenceDecision(gap=gap, support=support, issue="" if action == "partial" else "invalid_review_action")

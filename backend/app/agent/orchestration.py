@@ -336,6 +336,7 @@ def planner_prompt(
 公开研究应区分事实数据与社区个体讨论，核对来源；涉及用户要求的时效性时核对时间；私人资料仅在用户要求时使用。
 交付物和完成条件不得超出用户原始目标。普通推荐先筛选少量相关候选，不自行要求覆盖所有分类、逐项核实更新时间或星标数量；缺失的次要信息可标注未核实。
 每次补查应对应一个会影响结论的具体证据缺口；已有证据足以回答时立即汇总，不为增加来源数量持续搜索。
+为每个必要的公开搜索步骤提供 search_query，填写可直接检索且彼此不同的查询词。仅在额外条件成立时才需要的搜索步骤省略 search_query，由证据复核决定是否执行。
 检索无结果或不相关时应调整查询或使用其他已授权来源，不能把工具调用成功当作目标已完成。"""
 
 
@@ -385,6 +386,8 @@ def parse_plan(
                 id=str(item.get("id") or f"step-{len(steps) + 1}")[:80] if review_task else f"step-{len(steps) + 1}",
                 expected_result=str(item.get("expected_result") or "")[:240] if review_task else "",
                 depends_on=item.get("depends_on", []) if review_task else [],
+                search_query=item["search_query"].strip()[:500]
+                if review_task and tool_name == "search_public_web" and isinstance(item.get("search_query"), str) else "",
                 title=str(item.get("title") or policy.title)[:100],
                 tool_name=tool_name,
                 risk=policy.risk,
