@@ -18,7 +18,7 @@ export function ImageProposal({ proposal, api, onOpenHistory, onAssets }: {
   proposal: ChatImageProposal;
   api: Pick<StudioApi, "task"> & Partial<Pick<StudioApi, "waitForTask">>;
   onOpenHistory: () => void;
-  onAssets?: (assets: ChatAttachment[]) => void;
+  onAssets?: (assets: ChatAttachment[], durationMs: number | null) => void;
 }) {
   const requestId = proposal.request_id;
   const [status, setStatus] = useState<ProposalStatus>({ kind: "checking" });
@@ -65,10 +65,10 @@ export function ImageProposal({ proposal, api, onOpenHistory, onAssets }: {
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [api, requestId, readVersion]);
 
-  const doneAssets = status.kind === "task" && status.task.status === "done" ? status.task.assets : null;
+  const completed = status.kind === "task" && status.task.status === "done" ? status.task : null;
   useEffect(() => {
-    onAssetsRef.current?.(doneAssets ?? []);
-  }, [doneAssets]);
+    onAssetsRef.current?.(completed?.assets ?? [], completed?.duration_ms ?? null);
+  }, [completed]);
 
   function checkStatus() {
     setStatus({ kind: "checking" });

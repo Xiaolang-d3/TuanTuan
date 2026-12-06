@@ -537,7 +537,9 @@ def _confined(root: Path, path: Path) -> Path:
     return resolved
 
 
-def persist_images(operation_id: str, response: ModelResponse, model_name: str, db_path=None, *, prompt: str | None = None) -> dict:
+def persist_images(operation_id: str, response: ModelResponse, model_name: str, db_path=None, *,
+                   prompt: str | None = None, run_started_at: str | None = None) -> dict:
+    """保存图片和回执，有对话开始时间时一并记录交付用时。"""
     if not response.images:
         from ..models.openai_responses import IMAGE_NOT_EXECUTED_MESSAGE
         raise ModelProviderError("image_generation_not_executed", IMAGE_NOT_EXECUTED_MESSAGE)
@@ -601,6 +603,12 @@ def persist_images(operation_id: str, response: ModelResponse, model_name: str, 
             result = {"content": response.content, "assets": assets, "output_blocks": blocks}
             if prompt:
                 result["image_generation_prompt"] = prompt
+            if run_started_at is not None:
+                # 与图片一同落库，刷新或恢复任务时仍使用首次完成时间。
+                result["duration_ms"] = conn.execute(
+                    "SELECT CAST(ROUND((julianday('now') - julianday(?)) * 86400000) AS INTEGER)",
+                    (run_started_at,),
+                ).fetchone()[0]
             conn.execute("UPDATE chat_image_operations SET status='done',result_json=? WHERE id=?", (json_dump(result), operation_id))
         return result
     except OSError as exc:

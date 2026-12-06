@@ -398,8 +398,9 @@ function TaskRows({ steps, active, collapsible }: { steps: TaskStep[]; active: b
 export const ActiveTaskStepsContext = createContext<HTMLElement | null>(null);
 
 /** 展示当前流式执行进度与可展开的执行记录。 */
-export function RunProcess({ agent, streaming, stopping = false, content = "" }: {
+export function RunProcess({ agent, streaming, stopping = false, content = "", imageDurationMs }: {
   agent?: AgentRunResult;
+  imageDurationMs?: number | null;
   streaming: boolean;
   stopping?: boolean;
   content?: string;
@@ -425,8 +426,9 @@ export function RunProcess({ agent, streaming, stopping = false, content = "" }:
     return () => window.clearInterval(timer);
   }, [streaming]);
   const elapsed = streaming && Number.isFinite(startedAt) ? Math.max(0, now - startedAt)
-    : !streaming && typeof agent?.duration_ms === "number" && Number.isFinite(agent.duration_ms)
-      ? Math.max(0, agent.duration_ms) : null;
+    : imageDurationMs !== undefined ? imageDurationMs
+      : !streaming && typeof agent?.duration_ms === "number" && Number.isFinite(agent.duration_ms)
+        ? Math.max(0, agent.duration_ms) : null;
   const current = thinkingHeaderCopy(agent, streaming);
   const terminalError = !streaming && agent?.status === "failed" ? agent.error?.message?.trim() : undefined;
   const entries = processEntries(agent, streaming).flatMap((entry) => {
@@ -452,7 +454,9 @@ export function RunProcess({ agent, streaming, stopping = false, content = "" }:
   const activity = agent?.progress?.message || (generating ? "正在生成回复"
     : liveEntry?.text || deliveryReview || evidenceDecision || current.currentTask || current.title);
   const title = streaming ? stopping ? "正在停止生成" : phase && !agent?.progress ? `${phase} · ${activity}` : activity
-    : elapsed !== null ? `用时 ${formatExecutionTime(elapsed)}` : "思考与执行过程";
+    : elapsed === null ? "思考与执行过程"
+      : imageDurationMs !== undefined ? `生图用时 ${elapsed < 50 ? "<0.1s" : formatExecutionTime(elapsed)}`
+        : `用时 ${formatExecutionTime(elapsed)}`;
   // The header already describes the active image operation. Keep other
   // records, and restore this operation's record when it finishes.
   const visibleEntries = entries.filter(entry => !(streaming && entry.id === liveEntry?.id && entry.tool === "image_generation"));
@@ -797,7 +801,7 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
   const openDocument = useContext(DocumentActionsContext);
   const source = state.metadata.custom.source as ChatMessage | undefined;
   const [quoted, setQuoted] = useState("");
-  const [proposalAssets, setProposalAssets] = useState<ChatAttachment[]>([]);
+  const [proposalResult, setProposalResult] = useState<{ requestId: string; assets: ChatAttachment[]; durationMs: number | null }>();
   const publishGallery = useContext(ProposalGalleryContext);
   useEffect(() => { setQuoted(""); }, [source?.id]);
   if (!source) return null;
@@ -811,6 +815,9 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
   );
   const isActiveAssistant = (chatBusy && source.id < 0) || !!source.payload?.image_edit_pending;
   const agent = source.payload?.agent;
+  const proposal = source.payload?.image_proposal;
+  const currentProposal = proposalResult?.requestId === proposal?.request_id ? proposalResult : undefined;
+  const proposalAssets = currentProposal?.assets ?? [];
   const uncertainWrite = isUncertainWrite(agent);
   // Reload starts a fresh turn. A paid image attempt may already have reached the provider.
   // 图片请求已由后端按任务受理：重新生成会回退本轮并删除已生成的图片，还可能再次付费。
@@ -858,15 +865,19 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
       <div className="message-content" onMouseUp={captureSelection}>
         {source.role === "assistant" ? (
           <>
-            <RunProcess agent={source.payload?.agent} streaming={isActiveAssistant} stopping={stopping && isActiveAssistant} content={resultContent} />
+            <RunProcess agent={agent} streaming={isActiveAssistant} stopping={stopping && isActiveAssistant}
+              content={resultContent} imageDurationMs={proposal ? currentProposal?.durationMs ?? null : undefined} />
             {imagePending ? <section className="message-image-output" aria-label="输出结果">{resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}<ImageGenerationProgress /></section> : assets.length ? <section className="message-image-output" aria-label="输出结果">{blocks.length ? blocks.map((block, index) => block.type === "image" ? imageBlock(block.asset_id) : <MarkdownContent key={`text-${index}`} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{block.text}</MarkdownContent>) : resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}{assets.filter(asset => !seenAssets.has(asset.id)).map(asset => imageBlock(asset.id))}</section> : <>
               {resultContent ? <section className="message-result message-dialog" aria-label="输出结果"><MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent></section> : null}
             </>}
-            {source.id > 0 && !isActiveAssistant && (!agent || agent.status === "done") && source.payload?.image_proposal && imageProposals ? (
+            {source.id > 0 && !isActiveAssistant && (!agent || agent.status === "done") && proposal && imageProposals ? (
               <ImageProposal
-                key={JSON.stringify([source.id, source.payload.image_proposal.request_id])}
-                proposal={source.payload.image_proposal}
-                onAssets={(items) => { setProposalAssets(items); publishGallery?.(source.id, items); }}
+                key={JSON.stringify([source.id, proposal.request_id])}
+                proposal={proposal}
+                onAssets={(items, durationMs) => {
+                  setProposalResult({ requestId: proposal.request_id, assets: items, durationMs });
+                  publishGallery?.(source.id, items);
+                }}
                 {...imageProposals}
               />
             ) : null}
