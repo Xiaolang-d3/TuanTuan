@@ -2,14 +2,18 @@ import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, test } from "./test-fixtures";
 
-for (const theme of ["light", "dark"] as const) {
-  test(`generated image stays in the thread with icon actions and dimensions in the preview in ${theme}`, async ({ page }) => {
+for (const { shape, theme, width, height, hasDimensions } of [
+  { shape: "landscape", theme: "light", width: 1200, height: 720, hasDimensions: true },
+  { shape: "square", theme: "light", width: 1200, height: 1200, hasDimensions: true },
+  { shape: "portrait", theme: "dark", width: 1200, height: 1600, hasDimensions: false },
+]) {
+  test(`generated ${shape} image fits the thread and opens the original in ${theme}`, async ({ page }) => {
     // Deterministic UI fixture, not a paid model response or the user's private image.
-    const image = await page.evaluate(() => {
+    const image = await page.evaluate(({ width, height }) => {
       const canvas = document.createElement("canvas");
-      canvas.width = 1200; canvas.height = 960;
+      canvas.width = width; canvas.height = height;
       const context = canvas.getContext("2d")!;
-      context.fillStyle = "#e8edf4"; context.fillRect(0, 0, 1200, 960);
+      context.fillStyle = "#e8edf4"; context.fillRect(0, 0, width, height);
       context.fillStyle = "#526987"; context.fillRect(640, 100, 360, 440);
       context.fillStyle = "#fff"; context.fillRect(680, 140, 280, 360);
       context.fillStyle = "#b3c2d5"; context.fillRect(720, 190, 200, 100);
@@ -17,9 +21,11 @@ for (const theme of ["light", "dark"] as const) {
       context.fillStyle = "#526987"; context.font = "28px sans-serif";
       context.fillText("UI TEST FIXTURE", 70, 300);
       return canvas.toDataURL("image/png").split(",")[1];
-    });
+    }, { width, height });
     const bytes = Buffer.from(image, "base64");
-    const asset = { id: "d".repeat(32), origin: "generated", kind: "image", original_filename: "生成图片-1.png", parse_status: "parsed", content_type: "image/png", width: 1200, height: 960 };
+    const asset = { id: "d".repeat(32), origin: "generated", kind: "image", original_filename: "生成图片-1.png", parse_status: "parsed", content_type: "image/png", ...(hasDimensions ? { width, height } : {}) };
+    const dimensions = `${width} × ${height}`;
+    const thumbnail = Promise.withResolvers<void>();
     const writes: string[] = [];
     const responses: Record<string, unknown> = {
       "/auth/me": { user: { id: 1, email: "reader@local.test", display_name: "测试用户", has_avatar: false } },
@@ -34,10 +40,13 @@ for (const theme of ["light", "dark"] as const) {
       "/attachments/config": { storage: "local", vision_enabled: false, checks: [] }
     };
     await page.addInitScript(theme => { sessionStorage.setItem("tuantuan-auth-token", "image-card-e2e-token"); localStorage.setItem("tuantuan-theme", theme); }, theme);
-    await page.route("http://127.0.0.1:4173/**", route => {
+    await page.route("http://127.0.0.1:4173/**", async route => {
       const path = new URL(route.request().url()).pathname;
       if (route.request().method() !== "GET") writes.push(path);
-      if (path.startsWith("/chat-assets/")) return route.fulfill({ contentType: "image/png", body: bytes });
+      if (path.startsWith("/chat-assets/")) {
+        await thumbnail.promise;
+        return route.fulfill({ contentType: "image/png", body: bytes });
+      }
       if (path === "/" || path.startsWith("/assets/") || /\.[a-z0-9]+$/i.test(path)) return route.continue();
       return path in responses ? route.fulfill({ json: responses[path] }) : route.fulfill({ status: 404, json: { detail: "Unhandled image-card test route" } });
     });
@@ -48,8 +57,12 @@ for (const theme of ["light", "dark"] as const) {
     const actions = reply.locator(".message-actions");
     const save = actions.getByLabel("保存图片", { exact: true });
     const download = actions.getByRole("button", { name: "下载原图", exact: true });
+    await expect(preview).toBeDisabled();
+    const placeholder = (await preview.boundingBox())!;
+    thumbnail.resolve();
     await expect(preview.locator("img")).toBeVisible();
-    await expect(reply.getByText("1200 × 960", { exact: true })).toHaveCount(0);
+    await expect(preview).toBeEnabled();
+    await expect(reply.getByText(dimensions, { exact: true })).toHaveCount(0);
     await expect(reply.getByRole("button", { name: "导出 PNG", exact: true })).toHaveCount(0);
     const copy = actions.getByRole("button", { name: "复制图片", exact: true });
     await page.mouse.move(0, 0);
@@ -72,6 +85,12 @@ for (const theme of ["light", "dark"] as const) {
     const bitmap = (await preview.locator("img").boundingBox())!;
     expect(Math.abs(frame.width - bitmap.width)).toBeLessThan(1);
     expect(Math.abs(frame.height - bitmap.height)).toBeLessThan(1);
+    expect(Math.abs(frame.width - frame.height * width / height)).toBeLessThan(1);
+    expect(frame.width).toBeLessThanOrEqual(400);
+    expect(frame.height).toBeLessThanOrEqual(320);
+    expect(Math.abs(frame.x - (await card.boundingBox())!.x)).toBeLessThan(1);
+    expect(Math.abs(placeholder.width - (hasDimensions ? frame.width : 400))).toBeLessThan(1);
+    expect(Math.abs(placeholder.height - (hasDimensions ? frame.height : 320))).toBeLessThan(1);
     await card.getByText("生成提示词", { exact: true }).click();
     await expect(card.getByText("生成一张干净的产品展示图片。", { exact: true })).toBeVisible();
     await expect(preview.locator("span")).toBeHidden();
@@ -87,17 +106,19 @@ for (const theme of ["light", "dark"] as const) {
     await card.getByText("生成提示词", { exact: true }).click();
     const output = resolve("..", "output", "generated-image-card");
     await mkdir(output, { recursive: true });
-    for (const width of [1135, 768, 390]) {
-      await page.setViewportSize({ width, height: 900 });
+    for (const viewportWidth of [1135, 768, 390]) {
+      await page.setViewportSize({ width: viewportWidth, height: 900 });
       await expect.poll(() => card.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewportWidth);
       await expect(preview.locator("img")).toHaveCSS("object-fit", "contain");
-      await reply.screenshot({ path: resolve(output, `card-${theme}-${width}.png`), animations: "disabled" });
+      const resized = (await preview.boundingBox())!;
+      expect(Math.abs(resized.width - resized.height * width / height)).toBeLessThan(1);
+      await reply.screenshot({ path: resolve(output, `card-${shape}-${theme}-${viewportWidth}.png`), animations: "disabled" });
     }
     await preview.click();
     const imageDialog = page.getByRole("dialog", { name: "生成图片-1.png 预览", exact: true });
     await expect(imageDialog).toBeVisible();
-    await expect(imageDialog.getByText("1200 × 960", { exact: true })).toBeVisible();
+    await expect(imageDialog.getByText(dimensions, { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "关闭附件预览", exact: true }).click();
     await save.click();
     const downloading = page.waitForEvent("download");
