@@ -157,6 +157,14 @@ _VISUAL_QUALIFIER = re.compile(
     r"(?:with )?(?:text|title|headline|caption)(?: reading| saying)?\s+\ufffc+)",
     re.I,
 )
+# 明确生图指令后，画面陈述可以描述主体的位置、构图、用光和画法。
+_VISUAL_DESCRIPTION = re.compile(
+    r"[^，。]{1,32}(?:里有|中有|摆在|坐在|站在|躺在|位于|倒映在).+|"
+    r"(?:用|以|采用|搭配)(?![^，。]*(?:代码|脚本|接口|工具)).{0,32}"
+    r"(?:线稿|配色|构图|光线|阳光|柔光|侧光|色调|光影|背景|画风|笔触|视角)"
+    r"(?:\s*(?:表现|突出|营造|呈现|构图|上色).+)?|"
+    r"(?:突出|表现|呈现).{1,36}(?:材质|质感|层次|氛围|光影|纹理)"
+)
 # These signals also matter when a qualifier is embedded without punctuation.
 # The qualifier allowlist, not absence of these words, is what permits a suffix.
 _INLINE_CONDITION = re.compile(
@@ -183,7 +191,7 @@ def _image_clause(clause: str, *, image_model_selected: bool) -> bool:
         return False
     # A beneficiary before the verb: “请为读书会配一张封面图”。
     zh = _ZH_IMAGE_FRAME.sub('', head)
-    zh = re.sub(rf"^为[^\n，,。；;]{{1,32}}?(?={_IMAGE_VERB}{_COUNTER})", '', zh)
+    zh = re.sub(rf"^为[^\n，,。；;]{{1,32}}?(?={_IMAGE_VERB}\s*(?:{_COUNTER}|竖版|横版|方形))", '', zh)
     command = re.match(rf"^{_IMAGE_VERB}\s*(?P<object>.+)$", zh, re.I)
     if command or re.match(rf"^{_COUNTER}", zh):
         obj = command.group('object') if command else zh
@@ -299,6 +307,13 @@ def _parse_image_request(text: str, *, image_model_selected: bool) -> tuple[Imag
             return 'mixed', (replies[1 - image_index], replies[image_index], image_index == 0)
         return 'text', None
     if not deferred and clause_kind(text) == 'image':
+        return 'direct', None
+    # 仅明确生图且其余片段都是画面描述时保留完整提示词。
+    if (not deferred and len(parts) > 1 and image_clause(parts[0])
+            and not _INLINE_CONDITION.search(text)
+            and all(_VISUAL_QUALIFIER.fullmatch(part) or (
+                _VISUAL_DESCRIPTION.fullmatch(part) and not _text_clause(part) and not _UNSUPPORTED_TASK.match(part)
+            ) for part in parts[1:])):
         return 'direct', None
     # Natural need + explicitly requested visual, not a request buried in prose.
     if len(parts) == 2 and re.search(rf"(?:还?缺|还?少)(?:一?[张幅]){_IMAGE_NOUN}$", parts[0], re.I) and re.fullmatch(rf"(?:帮我|请|麻烦(?:你)?){_IMAGE_VERB}{_COUNTER}{_POLITE_END}", parts[1]):
