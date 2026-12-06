@@ -116,7 +116,8 @@ docs/development-workflow
 - 已有 Release（包括中断留下的草稿）不自动覆盖或补传。失败后先人工核对已有制品；正式发布用新版本标签，禁止移动旧标签或替换已发布附件。
 - Release 的 CI 校验只读，同样要求快速测试与核心浏览器验收；仅最终发布任务具有仓库写权限，不得为修复发布而绕过失败的测试。
 - 生产 CD 只接收本仓库 main push 的成功 CI，复用该 SHA 与同次前端产物，不重复构建或再跑整套测试，产出 `deploy-<SHA>` 候选包。
-- 候选包发布成功不代表线上已激活，部署记录和健康状态才是线上结果。线上的拉取、激活与回滚不在本仓库内，核实方式见[部署维护手册](.github/skills/tuantuan-deploy/SKILL.md)。
+- 候选包发布后不会自动上线。线上切换由运维用独立的桌面部署工具手动触发：它通过 SSH 连生产服务器，下载校验该提交的候选包，再交给服务器上的发布程序执行备份与切换。`scripts/deployment.py` 的 `once` / `activate` 不在生产执行。核实线上结果看部署记录和健康状态，方式见[部署维护手册](.github/skills/tuantuan-deploy/SKILL.md)。
+- 服务器上的发布程序是 `scripts/deployment.py` 的独立旧副本，不随本仓库更新。改动 `bundle` 打包的路径集合时必须同步它的解包白名单，否则部署会以 `RuntimeError: Unexpected release file` 失败并回滚——2026-12-01 `0da5fe7` 加入 `admin/dist` 后连续失败两次就是这个原因。
 
 ## 查看变更记录
 
