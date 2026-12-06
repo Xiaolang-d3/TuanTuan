@@ -21,7 +21,8 @@
 .agent-window-switch { display: flex; padding: 3px; border: 1px solid var(--color-border); border-radius: 9px; background: var(--color-surface-subtle); }
 .agent-window-switch button { min-width: 48px; min-height: 28px; padding: 0 9px; border: 0; border-radius: 6px; color: var(--color-text-muted); background: transparent; font-size: 13px; font-weight: 700; cursor: pointer; }
 .agent-window-switch button:hover { color: var(--color-brand-strong); }
-.agent-window-switch button.active { color: var(--color-brand-strong); background: #fff; box-shadow: 0 2px 8px rgba(62, 47, 174, .08); }
+.agent-window-switch button.active { color: var(--color-brand-strong); background: var(--color-surface-emphasis); }
+.agent-operations-card .ui-status-info { color: var(--color-info); background: var(--color-info-soft); }
 
 .agent-operations-freshness { display: flex; align-items: center; gap: 6px; margin-top: -5px; color: var(--color-text-muted); font-size: 12px; }
 .agent-operations-freshness > svg { color: var(--color-brand); }
