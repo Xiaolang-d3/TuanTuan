@@ -66,7 +66,13 @@ def _history_rows(*, task_id=None, limit=1, offset=0, q='', status=None):
             if task['status'] == 'uncertain' and not task['error']:
                 task['error'] = '暂未确认生成结果；未自动重新提交。'
         placeholders = ','.join('?' for _ in tasks)
-        for operation in conn.execute(f'SELECT id,selection_json FROM chat_image_operations WHERE id IN ({placeholders})', tuple(by_id)):
+        for operation in conn.execute(
+            f"SELECT id,selection_json,json_extract(result_json,'$.duration_ms') AS duration_ms "
+            f"FROM chat_image_operations WHERE id IN ({placeholders})", tuple(by_id),
+        ):
+            task = by_id[operation['id']]
+            if task['status'] == 'done' and operation['duration_ms'] is not None and operation['duration_ms'] >= 0:
+                task['duration_ms'] = operation['duration_ms']
             selection = json.loads(operation['selection_json'])
             for field in ('service_name', 'selection_reason'):
                 if field in selection:

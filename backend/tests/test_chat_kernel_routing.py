@@ -6,6 +6,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
@@ -143,7 +144,9 @@ class KernelRoutingTest(unittest.TestCase):
         output = ModelImageOutput(item_id="scene", base64_data=base64.b64encode(image.getvalue()).decode())
         connection = {"api_key": "fixture", "model_name": "gpt-image-1", "model_protocol": "images",
                       "model_base_url": "https://model.invalid/v1"}
+        started_at = (datetime.now(timezone.utc) - timedelta(seconds=8)).isoformat(timespec="milliseconds")
         with (
+            patch("app.agent.run_store._utc_now", return_value=started_at),
             patch.object(main_module, "get_agent_runtime", side_effect=AssertionError("不应调用聊天模型")),
             patch.object(studio_generate, "bind_image_selection", return_value=connection),
             patch.object(OpenAIImagesProvider, "generate", return_value=ModelResponse(images=[output])) as generate,
@@ -157,13 +160,17 @@ class KernelRoutingTest(unittest.TestCase):
             request_id = history[1]["payload"]["image_proposal"]["request_id"]
             task = self.client.get(f"/image-studio/tasks/{request_id}/completion").json()
             self.assertEqual(task["status"], "done")
+            self.assertEqual(history[1]["payload"]["agent"]["duration_ms"], 0)
+            self.assertGreaterEqual(task["duration_ms"], 8_000)
             [asset] = task["assets"]
             status, _ = self.run_ag_ui(conversation["id"], prompt, "multisentence-image-brief")
             self.assertEqual(status, 200)
             reloaded = self.client.get("/chat/messages", params={"conversation_id": conversation["id"]}).json()
             self.assertEqual(len(reloaded), 2)
             self.assertEqual(reloaded[1]["payload"]["image_proposal"]["request_id"], request_id)
-            self.assertEqual(self.client.get(f"/image-studio/tasks/{request_id}").json()["assets"], [asset])
+            saved_task = self.client.get(f"/image-studio/tasks/{request_id}").json()
+            self.assertEqual(saved_task["assets"], [asset])
+            self.assertEqual(saved_task["duration_ms"], task["duration_ms"])
             response = self.client.get(f"/chat-assets/{asset['id']}/file")
             self.assertEqual(response.status_code, 200)
             self.assertEqual(Image.open(BytesIO(response.content)).getpixel((0, 0)), (0, 0, 255))

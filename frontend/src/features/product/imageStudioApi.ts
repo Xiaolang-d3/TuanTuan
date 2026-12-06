@@ -11,6 +11,7 @@ export type StudioStatus = "running" | "done" | "failed" | "uncertain";
 export type StudioTask = {
   id: string; prompt: string; size: string; profile_id: string | null; model_name: string;
   status: StudioStatus; created_at: string; conversation_id: number | null; assets: ChatAttachment[];
+  duration_ms?: number;
   error?: string | null; source_asset_id?: string | null; source_attachment_id?: string | null;
   service_name?: string | null; selection_reason?: string | null;
 };

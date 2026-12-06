@@ -4,7 +4,7 @@ const requestId = "32fe22a6-d99b-4cc0-b8fd-ee16800dece7";
 const prompt = "生成一张星空海报";
 const createdAt = "2026-11-29T12:00:00Z";
 const taskPath = `/image-studio/tasks/${requestId}`;
-const asset = { id: "generated", origin: "generated", kind: "image", original_filename: "生成图片.png", parse_status: "parsed" };
+const asset = { id: "generated", origin: "generated", kind: "image", original_filename: "生成图片.png", parse_status: "parsed", width: 400, height: 320 };
 const baseTask = {
   id: requestId,
   prompt,
@@ -16,14 +16,14 @@ const baseTask = {
   conversation_id: 9,
   assets: [],
 };
-const doneTask = { ...baseTask, status: "done", assets: [asset] };
+const doneTask = { ...baseTask, status: "done", assets: [asset], duration_ms: 8250 };
 const fixtures: Record<string, unknown> = {
   "/auth/me": { user: { id: 1, email: "release@local.test", display_name: "验收用户", has_avatar: false } },
   "/system/database-status": { status: "ready", schema_version: 46, required_schema_version: 46 },
   "/conversations": [{ id: 9, title: "图片直接生成验收", status: "active", message_count: 2, task_status: "active", updated_at: createdAt }],
   "/chat/messages": [
     { id: 91, role: "user", content: prompt, created_at: createdAt },
-    { id: 92, role: "assistant", content: "", created_at: createdAt, payload: { image_proposal: { request_id: requestId, prompt } } },
+    { id: 92, role: "assistant", content: "", created_at: createdAt, payload: { image_proposal: { request_id: requestId, prompt }, agent: { status: "done", duration_ms: 0, events: [] } } },
   ],
   "/agent/runs/current": { run: null },
   "/agent/kernels": { default_kernel: "tuantuan", choices: [] },
@@ -31,7 +31,7 @@ const fixtures: Record<string, unknown> = {
   "/attachments/config": { storage: "local", vision_enabled: false, checks: [] },
 };
 
-const thumbnail = '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="72" viewBox="0 0 96 72"><rect width="96" height="72" fill="#20304a"/><circle cx="48" cy="36" r="18" fill="#eac77a"/></svg>';
+const thumbnail = '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="320" viewBox="0 0 96 72"><rect width="96" height="72" fill="#20304a"/><circle cx="48" cy="36" r="18" fill="#eac77a"/></svg>';
 
 test("chat image request generates directly without a confirmation card", async ({ page, context, baseURL }) => {
   await context.addInitScript(() => {
@@ -63,7 +63,9 @@ test("chat image request generates directly without a confirmation card", async 
     const path = new URL(request.url()).pathname.replace(/^\/api(?=\/)/, "");
     if (path === taskPath) {
       reads += 1;
-      if (reads === 1) await firstRead.promise;
+      if (reads > 2) return route.fulfill({ json: { ...doneTask, duration_ms: undefined } });
+      if (reads === 2) return route.fulfill({ json: doneTask });
+      await firstRead.promise;
       return route.fulfill({ json: baseTask });
     }
     if (path === `${taskPath}/completion`) {
@@ -88,6 +90,7 @@ test("chat image request generates directly without a confirmation card", async 
   firstRead.resolve();
   const progress = page.getByRole("status", { name: "正在生成图片" });
   await expect(progress).toBeVisible();
+  await expect(page.getByText("用时 0s", { exact: true })).toHaveCount(0);
   expect(await progress.evaluate((card, initial) => card === initial, initialCard)).toBe(true);
   const logo = page.locator(".brand-mark");
   await expect(logo.locator("img")).toBeVisible();
@@ -159,7 +162,18 @@ test("chat image request generates directly without a confirmation card", async 
   const reply = page.locator(".message.assistant");
   await expect(reply.getByRole("button", { name: "复制图片", exact: true })).toHaveCount(1);
   await expect(reply.getByRole("button", { name: /复制回答|复制文字/ })).toHaveCount(0);
+  await expect(reply.getByText("生图用时 8.3s", { exact: true })).toBeVisible();
   expect(reads).toBe(1);
+  await page.reload();
+  await expect(reply.getByText("生图用时 8.3s", { exact: true })).toBeVisible();
+  await page.waitForFunction(() => document.documentElement.dataset.testPreviewDecoding === "true");
+  await page.evaluate(() => window.dispatchEvent(new Event("test:preview-decoded")));
+  await expect(preview.locator("img")).toBeVisible();
+  await page.reload();
+  await page.waitForFunction(() => document.documentElement.dataset.testPreviewDecoding === "true");
+  await page.evaluate(() => window.dispatchEvent(new Event("test:preview-decoded")));
+  await expect(preview.locator("img")).toBeVisible();
+  await expect(reply.getByText(/用时/)).toHaveCount(0);
 });
 
 test("上传单图编辑后刷新只查询原任务", async ({ page, context, baseURL }) => {
