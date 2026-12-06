@@ -123,9 +123,12 @@ const imageSkillPreview = {
 };
 
 async function mockSkillCenter(page: Page) {
-  const weekly = { id: "weekly", kind: "skill", name: "周报助手", description: "整理周报", source: "user", enabled: true, permissions: [], status: "installed", user_invocable: true };
+  const builtin = { kind: "skill", source: "builtin", enabled: true, permissions: [], status: "installed", user_invocable: true };
   await page.route("http://127.0.0.1:4173/extensions", route => route.fulfill({ json: {
-    extensions: [weekly, { ...weekly, id: "ppt-master", name: "PPT Master", source: "builtin" }],
+    extensions: [
+      { ...builtin, id: "ppt-master", name: "PPT Master", description: "根据主题或资料制作演示文稿，通过后台任务交付可编辑 PPTX。" },
+      { ...builtin, id: "imagegen", name: "生图与改图", description: "生成新图、参考一张图生成新图，或修改一张原图。图片就绪后检查主体、构图和画面文字。" },
+    ],
     connections: [], execution: { available: false, reason: "缺少隔离运行环境", adapter: "quick-ppt" },
   } }));
   await page.route("http://127.0.0.1:4173/agent/model-selection/preview", route => route.fulfill({ json: imageSkillPreview }));
@@ -137,8 +140,9 @@ async function mockSkillCenter(page: Page) {
   return writes;
 }
 
-test("skills center preselects a real skill in a new chat without starting a task", async ({ page }) => {
+test("skills center preselects the image skill in a new chat without starting a task", async ({ page }, testInfo) => {
   const writes = await mockSkillCenter(page);
+  await page.addInitScript(() => localStorage.setItem("tuantuan-theme", "dark"));
   await page.goto("/#/home");
   const nav = page.getByRole("navigation", { name: "主导航", exact: true });
   const entry = nav.getByRole("link", { name: "技能中心" });
@@ -151,10 +155,14 @@ test("skills center preselects a real skill in a new chat without starting a tas
   await expect(unavailable.getByRole("button", { name: "在新对话中选择" })).toBeDisabled();
   expect(writes).toEqual([]);
 
-  await page.getByRole("article", { name: "周报助手" }).getByRole("button", { name: "在新对话中选择" }).click();
+  await expect(page.getByRole("article", { name: "图片生成" })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("skills-center-desktop.png"), animations: "disabled" });
+  const action = page.getByRole("article", { name: "生图与改图" }).getByRole("button", { name: "在新对话中选择" });
+  await action.focus();
+  await action.press("Enter");
   await expect(page).toHaveURL(/#\/chat\/2$/);
   await page.getByRole("button", { name: "技能", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: "可用技能" }).getByRole("button", { name: "周报助手" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("dialog", { name: "可用技能" }).getByRole("button", { name: "生图与改图" })).toHaveAttribute("aria-pressed", "true");
   expect(writes).toEqual(["/conversations"]);
 });
 
@@ -186,7 +194,7 @@ test("skills center opens existing agent settings without writing or starting a 
   expect(writes).toEqual([]);
 });
 
-test("skills center opens image creation from mobile without changing the existing draft or generating", async ({ page }) => {
+test("skills center lists one image skill on mobile and Works still opens the image draft", async ({ page }, testInfo) => {
   const writes = await mockSkillCenter(page);
   await page.setViewportSize({ width: 390, height: 820 });
   await page.goto("/#/images");
@@ -196,7 +204,12 @@ test("skills center opens image creation from mobile without changing the existi
   await expect(page).toHaveURL(/#\/skills$/);
   await expect(mobileNav.getByRole("link", { name: "技能中心" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("heading", { name: "技能中心" })).toBeVisible();
-  await page.getByRole("button", { name: "打开图片工作区" }).click();
+  await expect(page.getByRole("article", { name: "生图与改图" })).toHaveCount(1);
+  await expect(page.getByRole("article", { name: "图片生成" })).toHaveCount(0);
+  await expect(page.getByRole("article", { name: "生图与改图" }).getByRole("button", { name: "在新对话中选择" })).toBeEnabled();
+  await page.screenshot({ path: testInfo.outputPath("skills-center-mobile.png"), animations: "disabled" });
+  await mobileNav.getByRole("link", { name: "我的作品" }).click();
+  await page.getByRole("button", { name: "去图片创作" }).click();
   await expect(page).toHaveURL(/#\/images$/);
   await expect(page.getByRole("textbox", { name: "画面描述" })).toHaveValue("尚未提交的图片草稿");
   expect(writes).toEqual([]);

@@ -776,12 +776,10 @@ export function App({
 
         {appRoute.section === "skills" ? (databaseReady ? (
           <Suspense fallback={<PageLoading label="正在加载技能中心…" />}>
-            <SkillsCenterPage key={creationScope} apiBase={apiBase} accessToken={accessToken} fetchJson={fetchJson}
-              capabilities={capabilities} conversationBusy={conversationBusy || chatBusy}
+            <SkillsCenterPage key={creationScope} capabilities={capabilities} conversationBusy={conversationBusy || chatBusy}
               onOpenExtensions={() => navigateRoute({ section: "settings", page: "extensions" })}
               onOpenAgentSettings={() => navigateRoute({ section: "settings", page: "agent" })}
-              onOpenModelSettings={purpose => navigateRoute(purpose === "image" ? { section: "settings", page: "model", purpose } : { section: "settings", page: "model" })}
-              onOpenImage={() => navigateRoute({ section: "images" })}
+              onOpenModelSettings={() => navigateRoute({ section: "settings", page: "model" })}
               onOpenSkill={skillId => homeCreation.openNewChatDraft("", "已选择技能，填写任务后发送", skillId)} />
           </Suspense>
         ) : <PageLoading label="正在连接技能中心…" />) : null}
