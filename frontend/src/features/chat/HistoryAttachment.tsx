@@ -42,10 +42,17 @@ export function HistoryAttachment({ attachment, onPreview, variant = "attachment
     return () => { abort.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [attachment.id, attachment.kind, visible, attempt, variant]);
   const imageAttachment = attachment.kind === "image" && variant !== "generated";
+  const hasThumbnail = Boolean(url && !failed);
   const preparingPreview = variant === "generated" && attachment.kind === "image" && loader && !url && !failed;
-  return <div className={variant === "generated" ? "generated-image-preview" : `chat-history-attachment${attachment.kind === "image" ? " is-image" : ""}`} ref={ref}>
-    <button type="button" onClick={onPreview} disabled={Boolean(preparingPreview)} aria-label={`预览 ${attachment.original_filename}`}>
-      {url && !failed ? <img src={url} alt="" onError={() => setFailed(true)} /> : attachment.kind === "image" ? <ImagePlus size={16} /> : <FileText size={16} />}
+  const placeholder = preparingPreview && attachment.width && attachment.height ? {
+    width: Math.min(400, attachment.width, 320 * attachment.width / attachment.height),
+    aspectRatio: attachment.width / attachment.height,
+  } : undefined;
+  return <div className={variant === "generated" ? "generated-image-preview" : `chat-history-attachment${attachment.kind === "image" ? " is-image" : ""}`} ref={ref}
+    style={placeholder ? { width: placeholder.width } : undefined}>
+    <button type="button" onClick={onPreview} disabled={Boolean(preparingPreview)} aria-label={`预览 ${attachment.original_filename}`}
+      style={placeholder ? { aspectRatio: placeholder.aspectRatio } : undefined} data-has-thumbnail={variant === "generated" ? hasThumbnail : undefined}>
+      {hasThumbnail ? <img src={url} alt="" onError={() => setFailed(true)} /> : attachment.kind === "image" ? <ImagePlus size={16} /> : <FileText size={16} />}
       {variant !== "generated" && !imageAttachment ? <span>{attachment.original_filename}</span> : null}
     </button>
     {preparingPreview ? <ImageGenerationProgress statusLabel="正在准备图片预览" /> : null}
