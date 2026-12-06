@@ -115,6 +115,7 @@ class AgentPlanStep(BaseModel):
     status: Literal["pending", "running", "done", "failed", "blocked"] = "pending"
     expected_result: str = Field(default="", max_length=240, exclude_if=lambda value: not value)
     depends_on: list[str] = Field(default_factory=list, max_length=6, exclude_if=lambda value: not value)
+    search_query: str = Field(default="", max_length=500, exclude_if=lambda value: not value)
 
 
 class AgentPlan(BaseModel):

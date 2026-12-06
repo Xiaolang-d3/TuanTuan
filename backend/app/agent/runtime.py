@@ -1963,20 +1963,29 @@ class AgentRuntime:
             try:
                 raw = await self._delivery_review_json(ctx, messages, max_tokens=1000, timeout=min(15, remaining))
                 decision = parse_evidence_decision(raw, excerpts, plan, legacy_web=plan.review_web_evidence)
-            except (TimeoutError, ModelProviderError, ValueError):
-                pass
+            except TimeoutError:
+                decision = EvidenceDecision(issue="review_timeout")
+            except ModelProviderError:
+                decision = EvidenceDecision(issue="review_provider_error")
+            except ValueError:
+                decision = EvidenceDecision(issue="invalid_review_response")
+        ctx.budget.tick()
+        done_ids = {step.id for step in plan.steps if step.status == "done"}
+        seen_queries = {
+            normalize_query(str(message.payload.get("observed_arguments", {}).get("query") or message.payload.get("query") or ""))
+            for message in observations if message.payload["tool_name"] == SEARCH_TOOL_NAME
+        }
+        can_continue = round_number <= self._max_tool_rounds and not ctx.budget.stop_reason()
         if decision.action == "deliver" and missing_tools:
             decision = EvidenceDecision(gap="仍有必要步骤未完成", support=decision.support)
         action = decision.next_call
         target = next((step for step in plan.steps if step.id == decision.step_id), None)
         if action:
             fingerprint = _tool_call_fingerprint(action.name, action.arguments)
-            seen = any(message.payload.get("fingerprint") == fingerprint or (
-                action.name == SEARCH_TOOL_NAME and normalize_query(str(action.arguments.get("query") or "")) ==
-                normalize_query(str(message.payload.get("observed_arguments", {}).get("query") or message.payload.get("query") or ""))
-            ) for message in observations)
-            done_ids = {step.id for step in plan.steps if step.status == "done"}
-            if (seen or action.name not in ctx.route.allowed_tools or round_number > self._max_tool_rounds or ctx.budget.stop_reason()
+            seen = any(message.payload.get("fingerprint") == fingerprint for message in observations) or (
+                action.name == SEARCH_TOOL_NAME and normalize_query(str(action.arguments.get("query") or "")) in seen_queries
+            )
+            if (seen or action.name not in ctx.route.allowed_tools or not can_continue
                     or (decision.action == "continue" and (target is None or target.tool_name != action.name
                         or action.name not in ctx.executable_tools or not set(target.depends_on) <= done_ids))):
                 action = None
@@ -2008,7 +2017,17 @@ class AgentRuntime:
                         ctx.events.append(replan)
                         await self._publish(ctx.event_callback, AgentStreamEvent(type="agent_event", event=replan))
             if action is None:
-                decision = EvidenceDecision(gap=decision.gap, support=decision.support)
+                decision = EvidenceDecision(gap=decision.gap, support=decision.support, issue="review_action_rejected")
+        if (plan.review_web_evidence and decision.issue and can_continue
+                and SEARCH_TOOL_NAME in ctx.route.allowed_tools and SEARCH_TOOL_NAME in ctx.executable_tools):
+            # 复核异常时，只恢复计划中已有查询参数且依赖已满足的公开检索。
+            target = next((step for step in plan.steps if step.tool_name == SEARCH_TOOL_NAME and step.status == "pending"
+                           and step.search_query and set(step.depends_on) <= done_ids
+                           and normalize_query(step.search_query) not in seen_queries), None)
+            if target:
+                action = ToolCall(id=f"evidence-follow-up-{round_number}", name=SEARCH_TOOL_NAME,
+                                  arguments={"query": target.search_query})
+                decision = replace(decision, action="continue")
         outcome = decision.action
         if plan.review_web_evidence:
             outcome = {"deliver": "answer", "continue": "search"}.get(outcome, outcome)
@@ -2017,6 +2036,7 @@ class AgentRuntime:
             "message": {"deliver": "证据已覆盖目标，准备整理回答", "continue": "仍有证据缺口，准备补查",
                         "replan": "发现证据缺口，已调整后续步骤", "partial": "证据不足，准备交付可核实的结果"}[decision.action],
             "data": {"decision": outcome, "gap": decision.gap, "has_evidence": bool(excerpts),
+                     **({"review_issue": decision.issue} if decision.issue else {}),
                      "support": decision.support, "step_id": target.id if action and target else current_step_id,
                      "next_call": action.model_copy(update={"id": f"evidence-follow-up-{round_number}"}).model_dump(mode="json") if action else None},
         })
