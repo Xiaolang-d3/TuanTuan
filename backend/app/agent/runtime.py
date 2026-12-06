@@ -2069,6 +2069,9 @@ class AgentRuntime:
         events = ctx.events
         event_callback = ctx.event_callback
         selected_platform = ctx.platform
+        checking = ToolEvent(round=round_number, tool_call_id=f"delivery-{round_number}",
+                             tool_name="delivery_validator", status="running", message="正在核对草稿")
+        await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=checking))
         review_error = ""
         try:
             raw_review = await self._delivery_review_json(ctx, delivery_review_messages(
@@ -2078,16 +2081,20 @@ class AgentRuntime:
                 messages, response.content,
             ), max_tokens=800)
             verdict = DeliveryValidation.model_validate_json(raw_review)
-        except RunCancellationRequested:
+        except (RunCancellationRequested, asyncio.CancelledError) as exc:
+            cancelled = checking.model_copy(update={"status": "cancelled", "message": "已停止核对草稿"})
+            events.append(cancelled)
+            await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=cancelled))
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             return self._cancelled_run_result(selected_platform, round_number, events, ctx.plan)
         except Exception:
             review_error = "交付检查未能完成"
             verdict = DeliveryValidation(complete=False, reason=review_error)
-        event = ToolEvent(
-            round=round_number, tool_call_id=f"delivery-{round_number}", tool_name="delivery_validator",
-            status="done" if verdict.complete else "failed" if review_error or ctx.delivery_retry_used else "running",
-            message="草稿交付检查通过" if verdict.complete else verdict.reason or "尚未交付实际草稿",
-        )
+        event = checking.model_copy(update={
+            "status": "done" if verdict.complete else "failed",
+            "message": "草稿交付检查通过" if verdict.complete else verdict.reason or "尚未交付实际草稿",
+        })
         events.append(event)
         await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=event))
         if not verdict.complete:

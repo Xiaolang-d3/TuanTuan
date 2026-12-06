@@ -45,10 +45,11 @@ for (const routeName of ["web", "local"] as const) {
     const checked = { ...checking, status: "done", message: fixture.checked, data: { ...checking.data, decision: fixture.decision, gap: fixture.gap } };
     const organizing: RunEvent = { round: 3, tool_call_id: "execution-final-answer", tool_name: "agent_finalizer",
       status: "running", message: "工具执行已结束，正在整理已有信息", data: {} };
-    const reviewing: RunEvent = { round: 3, tool_call_id: "delivery-review-3", tool_name: "agent_delivery_review",
-      status: "running", message: "正在核对回复与来源", data: {} };
+    const reviewing: RunEvent = { round: 3, tool_call_id: "delivery-review-3",
+      tool_name: partial ? "agent_delivery_review" : "delivery_validator", status: "running",
+      message: partial ? "正在核对回复与来源" : "正在核对草稿", data: {} };
     const reviewed = { ...reviewing, status: partial ? "failed" : "done",
-      message: partial ? "回复未通过核对，将交付原文摘录" : "回复已核对" };
+      message: partial ? "回复未通过核对，将交付原文摘录" : "草稿交付检查通过" };
     const organized = { ...organizing, status: partial ? "failed" : "done",
       message: partial ? "已整理已有信息，任务仍有未完成部分" : "已根据已有信息完成汇总" };
     const runStatus = partial ? "failed" : "done";
@@ -108,10 +109,19 @@ for (const routeName of ["web", "local"] as const) {
     await page.getByRole("textbox", { name: "输入消息", exact: true }).fill(fixture.prompt);
     await page.getByRole("button", { name: "发送", exact: true }).click();
     await page.waitForFunction(() => Boolean(window.pushFixtureEvents));
-    await push([{ type: "RUN_STARTED", ...run! }, { type: "CUSTOM", name: "tuantuan.user_message", value: userMessage },
-      custom(planner), custom(first), custom(second)]);
-
     const process = page.getByRole("region", { name: "思考与执行过程" });
+    await expect(process.locator(".run-loading-indicator")).toBeVisible();
+    await expect(process.getByRole("status")).toHaveClass("sr-only");
+    await expect(process.getByRole("button")).toHaveCount(0);
+    await expect(process).not.toContainText(/尚未收到当前步骤进度|正在发送|请求已接收/);
+    await page.screenshot({ path: testInfo.outputPath("before-progress.png") });
+
+    await push([{ type: "RUN_STARTED", ...run! }, { type: "CUSTOM", name: "tuantuan.user_message", value: userMessage },
+      { type: "CUSTOM", name: "tuantuan.run_timing", value: { run_id: run!.runId, started_at: new Date().toISOString() } }]);
+    await expect(process.locator(".run-elapsed")).toBeVisible();
+    await expect(process.getByRole("status")).toHaveClass("sr-only");
+    await expect(process).not.toContainText(/正在发送|请求已接收/);
+    await push([custom(planner), custom(first), custom(second)]);
     const tasks = page.getByRole("region", { name: "任务步骤" });
     const rows = tasks.getByRole("listitem");
     const log = process.getByRole("region", { name: "执行记录，可滚动查看" });
@@ -150,12 +160,15 @@ for (const routeName of ["web", "local"] as const) {
     await push([custom(organizing)]);
     await expect(process.getByRole("status")).toHaveText(`核对与交付 · ${organizing.message}`);
     await process.getByRole("button", { name: "收起思考与执行过程" }).click();
-    await push([custom(reviewing)]);
+    await push([{ type: "TEXT_MESSAGE_START", messageId: "draft", role: "assistant" },
+      { type: "TEXT_MESSAGE_CONTENT", messageId: "draft", delta: fixture.answer },
+      { type: "TEXT_MESSAGE_END", messageId: "draft" }, custom(reviewing)]);
+    await expect(page.getByText(fixture.answer, { exact: true })).toBeVisible();
     await expect(process.getByRole("status")).toHaveText(`核对与交付 · ${reviewing.message}`);
     await expect(process.locator(".run-current-content")).toHaveText(`核对与交付 · ${reviewing.message}`);
     await expect(log).toBeHidden();
     await expect(tasks).toBeVisible();
-    await process.screenshot({ path: testInfo.outputPath("run-collapsed.png") });
+    await page.screenshot({ path: testInfo.outputPath("reviewing-draft.png") });
     await process.getByRole("button", { name: "展开思考与执行过程" }).press("Enter");
     const activePhase = log.getByRole("region", { name: "核对与交付" });
     await expect(activePhase).toHaveAttribute("aria-current", "step");
