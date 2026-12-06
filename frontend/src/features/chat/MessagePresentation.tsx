@@ -112,8 +112,6 @@ export function EditMessageComposer() {
   );
 }
 
-const NO_PROGRESS_TITLE = "尚未收到当前步骤进度";
-
 const GENERIC_TASK_MESSAGE = /^(?:正在执行(?:\s+\S+)?|running|in progress)$/i;
 
 const TOOL_ACTIVITY_LABELS: Record<string, string> = {
@@ -265,8 +263,8 @@ function latestEvents(agent?: AgentRunResult) {
   return [...merged.values()];
 }
 
-/** 返回当前执行活动及短说明，历史记录使用固定标题。 */
-export function thinkingHeaderCopy(agent: AgentRunResult | undefined, streaming: boolean): { title: string; currentTask?: string } {
+/** 根据运行记录返回当前活动及短说明。运行中缺少活动时返回空对象，历史记录使用固定标题。 */
+export function thinkingHeaderCopy(agent: AgentRunResult | undefined, streaming: boolean): { title?: string; currentTask?: string } {
   if (!streaming) return { title: "思考过程" };
 
   const events = latestEvents(agent);
@@ -275,9 +273,8 @@ export function thinkingHeaderCopy(agent: AgentRunResult | undefined, streaming:
   const runningStep = runningEvent ? steps[stepIndexForEvent(steps, runningEvent)]
     : [...steps].reverse().find((step) => step.status === "running");
   const currentTool = runningEvent?.tool_name || runningStep?.tool_name;
-  const title = currentTool
-    ? (TOOL_ACTIVITY_LABELS[currentTool] ?? "正在执行任务")
-    : NO_PROGRESS_TITLE;
+  if (!currentTool) return {};
+  const title = TOOL_ACTIVITY_LABELS[currentTool] ?? "正在执行任务";
 
   const eventForTask = runningEvent && runningEvent.tool_name !== "agent_thinking" ? runningEvent : undefined;
   const liveWork = eventForTask ? workLineFromEvent(eventForTask, steps) : "";
@@ -311,7 +308,7 @@ function runPhase(event: AgentRunResult["events"][number]) {
   if (event.tool_name === "agent_thinking" && typeof event.data?.route === "string") return "分析任务";
   if (event.data?.stage === "classify" && event.tool_name === "agent_run_state") return "分析任务";
   if (event.tool_name === "agent_planner" || (event.tool_name === "agent_run_state" && event.data?.stage === "plan")) return "规划步骤";
-  if (EVIDENCE_CHECK_TOOLS.includes(event.tool_name) || ["agent_finalizer", "agent_delivery_review", "citation_validator", "image_review"].includes(event.tool_name)) return "核对与交付";
+  if (EVIDENCE_CHECK_TOOLS.includes(event.tool_name) || ["agent_finalizer", "agent_delivery_review", "delivery_validator", "citation_validator", "image_review"].includes(event.tool_name)) return "核对与交付";
   return "执行任务";
 }
 
@@ -431,8 +428,6 @@ export function RunProcess({ agent, streaming, stopping = false, content = "" }:
     : !streaming && typeof agent?.duration_ms === "number" && Number.isFinite(agent.duration_ms)
       ? Math.max(0, agent.duration_ms) : null;
   const current = thinkingHeaderCopy(agent, streaming);
-  const events = latestEvents(agent);
-  const generating = content.trim() && !events.some((event) => event.status === "running" && event.tool_name !== "agent_thinking" && !(event.tool_name === "agent_run_state" && event.data?.stage === "execute"));
   const terminalError = !streaming && agent?.status === "failed" ? agent.error?.message?.trim() : undefined;
   const entries = processEntries(agent, streaming).flatMap((entry) => {
     if (entry.event.data?.uncertain_previous_execution === true || (isUncertainWrite(agent) && entry.text === terminalError)) {
@@ -449,10 +444,13 @@ export function RunProcess({ agent, streaming, stopping = false, content = "" }:
   const evidenceDecision = latestEntry?.status === "done"
     && (EVIDENCE_CHECK_TOOLS.includes(latestEntry.tool) || latestEntry.event.data?.evidence_replan === true)
     ? latestEntry.text : "";
-  const deliveryReview = latestEntry?.tool === "agent_delivery_review" ? latestEntry.text : "";
+  const deliveryReview = latestEntry && ["agent_delivery_review", "delivery_validator"].includes(latestEntry.tool)
+    ? latestEntry.text : "";
   const phaseEvent = liveEntry ?? (evidenceDecision || deliveryReview ? latestEntry : undefined);
-  const phase = generating ? "核对与交付" : phaseEvent ? runPhase(phaseEvent.event) : undefined;
-  const activity = agent?.progress?.message || deliveryReview || (generating ? "正在生成回复" : liveEntry?.text || evidenceDecision || current.currentTask || current.title);
+  const phase = phaseEvent ? runPhase(phaseEvent.event) : undefined;
+  const generating = content.trim() && liveEntry?.tool === "agent_run_state" && liveEntry.event.data?.stage === "execute";
+  const activity = agent?.progress?.message || (generating ? "正在生成回复"
+    : liveEntry?.text || deliveryReview || evidenceDecision || current.currentTask || current.title);
   const title = streaming ? stopping ? "正在停止生成" : phase && !agent?.progress ? `${phase} · ${activity}` : activity
     : elapsed !== null ? `用时 ${formatExecutionTime(elapsed)}` : "思考与执行过程";
   // The header already describes the active image operation. Keep other
@@ -473,6 +471,7 @@ export function RunProcess({ agent, streaming, stopping = false, content = "" }:
   const expandedProcess = expanded && !compactProgress;
   const activityInDetails = streaming && !stopping && expandedProcess && phaseEvent !== undefined
     && phaseEvent.text === activity && visibleEntries.includes(phaseEvent);
+  const showProcessTitle = activityInDetails || (!title && !compactProgress);
   const failedCount = visibleEntries.filter(entry => entry.status === "failed").length;
   const blockedCount = visibleEntries.filter(entry => entry.status === "blocked").length;
   const summary = visibleEntries.length > 1 || failedCount || blockedCount
@@ -503,9 +502,9 @@ export function RunProcess({ agent, streaming, stopping = false, content = "" }:
   if (!streaming && !entries.length && !steps.length && !outcome && elapsed === null) return null;
   const headerContent = <>
     {streaming ? <span className="run-loading-indicator" aria-hidden="true"><i /><i /><i /></span> : null}
-    {activityInDetails ? <span className="run-current-content">思考与执行过程</span> : null}
-    <span className={activityInDetails ? "sr-only" : "run-current-content"} role={streaming ? "status" : undefined}
-      title={activityInDetails ? undefined : title}>{title}</span>
+    {showProcessTitle ? <span className="run-current-content">思考与执行过程</span> : null}
+    <span className={activityInDetails || !title ? "sr-only" : "run-current-content"} role={streaming ? "status" : undefined}
+      title={activityInDetails ? undefined : title}>{title || "请求进行中"}</span>
     {streaming && elapsed !== null ? <small className="run-elapsed">已用时 {formatExecutionTime(elapsed)}</small> : null}
     {outcome ? <span id={outcomeId} className={`run-process-outcome${agent?.status === "failed" ? " is-failed" : ""}`}>{outcome}</span> : null}
   </>;

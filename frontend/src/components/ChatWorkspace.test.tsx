@@ -1898,8 +1898,10 @@ describe("ChatWorkspace", () => {
       }
     ], { chatBusy: true });
 
-    expect(screen.getAllByText("尚未收到当前步骤进度").length).toBeGreaterThan(0);
-    expect(screen.queryByRole("button", { name: "尚未收到当前步骤进度" })).not.toBeInTheDocument();
+    const process = screen.getByRole("region", { name: "思考与执行过程" });
+    expect(within(process).getByRole("status")).toHaveClass("sr-only");
+    expect(within(process).queryByRole("button")).not.toBeInTheDocument();
+    expect(process).not.toHaveTextContent("尚未收到当前步骤进度");
     expect(screen.queryByText(/已识别为/)).not.toBeInTheDocument();
     expect(document.querySelector(".thinking-process-scroll")).not.toBeInTheDocument();
   });
@@ -2025,11 +2027,13 @@ describe("ChatWorkspace", () => {
     expect(screen.queryByRole("link", { name: /打开原网页/ })).not.toBeInTheDocument();
   });
 
-  it("shows a specific thinking placeholder while waiting for the first assistant token", async () => {
+  it("shows one loading indicator in the thread before assistant progress arrives", async () => {
     const props = renderChat([message], { chatBusy: true });
 
-    expect(screen.getAllByText("尚未收到当前步骤进度")).toHaveLength(1);
     const process = screen.getByRole("region", { name: "思考与执行过程" });
+    expect(process.querySelector(".run-loading-indicator")).toBeInTheDocument();
+    expect(within(process).getByRole("status")).toHaveClass("sr-only");
+    expect(process).not.toHaveTextContent("尚未收到当前步骤进度");
     expect(process.closest(".chat-thread")).not.toBeNull();
     expect(process.closest(".chat-composer")).toBeNull();
     expect(props.view.container.querySelectorAll(".message.assistant")).toHaveLength(1);

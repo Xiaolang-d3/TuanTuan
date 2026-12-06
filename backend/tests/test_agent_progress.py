@@ -96,7 +96,21 @@ def test_real_blocker_and_noncreative_tasks_can_still_ask():
 
 def test_writing_requires_an_actual_draft_even_without_tools():
     async def scenario():
-        model = ScriptedModel([
+        entered, release = asyncio.Event(), asyncio.Event()
+        streamed = []
+
+        class GatedReview(ScriptedModel):
+            async def generate(self, request):
+                if len(self.requests) == 2:
+                    entered.set()
+                    await release.wait()
+                return await super().generate(request)
+
+        async def capture(item):
+            if item.event and item.event.tool_name == "delivery_validator":
+                streamed.append(item.event)
+
+        model = GatedReview([
             ModelResponse(content=json.dumps({"kind": "content_creation", "sources": [],
                 "goal": "根据LocalDesk说明生成简历项目条目", "expects_draft": True})),
             ModelResponse(content="请补充技术栈，我可以帮你写。"),
@@ -104,10 +118,23 @@ def test_writing_requires_an_actual_draft_even_without_tools():
             ModelResponse(content="LocalDesk｜独立开发：构建本地优先的AI工作台，支持对话和文件管理。技术栈待补充。"),
             ModelResponse(content='{"complete":true,"reason":"已交付基于已知事实的项目初稿"}'),
         ])
-        result = await runtime_for(model).run("写简历项目条目：LocalDesk由我独立开发，是支持对话和文件管理的本地优先AI工作台。")
+        task = asyncio.create_task(runtime_for(model).run(
+            "写简历项目条目：LocalDesk由我独立开发，是支持对话和文件管理的本地优先AI工作台。",
+            event_callback=capture,
+        ))
+        try:
+            await asyncio.wait_for(entered.wait(), 3)
+            assert [(event.status, event.message) for event in streamed] == [("running", "正在核对草稿")]
+        finally:
+            release.set()
+            result = await task
         assert result.status == "done" and "LocalDesk｜独立开发" in result.content
         checks = [event for event in result.events if event.tool_name == "delivery_validator"]
-        assert [event.status for event in checks] == ["running", "done"]
+        assert [event.status for event in checks] == ["failed", "done"]
+        assert [(event.tool_call_id, event.status) for event in streamed] == [
+            (checks[0].tool_call_id, "running"), (checks[0].tool_call_id, "failed"),
+            (checks[1].tool_call_id, "running"), (checks[1].tool_call_id, "done"),
+        ]
         assert result.plan.expected_output == "根据LocalDesk说明生成简历项目条目"
         assert not model.requests[2].tools and "evidence" in model.requests[2].messages[-1].content
     asyncio.run(scenario())
