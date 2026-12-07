@@ -5,7 +5,7 @@ import { AttachmentPreviewContext, AttachmentPreviewDialog } from "../features/c
 import { DocumentReviewPanel } from "../features/chat/DocumentReviewPanel";
 import { AssetOriginalContext, LatestGeneratedImageContext, ProposalGalleryContext } from "../features/chat/GeneratedImage";
 import { AttachmentThumbnailContext } from "../features/chat/HistoryAttachment";
-import { ActiveTaskStepsContext, DeleteTurnContext, QuoteSelectionContext, ResearchPanel, ResearchPanelActionsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
+import { DeleteTurnContext, QuoteSelectionContext, ResearchPanel, ResearchPanelActionsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
 import { ResultDialog } from "../features/chat/ResultDialog";
 import { DocumentActionsContext, ResultActionsContext } from "../features/chat/result-types";
 import type { AgentRunResult, ChatClarification, ChatClarificationOption, ChatMessage, ChatWorkspaceProps } from "../features/chat/types";
@@ -63,7 +63,6 @@ type ChatWorkspaceContentProps = ChatWorkspaceProps & {
 function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWorkspaceContentProps) {
   const { pendingAttachments, previewUrls, localFiles, uploadingPreview } = attachments;
   const conversationId = props.currentConversationId;
-  const [taskStepsHost, setTaskStepsHost] = useState<HTMLDivElement | null>(null);
   const [presentationContent, setPresentationContent] = useState<{ conversationId: number; hasContent: boolean } | null>(null);
   const [reviewContent, setReviewContent] = useState<{ conversationId: number | null; hasContent: boolean } | null>(null);
   const handleReviewContentChange = useCallback((hasContent: boolean) => {
@@ -149,7 +148,6 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           </div>
           {props.workspaceActions}
         </header>
-        <ActiveTaskStepsContext.Provider value={taskStepsHost}>
         <ChatThread
           messages={props.messages}
           chatBusy={props.chatBusy}
@@ -165,7 +163,6 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           {presentationService && conversationId ? <PresentationChat service={presentationService} conversationId={conversationId} request={pptSelected && !quickMode ? 1 : 0} hideStoredForm={quickMode} modelScope={modelScope} disabled={Boolean(props.modelSelectionBusy)} submittedJob={submittedJob} onReuseQuick={reuseQuickPpt} onContentChange={handlePresentationContentChange} onOpenModelSettings={() => props.onOpenModelSettings?.()} /> : null}
           {props.documentReviewService && conversationId ? <DocumentReviewPanel service={props.documentReviewService} conversationId={conversationId} attachments={[...props.messages.flatMap(message => message.payload?.attachments ?? []), ...pendingAttachments]} onContentChange={handleReviewContentChange} /> : null}
         </ChatThread>
-        </ActiveTaskStepsContext.Provider>
         <ChatComposer
           {...props}
           composer={composer}
@@ -180,7 +177,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           hasClarification={Boolean(clarification)}
           webSearchActive={webSearchActive}
           modelFeedback={hasConversationContent ? null : modelFeedback}
-          notices={<><ChatComposerStatus {...props} clarification={clarification} webSearchActive={webSearchActive} /><div ref={setTaskStepsHost} className="composer-task-steps" /></>}
+          notices={<ChatComposerStatus {...props} clarification={clarification} webSearchActive={webSearchActive} />}
           attachmentPreview={expandedPreview ? (
             <AttachmentPreviewDialog attachment={expandedPreview} localFile={localFiles[expandedPreview.id]} loadOriginal={props.onLoadAttachment} onEditGeneratedImage={props.onEditGeneratedImage} gallery={gallery} onNavigate={setExpandedPreview} onClose={() => setExpandedPreview(null)} />
           ) : null}
