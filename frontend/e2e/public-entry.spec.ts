@@ -11,6 +11,15 @@ test("the sign-in page adapts to desktop and mobile and the product page opens d
   await mkdir(evidenceDir, { recursive: true });
   await page.goto("/");
 
+  const favicon = page.locator('link[rel="icon"]');
+  await expect(favicon).toHaveAttribute("href", "/tuantuan-mark.svg");
+  const mark = await page.request.get("/tuantuan-mark.svg");
+  expect(mark.ok()).toBe(true);
+  const markSource = await mark.text();
+  const loginMark = page.locator(".auth-wordmark svg path");
+  await expect(loginMark).toBeVisible();
+  expect(markSource).toContain(`d="${await loginMark.getAttribute("d")}"`);
+
   for (const viewport of [{ width: 1280, height: 900 }, { width: 768, height: 900 }, { width: 375, height: 812 }]) {
     await page.setViewportSize(viewport);
     const signIn = page.getByRole("form", { name: "欢迎登录" });
