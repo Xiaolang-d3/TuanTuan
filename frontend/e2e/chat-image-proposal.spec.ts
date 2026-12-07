@@ -121,7 +121,7 @@ test("chat image request generates directly without a confirmation card", async 
       await expect(beam).toHaveCSS("background-image", /^radial-gradient\(/);
     }
   }
-  for (const [theme, accent] of [["light", "rgb(38, 38, 38)"], ["dark", "rgb(237, 237, 237)"], ["blue", "rgb(46, 144, 224)"]]) {
+  for (const [theme, accent] of [["light", "rgb(38, 38, 38)"], ["dark", "rgb(237, 237, 237)"]]) {
     await page.locator("html").evaluate((root, value) => { root.dataset.theme = value; }, theme);
     await expect(progress).toHaveCSS("color", accent);
     const dots = await waterfall.evaluate(node => getComputedStyle(node, "::after").backgroundImage);

@@ -215,7 +215,7 @@ test("skills center lists one image skill on mobile and Works still opens the im
   expect(writes).toEqual([]);
 });
 
-for (const theme of ["light", "dark", "blue"] as const) {
+for (const theme of ["light", "dark"] as const) {
   test(`sidebar account and logo control remain reachable in ${theme}`, async ({ page }, testInfo) => {
     await page.addInitScript(value => localStorage.setItem("tuantuan-theme", value), theme);
     await page.setViewportSize({ width: 874, height: 770 });

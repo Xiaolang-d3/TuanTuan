@@ -403,9 +403,9 @@ describe("AuthGate", () => {
     expect(screen.getByRole("status")).toHaveTextContent("登录已到期");
   });
 
-  it.each(["light", "dark", "blue"] as const)("switches the saved %s theme from the public navigation and preserves it on remount", async initial => {
-    const labels = { light: "浅色", dark: "深色", blue: "主题色蓝" } as const;
-    const nextFor = { light: "dark", dark: "blue", blue: "light" } as const;
+  it.each(["light", "dark"] as const)("switches the saved %s theme from the public navigation and preserves it on remount", async initial => {
+    const labels = { light: "浅色", dark: "深色" } as const;
+    const nextFor = { light: "dark", dark: "light" } as const;
     const labelFor = (value: keyof typeof labels) => `当前${labels[value]}，点击切换到${labels[nextFor[value]]}`;
     localStorage.setItem(THEME_STORAGE_KEY, initial);
     vi.stubGlobal("fetch", vi.fn(async () => authConfig()));
@@ -487,7 +487,7 @@ describe("AuthGate", () => {
     expect(screen.queryByLabelText("保持登录")).not.toBeInTheDocument();
     expect(screen.getByText("账户、资料和对话只保存在这台设备上，不是云端账号。")).toBeInTheDocument();
     expect(screen.getByRole("main")).toHaveClass("auth-gate");
-    expect(screen.getByRole("heading", { name: "团团" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "TuanTuan" })).toBeInTheDocument();
     expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
     expect(screen.queryByText(/沉淀到你的本地知识库/)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "关于 团团" })).not.toBeInTheDocument();
@@ -715,7 +715,7 @@ describe("AuthGate", () => {
     expect(screen.getByText("请输入有效的邮箱地址")).toBeInTheDocument();
     expect(email).toHaveAttribute("aria-invalid", "true");
 
-    fireEvent.click(screen.getByRole("button", { name: "已有账号？ 去登录" }));
+    fireEvent.click(screen.getByRole("button", { name: "切换到登录" }));
     expect(email).toHaveValue("legacy-owner");
     expect(email).toHaveAttribute("aria-invalid", "false");
     expect(screen.queryByText("请输入有效的邮箱地址")).not.toBeInTheDocument();

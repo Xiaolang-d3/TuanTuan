@@ -23,17 +23,20 @@ it("applies and persists the same document theme across page remounts", () => {
   expect(screen.getByRole("radio", { name: /深色/ })).toBeChecked();
   fireEvent.click(screen.getByRole("radio", { name: /浅色/ }));
   expect(document.documentElement).toHaveAttribute("data-theme", "light");
-  fireEvent.click(screen.getByRole("radio", { name: /主题色蓝/ }));
-  expect(document.documentElement).toHaveAttribute("data-theme", "blue");
   expect(document.documentElement.style.colorScheme).toBe("light");
-  expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("blue");
+  expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
 });
-it("starts on the light theme and switches to the brand-blue theme", () => {
-  render(<Page />);
+it("shows only light and dark and falls back to light for a saved blue theme", () => {
+  localStorage.setItem(THEME_STORAGE_KEY, "blue");
+  localStorage.setItem("tuantuan-home-theme:account-a", "dark");
+  render(<ThemeProvider><Migration account="account-a" /><AppearanceSettingsPage /></ThemeProvider>);
+  expect(screen.getAllByRole("radio")).toHaveLength(2);
   expect(screen.getByRole("radio", { name: /浅色/ })).toBeChecked();
-  fireEvent.click(screen.getByRole("radio", { name: /主题色蓝/ }));
-  expect(document.documentElement).toHaveAttribute("data-theme", "blue");
-  expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("blue");
+  expect(document.documentElement).toHaveAttribute("data-theme", "light");
+  fireEvent.click(screen.getByRole("button", { name: "迁移" }));
+  expect(document.documentElement).toHaveAttribute("data-theme", "light");
+  fireEvent.click(screen.getByRole("radio", { name: /深色/ }));
+  expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
 });
 it("syncs another tab's preference and safely falls back for invalid values", () => {
   localStorage.setItem(THEME_STORAGE_KEY, "unknown");

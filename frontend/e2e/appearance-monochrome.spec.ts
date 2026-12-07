@@ -108,8 +108,8 @@ for (const theme of ["light", "dark"] as const) {
     await page.setViewportSize({ width: 320, height: 568 });
     await page.goto("/");
     await expect(page.getByLabel("邮箱", { exact: true })).toBeVisible();
-    const next = theme === "dark" ? "blue" : "dark";
-    const nextLabel = next === "dark" ? /深色/ : /主题色蓝/;
+    const next = theme === "dark" ? "light" : "dark";
+    const nextLabel = next === "dark" ? /深色/ : /浅色/;
     const toggle = page.getByRole("button", { name: /点击切换到/ });
     await expect(toggle).toBeInViewport();
     const brand = (await page.locator(".auth-wordmark").boundingBox())!;
@@ -130,8 +130,6 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.locator(".app-shell")).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme", next);
     const sidebarToggle = page.locator(".sidebar-theme-toggle");
-    await sidebarToggle.click();
-    await expect(page.locator("html")).toHaveAttribute("data-theme", theme === "dark" ? "light" : "blue");
     await sidebarToggle.click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await page.goto("/#/settings/appearance");

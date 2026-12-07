@@ -72,7 +72,7 @@ test("the QQ login entry is visible while QQ authorization is unavailable", asyn
   await expect(button).toBeVisible();
   await expect(button).toBeDisabled();
   const icon = (await button.locator("img").boundingBox())!;
-  expect(icon.width).toBeGreaterThanOrEqual(20);
+  expect(icon.width).toBe(18);
   expect(icon.height).toBe(icon.width);
   await expect(button).toHaveAccessibleDescription("");
   await expect(page.getByText(/QQ 登录暂未开通/)).toHaveCount(0);
@@ -81,7 +81,7 @@ test("the QQ login entry is visible while QQ authorization is unavailable", asyn
   await expect(emailField).toHaveAttribute("placeholder", "请输入邮箱");
   await expect(emailField).not.toBeFocused();
   await expect(page.getByLabel("密码", { exact: true })).toHaveAttribute("placeholder", "请输入密码");
-  for (const theme of ["light", "dark", "blue"]) {
+  for (const theme of ["light", "dark"]) {
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     const contrast = await page.evaluate(() => {
       function luminance(color: string) {
@@ -133,17 +133,19 @@ test("the QQ login entry is visible while QQ authorization is unavailable", asyn
       const password = await page.getByLabel("密码", { exact: true }).boundingBox();
       const card = await page.locator(".auth-card").boundingBox();
       const otherOptions = await page.getByText("其他登录方式", { exact: true }).boundingBox();
-      const modeSwitch = await page.getByRole("button", { name: /立即注册/ }).boundingBox();
+      await expect(page.getByRole("button", { name: "切换到注册" })).toBeInViewport();
+      const help = await page.getByRole("navigation", { name: "登录帮助" }).boundingBox();
       expect(card).not.toBeNull();
-      if (width <= 860) expect(card!.x + card!.width / 2).toBeCloseTo(width / 2, 0);
+      if (width < 1024) expect(card!.x + card!.width / 2).toBeCloseTo(width / 2, 0);
       expect(primary).not.toBeNull();
       expect(email).toMatchObject({ x: primary?.x, width: primary?.width });
       expect(password).toMatchObject({ x: primary?.x, width: primary?.width, height: email?.height });
       expect(primary!.width).toBeLessThanOrEqual(card!.width);
-      expect(entry).toMatchObject({ x: primary?.x, width: primary?.width });
+      expect(entry!.x).toBeGreaterThanOrEqual(primary!.x);
+      expect(entry!.x + entry!.width).toBeLessThanOrEqual(primary!.x + primary!.width);
       expect(entry!.height).toBeGreaterThanOrEqual(44);
       expect(otherOptions!.y).toBeGreaterThan(primary!.y + primary!.height);
-      expect(modeSwitch!.y).toBeGreaterThanOrEqual(entry!.y + entry!.height);
+      expect(help!.y).toBeGreaterThanOrEqual(entry!.y + entry!.height);
       await page.screenshot({ path: resolve(output, `login-redesign-${theme}-${width}.png`), fullPage: true });
     }
     await page.getByRole("button", { name: /点击切换到/ }).click();
@@ -165,7 +167,7 @@ test("email and QQ entry points remain reachable on desktop and mobile", async (
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await page.screenshot({ path: resolve(output, `login-${width}.png`), fullPage: true });
   }
-  await page.getByRole("button", { name: /没有账号/ }).click();
+  await page.getByRole("button", { name: "切换到注册" }).click();
   const qqRegistration = page.getByRole("button", { name: "使用 QQ 注册" });
   await expect(qqRegistration).toHaveText("QQ 注册");
   await qqRegistration.click();
