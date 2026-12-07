@@ -102,6 +102,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   const [password, setPassword] = useState("");
   const [useEmailCode, setUseEmailCode] = useState(false);
   const [codeRequested, setCodeRequested] = useState(false);
+  const [requestingEmailCode, setRequestingEmailCode] = useState(false);
   const [code, setCode] = useState("");
   const showEmailOtp = config?.email_otp_available === true && !creating && !bindingQq && !config.setup_required;
   const emailOtp = showEmailOtp && useEmailCode;
@@ -341,6 +342,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
     const controller = new AbortController();
     submitController.current = controller;
     setBusy(true);
+    setRequestingEmailCode(requestingCode);
     setError("");
     setErrorKind("");
     try {
@@ -631,6 +633,11 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
                 <p>{qqEnabled ? "已绑定 QQ 的账号可以通过 QQ 登录。其他账号请联系团团支持。" : "请联系团团支持，获取账号恢复帮助。"}</p>
               </details>}
             </div>
+          ) : null}
+          {emailOtp && (codeRequested || (busy && requestingEmailCode)) ? (
+            <p className="auth-notice" role="status">
+              {busy && requestingEmailCode ? "正在提交验证码请求…" : error ? "" : "验证码请求已受理。若一直未收到邮件，已有密码账号请先用密码登录，再到「设置 → 账号」开通邮箱验证码登录。"}
+            </p>
           ) : null}
           {error && !fieldErrors.password ? (
             <p className="auth-error" role="alert">

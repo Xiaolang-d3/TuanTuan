@@ -51,8 +51,6 @@ def _configured(settings: Settings) -> bool:
     return bool(
         settings.email_otp_enabled
         and len(settings.email_otp_secret.get_secret_value()) >= 32
-        and settings.email_otp_daily_budget
-        and settings.email_otp_total_budget
         and settings.email_otp_smtp_host
         and settings.email_otp_smtp_username
         and settings.email_otp_smtp_password.get_secret_value()
@@ -61,7 +59,7 @@ def _configured(settings: Settings) -> bool:
 
 
 def email_otp_available() -> bool:
-    """返回是否已配置验证码服务与发信额度。"""
+    """返回是否已开启并配置验证码服务。"""
     return _configured(get_settings())
 
 
@@ -186,13 +184,13 @@ def issue_email_otp(
         ).fetchone()
         if email_usage[0] >= 5 or (email_usage[1] is not None and email_usage[1] > now - 60):
             return False
-        # DirectMail 的每日额度按北京时间统计。
+        # 同一邮箱的登录、注册和开通验证码共用每日额度，按北京时间零点重算。
         day_start = (now + 28_800) // 86_400 * 86_400 - 28_800
-        sent_total, sent_today = conn.execute(
-            "SELECT COUNT(*), COUNT(CASE WHEN reserved_at >= ? THEN 1 END) FROM auth_email_otp_sends",
-            (day_start,),
-        ).fetchone()
-        if sent_total >= settings.email_otp_total_budget or sent_today >= settings.email_otp_daily_budget:
+        sent_today = conn.execute(
+            "SELECT COUNT(*) FROM auth_email_otp_sends WHERE email_hash = ? AND reserved_at >= ?",
+            (email_hash, day_start),
+        ).fetchone()[0]
+        if sent_today >= 30:
             return False
 
         code = f"{secrets.randbelow(1_000_000):06d}"

@@ -128,9 +128,14 @@ describe("AuthGate", () => {
   });
 
   it("clears the code step when the email or login method changes", async () => {
+    let finishResend!: (response: Response) => void;
+    const pendingResend = new Promise<Response>((resolve) => { finishResend = resolve; });
+    const requestCode = vi.fn<() => Response | Promise<Response>>(() => Response.json({ ok: true }))
+      .mockReturnValueOnce(Response.json({ ok: true }))
+      .mockReturnValueOnce(pendingResend);
     const fetchMock = noCookieOnRestore((input) => String(input).endsWith("/auth/config")
       ? Response.json({ setup_required: false, email_otp_available: true })
-      : Response.json({ ok: true }));
+      : requestCode());
     vi.stubGlobal("fetch", fetchMock);
     render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
     const switchToCode = await screen.findByRole("button", { name: "使用邮箱验证码登录" });
@@ -138,9 +143,15 @@ describe("AuthGate", () => {
     fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "owner@example.com" } });
     fireEvent.click(screen.getByRole("button", { name: "获取验证码" }));
     const code = await screen.findByLabelText("邮箱验证码");
+    const resend = screen.getByRole("button", { name: "重新获取验证码" });
+    expect(screen.getByRole("status")).toHaveTextContent("验证码请求已受理");
     fireEvent.change(code, { target: { value: "012345" } });
-    fireEvent.click(screen.getByRole("button", { name: "重新获取验证码" }));
-    await waitFor(() => expect(code).toBeEnabled());
+    fireEvent.click(resend);
+    expect(resend).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("正在提交验证码请求");
+    finishResend(Response.json({ ok: true }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("验证码请求已受理"));
+    expect(resend).toBeEnabled();
     expect(code).toHaveValue("012345");
     fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "other@example.com" } });
     expect(screen.queryByLabelText("邮箱验证码")).not.toBeInTheDocument();
