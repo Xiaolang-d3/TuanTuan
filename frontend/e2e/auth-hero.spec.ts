@@ -2,36 +2,52 @@ import { resolve } from "node:path";
 import { expect, test, type Page } from "./test-fixtures";
 import { hostedHome, icpNumber, mockHostedSite } from "./hosted-site";
 
-const evidenceDir = resolve(import.meta.dirname, "../../output/playwright/login-orbit");
+const evidenceDir = resolve(import.meta.dirname, "../../output/playwright/auralis-login");
+
+test.use({ deviceScaleFactor: 2 });
 
 async function checkLayout(page: Page, width: number) {
-  await expect(page.locator(".auth-wordmark img")).toHaveAttribute("src", "/tuantuan-mark.svg");
+  const brand = page.getByRole("heading", { name: "TuanTuan", exact: true });
+  const logo = brand.locator("svg.final-brand-icon");
+  await expect(logo).toBeVisible();
+  await expect(logo.locator(".auth-brand-gradient-end")).toHaveCSS("stop-color", (await page.locator("html").getAttribute("data-theme")) === "dark" ? "rgb(109, 166, 244)" : "rgb(78, 125, 224)");
+  if (width >= 768) await expect(page.getByText("欢迎回到 TuanTuan", { exact: true })).toBeVisible();
   const art = page.locator(".auth-artwork");
   const form = page.getByRole("form", { name: "欢迎登录" });
-  await expect(art.locator(".tt-robot")).toHaveAttribute("src", /\/assets\/auth-orbit-robot-[\w-]+\.webp/);
-  await expect(art.getByRole("button", { name: "和团团打招呼" })).toBeInViewport();
   await expect(form).toBeInViewport();
   const card = (await form.boundingBox())!;
+  await expect(art).toBeVisible();
+  await expect(art).toHaveAttribute("viewBox", "0 0 1920 1080");
+  await expect(art.locator(".auth-wave")).toHaveCount(3);
+  await expect(art).toHaveCSS("pointer-events", "none");
+  await expect(art).toHaveAttribute("preserveAspectRatio", "xMidYMid slice");
+  await expect(form).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   const artwork = (await art.boundingBox())!;
-  if (width > 860) {
+  expect(artwork.x).toBe(0);
+  expect(artwork.y).toBe(0);
+  expect(artwork.width).toBe(width);
+  expect(artwork.height).toBe(page.viewportSize()!.height);
+  if (width >= 1024) {
     expect(card.x + card.width / 2).toBeGreaterThan(width / 2);
   } else {
-    expect(card.y).toBeGreaterThanOrEqual(artwork.y + artwork.height - 4);
     expect(card.x + card.width / 2).toBeCloseTo(width / 2, 0);
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 }
 
 const viewports = [
-  { width: 1672, height: 941 }, { width: 1440, height: 900 }, { width: 1024, height: 640 },
+  { width: 1920, height: 1080 }, { width: 1366, height: 768 }, { width: 1024, height: 640 },
   { width: 768, height: 1024 }, { width: 600, height: 700 }, { width: 430, height: 764 },
   { width: 390, height: 844 }, { width: 320, height: 568 },
 ];
 
-for (const theme of ["light", "dark", "blue"]) {
-  for (const size of theme === "blue" ? [viewports[1], viewports[3], viewports[6]] : viewports) {
+for (const theme of ["light", "dark"]) {
+  for (const size of viewports) {
     test(`${theme} login at ${size.width}×${size.height} keeps sign-in controls and public links reachable`, async ({ page, baseURL }) => {
       await mockHostedSite(page, baseURL);
+      await page.route("**/auth/config", route => route.fulfill({
+        json: { enabled: true, setup_required: false, registration_open: true, qq_enabled: true, email_otp_available: true }
+      }));
       await page.addInitScript(value => localStorage.setItem("tuantuan-theme", value), theme);
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.setViewportSize(size);
@@ -51,42 +67,47 @@ for (const theme of ["light", "dark", "blue"]) {
       const registration = footer.getByRole("link", { name: icpNumber });
       await registration.scrollIntoViewIfNeeded();
       await expect(registration).toBeInViewport();
-      const original = size.width === 1672 ? "wide" : size.width === 430 ? "mobile" : undefined;
-      if (original) {
-        const robot = page.locator(".tt-robot");
-        await expect(robot).toHaveJSProperty("naturalWidth", 1124);
-        await page.screenshot({ path: resolve(evidenceDir, `${theme}-${original}.png`), animations: "disabled" });
+      const capture = size.width === 1920 ? "desktop" : size.width === 430 ? "mobile" : undefined;
+      if (capture) {
+        await page.screenshot({ path: resolve(evidenceDir, `${theme}-${capture}.png`), animations: "disabled" });
       }
     });
   }
 }
 
-test("the mascot reacts to the real form and keeps its focus behavior with reduced motion", async ({ page, baseURL }) => {
+test("the hero stays decorative and keyboard validation returns focus to the form", async ({ page, baseURL }) => {
   await mockHostedSite(page, baseURL);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(hostedHome);
-  const stage = page.locator(".tt-stage");
-  await expect(stage.locator(".tt-avatar")).toHaveCSS("animation-name", "none");
-  await page.getByRole("combobox", { name: "邮箱" }).focus();
-  await expect(stage).toHaveAttribute("data-state", "attentive");
-  await page.getByLabel("密码", { exact: true }).focus();
-  await expect(stage).toHaveAttribute("data-state", "private");
-  await page.getByRole("button", { name: "登录", exact: true }).click();
-  await expect(stage).toHaveAttribute("data-state", "concerned");
-  await expect(page.getByRole("combobox", { name: "邮箱" })).toBeFocused();
-  const greet = page.getByRole("button", { name: "和团团打招呼" });
-  await greet.focus();
-  await greet.press("Enter");
-  await expect(stage).toHaveAttribute("data-state", "wink");
-  await expect(stage).toHaveAttribute("data-state", "cheerful");
+  const art = page.locator(".auth-artwork");
+  await expect(art).toHaveAttribute("aria-hidden", "true");
+  const wave = art.locator(".auth-wave path").first();
+  const initial = await wave.getAttribute("d");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(wave).not.toHaveAttribute("d", initial!);
+  await expect(art).toHaveCSS("animation-name", "none");
+  const login = page.getByRole("button", { name: "切换到登录" });
+  const register = page.getByRole("button", { name: "切换到注册" });
+  const email = page.getByRole("combobox", { name: "邮箱" });
+  await login.press("ArrowRight");
+  await expect(register).toBeFocused();
+  await expect(register).toHaveAttribute("aria-pressed", "true");
+  await register.press("ArrowLeft");
+  await expect(login).toHaveAttribute("aria-pressed", "true");
+  await register.focus();
+  await page.keyboard.press("Tab");
+  await expect(email).toBeFocused();
+  await page.getByRole("button", { name: "登录", exact: true }).press("Enter");
+  await expect(email).toBeFocused();
+  await expect(page.getByText("请输入邮箱", { exact: true })).toBeVisible();
 });
 
-test("the login layout switches at 861px and keeps keyboard controls usable", async ({ page, baseURL }) => {
+test("the login layout switches at 1024px and keeps keyboard controls usable", async ({ page, baseURL }) => {
   await mockHostedSite(page, baseURL);
-  await page.setViewportSize({ width: 861, height: 900 });
+  await page.setViewportSize({ width: 1024, height: 900 });
   await page.goto(hostedHome);
-  for (const width of [861, 860, 861]) {
+  for (const width of [1024, 1023, 1024]) {
     await page.setViewportSize({ width, height: 900 });
     await checkLayout(page, width);
   }
@@ -121,5 +142,10 @@ test("the login layout switches at 861px and keeps keyboard controls usable", as
     await page.keyboard.press("Escape");
     await expect(group).toBeHidden();
     await expect(trigger).toBeFocused();
+  }
+
+  for (const [label, theme] of [["深色", "dark"], ["浅色", "light"]]) {
+    await page.getByRole("button", { name: new RegExp(`切换到${label}$`) }).press("Enter");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   }
 });

@@ -1,5 +1,5 @@
 import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
-import { Eye, EyeOff, Lock, Mail, Moon, Sun, UserRound } from "lucide-react";
+import { Eye, EyeOff, Lock, Mail, Moon, Sun } from "lucide-react";
 import qqConnectLogo from "./qq-connect-logo.png";
 import { ApiError, createApiClient } from "../api/client";
 import { COOKIE_SESSION_MARKER, SESSION_HEADER, supportsCookieSession } from "../api/sessionHeaders";
@@ -8,10 +8,9 @@ import { useAuthSession } from "../features/auth/useAuthSession";
 import { beginQq, canUseQq, clearQqReturn, finishQq, readQqReturn } from "../features/auth/qq";
 import { privacyPolicyHash, publicFeedbackUrl } from "../routing";
 import { AuthEmailInput } from "./AuthEmailInput";
-import { AuthLoginMascot } from "./AuthLoginMascot";
-import { AuthBrandIcon, AuthScene } from "./AuthScene";
+import { AuthFlowScene } from "./AuthFlowScene";
 import { readStorageItem, removeStorageItem, writeStorageItem } from "../storage";
-import { PublicSiteFooter } from "./PublicSiteFooter";
+import { PublicSiteFooter, PublicSiteLinks } from "./PublicSiteFooter";
 import { QqGroupEntry } from "./QqGroupEntry";
 import { ThemeToggleButton } from "./ThemeToggleButton";
 import { PasswordGuidance } from "./PasswordGuidance";
@@ -119,7 +118,6 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   const submitController = useRef<AbortController | null>(null);
   const focusAfterSubmit = useRef<keyof FieldErrors | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-  const [mascotReaction, setMascotReaction] = useState<{ expression: "concerned" | "cheerful" } | null>(null);
   const emailInputRef = useRef<HTMLInputElement>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
   const codeInputRef = useRef<HTMLInputElement>(null);
@@ -336,12 +334,10 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
     }
     setFieldErrors(nextFields);
     if (Object.keys(nextFields).length) {
-      setMascotReaction({ expression: "concerned" });
       setError("");
       focusFirstInvalid(nextFields);
       return;
     }
-    setMascotReaction({ expression: "cheerful" });
     const controller = new AbortController();
     submitController.current = controller;
     setBusy(true);
@@ -458,8 +454,12 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   const submittingLabel = emailOtp && !codeRequested ? "正在发送…" : bindingQq ? "正在登录并绑定…" : creating ? "正在创建…" : "正在登录…";
   return (
     <AuthGateShell>
-      <AuthLoginMascot reaction={mascotReaction} />
-      <div className="auth-shell">
+      <div className="auth-layout">
+        <div className="auth-welcome">
+          <p className="auth-welcome-title">欢迎回到 <strong lang="en">TuanTuan</strong></p>
+          <p className="auth-welcome-copy">让创造与灵感，自然流动</p>
+        </div>
+        <div className="auth-shell">
         {choosingQq ? <section className="auth-card" aria-labelledby="auth-qq-choice-title" aria-busy={busy}>
           <div className="auth-heading">
             <h2 id="auth-qq-choice-title" className="auth-form-title" ref={qqChoiceHeadingRef} tabIndex={-1}>继续使用 QQ</h2>
@@ -472,10 +472,18 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
             {busy ? "正在创建…" : "创建新账号"}
           </button>
           <p className="auth-mode-switch"><button type="button" disabled={busy} onClick={dismissQqReturn}>返回登录</button></p>
+          <PublicSiteLinks links={authSupportLinks} label="登录帮助" />
         </section> : <form className="auth-card" onSubmit={(event) => void submit(event)} noValidate aria-busy={busy} aria-labelledby="auth-form-title">
           <h2 className={showModeButtons ? "auth-visually-hidden" : "auth-form-title"} id="auth-form-title">{title}</h2>
           {showModeButtons ? (
-            <div className="auth-mode-buttons" role="group" aria-label="账号操作">
+            <div className="auth-mode-buttons" role="group" aria-label="账号操作" onKeyDown={(event) => {
+              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+              const next = event.currentTarget.querySelector<HTMLButtonElement>('button[aria-pressed="false"]:enabled');
+              if (!next) return;
+              event.preventDefault();
+              next.focus();
+              next.click();
+            }}>
               <button type="button" aria-label="切换到登录" aria-pressed={!registering} disabled={busy || qqBusy} onClick={() => switchMode(false)}>登录</button>
               <button type="button" aria-label="切换到注册" aria-pressed={registering} disabled={busy || qqBusy} onClick={() => switchMode(true)}>注册</button>
             </div>
@@ -486,7 +494,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
           <div className="auth-fields">
             <div className="auth-field">
               <div className="auth-field-with-icon">
-                <UserRound className="auth-field-icon" size={21} aria-hidden="true" />
+                <Mail className="auth-field-icon" size={20} aria-hidden="true" />
                 <AuthEmailInput
                   inputRef={emailInputRef}
                   registering={creating}
@@ -650,7 +658,9 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
                       emailInputRef.current?.focus();
                     }}
                   >
-                    {emailOtp ? <Lock aria-hidden="true" /> : <Mail aria-hidden="true" />}
+                    <span className="auth-option-icon">
+                      {emailOtp ? <Lock aria-hidden="true" /> : <Mail aria-hidden="true" />}
+                    </span>
                     {emailOtp ? "密码登录" : "邮箱验证码"}
                   </button>
                 ) : null}
@@ -663,7 +673,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
                     aria-busy={qqBusy}
                     onClick={() => void startQq()}
                   >
-                    <img src={qqConnectLogo} alt="" />
+                    <span className="auth-option-icon"><img src={qqConnectLogo} alt="" /></span>
                     {creating ? "QQ 注册" : "QQ 登录"}
                   </button>
                 ) : null}
@@ -671,21 +681,17 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
               {qqBusy ? <p className="auth-notice" role="status">正在前往 QQ…</p> : null}
             </div>
           ) : null}
-          {bindingQq || creating || config?.registration_open !== false ? (
+          {bindingQq || pendingCreation ? (
             <p className="auth-mode-switch">
-              {bindingQq ? (
-                <button type="button" onClick={() => { switchMode(false); setBindingQq(false); }} disabled={busy}>返回上一步</button>
-              ) : pendingCreation ? (
-                <button type="button" onClick={() => switchMode(false)} disabled={busy}>返回登录</button>
-              ) : registering ? (
-                <button type="button" onClick={() => switchMode(false)} disabled={busy || qqBusy}>已有账号？ <strong>去登录</strong></button>
-              ) : (
-                <button type="button" onClick={() => switchMode(true)} disabled={busy || qqBusy}>还没有账号？ <strong>立即注册</strong></button>
-              )}
+              <button type="button" onClick={() => { switchMode(false); setBindingQq(false); }} disabled={busy}>
+                {bindingQq ? "返回上一步" : "返回登录"}
+              </button>
             </p>
           ) : null}
           {!showQq && config?.email_otp_available !== true && !bindingQq ? <p className="auth-local-note"><Lock size={13} aria-hidden="true" /><span>账户、资料和对话只保存在这台设备上，不是云端账号。</span></p> : null}
+          <PublicSiteLinks links={authSupportLinks} label="登录帮助" />
         </form>}
+        </div>
       </div>
     </AuthGateShell>
   );
@@ -700,26 +706,38 @@ function suppressBackgroundDoubleClick(event: { target: EventTarget | null; prev
   event.preventDefault();
 }
 
+const authSupportLinks = [
+  { href: privacyPolicyHash, label: "隐私政策" },
+  { href: publicFeedbackUrl, label: "帮助与反馈", external: true },
+];
+
 function AuthGateShell({ status = false, children }: { status?: boolean; children: ReactNode }) {
   return (
     <main className={status ? "auth-gate auth-gate-status" : "auth-gate"} onDoubleClick={suppressBackgroundDoubleClick}>
-      <AuthScene />
       <header className="auth-header">
         <div className="auth-brand">
-          <h1 className="auth-wordmark"><AuthBrandIcon />团团</h1>
-          <span className="final-brand-sep" aria-hidden="true" />
-          <span className="final-brand-caption">AI 智能体平台</span>
+          <h1 className="auth-wordmark" lang="en">
+            <svg className="final-brand-icon" viewBox="-3 -2 59 31" aria-hidden="true" focusable="false">
+              <defs>
+                <linearGradient id="auth-brand-gradient">
+                  <stop className="auth-brand-gradient-start" />
+                  <stop className="auth-brand-gradient-end" offset="1" />
+                </linearGradient>
+              </defs>
+              <path d="M28 12C21 4 13 3 7 8C-4 18 7 29 17 23L36 7C46-1 56 8 52 17C48 26 39 26 31 19"
+                fill="none" stroke="url(#auth-brand-gradient)" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            TuanTuan
+          </h1>
         </div>
         <nav className="auth-public-nav" aria-label="公共导航">
           <QqGroupEntry />
           <ThemeToggleButton className="auth-theme-toggle" icons={{ light: Moon, dark: Sun }} />
         </nav>
       </header>
+      {!status ? <AuthFlowScene /> : null}
       {children}
-      <PublicSiteFooter links={[
-        { href: privacyPolicyHash, label: "隐私政策" },
-        { href: publicFeedbackUrl, label: "帮助与反馈", external: true },
-      ]} />
+      <PublicSiteFooter links={status ? authSupportLinks : undefined} />
     </main>
   );
 }

@@ -8,24 +8,14 @@ import { expect, seedFirstRunDone, test } from "./test-fixtures";
 test.use({ baseURL: "http://127.0.0.1:4184" });
 
 test("core smoke: login artwork loads before authentication", async ({ page }) => {
-  const artworkResponse = page.waitForResponse(response =>
-    /\/auth-orbit-robot(?:-[\w-]+)?\.webp$/.test(new URL(response.url()).pathname)
-  );
   await page.goto("/");
-  const response = await artworkResponse;
-  expect(response.status()).toBe(200);
-  const brand = page.locator(".auth-wordmark img");
-  await expect(brand).toHaveAttribute("src", "/tuantuan-mark.svg");
-  expect(await brand.evaluate(async image => {
-    await (image as HTMLImageElement).decode();
-    return (image as HTMLImageElement).naturalWidth;
-  })).toBeGreaterThan(0);
-  expect(await page.evaluate(async src => {
-    const image = new Image();
-    image.src = src;
-    await image.decode();
-    return image.naturalWidth;
-  }, response.url())).toBeGreaterThan(300);
+  await expect(page.getByRole("form", { name: "欢迎登录" })).toBeVisible();
+  const brand = page.getByRole("heading", { name: "TuanTuan", exact: true });
+  await expect(brand.locator("svg.final-brand-icon")).toBeVisible();
+  const artwork = page.locator("svg.auth-artwork");
+  await expect(artwork).toBeVisible();
+  await expect(artwork.locator(".auth-wave")).toHaveCount(3);
+  expect((await artwork.boundingBox())!.width).toBeGreaterThan(300);
 });
 
 test("core smoke: email login survives closing Chromium until logout", async ({ request, baseURL }, testInfo) => {

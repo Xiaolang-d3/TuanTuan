@@ -403,9 +403,9 @@ describe("AuthGate", () => {
     expect(screen.getByRole("status")).toHaveTextContent("登录已到期");
   });
 
-  it.each(["light", "dark", "blue"] as const)("switches the saved %s theme from the public navigation and preserves it on remount", async initial => {
-    const labels = { light: "浅色", dark: "深色", blue: "主题色蓝" } as const;
-    const nextFor = { light: "dark", dark: "blue", blue: "light" } as const;
+  it.each(["light", "dark"] as const)("switches the saved %s theme from the public navigation and preserves it on remount", async initial => {
+    const labels = { light: "浅色", dark: "深色" } as const;
+    const nextFor = { light: "dark", dark: "light" } as const;
     const labelFor = (value: keyof typeof labels) => `当前${labels[value]}，点击切换到${labels[nextFor[value]]}`;
     localStorage.setItem(THEME_STORAGE_KEY, initial);
     vi.stubGlobal("fetch", vi.fn(async () => authConfig()));
@@ -715,7 +715,7 @@ describe("AuthGate", () => {
     expect(screen.getByText("请输入有效的邮箱地址")).toBeInTheDocument();
     expect(email).toHaveAttribute("aria-invalid", "true");
 
-    fireEvent.click(screen.getByRole("button", { name: "已有账号？ 去登录" }));
+    fireEvent.click(screen.getByRole("button", { name: "切换到登录" }));
     expect(email).toHaveValue("legacy-owner");
     expect(email).toHaveAttribute("aria-invalid", "false");
     expect(screen.queryByText("请输入有效的邮箱地址")).not.toBeInTheDocument();
