@@ -1213,12 +1213,18 @@ describe("ChatWorkspace", () => {
     expect(screen.getByRole("button", { name: "复制消息" })).toHaveAttribute("title", "复制消息");
   });
 
-  it("explains editing impact and preserves a long replacement without sending on cancel", async () => {
+  it("edits a long replacement in a single input and cancels without sending", async () => {
     const props = renderChat([message, assistantMessage("原回答")]);
     fireEvent.click(screen.getByRole("button", { name: "编辑消息" }));
     const editor = await screen.findByRole("textbox", { name: "编辑消息" });
     expect(editor).toHaveAttribute("maxlength", "200000");
-    expect(screen.getByText("将替换本条消息及后续消息，并重新生成回复")).toBeInTheDocument();
+    const editForm = editor.closest<HTMLFormElement>(".message-edit-composer")!;
+    expect(editor).toHaveValue(message.content);
+    expect(editForm.children).toHaveLength(3);
+    for (const button of within(editForm).getAllByRole("button")) {
+      expect(button.textContent).toBe("");
+    }
+    expect(screen.queryByText("将替换本条消息及后续消息，并重新生成回复")).not.toBeInTheDocument();
     fireEvent.change(editor, { target: { value: "长消息".repeat(500) } });
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(props.onEdit).not.toHaveBeenCalled();
