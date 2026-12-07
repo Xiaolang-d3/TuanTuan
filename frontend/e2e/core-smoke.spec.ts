@@ -9,7 +9,8 @@ test.use({ baseURL: "http://127.0.0.1:4184" });
 
 test("core smoke: login artwork loads before authentication", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("form", { name: "欢迎登录" })).toBeVisible();
+  // 测试服务使用空数据库，首次访问会显示账号创建表单。
+  await expect(page.getByRole("form", { name: "创建本地账户", exact: true })).toBeVisible();
   const brand = page.getByRole("heading", { name: "TuanTuan", exact: true });
   await expect(brand.locator("svg.final-brand-icon")).toBeVisible();
   const artwork = page.locator("svg.auth-artwork");
