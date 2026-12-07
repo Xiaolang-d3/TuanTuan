@@ -724,26 +724,6 @@ export function ResearchPanel({
   );
 }
 
-function UserMessageContent({ content }: { content: string }) {
-  const hasJobContext = /以下内容来自我保存的岗位项目|岗位项目上下文|目标岗位[:：]|岗位描述[:：]/.test(content);
-  const collapsible = content.length > 600 || hasJobContext;
-  const [expanded, setExpanded] = useState(false);
-  if (!collapsible) return <p className="message-dialog">{content}</p>;
-  const preview = content.replace(/\s+/g, " ").trim().slice(0, 180);
-  return (
-    <section className={`user-message-summary message-dialog ${expanded ? "expanded" : ""}`}>
-      <div className="user-message-summary-meta">
-        <span>{hasJobContext ? "岗位项目上下文" : "长请求"}</span>
-        <em>{content.length.toLocaleString()} 字</em>
-      </div>
-      <p>{expanded ? content : `${preview}${content.length > 180 ? "…" : ""}`}</p>
-      <button type="button" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
-        {expanded ? "收起完整请求" : "展开完整请求"}<ChevronDown size={13} />
-      </button>
-    </section>
-  );
-}
-
 function MessageCopyButton({ content, label }: { content: string; label: string }) {
   const [feedback, setFeedback] = useState<"" | "pending" | "success" | "error" | "busy">("");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -900,7 +880,7 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
           </>
         ) : (
           <>
-            {source.content.trim() ? <UserMessageContent content={source.content} /> : null}
+            {source.content.trim() ? <p className="message-dialog">{source.content}</p> : null}
             {attachments.length ? (
               <div className="message-attachments" aria-label="本轮已附加资料">
                 {attachments.map((attachment) => (

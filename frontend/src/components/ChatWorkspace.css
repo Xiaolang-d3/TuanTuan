@@ -397,19 +397,12 @@
   font-size: 13.5px;
   font-weight: 520;
   line-height: 1.7;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
 .chat-workspace .chat-thread .message.user .message-content > p.message-dialog {
   margin: 0;
-}
-
-.chat-workspace .chat-thread .message.user .user-message-summary-meta {
-  color: var(--color-brand-strong);
-}
-
-.chat-workspace .chat-thread .message.user .user-message-summary > button {
-  color: var(--color-brand-strong);
 }
 
 .chat-workspace .chat-thread .message.user .user-message-actions {
