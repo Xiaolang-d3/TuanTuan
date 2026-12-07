@@ -658,7 +658,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
             </div>
           ) : null}
           {emailOtp ? <div className="auth-email-toast" role="status">
-            {now < resendUntil - emailResendDelayMs + emailToastDurationMs ? <span>请查收邮箱</span> : null}
+            {now < resendUntil - emailResendDelayMs + emailToastDurationMs ? <span>验证码发送成功</span> : null}
           </div> : null}
           {error && !fieldErrors.password ? (
             <p className="auth-error" role="alert">

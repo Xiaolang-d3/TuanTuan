@@ -145,7 +145,7 @@ describe("AuthGate", () => {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "获取验证码" })); });
     const code = screen.getByLabelText("邮箱验证码");
     const resend = screen.getByRole("button", { name: "60 秒后可重发" });
-    expect(screen.getByRole("status")).toHaveTextContent("请查收邮箱");
+    expect(screen.getByRole("status")).toHaveTextContent("验证码发送成功");
     expect(screen.queryByText(/验证码请求已受理/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^登录$/ })).toBeEnabled();
     expect(resend).toBeDisabled();
@@ -168,7 +168,7 @@ describe("AuthGate", () => {
     expect(resend).toBeDisabled();
     await act(async () => { finishResend(Response.json({ ok: true })); });
     expect(resend).toHaveAccessibleName("60 秒后可重发");
-    expect(screen.getByRole("status")).toHaveTextContent("请查收邮箱");
+    expect(screen.getByRole("status")).toHaveTextContent("验证码发送成功");
     expect(code).toHaveValue("012345");
     fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "other@example.com" } });
     expect(screen.queryByLabelText("邮箱验证码")).not.toBeInTheDocument();
