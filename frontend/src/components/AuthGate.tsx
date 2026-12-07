@@ -23,6 +23,8 @@ type FieldErrors = { email?: string; password?: string; passwordConfirmation?: s
 type LoginIssue = { kind: "credentials" | "unregistered" | "network" | "throttled" | "exists" | "generic"; message: string; field?: keyof FieldErrors; retryAfterSeconds?: number };
 
 const rememberedEmailKey = "tuantuan-remembered-email";
+const emailResendDelayMs = 60_000;
+const emailToastDurationMs = 3_000;
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const qqBoundMessage = "QQ 已绑定，下次可用 QQ 登录此账户。";
 
@@ -367,7 +369,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
         if (controller.signal.aborted) return;
         const acceptedAt = Date.now();
         setNow(acceptedAt);
-        setResendUntil(acceptedAt + 60_000);
+        setResendUntil(acceptedAt + emailResendDelayMs);
         setCodeRequested(true);
         focusAfterSubmit.current = "code";
         return;
@@ -642,7 +644,6 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
               </label>
               <span className="auth-visually-hidden" id="auth-remember-description">仅在这台设备上记住登录邮箱</span>
               {emailOtp ? <span className="auth-mode-switch">
-                <span role="status">{resendSeconds > 0 ? "验证码发送请求成功" : ""}</span>
                 {codeRequested && <button
                   type="button"
                   disabled={busy || qqBusy || cooldown > 0 || resendSeconds > 0}
@@ -656,6 +657,9 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
               </details>}
             </div>
           ) : null}
+          {emailOtp ? <div className="auth-email-toast" role="status">
+            {now < resendUntil - emailResendDelayMs + emailToastDurationMs ? <span>请查收邮箱</span> : null}
+          </div> : null}
           {error && !fieldErrors.password ? (
             <p className="auth-error" role="alert">
               <span>{error}</span>
