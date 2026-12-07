@@ -1,5 +1,3 @@
-import { ToolCallDetails } from "./ToolCallDetails";
-import { formatExecutionTime } from "./tool-call-details";
 import "./run-process.css";
 import "./research-sources.css";
 import { MarkdownContent, SourceFavicon, sourceDomain, type WebSource } from "./ChatMarkdown";
@@ -7,7 +5,7 @@ export type { WebSource } from "./ChatMarkdown";
 import type { AgentRunResult, ChatAttachment, ChatClarification, ChatImageProposalServices, ChatMessage, ChatSessionContext } from "./types";
 import { ImageProposal } from "./ImageProposal";
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "../../components/ui/Trace";
 import { searchMetadataFromAgent, type SearchMetadata } from "./searchMetadata";
 import { webSearchTopicLabels } from "./webSearchOptions";
 import { AttachmentPreviewContext } from "./AttachmentPreviewDialog";
@@ -18,7 +16,7 @@ import { ImageGenerationProgress } from "./ImageGenerationProgress";
 import { copyMessageText, MessageCopyInProgressError } from "./messageCopy";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { ActionBarPrimitive, ComposerPrimitive, MessagePrimitive, type AppendMessage, type MessageState } from "@assistant-ui/react";
-import { BookOpen, Check, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, Copy, FolderPlus, ListChecks, Pencil, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { BookOpen, Check, CheckCircle2, ChevronRight, CircleHelp, Copy, FolderPlus, LoaderCircle, Circle, CircleAlert, Minus, Pencil, RefreshCw, Search, Trash2, X } from "lucide-react";
 import "./approval-card.css";
 
 function resultOnlyContent(content: string, hasThoughtSummary: boolean): string {
@@ -178,7 +176,7 @@ function eventPlanSteps(event: AgentRunResult["events"][number]): TaskStep[] | u
 function planStepsFromAgent(agent: AgentRunResult | undefined, streaming: boolean): TaskStep[] {
   if (!agent) return [];
   if (!streaming && agent.plan) return agent.plan.steps;
-  const planner = [...agent.events].reverse().find((event) => event.tool_name === "agent_planner" && event.data?.plan != null);
+  const planner = [...agent.events].reverse().find((event) => event.tool_name === "agent_planner" && event.status === "done" && event.data?.plan != null);
   const steps = (planner && eventPlanSteps(planner)) ?? agent.plan?.steps ?? [];
   if (!streaming || !steps.length) return steps;
 
@@ -319,8 +317,8 @@ function processEntries(agent: AgentRunResult | undefined, streaming: boolean) {
     // Surface verifiable actions and results, not the provider's raw reasoning.
     if (event.tool_name === "agent_thinking" && typeof event.data?.route !== "string") return [];
     if (event.tool_name === "agent_run_state" && !["classify", "plan", "execute"].includes(String(event.data?.stage))) return [];
-    if (event.tool_name === "agent_run_state" && event.data?.stage === "plan" && event.status === "done"
-        && events.some(item => item.tool_name === "agent_planner")) return [];
+    if (event.tool_name === "agent_planner" && event.data?.evidence_replan !== true
+        && events.some(item => item.tool_name === "agent_run_state" && item.data?.stage === "plan")) return [];
     const isRunning = streaming && event.status === "running";
     const neutral = (TOOL_ACTIVITY_LABELS[event.tool_name] || "执行任务").replace(/^正在/, "");
     let text = isGenericTaskMessage(event.message, event.tool_name)
@@ -355,49 +353,31 @@ const taskStatusLabels: Record<string, string> = {
   pending: "待执行", running: "进行中", done: "已完成", failed: "失败", blocked: "受阻"
 };
 
-function TaskRows({ steps, active, collapsible }: { steps: TaskStep[]; active: boolean; collapsible: boolean }) {
-  const done = steps.filter((step) => step.status === "done").length;
-  const current = steps.find(step => step.status === "running") ?? steps.filter(step => step.status === "failed" || step.status === "blocked").at(-1)
-    ?? steps.find(step => step.status === "pending") ?? steps.at(-1);
-  const statusLabel = (status: string) => status === "running" && !active ? "未完成" : taskStatusLabels[status] || "状态未知";
-  const heading = <span className="run-task-title"><ListChecks size={15} aria-hidden="true" /><strong>任务步骤</strong></span>;
-  const count = <small className="run-task-count">已完成 {done}/{steps.length}</small>;
-  const rows = <ol>{steps.map((step, index) => {
-      const status = Object.hasOwn(taskStatusLabels, step.status) ? step.status : "unknown";
-      const label = statusLabel(status);
-      const dependencies = step.depends_on?.flatMap((id) => steps.find((item) => item.id === id)?.title ?? []).join("、");
-      return <li key={step.id || index} aria-current={status === "running" && active ? "step" : undefined}>
-        <span className="run-task-number" aria-hidden="true">{status === "done" ? <Check size={12} /> : index + 1}</span>
-        <span>
-          {step.title}
-          {step.expected_result ? <><br /><small>预期结果：{step.expected_result}</small></> : null}
-          {dependencies ? <><br /><small>依赖步骤：{dependencies}</small></> : null}
-        </span>
-        <small className={`run-task-status is-${status === "running" && !active ? "unknown" : status}`}>{label}</small>
-      </li>;
-    })}</ol>;
-  return <section className="run-task-rows" aria-label="任务步骤">
-    {collapsible ? <details open>
-      <summary className="run-task-heading">
-        {heading}
-        {current && <span className="run-task-current" aria-live="polite">
-          <span className="run-task-current-title" title={current.title}>{current.title}</span>
-          {" "}<span className={`run-task-status${current.status === "running" && active ? " is-running" : ""}`}>
-            {statusLabel(current.status)}
-          </span>
-        </span>}
-        {count}
-        <ChevronDown size={14} aria-hidden="true" />
-      </summary>
-      {rows}
-    </details> : <><div className="run-task-heading">{heading}{count}</div>{rows}</>}
-  </section>;
+function RunTraceLine({ title, status, summary, elapsed }: { title: string; status: string; summary?: boolean; elapsed?: string }) {
+  const failed = status === "failed" || status === "blocked";
+  const Icon = status === "running" ? LoaderCircle : status === "done" ? CheckCircle2
+    : failed ? CircleAlert : status === "cancelled" ? Minus : Circle;
+  const label = status === "unknown" ? "未完成" : status === "cancelled" ? "已停止" : taskStatusLabels[status];
+  return <TraceLine status={failed ? "error" : status === "running" || status === "pending" ? status : undefined} role={summary ? "status" : undefined}>
+    <TraceIcon><Icon size={16} strokeWidth={1.7} /></TraceIcon>
+    <TraceTitle>{title}</TraceTitle>
+    {elapsed && <TraceDescription>· 用时 {elapsed}</TraceDescription>}
+    {!summary && label && <span className={failed ? undefined : "sr-only"}>{label}</span>}
+  </TraceLine>;
 }
 
-/** 输入框上方的当前步骤挂载点。历史运行仍在消息内显示。 */
-export const ActiveTaskStepsContext = createContext<HTMLElement | null>(null);
+function completedDuration(ms?: number | null) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return undefined;
+  const seconds = Math.round(ms / 100) / 10;
+  if (seconds < 60) return `${seconds} 秒`;
+  const total = Math.round(seconds);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor(total / 60) % 60;
+  const remaining = total % 60;
+  return [hours && `${hours} 小时`, minutes && `${minutes} 分`, remaining && `${remaining} 秒`].filter(Boolean).join(" ");
+}
 
-/** 展示当前流式执行进度与可展开的执行记录。 */
+/** 展示 V9 单行进度和按顺序排列的公开执行记录。 */
 export function RunProcess({ agent, streaming, stopping = false, content = "", imageDurationMs }: {
   agent?: AgentRunResult;
   imageDurationMs?: number | null;
@@ -405,146 +385,73 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
   stopping?: boolean;
   content?: string;
 }) {
-  const bodyId = useId();
-  const summaryId = useId();
-  const outcomeId = useId();
-  const [expanded, setExpanded] = useState(streaming);
-  const [openNode, setOpenNode] = useState<string | null>(null);
-  const previousStreaming = useRef(streaming);
-  const [now, setNow] = useState(Date.now);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
-  const startedAt = agent?.started_at ? Date.parse(agent.started_at) : NaN;
-  useEffect(() => {
-    if (previousStreaming.current && !streaming) setExpanded(false);
-    previousStreaming.current = streaming;
-  }, [streaming]);
-  useEffect(() => {
-    if (!streaming) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [streaming]);
-  const elapsed = streaming && Number.isFinite(startedAt) ? Math.max(0, now - startedAt)
-    : imageDurationMs !== undefined ? imageDurationMs
-      : !streaming && typeof agent?.duration_ms === "number" && Number.isFinite(agent.duration_ms)
-        ? Math.max(0, agent.duration_ms) : null;
-  const current = thinkingHeaderCopy(agent, streaming);
-  const terminalError = !streaming && agent?.status === "failed" ? agent.error?.message?.trim() : undefined;
-  const entries = processEntries(agent, streaming).flatMap((entry) => {
-    if (entry.event.data?.uncertain_previous_execution === true || (isUncertainWrite(agent) && entry.text === terminalError)) {
-      return [{ ...entry, text: "已阻止重复写入" }];
-    }
-    if (!terminalError || entry.text !== terminalError || (entry.tool === "task_evidence_check" && entry.status === "done")) return [entry];
-    // Keep a failed tool inspectable without repeating the error already shown in the answer.
-    if (entry.tool === "model_provider") return [];
-    const activity = (TOOL_ACTIVITY_LABELS[entry.tool] || "执行任务").replace(/^正在/, "");
-    return [{ ...entry, text: `${activity}失败` }];
-  });
-  const liveEntry = [...entries].reverse().find(entry => entry.status === "running");
-  const latestEntry = entries.at(-1);
-  const evidenceDecision = latestEntry?.status === "done"
-    && (EVIDENCE_CHECK_TOOLS.includes(latestEntry.tool) || latestEntry.event.data?.evidence_replan === true)
-    ? latestEntry.text : "";
-  const deliveryReview = latestEntry && ["agent_delivery_review", "delivery_validator"].includes(latestEntry.tool)
-    ? latestEntry.text : "";
-  const phaseEvent = liveEntry ?? (evidenceDecision || deliveryReview ? latestEntry : undefined);
-  const phase = phaseEvent ? runPhase(phaseEvent.event) : undefined;
-  const generating = content.trim() && liveEntry?.tool === "agent_run_state" && liveEntry.event.data?.stage === "execute";
-  const activity = agent?.progress?.message || (generating ? "正在生成回复"
-    : liveEntry?.text || deliveryReview || evidenceDecision || current.currentTask || current.title);
-  const title = streaming ? stopping ? "正在停止生成" : phase && !agent?.progress ? `${phase} · ${activity}` : activity
-    : elapsed === null ? "思考与执行过程"
-      : imageDurationMs !== undefined ? `生图用时 ${elapsed < 50 ? "<0.1s" : formatExecutionTime(elapsed)}`
-        : `用时 ${formatExecutionTime(elapsed)}`;
-  // The header already describes the active image operation. Keep other
-  // records, and restore this operation's record when it finishes.
-  const visibleEntries = entries.filter(entry => !(streaming && entry.id === liveEntry?.id && entry.tool === "image_generation"));
-  const groups: { phase: string; entries: typeof visibleEntries }[] = [];
-  for (const entry of visibleEntries) {
-    const entryPhase = runPhase(entry.event);
-    const last = groups.at(-1);
-    if (last?.phase === entryPhase) last.entries.push(entry);
-    else groups.push({ phase: entryPhase, entries: [entry] });
-  }
-  const steps = planStepsFromAgent(agent, streaming);
-  const stepsHost = useContext(ActiveTaskStepsContext);
-  const pinnedSteps = streaming && steps.length > 0 ? stepsHost : null;
-  const taskRows = steps.length ? <TaskRows steps={steps} active={streaming && !stopping} collapsible={Boolean(pinnedSteps)} /> : null;
-  const compactProgress = streaming && !visibleEntries.length && (!taskRows || Boolean(pinnedSteps));
-  const expandedProcess = expanded && !compactProgress;
-  const activityInDetails = streaming && !stopping && expandedProcess && phaseEvent !== undefined
-    && phaseEvent.text === activity && visibleEntries.includes(phaseEvent);
-  const showProcessTitle = activityInDetails || (!title && !compactProgress);
-  const failedCount = visibleEntries.filter(entry => entry.status === "failed").length;
-  const blockedCount = visibleEntries.filter(entry => entry.status === "blocked").length;
-  const summary = visibleEntries.length > 1 || failedCount || blockedCount
-    ? [`${visibleEntries.length} 条执行记录`, failedCount ? `${failedCount} 条失败` : "", blockedCount ? `${blockedCount} 条受阻` : ""].filter(Boolean).join(" · ")
-    : "";
-  const imageFailure = agent?.events.some(event => event.tool_name === "image_generation") && !agent?.assets?.length;
-  const partialEvidence = agent?.error?.code === "task_evidence_incomplete"
-    || (agent?.error?.code === "web_evidence_incomplete" && agent.stop_reason === "partial_result");
-  const outcome = !streaming ? agent?.status === "failed" ? partialEvidence ? "部分结果" : isUncertainWrite(agent) ? "写入结果待核对" : imageFailure ? "未生成图片" : agent.error?.code === "citation_validation_failed" ? "引用校验未通过" : "生成失败"
-    : agent?.status === "cancelled" ? "已停止" : agent?.status === "waiting_user" ? "等待确认" : "" : "";
-  const signature = JSON.stringify(entries);
-  function jumpToLatest() {
-    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    following.current = true;
-  }
-  useLayoutEffect(() => {
-    if (expandedProcess) jumpToLatest();
-  }, [expandedProcess]);
-  useLayoutEffect(() => {
-    if (expandedProcess && following.current && scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [signature, expandedProcess]);
-  function inspect() {
-    following.current = false;
-  }
+  const phase = streaming ? "running" : "terminal";
+  const [disclosure, setDisclosure] = useState<typeof phase | null>(null);
+  const expanded = disclosure === phase;
+  useEffect(() => { setDisclosure(null); }, [streaming]);
+
   if (isImagePending(agent, streaming, stopping)) return null;
-  if (!streaming && !entries.length && !steps.length && !outcome && elapsed === null) return null;
-  const headerContent = <>
-    {streaming ? <span className="run-loading-indicator" aria-hidden="true"><i /><i /><i /></span> : null}
-    {showProcessTitle ? <span className="run-current-content">思考与执行过程</span> : null}
-    <span className={activityInDetails || !title ? "sr-only" : "run-current-content"} role={streaming ? "status" : undefined}
-      title={activityInDetails ? undefined : title}>{title || "请求进行中"}</span>
-    {streaming && elapsed !== null ? <small className="run-elapsed">已用时 {formatExecutionTime(elapsed)}</small> : null}
-    {outcome ? <span id={outcomeId} className={`run-process-outcome${agent?.status === "failed" ? " is-failed" : ""}`}>{outcome}</span> : null}
-  </>;
-  return (
-    <>
-    {pinnedSteps && createPortal(taskRows, pinnedSteps)}
-    <section className={`run-process${streaming ? " is-running" : ""}${expandedProcess ? " is-expanded" : ""}`} aria-label="思考与执行过程">
-      {compactProgress ? <div className="run-process-toggle is-static">{headerContent}</div> : <button type="button" className="run-process-toggle" aria-expanded={expanded} aria-controls={bodyId}
-        aria-label={`${expanded ? "收起" : "展开"}思考与执行过程`} aria-describedby={[outcome ? outcomeId : "", summary ? summaryId : ""].filter(Boolean).join(" ") || undefined}
-        onClick={() => setExpanded((open) => !open)}>
-        {headerContent}
-        {summary ? <span id={summaryId} className="run-process-summary">{summary}</span> : null}
-        <ChevronDown size={15} className="run-process-chevron" aria-hidden="true" />
-      </button>}
-      {!compactProgress ? <div id={bodyId} className="run-process-fixed" hidden={!expanded}>
-        <div ref={scrollRef} className="run-process-scroll" tabIndex={0} role="region" aria-label="执行记录，可滚动查看"
-          onScroll={() => {
-            const node = scrollRef.current;
-            if (!node) return;
-            following.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 24;
-          }}>
-          {!pinnedSteps && taskRows}
-          {groups.map(group => {
-            const active = streaming && !stopping && liveEntry && group.entries.includes(liveEntry);
-            return <section key={group.entries[0].id} aria-label={group.phase} aria-current={active ? "step" : undefined}>
-              <strong>{group.phase}</strong>{active ? <small> · 进行中</small> : null}
-              {group.entries.map(entry => <ToolCallDetails key={entry.id} event={entry.event} title={entry.text} streaming={streaming} stopping={stopping} now={now}
-                open={openNode === entry.id} onToggle={() => { inspect(); setOpenNode(value => value === entry.id ? null : entry.id); }} />)}
-            </section>;
-          })}
+  const steps = planStepsFromAgent(agent, streaming);
+  const currentStep = steps.find(step => step.status === "running")
+    ?? steps.find(step => step.status === "failed" || step.status === "blocked")
+    ?? steps.find(step => step.status === "pending") ?? steps.at(-1);
+  const entries = processEntries(agent, streaming);
+  const liveEntry = [...entries].reverse().find(entry => entry.status === "running");
+  const currentPhase = liveEntry && runPhase(liveEntry.event);
+  const isPlanning = currentPhase === "规划步骤";
+  const isAnalyzing = currentPhase === "分析任务";
+  const planStep = isAnalyzing || isPlanning ? undefined : currentStep;
+  const activeTitle = stopping ? "正在停止" : isAnalyzing ? "正在分析" : isPlanning ? "正在规划"
+    : planStep?.title || (liveEntry?.tool === "ask_user" ? "等待确认" : agent?.progress?.message)
+      || (liveEntry && !["agent_run_state", "model_provider", "agent_tool"].includes(liveEntry.tool) ? liveEntry.text : undefined)
+      || (entries.length ? "正在处理" : "正在分析");
+  const timeline = entries.flatMap(entry => {
+    if (entry.event.data?.uncertain_previous_execution === true) return [{ ...entry, text: "已阻止重复写入" }];
+    if (["agent_thinking", "model_provider", "agent_tool", "agent_loop_guard"].includes(entry.tool)
+        || (entry.tool === "agent_run_state" && entry.event.data?.stage === "execute")) return [];
+    return [entry];
+  });
+  const completed = !streaming && agent?.status === "done";
+  const elapsed = completed ? completedDuration(agent.duration_ms ?? imageDurationMs) : undefined;
+  const partial = agent?.error?.code === "task_evidence_incomplete"
+    || (agent?.error?.code === "web_evidence_incomplete" && agent.stop_reason === "partial_result");
+  const terminalTitle = completed ? "已完成" : agent?.status === "cancelled" ? "已停止"
+    : agent?.status === "waiting_user" ? "等待确认" : agent?.status === "failed"
+      ? partial ? "部分结果" : isUncertainWrite(agent) ? "写入结果待核对"
+        : entries.some(entry => entry.tool === "image_generation") && !agent.assets?.length ? "未生成图片"
+          : agent.error?.code === "citation_validation_failed" ? "引用校验未通过" : "生成失败"
+      : "";
+  const hasDetails = steps.length > 0 || timeline.length > 0;
+  if (!streaming && !hasDetails && !terminalTitle) return null;
+
+  const title = streaming ? activeTitle : terminalTitle || "思考与执行过程";
+  const status = streaming ? stopping || !planStep || planStep.status === "pending" ? "running" : planStep.status
+    : agent?.status ?? "unknown";
+  return <section className="run-process run-trace" aria-label="思考与执行过程">
+    <Trace>
+      <TraceCollapsible open={expanded} onOpenChange={open => setDisclosure(open ? phase : null)}>
+        <div className="run-trace-summary">
+          <RunTraceLine title={title} status={status} elapsed={elapsed} summary />
+          {hasDetails && <TraceCollapsibleTrigger aria-label={`${expanded ? "收起" : "展开"}思考与执行过程`} />}
         </div>
-      </div> : null}
-      {!streaming ? <RunErrorNote run={agent} content={content} /> : null}
-    </section>
-    </>
-  );
+        {hasDetails && <TraceCollapsibleContent>
+          {steps.length > 0 && <ol className="run-trace-plan" aria-label="任务步骤">{steps.map((step, index) => {
+            const stepStatus = step.status === "running" && (!streaming || stopping) ? "unknown" : step.status;
+            return <li key={step.id || index} aria-current={stepStatus === "running" ? "step" : undefined}>
+              <RunTraceLine title={step.title} status={stepStatus} />
+            </li>;
+          })}</ol>}
+          {timeline.length > 0 && <ol className="run-trace-events" aria-label="任务过程">{timeline.map(entry => {
+            const entryStatus = entry.status === "waiting_approval" ? "blocked"
+              : entry.status === "running" && (!streaming || stopping) ? agent?.status === "cancelled" || stopping ? "cancelled" : "blocked"
+                : entry.status;
+            return <li key={entry.id}><RunTraceLine title={entry.text} status={entryStatus} /></li>;
+          })}</ol>}
+        </TraceCollapsibleContent>}
+      </TraceCollapsible>
+      {!streaming && <RunErrorNote run={agent} content={content} />}
+    </Trace>
+  </section>;
 }
 
 export function ComposerClarification({
@@ -806,6 +713,7 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
     && !agent?.events.some((event) => event.tool_name === "image_generation");
   const resultContent = uncertainWrite && agent ? uncertainWriteAnswer(agent, source.content) : resultOnlyContent(source.content, Boolean(thoughtEvent?.message));
   const failed = source.payload?.agent?.status === "failed";
+  const draftPending = isActiveAssistant && planStepsFromAgent(agent, true).length > 0;
   const assets = source.payload?.agent?.assets ?? [];
   const imagePending = isImagePending(source.payload?.agent, isActiveAssistant, stopping);
   const blocks = source.payload?.agent?.output_blocks ?? [];
@@ -848,7 +756,7 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
             <RunProcess agent={agent} streaming={isActiveAssistant} stopping={stopping && isActiveAssistant}
               content={resultContent} imageDurationMs={proposal ? currentProposal?.durationMs ?? null : undefined} />
             {imagePending ? <section className="message-image-output" aria-label="输出结果">{resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}<ImageGenerationProgress /></section> : assets.length ? <section className="message-image-output" aria-label="输出结果">{blocks.length ? blocks.map((block, index) => block.type === "image" ? imageBlock(block.asset_id) : <MarkdownContent key={`text-${index}`} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{block.text}</MarkdownContent>) : resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}{assets.filter(asset => !seenAssets.has(asset.id)).map(asset => imageBlock(asset.id))}</section> : <>
-              {resultContent ? <section className="message-result message-dialog" aria-label="输出结果"><MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent></section> : null}
+              {resultContent && !draftPending ? <section className="message-result message-dialog" aria-label="输出结果"><MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent></section> : null}
             </>}
             {source.id > 0 && !isActiveAssistant && (!agent || agent.status === "done") && proposal && imageProposals ? (
               <ImageProposal
