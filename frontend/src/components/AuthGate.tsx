@@ -113,8 +113,11 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   const [error, setError] = useState("");
   const [errorKind, setErrorKind] = useState<LoginIssue["kind"] | "">("");
   const [cooldownUntil, setCooldownUntil] = useState(0);
+  const [resendUntil, setResendUntil] = useState(0);
   const [now, setNow] = useState(Date.now);
   const cooldown = Math.max(0, Math.ceil((cooldownUntil - now) / 1000));
+  const resendSeconds = Math.max(0, Math.ceil((resendUntil - now) / 1000));
+  const timingUntil = Math.max(cooldownUntil, resendUntil);
   const chosenMode = useRef(false);
   const submitController = useRef<AbortController | null>(null);
   const focusAfterSubmit = useRef<keyof FieldErrors | null>(null);
@@ -224,6 +227,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
     setBusy(false);
     setUseEmailCode(false);
     setCodeRequested(false);
+    setResendUntil(0);
     setCode("");
     setPassword("");
     setPasswordConfirmation("");
@@ -239,21 +243,25 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
     setBusy(false);
     setUseEmailCode(false);
     setCodeRequested(false);
+    setResendUntil(0);
     setCode("");
     setPendingCreation(false);
     return () => { submitController.current?.abort(); submitController.current = null; };
   }, [apiBase, token]);
 
   useEffect(() => {
-    if (!cooldownUntil) return;
+    if (!timingUntil) return;
     setNow(Date.now());
     const timer = window.setInterval(() => {
       const next = Date.now();
       setNow(next);
-      if (next >= cooldownUntil) setCooldownUntil(0);
+      if (next >= timingUntil) {
+        setCooldownUntil(0);
+        setResendUntil(0);
+      }
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [cooldownUntil]);
+  }, [timingUntil]);
 
   function switchMode(next: boolean) {
     chosenMode.current = true;
@@ -267,6 +275,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   function switchLoginMethod(next: boolean) {
     setUseEmailCode(next);
     setCodeRequested(false);
+    setResendUntil(0);
     setCode("");
     setPassword("");
     setPasswordConfirmation("");
@@ -320,6 +329,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
     event.preventDefault();
     if (busy || qqBusy || submitController.current || cooldown) return;
     const requestingCode = emailOtp && (!codeRequested || resend);
+    if (requestingCode && resendSeconds > 0) return;
     const normalizedEmail = email.trim().toLowerCase();
     const nextFields: FieldErrors = emailOtp ? {} : validateLoginFields({
       email,
@@ -355,6 +365,9 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
           body: JSON.stringify({ email: normalizedEmail })
         });
         if (controller.signal.aborted) return;
+        const acceptedAt = Date.now();
+        setNow(acceptedAt);
+        setResendUntil(acceptedAt + 60_000);
         setCodeRequested(true);
         focusAfterSubmit.current = "code";
         return;
@@ -453,6 +466,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   const livePasswordError = creating && password ? newPasswordError(password, email) : undefined;
   const title = bindingQq ? "登录已有账号" : creating ? (qqEnabled ? "创建团团账户" : "创建本地账户") : "欢迎登录";
   const submitLabel = emailOtp && !codeRequested ? "获取验证码" : bindingQq ? "登录并绑定 QQ" : pendingCreation ? "创建并登录" : registering ? "创建账号" : "登录";
+  const submittingForm = busy && !(codeRequested && requestingEmailCode);
   const submittingLabel = emailOtp && !codeRequested ? "正在发送…" : bindingQq ? "正在登录并绑定…" : creating ? "正在创建…" : "正在登录…";
   return (
     <AuthGateShell>
@@ -507,6 +521,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
                     setEmail(nextEmail);
                     if (emailOtp) {
                       setCodeRequested(false);
+                      setResendUntil(0);
                       setCode("");
                       setError("");
                       setFieldErrors({ email: validateEmail(nextEmail, true) });
@@ -627,17 +642,18 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
               </label>
               <span className="auth-visually-hidden" id="auth-remember-description">仅在这台设备上记住登录邮箱</span>
               {emailOtp ? codeRequested && <span className="auth-mode-switch">
-                <button type="button" disabled={busy || qqBusy || cooldown > 0} onClick={(event) => void submit(event, true)}>重新获取验证码</button>
+                <button
+                  type="button"
+                  disabled={busy || qqBusy || cooldown > 0 || resendSeconds > 0}
+                  onClick={(event) => void submit(event, true)}
+                >
+                  {busy && requestingEmailCode ? "发送中…" : resendSeconds ? `${resendSeconds} 秒后可重发` : "重新发送验证码"}
+                </button>
               </span> : <details className="auth-password-help">
                 <summary>忘记密码？</summary>
                 <p>{qqEnabled ? "已绑定 QQ 的账号可以通过 QQ 登录。其他账号请联系团团支持。" : "请联系团团支持，获取账号恢复帮助。"}</p>
               </details>}
             </div>
-          ) : null}
-          {emailOtp && (codeRequested || (busy && requestingEmailCode)) ? (
-            <p className="auth-notice" role="status">
-              {busy && requestingEmailCode ? "正在提交验证码请求…" : error ? "" : "验证码请求已受理。若一直未收到邮件，已有密码账号请先用密码登录，再到「设置 → 账号」开通邮箱验证码登录。"}
-            </p>
           ) : null}
           {error && !fieldErrors.password ? (
             <p className="auth-error" role="alert">
@@ -647,8 +663,8 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
             </p>
           ) : null}
           {qqNotice ? <p className={qqNotice.error ? "auth-error" : "auth-notice"} role={qqNotice.error ? "alert" : "status"}>{qqNotice.message}</p> : null}
-          <button className="auth-submit" type="submit" disabled={busy || qqBusy || cooldown > 0} aria-busy={busy}>
-            {cooldown ? `${cooldown} 秒后重试` : busy ? submittingLabel : submitLabel}
+          <button className="auth-submit" type="submit" disabled={busy || qqBusy || cooldown > 0} aria-busy={submittingForm}>
+            {cooldown ? `${cooldown} 秒后重试` : submittingForm ? submittingLabel : submitLabel}
           </button>
           {showEmailOtp || (showQq && !bindingQq) ? (
             <div className="auth-qq-options" role="group" aria-labelledby="auth-qq-label">
