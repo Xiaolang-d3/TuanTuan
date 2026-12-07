@@ -595,6 +595,24 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
   opacity: .6;
   cursor: wait;
 }
+.auth-email-toast {
+  position: fixed;
+  inset: max(72px, calc(env(safe-area-inset-top) + 56px)) 12px auto;
+  z-index: 10;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.auth-email-toast span {
+  padding: 8px 16px;
+  border: 1px solid var(--auth-panel-edge);
+  border-radius: 999px;
+  background: var(--auth-panel-solid);
+  box-shadow: 0 4px 16px var(--auth-panel-shadow);
+  color: var(--auth-field-text);
+  font-size: 14px;
+  line-height: 20px;
+}
 .auth-notice {
   margin: 0;
   color: var(--auth-muted);
