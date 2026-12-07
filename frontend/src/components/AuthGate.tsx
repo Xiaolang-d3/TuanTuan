@@ -641,14 +641,15 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
                 记住我
               </label>
               <span className="auth-visually-hidden" id="auth-remember-description">仅在这台设备上记住登录邮箱</span>
-              {emailOtp ? codeRequested && <span className="auth-mode-switch">
-                <button
+              {emailOtp ? <span className="auth-mode-switch">
+                <span role="status">{resendSeconds > 0 ? "验证码发送请求成功" : ""}</span>
+                {codeRequested && <button
                   type="button"
                   disabled={busy || qqBusy || cooldown > 0 || resendSeconds > 0}
                   onClick={(event) => void submit(event, true)}
                 >
                   {busy && requestingEmailCode ? "发送中…" : resendSeconds ? `${resendSeconds} 秒后可重发` : "重新发送验证码"}
-                </button>
+                </button>}
               </span> : <details className="auth-password-help">
                 <summary>忘记密码？</summary>
                 <p>{qqEnabled ? "已绑定 QQ 的账号可以通过 QQ 登录。其他账号请联系团团支持。" : "请联系团团支持，获取账号恢复帮助。"}</p>
