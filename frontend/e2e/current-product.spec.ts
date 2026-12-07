@@ -247,6 +247,9 @@ for (const theme of ["light", "dark"] as const) {
     await page.setViewportSize({ width: 874, height: 770 });
     await page.goto("/#/chat/1");
     const sidebar = page.locator("aside.sidebar");
+    const logo = sidebar.locator(".brand-mark-image");
+    await expect(logo).toHaveAttribute("src", "/tuantuan-mark.svg");
+    await expect.poll(() => logo.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
     const account = page.getByRole("button", { name: "账号菜单", exact: true });
     const evidenceDir = resolve("..", "..", "output", "sidebar-navigation");
     await mkdir(evidenceDir, { recursive: true });
