@@ -40,8 +40,6 @@ class Settings(BaseModel):
     auth_token_ttl_seconds: int = Field(default=28_800, ge=300, le=86_400)
     email_otp_enabled: bool = False
     email_otp_secret: SecretStr = Field(default=SecretStr(""), repr=False, exclude=True)
-    email_otp_daily_budget: int = Field(default=0, ge=0, le=200)
-    email_otp_total_budget: int = Field(default=0, ge=0, le=2000)
     email_otp_smtp_host: str = ""
     email_otp_smtp_port: int = Field(default=465, ge=1, le=65_535)
     email_otp_smtp_security: Literal["ssl", "starttls"] = "ssl"
@@ -186,8 +184,6 @@ def get_settings() -> Settings:
         auth_token_ttl_seconds=os.getenv("AUTH_TOKEN_TTL_SECONDS", "28800"),
         email_otp_enabled=os.getenv("TUANTUAN_EMAIL_OTP_ENABLED", "false").strip().lower() == "true",
         email_otp_secret=SecretStr(os.getenv("TUANTUAN_EMAIL_OTP_SECRET", "")),
-        email_otp_daily_budget=_int_env("TUANTUAN_EMAIL_OTP_DAILY_BUDGET", 0),
-        email_otp_total_budget=_int_env("TUANTUAN_EMAIL_OTP_TOTAL_BUDGET", 0),
         email_otp_smtp_host=os.getenv("TUANTUAN_EMAIL_OTP_SMTP_HOST", "").strip(),
         email_otp_smtp_port=_int_env("TUANTUAN_EMAIL_OTP_SMTP_PORT", 465),
         email_otp_smtp_security=os.getenv("TUANTUAN_EMAIL_OTP_SMTP_SECURITY", "ssl").strip().lower(),
