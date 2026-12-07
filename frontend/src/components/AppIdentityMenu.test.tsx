@@ -163,7 +163,7 @@ describe("AppIdentityMenu", () => {
       render(<AppIdentityMenu userEmail="owner@example.com" activeView="settings" settingsPage={settingsPage}
         onOpenAccount={vi.fn()} onOpenSettings={vi.fn()} onLogout={vi.fn()} />);
       const trigger = screen.getByRole("button", { name: "账号菜单" });
-      expect(trigger).toHaveClass("active");
+      expect(trigger.classList.contains("active")).toBe(settingsPage === "account");
       fireEvent.click(trigger);
       const account = screen.getByRole("menuitem", { name: "账号与安全" });
       const settings = screen.getByRole("menuitem", { name: "设置" });

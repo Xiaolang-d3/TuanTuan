@@ -58,8 +58,7 @@ export function sidebarHighlightForView(
   if (view === "dashboard" || view === "history" || view === "projects" || view === "skills") return view;
   if (view === "chat") return extras.libraryOpen ? "library" : "chat";
   if (view === "images" || view === "video" || view === "works") return view;
-  if (view === "settings" && extras.settingsPage) return "settings";
-  if (view === "settings") return "settings";
+  if (view === "settings" && extras.settingsPage !== "account") return "settings";
   return null;
 }
 

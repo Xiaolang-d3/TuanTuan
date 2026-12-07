@@ -215,6 +215,32 @@ test("skills center lists one image skill on mobile and Works still opens the im
   expect(writes).toEqual([]);
 });
 
+test("sidebar highlights account and settings independently", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 770 });
+  await page.goto("/#/chat/1");
+  const sidebar = page.locator("aside.sidebar");
+  const avatar = sidebar.getByRole("button", { name: "账号菜单" });
+  const settings = sidebar.locator(".sidebar-footer-settings");
+  await avatar.click();
+  await expect(avatar).toHaveAttribute("aria-expanded", "true");
+  await expect(page).toHaveURL(/#\/chat\/1$/);
+  await expect(settings).not.toHaveAttribute("aria-current");
+
+  await page.getByRole("menuitem", { name: "账号与安全" }).click();
+  await expect(page).toHaveURL(/#\/settings\/account$/);
+  await expect(avatar).toHaveClass("sidebar-identity active");
+  await expect(settings).not.toHaveAttribute("aria-current");
+  await page.mouse.move(400, 110);
+  await sidebar.screenshot({ path: resolve("..", "output", "playwright", "sidebar-account-selected.png"), animations: "disabled" });
+
+  await settings.click();
+  await expect(page).toHaveURL(/#\/settings$/);
+  await expect(settings).toHaveAttribute("aria-current", "page");
+  await expect(avatar).toHaveClass("sidebar-identity");
+  await page.mouse.move(400, 110);
+  await sidebar.screenshot({ path: resolve("..", "output", "playwright", "sidebar-settings-selected.png"), animations: "disabled" });
+});
+
 for (const theme of ["light", "dark"] as const) {
   test(`sidebar account and logo control remain reachable in ${theme}`, async ({ page }, testInfo) => {
     await page.addInitScript(value => localStorage.setItem("tuantuan-theme", value), theme);

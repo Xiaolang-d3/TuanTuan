@@ -42,7 +42,7 @@ export function AppIdentityMenu({
     <div className="app-identity">
       <DropdownMenu.Root modal={false}>
         <DropdownMenu.Trigger
-          className={`sidebar-identity ${settingsActive ? "active" : ""}`}
+          className={accountActive ? "sidebar-identity active" : "sidebar-identity"}
           title={accountName?.trim() ? `${accountName.trim()} · ${userEmail}` : userEmail}
           aria-label="账号菜单"
         >
