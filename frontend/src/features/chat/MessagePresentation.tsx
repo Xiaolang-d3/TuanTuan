@@ -16,7 +16,7 @@ import { ImageGenerationProgress } from "./ImageGenerationProgress";
 import { copyMessageText, MessageCopyInProgressError } from "./messageCopy";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { ActionBarPrimitive, ComposerPrimitive, MessagePrimitive, type AppendMessage, type MessageState } from "@assistant-ui/react";
-import { BookOpen, Check, CheckCircle2, ChevronRight, CircleHelp, Copy, FolderPlus, LoaderCircle, Circle, CircleAlert, Minus, Pencil, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { ArrowUp, BookOpen, Check, CheckCircle2, ChevronRight, Circle, CircleAlert, CircleHelp, Copy, FolderPlus, LoaderCircle, Minus, Pencil, RefreshCw, Search, Trash2, X } from "lucide-react";
 import "./approval-card.css";
 
 function resultOnlyContent(content: string, hasThoughtSummary: boolean): string {
@@ -92,20 +92,15 @@ export const ResearchPanelActionsContext = createContext<ResearchPanelActions | 
 export const QuoteSelectionContext = createContext<((quote: string) => void) | null>(null);
 export const DeleteTurnContext = createContext<((userMessageId: number) => Promise<void>) | null>(null);
 
+/** 渲染历史消息的行内编辑框，使用当前消息的编辑会话处理取消与发送。 */
 export function EditMessageComposer() {
   return (
     <MessagePrimitive.Root className="message user message-editing">
-      <div className="message-content">
-        <div className="message-meta"><strong>编辑消息</strong><span>将替换本条消息及后续消息，并重新生成回复</span></div>
-        <ComposerPrimitive.Root className="message-edit-composer">
-          <ComposerPrimitive.Input rows={3} maxLength={200_000} aria-label="编辑消息" aria-describedby="message-edit-impact" autoFocus />
-          <p className="message-edit-impact" id="message-edit-impact">沿用本轮联网设置；资料不会自动附加，需要重新添加资料时请取消编辑，另发新消息。</p>
-          <div className="message-edit-actions">
-            <ComposerPrimitive.Cancel><X size={12} />取消</ComposerPrimitive.Cancel>
-            <ComposerPrimitive.Send><Check size={12} />保存并重新生成</ComposerPrimitive.Send>
-          </div>
-        </ComposerPrimitive.Root>
-      </div>
+      <ComposerPrimitive.Root className="message-edit-composer">
+        <ComposerPrimitive.Input rows={3} maxLength={200_000} aria-label="编辑消息" autoFocus />
+        <ComposerPrimitive.Cancel aria-label="取消"><X size={17} aria-hidden="true" /></ComposerPrimitive.Cancel>
+        <ComposerPrimitive.Send className="message-edit-send" aria-label="保存并重新生成"><ArrowUp size={17} aria-hidden="true" /></ComposerPrimitive.Send>
+      </ComposerPrimitive.Root>
     </MessagePrimitive.Root>
   );
 }

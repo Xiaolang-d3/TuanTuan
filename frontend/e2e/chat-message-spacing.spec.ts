@@ -63,4 +63,31 @@ test("conversation messages use the available width without crowding mobile or s
   await page.getByRole("button", { name: "查看全部 1 个来源", exact: true }).click();
   await expect(page.getByRole("complementary", { name: "来源详情" })).toBeVisible();
   await assertSpacing(1135, 32);
+  await page.getByRole("button", { name: "关闭来源详情" }).click();
+
+  const edit = userMessage.getByRole("button", { name: "编辑消息" });
+  await edit.focus();
+  await page.keyboard.press("Enter");
+  const editor = page.getByRole("textbox", { name: "编辑消息" });
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue(request);
+  await expect(editor).toHaveCSS("border-top-width", "0px");
+  await expect(editor).toHaveCSS("box-shadow", "none");
+  const editBox = page.locator(".message-edit-composer");
+  await expect(editBox).toHaveCSS("border-top-width", "1px");
+  const output = resolve("..", "..", "output", "chat-message-edit");
+  await mkdir(output, { recursive: true });
+  await editBox.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: resolve(output, "edit-desktop.png") });
+
+  await page.setViewportSize({ width: 390, height: 770 });
+  await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+  await expect(editor).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect.poll(() => page.getByRole("log").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await editBox.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: resolve(output, "edit-mobile-dark.png") });
+  await page.keyboard.press("Tab");
+  await expect(editBox.getByRole("button", { name: "取消" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(bubble).toBeVisible();
 });

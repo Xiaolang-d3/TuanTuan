@@ -74,7 +74,6 @@
 :root[data-theme="dark"] .assistant-popup .chat-workspace :is(.chat-composer, .chat-session-header),
 :root[data-theme="dark"] .assistant-surface > .chat-dock-header { background: var(--color-surface); border-color: var(--color-border); }
 :root[data-theme="dark"] .assistant-controls button { background: var(--color-surface-subtle); color: var(--color-text-secondary); }
-:root[data-theme="dark"] .chat-workspace .message-edit-composer textarea { color: var(--color-text); background: var(--color-surface-subtle); border-color: var(--color-border-strong); }
 
 /* File-library tokens preserve its existing light colors while sharing dark ones. */
 :root[data-theme="dark"] .file-library {
