@@ -84,11 +84,18 @@ jobs:
           cache: pip
           cache-dependency-path: |
             backend/requirements-dev-lock.txt
+            backend/requirements-ppt-lock.txt
       - name: Install backend dependencies
         working-directory: backend
         run: |
           # Runtime + test lock, every package hash-verified.
           python -m pip install --require-hashes --no-deps --only-binary :all: -r requirements-dev-lock.txt
+      - name: Install locked PPT renderer for offline artifact evals
+        working-directory: backend
+        # Match the Linux quick-PPT image. The other rows in this lock are Windows wheels.
+        run: |
+          grep -E '^(python_pptx|xlsxwriter)==' requirements-ppt-lock.txt > "$RUNNER_TEMP/eval-ppt-requirements.txt"
+          python -m pip install --require-hashes --no-deps --only-binary :all: -r "$RUNNER_TEMP/eval-ppt-requirements.txt"
       - name: Scan for executable .pth files
         # -I -S: no site processing, so no .pth runs before it is scanned.
         run: python -I -S backend/scripts/scan_pth.py --python python
@@ -98,6 +105,17 @@ jobs:
           EMBEDDING_BACKEND: hash
         # Keep tests from each file together while running the full suite.
         run: python -m pytest tests -q -n 2 --dist loadfile --durations=20 --junitxml=pytest-report.xml
+      - name: Run Agent Eval smoke suite
+        working-directory: backend
+        run: python -m evals --store "$RUNNER_TEMP/tuantuan-evals" run --suite smoke --mode offline --jobs 2
+      - name: Upload Agent Eval reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-evals-smoke
+          path: ${{ runner.temp }}/tuantuan-evals/runs/*/report.*
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Summarize failing backend tests
         if: failure()
         working-directory: backend
