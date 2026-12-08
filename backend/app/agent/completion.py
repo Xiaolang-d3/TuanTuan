@@ -74,7 +74,7 @@ def validate_completion(
 
 def contract_criteria(
     route: TaskRoute, plan: AgentPlan | None, tool_specs: dict[str, ToolSpec], *,
-    request: str, offline: bool, draft: bool, presentation: bool,
+    request: str, offline: bool, draft: bool, presentation: bool, image: int = 0,
 ) -> tuple[CompletionCriterion, ...]:
     """冻结服务端能力义务及现有规划阶段提出的证据检查点。"""
     criteria = [CompletionCriterion(id=f"tool:{name}", kind="tool", requirement=name)
@@ -88,6 +88,9 @@ def contract_criteria(
         criteria.append(CompletionCriterion(id="draft", kind="draft", requirement="实际草稿"))
     if presentation:
         criteria.append(CompletionCriterion(id="pptx", kind="presentation", requirement="可访问的 PPTX 文件"))
+    if image:
+        # 用户要图片时，复述提示词的文字不能替代成品；只要提示词的任务不会走到这里。
+        criteria.append(CompletionCriterion(id="image", kind="image", requirement="可访问的图片成品", quantity=image))
     # 普通聊天没有通用文件发布工具。显式文件要求不能由正文替代。
     if not presentation and any(
         not re.search(r"如何|怎么|怎样|方法|步骤", clause)
@@ -170,6 +173,20 @@ def verify_contract(
                 status, reason = "pending", "演示文稿任务已提交，文件仍由后台任务处理"
             if job and not references:
                 references = (job["id"],)
+        elif criterion.kind == "image":
+            from .image_delivery import verify_image_delivery
+
+            method = "image_receipt"
+            asset_ids = tuple(dict.fromkeys(
+                asset_id for event in events if event.tool_name == "image_generation" and event.status == "done"
+                for asset_id in event.data.get("asset_ids", ())))
+            if conversation_id is None:
+                status, reason = "unverifiable", "没有可核对的对话"
+            elif not asset_ids and any(event.tool_name == "image_generation" and event.status == "running" for event in events):
+                status, reason = "pending", "图片任务已提交，成品仍在后台生成"
+            else:
+                checked, _ = verify_image_delivery(conversation_id, asset_ids, quantity=criterion.quantity, criterion_id=criterion.id)
+                status, reason, references = checked.status, checked.reason, checked.references
         else:
             status, reason = "unverifiable", "本轮没有可核对的文件发布回执"
         results.append(VerificationResult(criterion_id=criterion.id, status=status, method=method,

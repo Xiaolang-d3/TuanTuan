@@ -6,12 +6,15 @@ import re
 from collections.abc import Awaitable, Callable
 from uuid import NAMESPACE_URL, uuid5
 
+from ..agent.image_delivery import verify_image_delivery
+from ..agent.image_routing import ImageIntent, decide_image_route
 from ..agent.run_store import AgentRunStore
 from ..domain import AgentRunResult, ToolError, ToolEvent
 from ..models.base import ModelProviderError
 from ..secret_store import SecretStoreUnavailable
 from .chat_image_edit import chat_edit_source, explicit_image_edit
-from .image_assets import classify_image_request
+from .image_assets import IMAGE_REPEAT_PREFIX, IMAGE_REPEAT_SUFFIX, image_text_signals
+from .image_followup import previous_image_operation
 from .studio_generate import GenerateIn, submission_error_message, submit
 from .studio_library import history_item
 
@@ -35,18 +38,25 @@ _REFERENCE_PREFIX = re.compile(
 
 
 def prepare_image_skill(conversation_id: int, text: str, attachments: list[dict]) -> tuple[dict | None, str]:
-    """Resolve an explicit operation and its authorized image source, or explain what's missing."""
+    """解析显式技能下的操作及其授权来源图片；缺少条件时返回需要用户补充的说明。"""
     text = text.strip()
     reference_text = _REFERENCE_PREFIX.sub("", text, count=1)
     has_reference_clause = reference_text != text
-    if explicit_image_edit(text):
-        mode = "edit"
-    elif classify_image_request(reference_text, image_model_selected=True) == "direct":
-        mode = "generate"
-    else:
-        return None, "请明确要生成的新图，或说明要修改哪张图及具体改动。"
+    followup = previous_image_operation(text)
+    subject = reference_text
+    if reference_text.startswith(IMAGE_REPEAT_PREFIX) and reference_text.endswith(IMAGE_REPEAT_SUFFIX):
+        subject = reference_text[len(IMAGE_REPEAT_PREFIX):-len(IMAGE_REPEAT_SUFFIX)]
+    edit = followup == "edit" or explicit_image_edit(text)
+    # 改图已由 explicit_image_edit 排除讨论和暂缓；只有生成需要核对文字交付和暂缓信号。
+    deferred, text_only = (False, False) if edit or followup else image_text_signals(subject)
+    route = decide_image_route(ImageIntent("edit" if edit else "generate", "skill", deferred=deferred, text_only=text_only))
+    if route.action == "text":
+        return None, "这条消息是提问或文字任务，没有生成图片。请直接描述要生成的画面，或说明要修改哪张图及具体改动。"
+    if route.action != "execute":
+        return None, route.message
+    mode = "edit" if edit else "generate"
     source = None
-    if mode == "edit" or has_reference_clause or any(item['kind'] == 'image' for item in attachments):
+    if mode == "edit" or followup or has_reference_clause or any(item['kind'] == 'image' for item in attachments):
         try:
             source, notice = chat_edit_source(conversation_id, attachments, text)
         except ValueError as error:
@@ -109,7 +119,15 @@ async def run_image_skill(
                               status="failed", error=ToolError(code=f"image_task_{status}", message=message))
 
     assets = task['assets']
-    await stage("image_generation", "done", "成品已就绪", "image_ready", task_id=task_id, asset_ids=[asset['id'] for asset in assets])
+    asset_ids = [asset['id'] for asset in assets]
+    # 任务状态为 done 只说明服务端结束，是否有可读的成品要看落库回执，不采信文字说明。
+    delivery, code = verify_image_delivery(conversation_id, asset_ids)
+    contract = {"contract_version": 1, "verification": [delivery.model_dump(mode="json")]}
+    if code:
+        await stage("image_generation", "failed", delivery.reason, "generation_failed", task_id=task_id, task_status="done", **contract)
+        return AgentRunResult(content=delivery.reason, provider="local", platform="local", rounds=1, events=events,
+                              status="failed", error=ToolError(code=code, message=delivery.reason))
+    await stage("image_generation", "done", "成品已就绪", "image_ready", task_id=task_id, asset_ids=asset_ids, **contract)
     await stage("image_review", "running", "正在检查主体、构图和画面文字", "reviewing", task_id=task_id)
     review = await review_image_assets(conversation_id, assets, requirements=request['requirements'], source=request['source'])
     if store.is_cancel_requested(run_id):

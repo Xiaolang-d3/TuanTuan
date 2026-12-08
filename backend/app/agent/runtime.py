@@ -615,6 +615,17 @@ class AgentRuntime:
                 )
                 understanding = parse_task_understanding(classified)
                 if understanding is not None:
+                    if understanding.image_request not in (None, "none"):
+                        from ..chat.image_assets import image_text_signals
+                        from .image_routing import ImageIntent, decide_image_route, image_service_available
+
+                        # 语义分类只能说明用户想要图片，不授予付费执行权；它与暂缓、文字交付信号冲突时按文字处理。
+                        deferred, text_only = image_text_signals(routing_text)
+                        image_route = decide_image_route(
+                            ImageIntent(understanding.image_request, "semantic", deferred=deferred, text_only=text_only),
+                            service_available=image_service_available())
+                        if image_route.action in {"require_authorization", "unavailable", "clarify"}:
+                            return self._unrouted_image_result(selected_platform, image_route)
                     if understanding.expects_draft is not None:
                         expects_draft |= understanding.expects_draft
                     if understanding.goal.strip() and understanding.goal.strip() != request_goal:
@@ -3222,6 +3233,22 @@ class AgentRuntime:
             current["capability_status"] = selection["capability_status"]
         self._selection_context.set(current)
         return provider, selection, request
+
+    def _unrouted_image_result(self, platform: str, route) -> AgentRunResult:
+        """用户要图片但本轮没有进入图片任务时的回执。
+
+        通用运行没有出图能力，也不能自行产生付费调用，所以任务契约里的图片交付物保持未满足，
+        并以明确的失败码说明缺少授权、服务或指代；已提交的原始描述保存在运行输入里，供后续沿用。
+        """
+        verification = VerificationResult(criterion_id="image", status="unsatisfied", method="image_receipt", reason=route.message)
+        return AgentRunResult(
+            content=route.message, provider=self._model_provider, platform=platform, rounds=1,
+            model_selection=self._current_model_selection(), status="failed",
+            events=[ToolEvent(round=1, tool_call_id="image-contract", tool_name="completion_validator", status="failed",
+                              message=route.message, data={"contract_version": 1, "verification": [verification.model_dump(mode="json")]})],
+            error=ToolError(code=route.code, message=route.message, retryable=False),
+            stop_reason=route.code,
+        )
 
     async def _read_legacy_chat_image(self, platform, conversation_id, callback, run_id) -> AgentRunResult:
         """Restore an old image receipt. Chat can never begin a new image operation."""
