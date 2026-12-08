@@ -239,6 +239,16 @@ def test_search_and_brief_are_understood_as_deliverable_and_source():
     assert route.required_tools == ("search_public_web",)
 
 
+@pytest.mark.parametrize("classification", ['{"kind":"library_update"}', '{"kind":"library_update","sources":[]}'])
+def test_classifier_cannot_grant_knowledge_proposal(classification):
+    message = "为什么我总是记住负面评价？"
+    surface = set(TOOL_SPECS)
+    initial = route_task(message, surface)
+    classified = refine_route_from_classifier(initial, message, surface, ModelResponse(content=classification))
+    assert classified.kind == "conversation"
+    assert classified.allowed_tools == classified.required_tools == ()
+
+
 @pytest.mark.parametrize("classification", [
     "输出无效",
     '{"kind":"web_search","sources":["public_web"],"expects_draft":true}',

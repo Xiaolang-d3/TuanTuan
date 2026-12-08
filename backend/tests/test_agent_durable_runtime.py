@@ -8,8 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.agent.approval_policy import APPROVE_OPTION_LABEL
-from app.agent.run_store import AgentRunStore
+from app.agent.run_store import AgentRunStore, RunClaimConflict
 from app.agent.runtime import AgentRuntime, _tool_call_fingerprint
+from app.agent.tool_executor import ToolExecutor
 from app.db import connect, init_db
 from app.domain import (
     AgentMessage,
@@ -120,6 +121,74 @@ class AgentDurableRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first[-1].result.started_at, "2026-10-11T00:00:00.125+00:00")
         self.assertTrue(any(event.type == "text_delta" for event in second))
         self.assertEqual(self.store.get_run("same-run")["status"], "completed")
+
+    async def test_resuming_client_must_not_execute_after_another_claim(self) -> None:
+        self.store.start_run("claimed", conversation_id=self.conversation_id, task_id=self.task_id,
+                             user_content="原始任务")
+        self.store.interrupt_active_runs()
+        self.assertTrue(AgentRunStore(self.db_path).claim_interrupted_run("claimed", self.conversation_id))
+        model = ScriptedModel([])
+        runtime = self._runtime(model, ToolRegistry())
+        with self.assertRaises(RunClaimConflict):
+            async for _ in runtime.run_stream("原始任务", run_id="claimed", conversation_id=self.conversation_id,
+                                              expect_interrupted=True):
+                self.fail("失去认领权的请求不应启动模型流")
+        self.assertFalse(model.requests)
+        self.assertEqual(self.store.get_run("claimed")["status"], "running")
+
+    async def test_disconnect_during_model_keeps_checkpoint_and_resumes_same_run(self) -> None:
+        entered = asyncio.Event()
+
+        class DisconnectModel:
+            name = "disconnect"
+
+            async def generate(self, request):
+                entered.set()
+                await asyncio.Event().wait()
+
+        worker = asyncio.create_task(self._collect(self._runtime(DisconnectModel(), ToolRegistry()), "你好",
+                                                   run_id="model-disconnect"))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+        stored = self.store.get_run("model-disconnect")
+        self.assertEqual(stored["status"], "interrupted")
+        self.assertFalse(stored["cancel_requested"])
+        self.assertIsNotNone(stored["checkpoint"])
+        model = ScriptedModel([ModelResponse(content="继续完成答复。")])
+        events = await self._collect(self._runtime(model, ToolRegistry()), "你好", run_id="model-disconnect")
+        self.assertEqual(events[-1].result.content, "继续完成答复。")
+        self.assertEqual(self.store.get_run("model-disconnect")["status"], "completed")
+
+    async def test_write_timeout_never_retries_and_returns_unknown_receipt(self) -> None:
+        class TimeoutWrite(CountingTool):
+            async def execute(self, arguments, context):
+                self.calls += 1
+                raise asyncio.TimeoutError()
+
+        tool = TimeoutWrite("propose_library_knowledge")
+        registry = ToolRegistry()
+        registry.register_handler(tool)
+        run_id = "write-timeout"
+        self.store.start_run(run_id, conversation_id=self.conversation_id, task_id=self.task_id,
+                             user_content="记住测试内容")
+        executor = ToolExecutor(registry, 2, run_store=self.store, max_retries=2)
+
+        async def unexpected_retry(*args):
+            self.fail("不可盲目重试写操作")
+
+        for _ in range(2):
+            result = await executor.execute_with_retry(
+                ToolCall(id="write-1", name=tool.definition.name, arguments={}), ToolContext(platform_name="manual"),
+                round_number=1, conversation_id=self.conversation_id, run_id=run_id,
+                fingerprint="same-write", on_retry=unexpected_retry,
+            )
+            self.assertEqual(result.error.code, "tool_execution_uncertain")
+            self.assertFalse(result.error.retryable)
+        self.assertEqual(tool.calls, 1)
+        self.assertEqual(self.store.list_tool_executions(run_id)[0]["attempt_count"], 1)
 
     async def test_interrupted_run_resumes_checkpoint_without_duplicate_user_message(self) -> None:
         original = AgentMessage(role="user", content="原始任务")

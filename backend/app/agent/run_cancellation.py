@@ -29,6 +29,9 @@ async def await_with_cancellation(
     """Return the operation result, or stop it and raise RunCancellationRequested."""
     if store is None or run_id is None:
         return await operation
+    if is_run_cancel_requested(store, run_id):
+        operation.close()
+        raise RunCancellationRequested()
     task = asyncio.create_task(operation)
     try:
         while True:

@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
+from app.agent.run_cancellation import RunCancellationRequested
 from app.agent.run_store import AgentRunStore
 from app.agent.snapshots import load_run_snapshot, save_run_snapshot
 from app.db import connect, init_db
@@ -186,7 +187,7 @@ class AgentRunStoreTest(unittest.TestCase):
         with patch("app.agent.run_store._utc_now", return_value="2026-10-11T01:00:00.000+00:00"):
             self.store.finish("run-timed", replacement)
         stored = self.store.load_result("run-timed")
-        self.assertEqual(stored.content, "保留的部分内容")
+        self.assertEqual(stored.content, "完成")
         self.assertEqual(stored.duration_ms, 6525)
         self.assertEqual(stored.completed_at, completed_at)
         self.assertEqual(self.store.get_run("run-timed")["completed_at"], completed_at)
@@ -479,6 +480,78 @@ class AgentRunStoreTest(unittest.TestCase):
         self.assertEqual(replay.action, "replay")
         self.assertTrue(replay.result.data["idempotent_replay"])
         self.assertEqual(replay.result.data["name"], "候选人")
+
+    def test_confirmed_terminal_result_wins_over_late_cancellation(self) -> None:
+        self.store.start_run("terminal", conversation_id=self.conversation_id, task_id=self.task_id,
+                             user_content="原请求")
+        completed = AgentRunResult(content="已完成", provider="test", platform="manual", rounds=1)
+        self.store.finish("terminal", completed)
+        original = self.store.load_result("terminal")
+        late = AgentRunResult(content="取消", provider="test", platform="manual", rounds=0, status="cancelled")
+        winner = AgentRunStore(self.db_path).finish("terminal", late)
+        self.assertEqual(winner, original)
+        self.assertEqual(self.store.get_run("terminal")["status"], "completed")
+        self.assertEqual(self.store.load_result("terminal"), original)
+
+    def test_queued_run_cannot_be_finished_successfully_without_starting(self) -> None:
+        with connect(self.db_path) as conn:
+            conn.execute("INSERT INTO agent_execution_runs (run_id, conversation_id) VALUES (?, ?)",
+                         ("queued", self.conversation_id))
+        result = AgentRunResult(content="未经执行的结果", provider="test", platform="manual", rounds=0)
+        with self.assertRaisesRegex(ValueError, "queued.*completed"):
+            self.store.finish("queued", result)
+        self.assertEqual(self.store.get_run("queued")["status"], "queued")
+        self.assertIsNone(self.store.load_result("queued"))
+
+    def test_cancellation_precedes_late_success_and_prevents_tool_reservation(self) -> None:
+        self.store.start_run("stop", conversation_id=self.conversation_id, task_id=self.task_id,
+                             user_content="原请求")
+        self.assertTrue(self.store.request_cancel("stop"))
+        call = ToolCall(id="write-1", name="write_fact", arguments={})
+        spec = ToolSpec(name=call.name, title="写入资料", risk="local_pending_write",
+                        capabilities=frozenset({"candidate.write"}))
+        with self.assertRaises(RunCancellationRequested):
+            self.store.prepare_tool_call("stop", "same", call, spec)
+        self.assertEqual(self.store.list_tool_executions("stop"), [])
+        late = AgentRunResult(content="迟到结果", provider="test", platform="manual", rounds=1)
+        winner = self.store.finish("stop", late)
+        self.assertEqual(winner.status, "cancelled")
+        self.assertEqual(self.store.load_result("stop"), winner)
+
+    def test_late_tool_receipt_cannot_overwrite_new_attempt(self) -> None:
+        self.store.start_run("tools", conversation_id=self.conversation_id, task_id=self.task_id,
+                             user_content="查询")
+        spec = ToolSpec(name="read", title="读取", risk="read_only", capabilities=frozenset({"candidate.read"}))
+        call = ToolCall(id="read-1", name=spec.name, arguments={})
+        first = self.store.prepare_tool_call("tools", "same", call, spec)
+        self.store.interrupt_active_runs()
+        other = AgentRunStore(self.db_path)
+        self.assertTrue(other.claim_interrupted_run("tools", self.conversation_id))
+        self.assertFalse(self.store.claim_interrupted_run("tools", self.conversation_id))
+        resumed = other.prepare_tool_call("tools", "same", call, spec)
+        result = ToolResult(ok=True, status="done", message="新结果")
+        self.assertFalse(self.store.record_tool_result("tools", "same", result, attempt=first.attempt))
+        self.assertTrue(other.record_tool_result("tools", "same", result, attempt=resumed.attempt))
+        replay = self.store.prepare_tool_call("tools", "same", call, spec)
+        self.assertEqual(replay.action, "replay")
+        self.assertEqual(replay.result.message, "新结果")
+
+    def test_unreadable_final_tool_receipt_is_never_treated_as_new(self) -> None:
+        self.store.start_run("receipt", conversation_id=self.conversation_id, task_id=self.task_id,
+                             user_content="写入资料")
+        spec = ToolSpec(name="write_fact", title="写入资料", risk="local_pending_write",
+                        capabilities=frozenset({"candidate.write"}))
+        call = ToolCall(id="write-1", name=spec.name, arguments={})
+        for status in ("done", "waiting_approval", "blocked"):
+            with self.subTest(status=status):
+                self.assertEqual(self.store.prepare_tool_call("receipt", status, call, spec).action, "execute")
+                with connect(self.db_path) as conn:
+                    conn.execute("UPDATE agent_tool_executions SET status=?, result_json='' WHERE run_id=? AND fingerprint=?",
+                                 (status, "receipt", status))
+                decision = self.store.prepare_tool_call("receipt", status, call, spec)
+                self.assertEqual(decision.action, "block")
+                self.assertEqual(decision.result.error.retryable, False)
+        self.assertEqual([row["attempt_count"] for row in self.store.list_tool_executions("receipt")], [1, 1, 1])
 
     def test_cancel_request_is_durable(self) -> None:
         self.store.start_run(

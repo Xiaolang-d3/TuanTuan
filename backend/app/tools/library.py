@@ -186,6 +186,11 @@ class SearchLibraryTool:
         )
 
 
+def knowledge_proposal_receipts(proposals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """保留聊天展示所需字段，不把已有知识的证据和元数据带回模型。"""
+    return [{key: item[key] for key in ("id", "status", "statement") if key in item} for item in proposals]
+
+
 class ProposeLibraryKnowledgeTool:
     definition = ToolDefinition(
         name="propose_library_knowledge",
@@ -219,8 +224,5 @@ class ProposeLibraryKnowledgeTool:
             )
             for item in statements
         ]
-        # 提议权限只允许写入待确认知识，不能通过工具回执获取关联资料的标题。
-        for proposal in proposals:
-            for evidence in proposal["evidence"]:
-                evidence["source_title"] = "来源资料"
-        return ToolResult(ok=True, status="done", data={"proposals": proposals}, message="已加入待确认内容，请在知识库中确认")
+        return ToolResult(ok=True, status="done", data={"proposals": knowledge_proposal_receipts(proposals)},
+                          message="已加入待确认内容，请在知识库中确认")

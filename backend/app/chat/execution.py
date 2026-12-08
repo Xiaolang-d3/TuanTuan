@@ -22,7 +22,7 @@ from ..db import connect, json_dump
 from ..config import get_settings
 from ..domain import AgentRunResult, AgentRunSnapshot, ToolError, ToolEvent
 from ..agent.snapshots import clear_run_snapshot
-from ..agent.run_store import AgentRunStore
+from ..agent.run_store import AgentRunStore, RunClaimConflict
 from ..agent.model_binding import internal_model_selection, is_bound_selection, is_legacy_selection
 from ..agent.kernels.base import KernelRuntime, KernelUnavailable, normalize_kernel, resolve_kernel_runtime, validate_kernel_selection
 from ..observability.model_context import public_model_selection
@@ -42,7 +42,7 @@ from .chat_image_edit import chat_edit_source, explicit_image_edit
 from .image_followup import resolve_image_followup
 from .image_skill import IMAGE_SKILL_ID, prepare_image_skill, run_image_skill
 from .run_messages import RunMessages, persist_run_result, prepare_run_messages
-from .run_recovery import RunRecovery, load_run_recovery, resolve_run_resume
+from .run_recovery import RunRecovery, can_backfill_assistant_message, load_run_recovery, resolve_run_resume
 from .service import attachment_context, default_conversation_id as _default_conversation_id, fail_image_proposal
 from .studio_generate import record_chat_submission_failure, resume_chat_proposal, submission_error_message, submit_chat_proposal
 
@@ -132,10 +132,7 @@ def _durable_run_payload(run: dict[str, Any]) -> dict[str, Any]:
         }
         for item in AgentRunStore().list_tool_executions(run_id)
     ]
-    resumable = bool(
-        run.get("route_kind") == "image_skill" and run.get("result") is not None
-        and run.get("user_message_id") and not run.get("assistant_message_id")
-    )
+    resumable = can_backfill_assistant_message(run)
     if run.get("status") == "interrupted" and not run.get("cancel_requested"):
         resumable = run.get("checkpoint") is not None
         conversation_id = run.get("conversation_id")
@@ -481,7 +478,7 @@ def _persist_run_result(context: _RunContext, result: AgentRunResult) -> dict[st
     try:
         # 保留内核的原始结果，消息写入失败时同一 run 可以补写。
         if not context.recovery.recovering_terminal_result:
-            context.run_store.finish(context.run_id, result)
+            result = context.run_store.finish(context.run_id, result) or result
         return persist_run_result(
             context.run_store, context.run_id, context.conversation_id, context.messages, result,
         )
@@ -503,6 +500,9 @@ def _publish_run_result(
     if context.image_skill_request is not None:
         if progress := (context.run_store.get_run(context.run_id) or {}).get('progress'):
             queue.put_nowait(('progress', progress))
+    status = completed["assistant_message"]["payload"]["agent"]["status"]
+    if status != result.status:
+        event_name = "cancelled" if status == "cancelled" else "completed"
     queue.put_nowait((event_name, completed))
 
 
@@ -518,7 +518,7 @@ async def _publish_completed(
         return
     assistant = completed["assistant_message"]
     proposal = assistant["payload"].get("image_proposal")
-    if proposal is not None:
+    if proposal is not None and assistant["payload"]["agent"]["status"] == "done":
         try:
             await submit_chat_proposal(assistant["id"], proposal["request_id"])
         except (ValueError, SecretStoreUnavailable) as exc:
@@ -526,7 +526,7 @@ async def _publish_completed(
             reason = submission_error_message(exc)
             if record_chat_submission_failure(assistant["id"], proposal["request_id"], reason):
                 completed = {**completed, "assistant_message": fail_image_proposal(assistant, reason)}
-    await queue.put(("completed", completed))
+    await queue.put(("cancelled" if assistant["payload"]["agent"]["status"] == "cancelled" else "completed", completed))
 
 
 async def _execute_run(
@@ -628,6 +628,9 @@ async def _execute_run(
             resume=context.resume_snapshot,
             run_id=run_id,
             model_selection=model_selection,
+            **({"chat_owns_stream_stop": True,
+                "expect_interrupted": (recovery.persisted_run or {}).get("status") == "interrupted"}
+               if context.conversation_kernel == "tuantuan" else {}),
             **({"skill_binding": context.skill_binding} if context.skill_binding is not None else {}),
             **({"local_evidence": local_evidence} if local_evidence else {}),
             **({"document_targets": document_targets} if document_targets else {}),
@@ -658,8 +661,23 @@ async def _execute_run(
             return
         _publish_run_result(context, queue, result, "cancelled" if result.status == "cancelled" else "completed")
     except asyncio.CancelledError:
+        if context.conversation_kernel == "tuantuan" and not run_store.is_cancel_requested(run_id):
+            recorded = run_store.get_run(run_id) or {}
+            if (context.image_skill_request is None and context.local_result is None
+                    and not model_selection.get("image_intent") and recorded.get("status") == "running"
+                    and recorded.get("checkpoint") is None):
+                message = "连接在任务准备阶段断开，尚无可继续的检查点。请重新发送原请求。"
+                _publish_run_result(context, queue, AgentRunResult(
+                    content=message, provider=str(model_selection.get("profile_id") or "legacy"),
+                    platform="manual", rounds=0, model_selection=model_selection, status="failed",
+                    stop_reason="stream_disconnected_before_checkpoint",
+                    error=ToolError(code="stream_disconnected_before_checkpoint", message=message),
+                ), "error")
+                return
+            run_store.interrupt_run(run_id)
+            return
         if (context.image_skill_request is not None or (recovery.persisted_run or {}).get('route_kind') == 'image_skill') and (
-            recovery.cached_execution is not None or recovery.recovering_terminal_result or run_store.interrupt_run(run_id)
+            recovery.cached_execution is not None or recovery.recovering_terminal_result
         ):
             return
         cancel_event = ToolEvent(
@@ -700,6 +718,8 @@ async def _execute_run(
                     status="cancelled",
                 )
         _publish_run_result(context, queue, cancelled_result, "cancelled")
+    except RunClaimConflict as exc:
+        queue.put_nowait(("run_claim_conflict", {"message": str(exc)}))
     except Exception as exc:
         failed_result = AgentRunResult(
             content="流式执行发生异常，本次任务已终止。",
