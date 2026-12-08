@@ -122,6 +122,19 @@ def test_selected_skill_never_pays_when_the_user_defers(text):
     assert request is None and "先不执行" in notice
 
 
+@pytest.mark.parametrize("text", [
+    "换个风格，等我确认再画",
+    "保持构图不变，先不要生成",
+    "换个风格，如果要收费就不要做",
+])
+def test_history_edit_cannot_override_deferral(text, source):
+    conversation, attachment, _, _ = source
+    request, notice = prepare_image_skill(conversation, text, [
+        {"kind": "image", "id": attachment, "vision_status": "consented"},
+    ])
+    assert request is None and "先不执行" in notice
+
+
 # ---------- 决策层：意图、能力、授权、执行互相独立 ----------
 
 @pytest.mark.parametrize("intent, service, expected", [

@@ -47,8 +47,10 @@ def prepare_image_skill(conversation_id: int, text: str, attachments: list[dict]
     if reference_text.startswith(IMAGE_REPEAT_PREFIX) and reference_text.endswith(IMAGE_REPEAT_SUFFIX):
         subject = reference_text[len(IMAGE_REPEAT_PREFIX):-len(IMAGE_REPEAT_SUFFIX)]
     edit = followup == "edit" or explicit_image_edit(text)
-    # 改图已由 explicit_image_edit 排除讨论和暂缓；只有生成需要核对文字交付和暂缓信号。
-    deferred, text_only = (False, False) if edit or followup else image_text_signals(subject)
+    # 历史图片指代只决定操作类型，不能覆盖本轮的暂缓或文字交付要求。
+    deferred, text_only = image_text_signals(subject)
+    if explicit_image_edit(text):
+        text_only = False
     route = decide_image_route(ImageIntent("edit" if edit else "generate", "skill", deferred=deferred, text_only=text_only))
     if route.action == "text":
         return None, "这条消息是提问或文字任务，没有生成图片。请直接描述要生成的画面，或说明要修改哪张图及具体改动。"
