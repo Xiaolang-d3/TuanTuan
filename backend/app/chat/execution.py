@@ -42,7 +42,9 @@ from .chat_image_edit import chat_edit_source, explicit_image_edit
 from .image_followup import resolve_image_followup
 from .image_skill import IMAGE_SKILL_ID, prepare_image_skill, run_image_skill
 from .run_messages import RunMessages, persist_run_result, prepare_run_messages
-from .run_recovery import RunRecovery, can_backfill_assistant_message, load_run_recovery, resolve_run_resume
+from .run_recovery import (
+    RunRecovery, can_backfill_assistant_message, load_builtin_parent_snapshot, load_run_recovery, resolve_run_resume,
+)
 from .service import attachment_context, default_conversation_id as _default_conversation_id, fail_image_proposal
 from .studio_generate import record_chat_submission_failure, resume_chat_proposal, submission_error_message, submit_chat_proposal
 
@@ -136,7 +138,10 @@ def _durable_run_payload(run: dict[str, Any]) -> dict[str, Any]:
     if run.get("status") == "interrupted" and not run.get("cancel_requested"):
         resumable = run.get("checkpoint") is not None
         conversation_id = run.get("conversation_id")
-        if not resumable and conversation_id is not None and run.get("user_message_id"):
+        builtin_reply = run.get("kernel") == "tuantuan" and run.get("parent_run_id") is not None
+        if not resumable and builtin_reply and conversation_id is not None:
+            resumable = load_builtin_parent_snapshot(AgentRunStore(), run, int(conversation_id)) is not None
+        if not resumable and not builtin_reply and conversation_id is not None and run.get("user_message_id"):
             selection = run.get("model_selection") or {}
             resumable = (
                 run.get("route_kind") == "image_skill"
@@ -258,6 +263,14 @@ def _resolve_skill_binding(
     cached_execution = recovery.cached_execution
     recovered_user_message = recovery.recovered_user_message
     skill_binding = None
+    request = payload.content
+    if resume_snapshot is None and current_user_id() is not None:
+        # 只为技能识别跳过开头的取材约束，后续仍把完整请求传给运行时。
+        from ..agent.capability_resolver import forbids_public_web
+
+        first_clause, *remainder = re.split(r"[，,。；;\n]", request, maxsplit=1)
+        if remainder and forbids_public_web(first_clause):
+            request = remainder[0]
     if cached_execution is not None:
         skill_binding = (cached_execution["user_message"].get("payload") or {}).get("skill_binding")
     elif recovered_user_message is not None:
@@ -268,7 +281,7 @@ def _resolve_skill_binding(
     )):
         skill_binding = resume_snapshot.skill_binding
     elif payload.skill_id or (resume_snapshot is None and current_user_id() is not None
-                              and _PPT_CREATION_REQUEST.match(payload.content)):
+                              and _PPT_CREATION_REQUEST.match(request)):
         from ..extensions.contracts import ExtensionContext
         from ..extensions.skills import SkillService
         from ..extensions.repository import ExtensionNotFound, ExtensionUnavailable
@@ -381,7 +394,8 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
 
     runtime = None
     skill_binding = _resolve_skill_binding(payload, recovery, resume_snapshot, resume.dsh_waiting) if uses_runtime else image_skill_binding
-    if not resume.dsh_waiting and resume_snapshot is not None and "skill_id" in payload.model_fields_set and skill_binding != resume_snapshot.skill_binding:
+    if (not resume.dsh_waiting and resume_snapshot is not None and "skill_id" in payload.model_fields_set
+            and skill_binding != resume_snapshot.skill_binding and (persisted_run is None or conversation_kernel == "dsh")):
         resume_snapshot = None
     if prepared_attachments is None and uses_runtime and recovered_user is None and payload.vision_attachment_ids:
         prepared_attachments = attachment_context(conversation_id, payload.attachment_ids, payload.vision_attachment_ids)
@@ -608,7 +622,9 @@ async def _execute_run(
         kernel_runtime = context.kernel_runtime
         assert kernel_runtime is not None
         result = None
-        if context.resume_snapshot is not None and not (context.dsh_waiting and recovery.persisted_run is not None):
+        if context.resume_snapshot is not None and (recovery.persisted_run is None or (
+            context.conversation_kernel == "dsh" and not context.dsh_waiting
+        )):
             run_store.link_waiting_resume(conversation_id, run_id)
         attachments = messages.user_message.get("payload", {}).get("attachments", [])
         local_evidence = [card for item in attachments for card in (item.get("evidence") or [])]
@@ -665,7 +681,8 @@ async def _execute_run(
             recorded = run_store.get_run(run_id) or {}
             if (context.image_skill_request is None and context.local_result is None
                     and not model_selection.get("image_intent") and recorded.get("status") == "running"
-                    and recorded.get("checkpoint") is None):
+                    and recorded.get("checkpoint") is None
+                    and load_builtin_parent_snapshot(run_store, recorded, conversation_id) is None):
                 message = "连接在任务准备阶段断开，尚无可继续的检查点。请重新发送原请求。"
                 _publish_run_result(context, queue, AgentRunResult(
                     content=message, provider=str(model_selection.get("profile_id") or "legacy"),

@@ -333,9 +333,10 @@ def test_online_ag_ui_request_queues_job_visible_to_presentation_card(tmp_path, 
         assert upload.status_code in {200, 201}, upload.text
         attachment_id = upload.json()["id"]
         assert client.post(f"/attachments/{attachment_id}/parse", data={"mode": "fast"}).status_code == 200
+        request = "仅使用上传的资料，帮我制作一份5页PPT，介绍季度产品复盘" if render_file else "帮我制作一份5页PPT，介绍季度产品复盘"
         response = client.post("/ag-ui", json={
             "threadId": str(conversation_id), "runId": "ppt-chat-run", "state": {},
-            "messages": [{"id": "user-ppt", "role": "user", "content": "帮我制作一份5页PPT，介绍季度产品复盘"}],
+            "messages": [{"id": "user-ppt", "role": "user", "content": request}],
             "tools": [], "context": [], "forwardedProps": {"skillId": None, "attachmentIds": [attachment_id]},
         })
         assert response.status_code == 200
@@ -345,6 +346,7 @@ def test_online_ag_ui_request_queues_job_visible_to_presentation_card(tmp_path, 
         assert job["kind"] == "ppt.quick_generate" and job["status"] == "queued"
         assert job["source_count"] == 1
         assert job["id"] in response.text
+        assert "delivery_pending" in response.text
         if not render_file:
             return
 

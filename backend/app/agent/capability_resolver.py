@@ -105,10 +105,20 @@ def _contains(text: str, phrases: tuple[str, ...]) -> bool:
 
 def forbids_public_web(text: str) -> bool:
     """Recognize a direct opt-out at the start of a user instruction clause."""
+    return attachment_only_request(text) or bool(re.search(
+        r"(?:^|[，。！？；、：,.!?;:\n])\s*(?:请\s*)?(?:"
+        r"(?:不要|不用|不需要|无需|禁止|别|不)\s*(?:联网|上网|网上(?:查|搜)|搜索(?:网页|网络|公开资料))"
+        r"(?=$|[\s，。！？；、：,.!?;:]|查|搜|帮我|直接|只用)|"
+        r"(?:仅|只)(?:使用|用|依赖|依据|基于)本地的?(?:资料|材料|文档|文件))",
+        text,
+    ))
+
+
+def attachment_only_request(text: str) -> bool:
+    """识别用户对本任务附件的明确取材限制。"""
     return bool(re.search(
-        r"(?:^|[，。！？；、：,.!?;:\n])\s*(?:请\s*)?(?:不要|不用|不需要|无需|禁止|别)\s*"
-        r"(?:联网|上网|网上(?:查|搜)|搜索(?:网页|网络|公开资料))"
-        r"(?=$|[\s，。！？；、：,.!?;:]|(?:查|搜|帮我|直接|只用))",
+        r"(?:^|[，。！？；、：,.!?;:\n])\s*(?:请\s*)?(?:仅|只)(?:使用|用|依赖|依据|基于)"
+        r"(?:(?:我(?:已)?上传的|用户上传的|上传的|已上传的)(?:资料|材料|附件|文档|文件)|(?:本轮|当前|这些)?附件)",
         text,
     ))
 

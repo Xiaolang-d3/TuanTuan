@@ -155,8 +155,11 @@ def clarification_context(snapshot: AgentRunSnapshot) -> tuple[str, list[AgentMe
     Successful read results become quoted data, without orphan tool-call IDs,
     signed reasoning, old plans, approvals or executable tool calls.
     """
-    user_messages = [message for message in snapshot.messages if message.role == "user"]
-    context = "\n".join(user_intent_preview(message, limit=None) for message in user_messages)
+    user_messages = [message for message in snapshot.messages if message.role == "user"
+                     and not message.payload.get("retained_evidence") and not message.payload.get("skill_binding")]
+    context = (snapshot.contract.request if snapshot.contract else
+               "\n".join(user_intent_preview(message, limit=None) for message in user_messages
+                         if not message.payload.get("optional_history")))
     history: list[AgentMessage] = []
     for message in snapshot.messages:
         if message.role == "user":
@@ -175,7 +178,7 @@ def clarification_context(snapshot: AgentRunSnapshot) -> tuple[str, list[AgentMe
         elif message.role == "assistant" and message.content and not message.payload.get("tool_calls"):
             history.append(AgentMessage(
                 role="assistant", content=message.content,
-                payload={"clarification_question": True} if message.payload.get("clarification_question") else {},
+                payload={key: True for key in ("clarification_question", "optional_history") if message.payload.get(key)},
             ))
     if snapshot.clarification is not None:
         question = snapshot.clarification.question[:200]

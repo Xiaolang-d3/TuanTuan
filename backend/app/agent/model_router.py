@@ -11,8 +11,8 @@ from ..domain import ModelRequest
 from ..model_protocol import protocol_requires_api_key
 from ..models import ModelProviderError
 from ..models.selection import is_chatgpt_subscription
+from .context_manager import ContextBudget, compact_optional_messages
 from .model_binding import internal_model_selection, is_bound_selection, selection_identity
-from .research_context import reduce_old_web_excerpts
 from . import settings
 
 
@@ -277,14 +277,17 @@ class ModelRouter:
             output_limit = request.parameters.get("max_output_tokens", profile_limit or 0)
             if profile_limit is not None:
                 output_limit = min(profile_limit, output_limit)
-            input_bound = len(request.model_dump_json(exclude={"parameters"}).encode("utf-8")) + system_bound
-            excess = input_bound + output_limit - context_limit
-            if compact and excess > 0:
-                messages = reduce_old_web_excerpts(request.messages, excess)
+            budget = ContextBudget.for_request(
+                request, context_limit=context_limit, system_bound=system_bound, output_limit=output_limit,
+            )
+            if compact and budget.excess_bytes > 0:
+                messages = compact_optional_messages(request.messages, budget.excess_bytes)
                 if messages is not request.messages:
                     request = request.model_copy(update={"messages": messages})
-                    input_bound = len(request.model_dump_json(exclude={"parameters"}).encode("utf-8")) + system_bound
-            if input_bound + output_limit > context_limit:
+                    budget = ContextBudget.for_request(
+                        request, context_limit=context_limit, system_bound=system_bound, output_limit=output_limit,
+                    )
+            if budget.excess_bytes > 0:
                 raise ModelProviderError("model_context_limit", f"{stage} 阶段输入与输出预留超过所选模型的上下文限制")
         provider = self._providers.get(stage)
         if provider is None:

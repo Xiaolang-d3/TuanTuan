@@ -65,7 +65,7 @@ class CreatePresentationTool:
                 message="制作演示文稿需要明确的对话与用户工作区。",
                 error=ToolError(code="presentation_context_missing", message="缺少对话上下文", retryable=False),
             )
-        topic = parsed.topic.strip()
+        topic = (context.user_content if context.attachment_scope is not None else parsed.topic).strip()
         if not topic:
             return ToolResult(
                 ok=False,
@@ -79,6 +79,9 @@ class CreatePresentationTool:
             f"{context.agent_run_id or ''}\n{extension.conversation_id}\n{topic}\n{page_count}".encode()
         ).hexdigest()
         try:
+            source_versions = dict(context.attachment_scope) if context.attachment_scope is not None else None
+            if source_versions is not None and (not quick or not source_versions):
+                raise ValueError("仅基于附件制作需要可读取的任务附件和支持附件的 PPT 工作流。")
             if quick:
                 # 同一次聊天运行只提交一个任务，重连后的同一请求复用原任务。
                 if context.agent_run_id:
@@ -87,9 +90,9 @@ class CreatePresentationTool:
                     raise ValueError("快捷 PPT 支持 3–10 页，请调整页数后重试。")
                 job = await quick_service.create(
                     quick_service.QuickInput(topic=topic, conversation_id=extension.conversation_id,
-                                            attachment_ids=list(context.document_attachment_ids),
+                                            attachment_ids=list(source_versions if source_versions is not None else context.document_attachment_ids),
                                             idempotency_key=key, page_count=page_count),
-                    extension, service=presentation_service,
+                    extension, service=presentation_service, source_versions=source_versions,
                 )
             else:
                 job = presentation_service.create(PresentationRequest(

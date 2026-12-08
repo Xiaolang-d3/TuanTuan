@@ -121,7 +121,8 @@ def restore_snapshot_attachment_text(conversation_id: int, snapshot: AgentRunSna
     """Repair legacy 1000-character previews only when the original matches exactly."""
     if snapshot.resume_mode != "waiting_user" or snapshot.pending_search_queries or snapshot.pending_tool_approval is not None:
         return snapshot
-    previews = [message for message in snapshot.messages if message.role == "user" and "\n[脱敏资料：" in message.content]
+    previews = [message for message in snapshot.messages if message.role == "user"
+                and "\n[脱敏资料：" in message.content and not message.payload.get("document_targets")]
     if not previews:
         return snapshot
     with connect() as conn:
@@ -136,9 +137,12 @@ def restore_snapshot_attachment_text(conversation_id: int, snapshot: AgentRunSna
     messages = []
     for message in snapshot.messages:
         matches = {original.content: original for original in originals
-                   if message.role == "user" and "\n[脱敏资料：" in message.content
-                   and original.payload.get("document_attachment_ids") and original.content.startswith(message.content)}
-        messages.append(next(iter(matches.values())) if len(matches) == 1 else message)
+                   if message in previews and original.payload.get("document_attachment_ids")
+                   and original.content.startswith(message.content)}
+        if len(matches) == 1:
+            original = next(iter(matches.values()))
+            message = message.model_copy(update={"content": original.content, "payload": {**message.payload, **original.payload}})
+        messages.append(message)
     return snapshot.model_copy(update={"messages": messages})
 
 
