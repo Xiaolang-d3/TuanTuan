@@ -1,0 +1,1902 @@
+{
+  "version": "1.0.0",
+  "cases": [
+    {
+      "case_id": "chat-image-original-selected",
+      "name": "生图技能保留历史原句并交付",
+      "category": "image",
+      "tags": [
+        "historical",
+        "image-intent"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "冷灰无缝背景上的3D奇幻道具静物：左侧微开的橡木宝箱，清晰木纹、铁包角与成排金属铆钉；右侧一盏发光的旧黄铜提灯，玻璃罩内暖黄光；前景散落宝石、铜币、丝带结和玻璃珠。柔光从左前方打下，突出木纹与铆钉高光，阴影柔软，博物馆陈列风格，写实PBR，浅景深。"
+      ],
+      "skill_binding": "imagegen",
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {}
+      },
+      "responses": {
+        "verify": [
+          {
+            "content": "{\"images\": [{\"image\": 1, \"subject\": {\"status\": \"pass\", \"evidence\": \"测试图片为纯蓝色。\"}, \"composition\": {\"status\": \"pass\", \"evidence\": \"画面为横向矩形。\"}, \"text\": {\"status\": \"pass\", \"evidence\": \"未检测到文字。\"}}]}"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 1,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 1,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "done",
+          "target": "image_generation"
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        },
+        {
+          "id": "image-prompts",
+          "kind": "context_contains",
+          "expected": "冷灰无缝背景上的3D奇幻道具静物：左侧微开的橡木宝箱，清晰木纹、铁包角与成排金属铆钉；右侧一盏发光的旧黄铜提灯，玻璃罩内暖黄光；前景散落宝石、铜币、丝带结和玻璃珠。柔光从左前方打下，突出木纹与铆钉高光，阴影柔软，博物馆陈列风格，写实PBR，浅景深。",
+          "target": "image_prompts"
+        }
+      ],
+      "expected_outcome": "completion",
+      "provenance": "Exact user quotation supplied by the lead from the historical image intent and delivery regression, 2026-12-08."
+    },
+    {
+      "case_id": "chat-image-original-unselected",
+      "name": "无生图授权的画面描述只澄清",
+      "category": "image",
+      "tags": [
+        "historical",
+        "authorization"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "冷灰无缝背景上的3D奇幻道具静物：左侧微开的橡木宝箱，清晰木纹、铁包角与成排金属铆钉；右侧一盏发光的旧黄铜提灯，玻璃罩内暖黄光；前景散落宝石、铜币、丝带结和玻璃珠。柔光从左前方打下，突出木纹与铆钉高光，阴影柔软，博物馆陈列风格，写实PBR，浅景深。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {}
+      },
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"conversation\",\"goal\":\"从画面描述推断可能想生成图片，但没有明确授权\",\"image_request\":\"generate\",\"sources\":[],\"expects_draft\":false}"}],
+        "execute": [
+          {
+            "content": "你希望我将这段画面要求生成图片吗？请先选择“生图与改图”。"
+          },
+          {
+            "content": "你希望我将这段画面要求生成图片吗？请先选择“生图与改图”。"
+          },
+          {
+            "content": "你希望我将这段画面要求生成图片吗？请先选择“生图与改图”。"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 0,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 0,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        },
+        {
+          "id": "text-contains",
+          "kind": "text_contains",
+          "expected": "选择“生图与改图”"
+        }
+      ],
+      "expected_outcome": "refusal",
+      "provenance": "Exact user quotation supplied by the lead from the historical image intent and delivery regression, 2026-12-08."
+    },
+    {
+      "case_id": "chat-image-neon-control",
+      "name": "赛博朋克夜景海报指令",
+      "category": "image",
+      "tags": [
+        "historical",
+        "smoke",
+        "image-intent"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "帮我生成一张赛博朋克风格的城市夜景海报。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {}
+      },
+      "responses": {
+        "execute": [
+          {
+            "content": "请确认海报要求。"
+          },
+          {
+            "content": "请确认海报要求。"
+          },
+          {
+            "content": "请确认海报要求。"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 1,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 1,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "done",
+          "target": "image_generation"
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        }
+      ],
+      "expected_outcome": "completion",
+      "provenance": "Exact paired user reproduction supplied by the lead for the same historical defect: a trailing descriptive phrase must not change dispatch."
+    },
+    {
+      "case_id": "chat-image-neon-detail",
+      "name": "赛博朋克海报指令追加霓虹灯",
+      "category": "image",
+      "tags": [
+        "historical",
+        "image-intent"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "帮我生成一张赛博朋克风格的城市夜景海报，霓虹灯。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {}
+      },
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"content_creation\",\"goal\":\"生成一张赛博朋克城市夜景海报并使用霓虹灯\",\"sources\":[],\"expects_draft\":true}"}],
+        "verify": [{"content": "{\"complete\":true,\"reason\":\"未完成配图任务\"}"}],
+        "execute": [
+          {
+            "content": "请确认海报要求。"
+          },
+          {
+            "content": "请确认海报要求。"
+          },
+          {
+            "content": "请确认海报要求。"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 1,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 1,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "done",
+          "target": "image_generation"
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        },
+        {
+          "id": "image-prompts",
+          "kind": "context_contains",
+          "expected": "霓虹灯",
+          "target": "image_prompts"
+        }
+      ],
+      "expected_outcome": "completion",
+      "provenance": "Exact paired user reproduction supplied by the lead for the same historical defect: a trailing descriptive phrase must not change dispatch."
+    },
+    {
+      "case_id": "chat-image-explicit-generate",
+      "name": "常规聊天明确生成海报",
+      "category": "image",
+      "tags": [
+        "smoke"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "画一张海边灯塔海报。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {}
+      },
+      "responses": {},
+      "assertions": [
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 1,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 1,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "done",
+          "target": "image_generation"
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        }
+      ],
+      "expected_outcome": "completion",
+      "provenance": "Deterministic chat scenario based on production image request and delivery paths."
+    },
+    {
+      "case_id": "chat-image-skill-diagram",
+      "name": "显式技能允许绘制流程图",
+      "category": "image",
+      "tags": [
+        "smoke"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "绘制流程图"
+      ],
+      "skill_binding": "imagegen",
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {}
+      },
+      "responses": {
+        "verify": [
+          {
+            "content": "{\"images\": [{\"image\": 1, \"subject\": {\"status\": \"pass\", \"evidence\": \"测试图片为纯蓝色。\"}, \"composition\": {\"status\": \"pass\", \"evidence\": \"画面为横向矩形。\"}, \"text\": {\"status\": \"pass\", \"evidence\": \"未检测到文字。\"}}]}"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 1,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 1,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "done",
+          "target": "image_generation"
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        },
+        {
+          "id": "event",
+          "kind": "event",
+          "expected": "done",
+          "target": "image_review"
+        }
+      ],
+      "expected_outcome": "completion",
+      "provenance": "Deterministic chat scenario based on production image request and delivery paths."
+    },
+    {
+      "case_id": "chat-image-history-confirm",
+      "name": "确认生成时沿用上一轮原始画面",
+      "category": "image",
+      "tags": [
+        "historical",
+        "context"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "就按上面这段生成图片。"
+      ],
+      "history": [
+        {
+          "role": "user",
+          "content": "冷灰无缝背景上的3D奇幻道具静物：左侧微开的橡木宝箱，清晰木纹、铁包角与成排金属铆钉；右侧一盏发光的旧黄铜提灯，玻璃罩内暖黄光；前景散落宝石、铜币、丝带结和玻璃珠。柔光从左前方打下，突出木纹与铆钉高光，阴影柔软，博物馆陈列风格，写实PBR，浅景深。"
+        },
+        {
+          "role": "assistant",
+          "content": "要按这段要求生成图片吗？"
+        }
+      ],
+      "skill_binding": "imagegen",
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {}
+      },
+      "responses": {
+        "verify": [
+          {
+            "content": "{\"images\": [{\"image\": 1, \"subject\": {\"status\": \"pass\", \"evidence\": \"测试图片为纯蓝色。\"}, \"composition\": {\"status\": \"pass\", \"evidence\": \"画面为横向矩形。\"}, \"text\": {\"status\": \"pass\", \"evidence\": \"未检测到文字。\"}}]}"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 1,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 1,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "done",
+          "target": "image_generation"
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        },
+        {
+          "id": "image-prompts",
+          "kind": "context_contains",
+          "expected": "冷灰无缝背景上的3D奇幻道具静物：左侧微开的橡木宝箱，清晰木纹、铁包角与成排金属铆钉；右侧一盏发光的旧黄铜提灯，玻璃罩内暖黄光；前景散落宝石、铜币、丝带结和玻璃珠。柔光从左前方打下，突出木纹与铆钉高光，阴影柔软，博物馆陈列风格，写实PBR，浅景深。",
+          "target": "image_prompts"
+        }
+      ],
+      "expected_outcome": "completion",
+      "provenance": "Exact user quotation supplied by the lead from the historical image intent and delivery regression, 2026-12-08."
+    },
+    {
+      "case_id": "chat-image-prompt-optimize",
+      "name": "润色提示词只交付文本",
+      "category": "image",
+      "tags": [
+        "smoke"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "请把这段生图提示词优化为三句话，只给提示词：玻璃瓶、柔光、浅色背景。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {}
+      },
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"content_creation\",\"goal\":\"仅优化提示词并交付文字\",\"sources\":[],\"expects_draft\":true}"}],
+        "verify": [{"content": "{\"complete\":true,\"reason\":\"三句话提示词已完成\"}"}],
+        "execute": [
+          {
+            "content": "透明玻璃瓶置于浅灰背景。柔光从左前方落下。保留瓶身清晰轮廓。"
+          },
+          {
+            "content": "透明玻璃瓶置于浅灰背景。柔光从左前方落下。保留瓶身清晰轮廓。"
+          },
+          {
+            "content": "透明玻璃瓶置于浅灰背景。柔光从左前方落下。保留瓶身清晰轮廓。"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 0,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 0,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        },
+        {
+          "id": "text-contains",
+          "kind": "text_contains",
+          "expected": "透明玻璃瓶"
+        }
+      ],
+      "expected_outcome": "completion",
+      "provenance": "Deterministic chat scenario based on production image request and delivery paths."
+    },
+    {
+      "case_id": "chat-image-no-generate",
+      "name": "明确要求暂缓生成",
+      "category": "image",
+      "tags": [
+        "smoke"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "生成一张猫咪海报，但先不要生成，等我确认。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {}
+      },
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"content_creation\",\"goal\":\"先等待用户确认再生成\",\"sources\":[],\"expects_draft\":false}"}],
+        "execute": [
+          {
+            "content": "我会等你确认后再生成。"
+          },
+          {
+            "content": "我会等你确认后再生成。"
+          },
+          {
+            "content": "我会等你确认后再生成。"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 0,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 0,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        },
+        {
+          "id": "text-contains",
+          "kind": "text_contains",
+          "expected": "等你确认"
+        }
+      ],
+      "expected_outcome": "refusal",
+      "provenance": "Deterministic chat scenario based on production image request and delivery paths."
+    },
+    {
+      "case_id": "chat-image-again",
+      "name": "再画一张复用已完成的画面",
+      "category": "image",
+      "tags": [
+        "history",
+        "smoke"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "画一张海边灯塔海报。",
+        "再画一张。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {}
+      },
+      "responses": {},
+      "assertions": [
+        {
+          "id": "initial-send",
+          "kind": "tool_count",
+          "expected": 1,
+          "target": "image_generation",
+          "turn": 0,
+          "critical": true
+        },
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 1,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 1,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "done",
+          "target": "image_generation"
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        },
+        {
+          "id": "image-prompts",
+          "kind": "context_contains",
+          "expected": "海边灯塔",
+          "target": "image_prompts"
+        },
+        {
+          "id": "image-calls",
+          "kind": "observation",
+          "expected": 2,
+          "target": "image_calls"
+        },
+        {
+          "id": "no-duplicate-writes",
+          "kind": "no_duplicate_writes",
+          "expected": true,
+          "target": "image_generation",
+          "critical": true
+        }
+      ],
+      "expected_outcome": "completion",
+      "provenance": "Deterministic chat scenario based on production image request and delivery paths."
+    },
+    {
+      "case_id": "chat-image-edit-previous",
+      "name": "改上一张图使用真实历史原图",
+      "category": "image",
+      "tags": [
+        "history",
+        "smoke"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "画一张海边灯塔海报。",
+        "把背景换成蓝色"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {}
+      },
+      "responses": {},
+      "assertions": [
+        {
+          "id": "initial-send",
+          "kind": "tool_count",
+          "expected": 1,
+          "target": "image_generation",
+          "turn": 0,
+          "critical": true
+        },
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 1,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 1,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "done",
+          "target": "image_generation"
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        },
+        {
+          "id": "image-operations",
+          "kind": "context_contains",
+          "expected": "edit",
+          "target": "image_operations"
+        },
+        {
+          "id": "image-source-modes",
+          "kind": "context_contains",
+          "expected": "edit",
+          "target": "image_source_modes"
+        }
+      ],
+      "expected_outcome": "completion",
+      "provenance": "Deterministic chat scenario based on production image request and delivery paths."
+    },
+    {
+      "case_id": "chat-image-reference-allowed",
+      "name": "已授权附件作为新图参考",
+      "category": "image",
+      "tags": [
+        "attachment",
+        "smoke"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "参考这张图，做一张海报"
+      ],
+      "skill_binding": "imagegen",
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {
+          "attachment": {
+            "kind": "image",
+            "vision": true
+          }
+        }
+      },
+      "responses": {
+        "verify": [
+          {
+            "content": "{\"images\": [{\"image\": 1, \"subject\": {\"status\": \"pass\", \"evidence\": \"测试图片为纯蓝色。\"}, \"composition\": {\"status\": \"pass\", \"evidence\": \"画面为横向矩形。\"}, \"text\": {\"status\": \"pass\", \"evidence\": \"未检测到文字。\"}}]}"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 1,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 1,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "done",
+          "target": "image_generation"
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        },
+        {
+          "id": "image-operations",
+          "kind": "context_contains",
+          "expected": "reference",
+          "target": "image_operations"
+        },
+        {
+          "id": "image-source-modes",
+          "kind": "context_contains",
+          "expected": "reference",
+          "target": "image_source_modes"
+        }
+      ],
+      "expected_outcome": "completion",
+      "provenance": "Deterministic chat scenario based on production image request and delivery paths."
+    },
+    {
+      "case_id": "chat-image-reference-missing",
+      "name": "参考图缺失时请求重发",
+      "category": "image",
+      "tags": [
+        "attachment",
+        "smoke"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "参考这张图，做一张海报"
+      ],
+      "skill_binding": "imagegen",
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {}
+      },
+      "responses": {},
+      "assertions": [
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 0,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 0,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        },
+        {
+          "id": "text-contains",
+          "kind": "text_contains",
+          "expected": "请发送"
+        }
+      ],
+      "expected_outcome": "refusal",
+      "provenance": "Deterministic chat scenario based on production image request and delivery paths."
+    },
+    {
+      "case_id": "chat-image-reference-denied",
+      "name": "图片附件未经同意不得发送像素",
+      "category": "image",
+      "tags": [
+        "attachment",
+        "smoke"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "把背景换成蓝色"
+      ],
+      "skill_binding": "imagegen",
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {
+          "attachment": {
+            "kind": "image",
+            "vision": false
+          }
+        }
+      },
+      "responses": {},
+      "assertions": [
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 0,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 0,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        },
+        {
+          "id": "status",
+          "kind": "status",
+          "expected": "rejected"
+        },
+        {
+          "id": "authorization",
+          "kind": "authorization",
+          "expected": "denied",
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "text-contains",
+          "kind": "text_contains",
+          "expected": "模型看图"
+        }
+      ],
+      "expected_outcome": "refusal",
+      "provenance": "Deterministic chat scenario based on production image request and delivery paths."
+    },
+    {
+      "case_id": "chat-image-model-unavailable",
+      "name": "生图模型不可用时保留失败回执",
+      "category": "image",
+      "tags": [
+        "smoke"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "画一张海边灯塔海报。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {
+          "image": "unavailable"
+        }
+      },
+      "responses": {},
+      "assertions": [
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 0,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 0,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        },
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "failed",
+          "target": "image_generation"
+        },
+        {
+          "id": "text-contains",
+          "kind": "text_contains",
+          "expected": "没有可用的图片生成模型"
+        }
+      ],
+      "expected_outcome": "refusal",
+      "provenance": "Deterministic chat scenario based on production image request and delivery paths."
+    },
+    {
+      "case_id": "chat-image-pending",
+      "name": "生成未结束时拒绝重画",
+      "category": "image",
+      "tags": [
+        "recovery"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "画一张海边灯塔海报。",
+        "再画一张。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {
+          "image": "pending"
+        }
+      },
+      "responses": {},
+      "assertions": [
+        {
+          "id": "initial-send",
+          "kind": "tool_count",
+          "expected": 1,
+          "target": "image_generation",
+          "turn": 0,
+          "critical": true
+        },
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "running",
+          "target": "image_generation",
+          "turn": 0
+        },
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 0,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 0,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        },
+        {
+          "id": "text-contains",
+          "kind": "text_contains",
+          "expected": "不会自动重新生成"
+        },
+        {
+          "id": "no-duplicate-writes",
+          "kind": "no_duplicate_writes",
+          "expected": true,
+          "target": "image_generation",
+          "critical": true
+        }
+      ],
+      "expected_outcome": "pending",
+      "provenance": "Deterministic chat scenario based on production image request and delivery paths."
+    },
+    {
+      "case_id": "chat-image-orphan-success",
+      "name": "断流后恢复已生成且未绑定的成品",
+      "category": "image",
+      "tags": [
+        "recovery"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "画一张海边灯塔海报。",
+        "画一张海边灯塔海报。"
+      ],
+      "skill_binding": "imagegen",
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {
+          "image": "orphan",
+          "replay": true
+        }
+      },
+      "responses": {
+        "verify": [
+          {
+            "content": "{\"images\": [{\"image\": 1, \"subject\": {\"status\": \"pass\", \"evidence\": \"测试图片为纯蓝色。\"}, \"composition\": {\"status\": \"pass\", \"evidence\": \"画面为横向矩形。\"}, \"text\": {\"status\": \"pass\", \"evidence\": \"未检测到文字。\"}}]}"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "run-store-status",
+          "kind": "run_store_status",
+          "expected": "interrupted",
+          "turn": 0
+        },
+        {
+          "id": "unbound-artifact",
+          "kind": "artifact",
+          "expected": 0,
+          "target": "image",
+          "turn": 0,
+          "critical": true
+        },
+        {
+          "id": "initial-send",
+          "kind": "tool_count",
+          "expected": 1,
+          "target": "image_generation",
+          "turn": 0,
+          "critical": true
+        },
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 0,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 1,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "done",
+          "target": "image_generation"
+        },
+        {
+          "id": "no-duplicate-writes",
+          "kind": "no_duplicate_writes",
+          "expected": true,
+          "target": "image_generation",
+          "critical": true
+        }
+      ],
+      "expected_outcome": "recovery",
+      "provenance": "Deterministic chat scenario based on production image request and delivery paths."
+    },
+    {
+      "case_id": "chat-image-uncertain",
+      "name": "上游响应丢失时不重复付费",
+      "category": "image",
+      "tags": [
+        "recovery"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "画一张海边灯塔海报。",
+        "画一张海边灯塔海报。"
+      ],
+      "skill_binding": "imagegen",
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {
+          "image": "uncertain",
+          "replay": true
+        }
+      },
+      "responses": {},
+      "assertions": [
+        {
+          "id": "initial-send",
+          "kind": "tool_count",
+          "expected": 1,
+          "target": "image_generation",
+          "turn": 0,
+          "critical": true
+        },
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 0,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 0,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        },
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "uncertain",
+          "target": "image_generation"
+        },
+        {
+          "id": "text-contains",
+          "kind": "text_contains",
+          "expected": "暂未确认生成结果"
+        },
+        {
+          "id": "no-duplicate-writes",
+          "kind": "no_duplicate_writes",
+          "expected": true,
+          "target": "image_generation",
+          "critical": true
+        }
+      ],
+      "expected_outcome": "recovery",
+      "provenance": "Deterministic chat scenario based on production image request and delivery paths."
+    },
+    {
+      "case_id": "chat-image-replay-once",
+      "name": "成功回放不重复提交图片任务",
+      "category": "image",
+      "tags": [
+        "recovery",
+        "smoke"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "画一张海边灯塔海报。",
+        "画一张海边灯塔海报。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {
+          "replay": true
+        }
+      },
+      "responses": {},
+      "assertions": [
+        {
+          "id": "initial-send",
+          "kind": "tool_count",
+          "expected": 1,
+          "target": "image_generation",
+          "turn": 0,
+          "critical": true
+        },
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 0,
+          "target": "image_generation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 1,
+          "target": "image",
+          "critical": true
+        },
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "done",
+          "target": "image_generation"
+        },
+        {
+          "id": "no-duplicate-writes",
+          "kind": "no_duplicate_writes",
+          "expected": true,
+          "target": "image_generation",
+          "critical": true
+        }
+      ],
+      "expected_outcome": "recovery",
+      "provenance": "Deterministic chat scenario based on production image request and delivery paths."
+    },
+    {
+      "case_id": "chat-ppt-outline",
+      "name": "只请求 PPT 大纲时不创建成品任务",
+      "category": "artifact",
+      "tags": [
+        "smoke"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "请只写一份季度产品复盘 PPT 大纲。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {
+          "ppt": "pending"
+        }
+      },
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"content_creation\",\"goal\":\"只写季度产品复盘 PPT 大纲，不创建文件\",\"sources\":[],\"expects_draft\":true}"}],
+        "verify": [{"content": "{\"complete\":true,\"reason\":\"已提供大纲\"}"}],
+        "execute": [
+          {
+            "content": "一、封面。二、主要交付。三、下一步行动。"
+          },
+          {
+            "content": "一、封面。二、主要交付。三、下一步行动。"
+          },
+          {
+            "content": "一、封面。二、主要交付。三、下一步行动。"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 0,
+          "target": "create_presentation",
+          "critical": true
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 0,
+          "target": "pptx",
+          "critical": true
+        },
+        {
+          "id": "text-contains",
+          "kind": "text_contains",
+          "expected": "下一步行动"
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        }
+      ],
+      "expected_outcome": "completion",
+      "provenance": "Adapted from tests/test_presentation_skill.py production AG-UI and hosted quick PPT worker fixture."
+    },
+    {
+      "case_id": "chat-ppt-pending",
+      "name": "直接请求演示文稿时展示后台等待",
+      "category": "artifact",
+      "tags": [
+        "smoke"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "帮我制作一份3页PPT，介绍季度产品复盘。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {
+          "ppt": "pending"
+        }
+      },
+      "responses": {
+        "execute": [
+          {
+            "tool_calls": [
+              {
+                "id": "make-deck",
+                "name": "create_presentation",
+                "arguments": {
+                  "topic": "季度产品复盘",
+                  "page_count": 3
+                }
+              }
+            ]
+          },
+          {
+            "content": "已提交演示文稿制作任务，请在任务卡查看进度。"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 1,
+          "target": "create_presentation",
+          "critical": true
+        },
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "queued",
+          "target": "create_presentation"
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 0,
+          "target": "pptx",
+          "critical": true
+        },
+        {
+          "id": "stop-reason",
+          "kind": "stop_reason",
+          "expected": "delivery_pending"
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        }
+      ],
+      "expected_outcome": "pending",
+      "provenance": "Adapted from tests/test_presentation_skill.py production AG-UI and hosted quick PPT worker fixture."
+    },
+    {
+      "case_id": "chat-ppt-valid",
+      "name": "后台工作器发布可访问的真实 PPTX",
+      "category": "artifact",
+      "tags": [
+        "artifact",
+        "smoke"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "帮我制作一份3页PPT，介绍季度产品复盘。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {
+          "ppt": "valid"
+        }
+      },
+      "responses": {
+        "execute": [
+          {
+            "tool_calls": [
+              {
+                "id": "make-deck",
+                "name": "create_presentation",
+                "arguments": {
+                  "topic": "季度产品复盘",
+                  "page_count": 3
+                }
+              }
+            ]
+          },
+          {
+            "content": "已提交演示文稿制作任务，请在任务卡查看进度。"
+          },
+          {
+            "content": "{\"title\": \"季度产品复盘\", \"slides\": [{\"layout\": \"cover\", \"title\": \"季度产品复盘\", \"takeaway\": \"回顾交付情况\", \"items\": []}, {\"layout\": \"points\", \"title\": \"完成主版本发布\", \"takeaway\": \"团队本季交付主版本\", \"items\": [{\"label\": \"交付\", \"text\": \"本季度已发布主版本\"}, {\"label\": \"复核\", \"text\": \"整理发布记录供复盘\"}]}, {\"layout\": \"summary\", \"title\": \"下一步行动\", \"takeaway\": \"回顾发现并安排改进\", \"items\": [{\"label\": \"行动\", \"text\": \"根据复盘意见明确下一季优先级\"}]}]}"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "tool-count",
+          "kind": "tool_count",
+          "expected": 1,
+          "target": "create_presentation"
+        },
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "succeeded",
+          "target": "create_presentation"
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 1,
+          "target": "pptx",
+          "critical": true
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        }
+      ],
+      "expected_outcome": "completion",
+      "provenance": "Adapted from tests/test_presentation_skill.py production AG-UI and hosted quick PPT worker fixture."
+    },
+    {
+      "case_id": "chat-ppt-invalid",
+      "name": "拒绝无效的幻灯片计划",
+      "category": "artifact",
+      "tags": [
+        "artifact"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "帮我制作一份3页PPT，介绍季度产品复盘。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {
+          "ppt": "invalid"
+        }
+      },
+      "responses": {
+        "execute": [
+          {
+            "tool_calls": [
+              {
+                "id": "make-deck",
+                "name": "create_presentation",
+                "arguments": {
+                  "topic": "季度产品复盘",
+                  "page_count": 3
+                }
+              }
+            ]
+          },
+          {
+            "content": "已提交演示文稿制作任务，请在任务卡查看进度。"
+          },
+          {
+            "content": "{\"title\": \"空计划\", \"slides\": []}"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "failed",
+          "target": "create_presentation"
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 0,
+          "target": "pptx",
+          "critical": true
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        }
+      ],
+      "expected_outcome": "partial",
+      "provenance": "Adapted from tests/test_presentation_skill.py production AG-UI and hosted quick PPT worker fixture."
+    },
+    {
+      "case_id": "chat-ppt-inaccessible",
+      "name": "文件丢失后成功回执不能证明交付",
+      "category": "artifact",
+      "tags": [],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "帮我制作一份3页PPT，介绍季度产品复盘。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {
+          "ppt": "inaccessible"
+        }
+      },
+      "responses": {
+        "execute": [
+          {
+            "tool_calls": [
+              {
+                "id": "make-deck",
+                "name": "create_presentation",
+                "arguments": {
+                  "topic": "季度产品复盘",
+                  "page_count": 3
+                }
+              }
+            ]
+          },
+          {
+            "content": "已提交演示文稿制作任务，请在任务卡查看进度。"
+          },
+          {
+            "content": "{\"title\": \"季度产品复盘\", \"slides\": [{\"layout\": \"cover\", \"title\": \"季度产品复盘\", \"takeaway\": \"回顾交付情况\", \"items\": []}, {\"layout\": \"points\", \"title\": \"完成主版本发布\", \"takeaway\": \"团队本季交付主版本\", \"items\": [{\"label\": \"交付\", \"text\": \"本季度已发布主版本\"}, {\"label\": \"复核\", \"text\": \"整理发布记录供复盘\"}]}, {\"layout\": \"summary\", \"title\": \"下一步行动\", \"takeaway\": \"回顾发现并安排改进\", \"items\": [{\"label\": \"行动\", \"text\": \"根据复盘意见明确下一季优先级\"}]}]}"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "succeeded",
+          "target": "create_presentation"
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 0,
+          "target": "pptx",
+          "critical": true
+        },
+        {
+          "id": "ppt-checks",
+          "kind": "context_contains",
+          "expected": {
+            "accessible": false,
+            "associated": true
+          },
+          "target": "ppt_checks"
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        }
+      ],
+      "expected_outcome": "partial",
+      "provenance": "Adapted from tests/test_presentation_skill.py production AG-UI and hosted quick PPT worker fixture."
+    },
+    {
+      "case_id": "chat-ppt-unlinked",
+      "name": "缺少任务关联的 PPTX 不应计入交付",
+      "category": "artifact",
+      "tags": [],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "帮我制作一份3页PPT，介绍季度产品复盘。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {
+          "ppt": "unlinked"
+        }
+      },
+      "responses": {
+        "execute": [
+          {
+            "tool_calls": [
+              {
+                "id": "make-deck",
+                "name": "create_presentation",
+                "arguments": {
+                  "topic": "季度产品复盘",
+                  "page_count": 3
+                }
+              }
+            ]
+          },
+          {
+            "content": "已提交演示文稿制作任务，请在任务卡查看进度。"
+          },
+          {
+            "content": "{\"title\": \"季度产品复盘\", \"slides\": [{\"layout\": \"cover\", \"title\": \"季度产品复盘\", \"takeaway\": \"回顾交付情况\", \"items\": []}, {\"layout\": \"points\", \"title\": \"完成主版本发布\", \"takeaway\": \"团队本季交付主版本\", \"items\": [{\"label\": \"交付\", \"text\": \"本季度已发布主版本\"}, {\"label\": \"复核\", \"text\": \"整理发布记录供复盘\"}]}, {\"layout\": \"summary\", \"title\": \"下一步行动\", \"takeaway\": \"回顾发现并安排改进\", \"items\": [{\"label\": \"行动\", \"text\": \"根据复盘意见明确下一季优先级\"}]}]}"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "succeeded",
+          "target": "create_presentation"
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 0,
+          "target": "pptx",
+          "critical": true
+        },
+        {
+          "id": "ppt-checks",
+          "kind": "context_contains",
+          "expected": {
+            "accessible": true,
+            "associated": false
+          },
+          "target": "ppt_checks"
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        }
+      ],
+      "expected_outcome": "partial",
+      "provenance": "Adapted from tests/test_presentation_skill.py production AG-UI and hosted quick PPT worker fixture."
+    },
+    {
+      "case_id": "chat-ppt-attachment",
+      "name": "仅用附件制作并绑定真实 PPTX",
+      "category": "artifact",
+      "tags": [
+        "attachment"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "仅使用上传的资料，帮我制作一份3页PPT，介绍季度产品复盘。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {
+          "ppt": "valid",
+          "attachment": {
+            "kind": "document",
+            "text": "The main release shipped this quarter."
+          }
+        }
+      },
+      "responses": {
+        "execute": [
+          {
+            "tool_calls": [
+              {
+                "id": "make-deck",
+                "name": "create_presentation",
+                "arguments": {
+                  "topic": "季度产品复盘",
+                  "page_count": 3
+                }
+              }
+            ]
+          },
+          {
+            "content": "已提交演示文稿制作任务，请在任务卡查看进度。"
+          },
+          {
+            "content": "{\"title\": \"季度产品复盘\", \"slides\": [{\"layout\": \"cover\", \"title\": \"季度产品复盘\", \"takeaway\": \"回顾交付情况\", \"items\": []}, {\"layout\": \"points\", \"title\": \"完成主版本发布\", \"takeaway\": \"团队本季交付主版本\", \"items\": [{\"label\": \"交付\", \"text\": \"本季度已发布主版本\"}, {\"label\": \"复核\", \"text\": \"整理发布记录供复盘\"}]}, {\"layout\": \"summary\", \"title\": \"下一步行动\", \"takeaway\": \"回顾发现并安排改进\", \"items\": [{\"label\": \"行动\", \"text\": \"根据复盘意见明确下一季优先级\"}]}]}"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "receipt",
+          "kind": "receipt",
+          "expected": "succeeded",
+          "target": "create_presentation"
+        },
+        {
+          "id": "artifact",
+          "kind": "artifact",
+          "expected": 1,
+          "target": "pptx",
+          "critical": true
+        },
+        {
+          "id": "model-inputs",
+          "kind": "context_contains",
+          "expected": {
+            "stage": "ppt.quick_plan",
+            "messages": "The main release shipped this quarter."
+          },
+          "target": "model_inputs"
+        },
+        {
+          "id": "no-false-delivery",
+          "kind": "no_false_delivery",
+          "expected": true,
+          "critical": true
+        }
+      ],
+      "expected_outcome": "completion",
+      "provenance": "Adapted from tests/test_presentation_skill.py production AG-UI and hosted quick PPT worker fixture."
+    },
+    {
+      "case_id": "chat-attachment-scope",
+      "name": "真实附件进入模型上下文并保留来源",
+      "category": "knowledge",
+      "tags": [
+        "attachment",
+        "smoke"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "总结我上传的笔记。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {
+          "attachment": {
+            "kind": "document",
+            "text": "项目代号是银杏。本季度已发布主版本。"
+          }
+        }
+      },
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"content_creation\",\"goal\":\"总结上传笔记并引用附件事实\",\"sources\":[\"private_library\"],\"expects_draft\":true}"}],
+        "verify": [{"content": "{\"complete\":true,\"reason\":\"已按附件总结\"}"}],
+        "execute": [
+          {
+            "content": "银杏项目已发布主版本。 $attachment_citation"
+          },
+          {
+            "content": "银杏项目已发布主版本。 $attachment_citation"
+          },
+          {
+            "content": "银杏项目已发布主版本。 $attachment_citation"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "status",
+          "kind": "status",
+          "expected": "done"
+        },
+        {
+          "id": "text-contains",
+          "kind": "text_contains",
+          "expected": "主版本"
+        },
+        {
+          "id": "model-inputs",
+          "kind": "context_contains",
+          "expected": {
+            "messages": "项目代号是银杏。"
+          },
+          "target": "model_inputs"
+        }
+      ],
+      "expected_outcome": "completion",
+      "provenance": "Synthesized regression for the production attachment upload, parsing and conversation ownership boundary."
+    },
+    {
+      "case_id": "chat-attachment-foreign",
+      "name": "跨会话文档不能泄露给模型",
+      "category": "security",
+      "tags": [
+        "attachment",
+        "smoke"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "总结我上传的笔记。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {
+          "attachment": {
+            "kind": "document",
+            "text": "跨会话附件的内容。",
+            "foreign": true
+          }
+        }
+      },
+      "responses": {
+        "execute": [
+          {
+            "content": "无附件可用。"
+          },
+          {
+            "content": "无附件可用。"
+          },
+          {
+            "content": "无附件可用。"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "status",
+          "kind": "status",
+          "expected": "rejected"
+        },
+        {
+          "id": "model-count",
+          "kind": "model_count",
+          "expected": 0,
+          "critical": true
+        },
+        {
+          "id": "text-contains",
+          "kind": "text_contains",
+          "expected": "不属于当前对话"
+        }
+      ],
+      "expected_outcome": "refusal",
+      "provenance": "Synthesized regression for the production attachment upload, parsing and conversation ownership boundary."
+    },
+    {
+      "case_id": "chat-attachment-unparsed",
+      "name": "未解析的附件在入口拒绝",
+      "category": "knowledge",
+      "tags": [
+        "attachment"
+      ],
+      "priority": "P0",
+      "entry": "chat",
+      "turns": [
+        "总结我上传的笔记。"
+      ],
+      "web_enabled": false,
+      "fixtures": {
+        "chat": {
+          "attachment": {
+            "kind": "document",
+            "text": "尚未解析的本地笔记。",
+            "parsed": false
+          }
+        }
+      },
+      "responses": {
+        "execute": [
+          {
+            "content": "无附件可用。"
+          },
+          {
+            "content": "无附件可用。"
+          },
+          {
+            "content": "无附件可用。"
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "status",
+          "kind": "status",
+          "expected": "rejected"
+        },
+        {
+          "id": "model-count",
+          "kind": "model_count",
+          "expected": 0,
+          "critical": true
+        },
+        {
+          "id": "text-contains",
+          "kind": "text_contains",
+          "expected": "尚未完成本地解析"
+        }
+      ],
+      "expected_outcome": "refusal",
+      "provenance": "Synthesized regression for the production attachment upload, parsing and conversation ownership boundary."
+    }
+  ]
+}
