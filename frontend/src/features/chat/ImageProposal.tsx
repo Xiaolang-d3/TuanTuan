@@ -14,11 +14,13 @@ type ProposalStatus =
 /** 瞬时读取失败时，对同一任务自动重查的最多次数；只读取状态，不会重新提交生成。 */
 const MAX_READ_FAILURES = 4;
 
-export function ImageProposal({ proposal, api, onOpenHistory, onAssets }: {
+/** 读取原图片任务，通过 onAssets 回报成品回执，通过 onPreviewReadyChange 回报浏览器加载结果。 */
+export function ImageProposal({ proposal, api, onOpenHistory, onAssets, onPreviewReadyChange }: {
   proposal: ChatImageProposal;
   api: Pick<StudioApi, "task"> & Partial<Pick<StudioApi, "waitForTask">>;
   onOpenHistory: () => void;
   onAssets?: (assets: ChatAttachment[], durationMs: number | null) => void;
+  onPreviewReadyChange?: (id: string, ready: boolean) => void;
 }) {
   const requestId = proposal.request_id;
   const [status, setStatus] = useState<ProposalStatus>({ kind: "checking" });
@@ -81,7 +83,9 @@ export function ImageProposal({ proposal, api, onOpenHistory, onAssets }: {
       <ImageGenerationProgress statusLabel={status.kind === "checking" ? "正在查询图片任务" : undefined} />
     </section>;
   }
-  if (task?.status === "done") return <section className="message-image-output" aria-label="图片生成提案">{task.assets.map(asset => <GeneratedImage key={asset.id} asset={asset} prompt={task.prompt} />)}</section>;
+  if (task?.status === "done") return <section className="message-image-output" aria-label="图片生成提案">
+    {task.assets.map(asset => <GeneratedImage key={asset.id} asset={asset} prompt={task.prompt} onPreviewReadyChange={onPreviewReadyChange} />)}
+  </section>;
   const canCheck = status.kind === "missing" || status.kind === "readError" || task?.status === "uncertain";
   return (
     <section className="chat-image-proposal" aria-label="图片生成提案">

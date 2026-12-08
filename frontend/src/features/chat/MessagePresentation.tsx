@@ -10,7 +10,7 @@ import { searchMetadataFromAgent, type SearchMetadata } from "./searchMetadata";
 import { webSearchTopicLabels } from "./webSearchOptions";
 import { AttachmentPreviewContext } from "./AttachmentPreviewDialog";
 import { ResultActionsContext, DocumentActionsContext } from "./result-types";
-import { HistoryAttachment } from "./HistoryAttachment";
+import { AttachmentThumbnailContext, HistoryAttachment } from "./HistoryAttachment";
 import { GeneratedImage, GeneratedImageActions, ProposalGalleryContext } from "./GeneratedImage";
 import { ImageGenerationProgress } from "./ImageGenerationProgress";
 import { copyMessageText, MessageCopyInProgressError } from "./messageCopy";
@@ -372,9 +372,13 @@ function completedDuration(ms?: number | null) {
   return [hours && `${hours} 小时`, minutes && `${minutes} 分`, remaining && `${remaining} 秒`].filter(Boolean).join(" ");
 }
 
-/** 展示 V9 单行进度和按顺序排列的公开执行记录。 */
-export function RunProcess({ agent, streaming, stopping = false, content = "", imageDurationMs }: {
+/** 展示单行进度和按顺序排列的公开执行记录。
+ * @param props.imageDeliveryPending 图片尚未交付时保留执行记录，暂不显示成功摘要。
+ * @param props.imageDurationMs 独立图片任务的服务端耗时。null 表示回执没有耗时，undefined 表示使用智能体运行耗时。
+ */
+export function RunProcess({ agent, streaming, stopping = false, content = "", imageDeliveryPending = false, imageDurationMs }: {
   agent?: AgentRunResult;
+  imageDeliveryPending?: boolean;
   imageDurationMs?: number | null;
   streaming: boolean;
   stopping?: boolean;
@@ -406,8 +410,8 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
         || (entry.tool === "agent_run_state" && entry.event.data?.stage === "execute")) return [];
     return [entry];
   });
-  const completed = !streaming && agent?.status === "done";
-  const elapsed = completed ? completedDuration(agent.duration_ms ?? imageDurationMs) : undefined;
+  const completed = !streaming && !imageDeliveryPending && agent?.status === "done";
+  const elapsed = completed ? completedDuration(imageDurationMs === undefined ? agent.duration_ms : imageDurationMs) : undefined;
   const partial = agent?.error?.code === "task_evidence_incomplete"
     || (agent?.error?.code === "web_evidence_incomplete" && agent.stop_reason === "partial_result");
   const terminalTitle = completed ? "已完成" : agent?.status === "cancelled" ? "已停止"
@@ -417,11 +421,16 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
           : agent.error?.code === "citation_validation_failed" ? "引用校验未通过" : "生成失败"
       : "";
   const hasDetails = steps.length > 0 || timeline.length > 0;
-  if (!streaming && !hasDetails && !terminalTitle) return null;
+  if (!streaming && !hasDetails && !terminalTitle) {
+    // 预留成功摘要的高度，预览就绪时图片无需移动。
+    return imageDeliveryPending && agent?.status === "done"
+      ? <div className="run-process run-trace" aria-hidden="true"><div className="run-trace-summary" /></div>
+      : null;
+  }
 
   const title = streaming ? activeTitle : terminalTitle || "思考与执行过程";
   const status = streaming ? stopping || !planStep || planStep.status === "pending" ? "running" : planStep.status
-    : agent?.status ?? "unknown";
+    : !completed && agent?.status === "done" ? "unknown" : agent?.status ?? "unknown";
   return <section className="run-process run-trace" aria-label="思考与执行过程">
     <Trace>
       <TraceCollapsible open={expanded} onOpenChange={open => setDisclosure(open ? phase : null)}>
@@ -684,6 +693,8 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
   const source = state.metadata.custom.source as ChatMessage | undefined;
   const [quoted, setQuoted] = useState("");
   const [proposalResult, setProposalResult] = useState<{ requestId: string; assets: ChatAttachment[]; durationMs: number | null }>();
+  const [readyImageIds, setReadyImageIds] = useState(() => new Set<string>());
+  const loadThumbnail = useContext(AttachmentThumbnailContext);
   const publishGallery = useContext(ProposalGalleryContext);
   useEffect(() => { setQuoted(""); }, [source?.id]);
   if (!source) return null;
@@ -710,14 +721,27 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
   const failed = source.payload?.agent?.status === "failed";
   const draftPending = isActiveAssistant && planStepsFromAgent(agent, true).length > 0;
   const assets = source.payload?.agent?.assets ?? [];
-  const imagePending = isImagePending(source.payload?.agent, isActiveAssistant, stopping);
+  const imagePending = isImagePending(agent, isActiveAssistant, stopping);
+  const imageDeliveryPending = Boolean(proposal && !proposalAssets.length) || Boolean(loadThumbnail &&
+    [...assets, ...proposalAssets].some(asset => asset.kind === "image" && !readyImageIds.has(asset.id)));
   const blocks = source.payload?.agent?.output_blocks ?? [];
+
+  function updatePreviewReady(id: string, ready: boolean) {
+    setReadyImageIds(current => {
+      if (current.has(id) === ready) return current;
+      const next = new Set(current);
+      if (ready) next.add(id);
+      if (!ready) next.delete(id);
+      return next;
+    });
+  }
+
   const seenAssets = new Set<string>();
   const imageBlock = (id: string) => {
     const asset = assets.find(item => item.id === id);
     if (!asset || seenAssets.has(id)) return null;
     seenAssets.add(id);
-    return <GeneratedImage key={id} asset={asset} prompt={agent?.image_generation_prompt} />;
+    return <GeneratedImage key={id} asset={asset} prompt={agent?.image_generation_prompt} onPreviewReadyChange={updatePreviewReady} />;
   };
   const webSources = webSourcesFromAgent(source.payload?.agent);
   const localEvidence = source.payload?.agent?.evidence ?? [];
@@ -749,7 +773,8 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
         {source.role === "assistant" ? (
           <>
             <RunProcess agent={agent} streaming={isActiveAssistant} stopping={stopping && isActiveAssistant}
-              content={resultContent} imageDurationMs={proposal ? currentProposal?.durationMs ?? null : undefined} />
+              content={resultContent} imageDeliveryPending={imageDeliveryPending}
+              imageDurationMs={proposal ? currentProposal?.durationMs ?? null : undefined} />
             {imagePending ? <section className="message-image-output" aria-label="输出结果">{resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}<ImageGenerationProgress /></section> : assets.length ? <section className="message-image-output" aria-label="输出结果">{blocks.length ? blocks.map((block, index) => block.type === "image" ? imageBlock(block.asset_id) : <MarkdownContent key={`text-${index}`} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{block.text}</MarkdownContent>) : resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}{assets.filter(asset => !seenAssets.has(asset.id)).map(asset => imageBlock(asset.id))}</section> : <>
               {resultContent && !draftPending ? <section className="message-result message-dialog" aria-label="输出结果"><MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent></section> : null}
             </>}
@@ -761,6 +786,7 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
                   setProposalResult({ requestId: proposal.request_id, assets: items, durationMs });
                   publishGallery?.(source.id, items);
                 }}
+                onPreviewReadyChange={updatePreviewReady}
                 {...imageProposals}
               />
             ) : null}

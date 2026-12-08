@@ -13,7 +13,10 @@ export const ProposalGalleryContext = createContext<((messageId: number, assets:
 
 export const AssetOriginalContext = createContext<ChatWorkspaceProps["onLoadAttachment"]>(undefined);
 
-export function GeneratedImage({ asset, prompt }: { asset: ChatAttachment; prompt?: string | null }) {
+/** 展示生成图及提示词，通过 onPreviewReadyChange 回报预览的实际加载结果。 */
+export function GeneratedImage({ asset, prompt, onPreviewReadyChange }: {
+  asset: ChatAttachment; prompt?: string | null; onPreviewReadyChange?: (id: string, ready: boolean) => void;
+}) {
   const latestImageId = useContext(LatestGeneratedImageContext);
   const preview = useContext(AttachmentPreviewContext);
   const [copyState, setCopyState] = useState("");
@@ -23,7 +26,8 @@ export function GeneratedImage({ asset, prompt }: { asset: ChatAttachment; promp
     catch { setCopyState("复制失败，请选择提示词后手动复制"); }
   }
   return <figure className="chat-generated-image" data-actions={latestImageId === undefined || latestImageId === asset.id ? "always" : "hover"} aria-label="模型生成图片">
-    <HistoryAttachment variant="generated" attachment={asset} onPreview={() => preview?.(asset)} />
+    <HistoryAttachment variant="generated" attachment={asset} onPreview={() => preview?.(asset)}
+      onPreviewReadyChange={onPreviewReadyChange} />
     {prompt?.trim() ? <details className="generated-image-prompt" onToggle={() => setCopyState("")}>
       <summary><ChevronRight size={13} aria-hidden="true" />生成提示词</summary>
       <div className="generated-image-prompt-body">
