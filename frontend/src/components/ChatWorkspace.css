@@ -192,12 +192,6 @@
 }
 
 .chat-workspace .run-process { width: 100%; min-width: 0; margin: 0 0 10px; padding-inline: 8px; }
-.chat-workspace .run-process-toggle { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-height: 36px; max-width: 100%; padding: 4px 0; border: 0; border-bottom: 1px solid var(--color-border); border-radius: 0; color: var(--color-text-muted); background: transparent; font: inherit; font-size: 13px; line-height: 1.5; text-align: left; cursor: pointer; }
-.chat-workspace .run-process-toggle:hover { color: var(--color-text-secondary); }
-.chat-workspace .run-process-toggle:focus { outline: none; box-shadow: none; }
-.chat-workspace .run-process-toggle > svg { flex: none; }
-.chat-workspace .run-process-toggle small { font: inherit; font-variant-numeric: tabular-nums; }
-.chat-workspace .run-process-chevron { transition: transform .15s ease; }
 .chat-workspace .run-process.is-expanded .run-process-chevron { transform: rotate(180deg); }
 .chat-workspace .run-process-outcome { font-size: 12px; }
 .chat-workspace .run-process-outcome::before { content: "·"; margin-right: 7px; }
@@ -212,7 +206,6 @@
 .chat-workspace .run-process-tool.is-failed > svg { color: var(--color-danger); }
 .chat-workspace .run-process-empty { margin: 0 0 8px; color: var(--color-text-muted); font-size: 13px; }
 .chat-workspace .run-process-error { margin: 6px 0 10px; color: var(--color-text-secondary); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
-@media (pointer: coarse) { .chat-workspace .run-process-toggle { min-height: 44px; } }
 @media (prefers-reduced-motion: reduce) { .chat-workspace .run-process-chevron { transition: none; } }
 
 /* 触屏聚焦消息容器时显示操作按钮，焦点轮廓留给具体控件。 */
@@ -1761,7 +1754,6 @@
   .assistant-page .chat-workspace.has-history .chat-main > .chat-composer { padding-block: 8px max(24px, env(safe-area-inset-bottom)); }
 }
 @media (min-width: 821px) and (hover: hover) and (pointer: fine) {
-  .assistant-page .chat-workspace.has-history .run-process-toggle { min-height: 28px; }
   .assistant-page .chat-workspace.has-history .chat-thread .message.user:not(.message-editing) { max-width: min(100%, 36rem); }
 }
 @media (max-width: 600px) {

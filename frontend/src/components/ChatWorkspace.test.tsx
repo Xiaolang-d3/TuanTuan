@@ -911,7 +911,7 @@ describe("ChatWorkspace", () => {
 
   it("shows a pending stop without allowing a second request", () => {
     renderChat([message], { chatBusy: true, taskCancelBusy: true });
-    expect(screen.getByRole("status")).toHaveTextContent("正在停止生成");
+    expect(screen.getByRole("status")).toHaveTextContent("正在停止");
     expect(screen.getByRole("button", { name: "正在停止生成" })).toBeDisabled();
   });
 
@@ -921,7 +921,7 @@ describe("ChatWorkspace", () => {
     const toggle = screen.getByRole("button", { name: "展开思考与执行过程" });
     const process = screen.getByRole("region", { name: "思考与执行过程" });
     const answer = within(screen.getByRole("log")).getByText("已生成的部分内容");
-    expect(toggle).toHaveTextContent("已停止");
+    expect(within(process).getByText("已停止")).toBeVisible();
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(answer).toBeInTheDocument();
     expect(process.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -1087,10 +1087,12 @@ describe("ChatWorkspace", () => {
       round: 1, tool_call_id: "search-1", tool_name: "search_library", status: "running", message: "正在查阅项目资料"
     }] };
     renderChat([message, { ...assistantMessage("", -1), payload: { agent } }], { chatBusy: true, latestAgent: agent });
-    expect(within(screen.getByRole("region", { name: "执行任务" })).getByText("正在查阅项目资料")).toBeVisible();
     expect(screen.getByRole("status")).toHaveTextContent("正在查阅项目资料");
     const process = screen.getByRole("region", { name: "思考与执行过程" });
-    expect(within(process).getByRole("button", { name: "收起思考与执行过程" })).toHaveAttribute("aria-expanded", "true");
+    const toggle = within(process).getByRole("button", { name: "展开思考与执行过程" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(within(screen.getByRole("list", { name: "任务过程" })).getByText("正在查阅项目资料")).toBeVisible();
     expect(process.closest(".message.assistant")).not.toBeNull();
     expect(process.closest(".chat-composer")).toBeNull();
     expect(screen.queryByRole("button", { name: "查看过程，打开研究详情" })).not.toBeInTheDocument();
@@ -1864,14 +1866,14 @@ describe("ChatWorkspace", () => {
       }
     ], { chatBusy: true });
 
-    expect(screen.getByRole("status")).toHaveTextContent("正在检索：腾讯科技");
-    const toggle = screen.getByRole("button", { name: "收起思考与执行过程" });
+    expect(screen.getByRole("status")).toHaveTextContent("核验腾讯科技公开信息");
+    const toggle = screen.getByRole("button", { name: "展开思考与执行过程" });
+    fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     const body = screen.getByRole("region", { name: "思考与执行过程" });
     expect(body).not.toHaveTextContent("已识别为公司公开信息研究，需要先规划并限制可用工具");
     expect(body).toHaveTextContent("已规划 1 个步骤");
     expect(body).not.toHaveTextContent("已规划 1 个步骤：核验腾讯科技公开信息");
-    fireEvent.click(screen.getByRole("button", { name: "展开已规划 1 个步骤的执行说明" }));
     expect(body).toHaveTextContent("核验腾讯科技公开信息");
     expect(body).toHaveTextContent("腾讯科技");
     expect(body.closest(".chat-composer")).toBeNull();
@@ -1905,7 +1907,7 @@ describe("ChatWorkspace", () => {
     ], { chatBusy: true });
 
     const process = screen.getByRole("region", { name: "思考与执行过程" });
-    expect(within(process).getByRole("status")).toHaveClass("sr-only");
+    expect(within(process).getByRole("status")).toHaveTextContent("正在分析");
     expect(within(process).queryByRole("button")).not.toBeInTheDocument();
     expect(process).not.toHaveTextContent("尚未收到当前步骤进度");
     expect(screen.queryByText(/已识别为/)).not.toBeInTheDocument();
@@ -1940,8 +1942,8 @@ describe("ChatWorkspace", () => {
     ], { chatBusy: true });
 
     expect(screen.getByRole("status")).toHaveTextContent("必要步骤尚未完成，正在继续执行");
-    const toggle = screen.getByRole("button", { name: "收起思考与执行过程" });
-    expect(toggle).not.toHaveTextContent("search_public_web");
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    expect(screen.getByRole("list", { name: "任务过程" })).not.toHaveTextContent("search_public_web");
     expect(screen.getByRole("region", { name: "思考与执行过程" }))
       .toHaveTextContent("必要步骤尚未完成，正在继续执行");
   });
@@ -1974,8 +1976,8 @@ describe("ChatWorkspace", () => {
     ], { chatBusy: true });
 
     expect(screen.getByRole("status")).toHaveTextContent("已跳过重复工具调用，正在推进下一步");
-    const toggle = screen.getByRole("button", { name: "收起思考与执行过程" });
-    expect(toggle).not.toHaveTextContent("opaque-secret");
+    expect(screen.queryByRole("button", { name: "展开思考与执行过程" })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "思考与执行过程" })).not.toHaveTextContent("opaque-secret");
     expect(screen.getByRole("region", { name: "思考与执行过程" }))
       .toHaveTextContent("已跳过重复工具调用，正在推进下一步");
   });
@@ -2037,8 +2039,8 @@ describe("ChatWorkspace", () => {
     const props = renderChat([message], { chatBusy: true });
 
     const process = screen.getByRole("region", { name: "思考与执行过程" });
-    expect(process.querySelector(".run-loading-indicator")).toBeInTheDocument();
-    expect(within(process).getByRole("status")).toHaveClass("sr-only");
+    expect(process.querySelector("[data-status=running] [data-slot=trace-icon]")).toBeInTheDocument();
+    expect(within(process).getByRole("status")).toHaveTextContent("正在分析");
     expect(process).not.toHaveTextContent("尚未收到当前步骤进度");
     expect(process.closest(".chat-thread")).not.toBeNull();
     expect(process.closest(".chat-composer")).toBeNull();
@@ -2061,9 +2063,11 @@ describe("ChatWorkspace", () => {
     const props = renderChat([message, { ...assistantMessage("最终回答"), payload: { agent } }], { chatBusy: true });
     expect(screen.getAllByRole("region", { name: "思考与执行过程" })).toHaveLength(1);
     expect(props.view.container.querySelectorAll(".message.assistant")).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "展开思考与执行过程" })).toHaveTextContent("用时 3s");
+    expect(screen.getByText("· 用时 3 秒")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "展开思考与执行过程" })).not.toBeInTheDocument();
     expect(screen.queryByText("等待模型响应…")).not.toBeInTheDocument();
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(screen.getByRole("status")).toHaveTextContent("已完成");
     expect(screen.getByText("最终回答")).toBeVisible();
     expect(props.view.container.querySelector(".run-process .spinning")).not.toBeInTheDocument();
   });
@@ -2116,10 +2120,10 @@ describe("ChatWorkspace", () => {
       }
     ], { chatBusy: true });
 
-    const toggle = screen.getByRole("button", { name: "收起思考与执行过程" });
-    expect(screen.getAllByText(/正在进行：搜索公司资料/)).toHaveLength(2);
-    expect(toggle).toHaveTextContent("搜索公司资料");
-    expect(toggle).not.toHaveTextContent(thoughtBody);
+    const toggle = screen.getByRole("button", { name: "展开思考与执行过程" });
+    expect(screen.getByRole("status")).toHaveTextContent("搜索公司资料");
+    fireEvent.click(toggle);
+    expect(within(screen.getByRole("list", { name: "任务过程" })).getByText("正在进行：搜索公司资料")).toBeVisible();
     expect(screen.queryByText(thoughtBody)).not.toBeInTheDocument();
     expect(toggle.closest(".chat-composer")).toBeNull();
   });
@@ -2150,8 +2154,9 @@ describe("ChatWorkspace", () => {
       }
     ], { chatBusy: true });
 
-    expect(within(screen.getByRole("region", { name: "执行任务" })).getByText("正在从简历中定位项目证据")).toBeVisible();
-    expect(screen.getByRole("button", { name: "收起思考与执行过程" })).toHaveTextContent("正在从简历中定位项目证据");
+    expect(screen.getByRole("status")).toHaveTextContent("正在从简历中定位项目证据");
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    expect(within(screen.getByRole("list", { name: "任务过程" })).getByText("正在从简历中定位项目证据")).toBeVisible();
   });
 
   it("shows a thinking status without exposing raw reasoning or an empty source panel", () => {
@@ -2184,7 +2189,7 @@ describe("ChatWorkspace", () => {
     expect(screen.queryByRole("button", { name: "查看过程，打开研究详情" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "来源详情" })).not.toBeInTheDocument();
     expect(screen.queryByText(thoughtBody)).not.toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent("正在思考");
+    expect(screen.getByRole("status")).toHaveTextContent("正在分析");
   });
 
   it("renders in-text source links as numbered citation previews", async () => {
