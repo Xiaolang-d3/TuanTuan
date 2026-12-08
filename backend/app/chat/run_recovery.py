@@ -25,6 +25,12 @@ class RunRecovery:
     recovering_terminal_result: bool
 
 
+def can_backfill_assistant_message(run: dict[str, Any]) -> bool:
+    """是否只需补写历史消息，而不再调用模型或执行工具。"""
+    return bool(run["status"] in REPLAYABLE_RUN_STATUSES and run.get("result") is not None
+                and run.get("user_message_id") and not run.get("assistant_message_id"))
+
+
 def load_run_recovery(store: AgentRunStore, run_id: str, conversation_id: int) -> RunRecovery:
     """加载指定对话的持久化 run 和消息，拒绝冲突或损坏的 run。"""
     persisted_run = store.get_run(run_id)
@@ -38,6 +44,10 @@ def load_run_recovery(store: AgentRunStore, run_id: str, conversation_id: int) -
         raise HTTPException(status_code=409, detail="runId 已属于其他对话")
     if persisted_run is not None and persisted_run.get("status") == "running":
         raise HTTPException(status_code=409, detail="该 Agent run 仍在其他执行器中运行")
+    if persisted_run is not None and persisted_run["status"] in REPLAYABLE_RUN_STATUSES and persisted_run.get("result") is None:
+        raise HTTPException(status_code=409, detail="运行结果不可用，不能重新执行同一运行")
+    if persisted_run is not None and persisted_run["status"] == "interrupted" and persisted_run.get("cancel_requested"):
+        raise HTTPException(status_code=409, detail="本次任务已取消")
     cached_execution: dict[str, Any] | None = None
     if (
         persisted_run is not None

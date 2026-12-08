@@ -11,17 +11,23 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from ag_ui.core import RunAgentInput
+
 from app import db
 import app.attachments.service as attachments_module
 import app.api.attachments as resources_module
 import app.chat.execution as main_module
 from app.agent.snapshots import load_run_snapshot, save_run_snapshot
 from app.agent.run_store import AgentRunStore
+from app.agent.runtime import AgentRuntime
+from app.chat.contracts import ChatMessageIn
 from app.chat.conversations import create_conversation, ensure_active_task
 from app.config import Settings
 from app.domain import AgentClarification, AgentMessage, AgentRunResult, AgentRunSnapshot, AgentStreamEvent, ClarificationOption, ToolError
 from app.main import app
+from app.models import ModelProviderRegistry
 from app.search_options import WebSearchOptions
+from app.tools import ToolRegistry
 from app.chat.execution import _active_chat_runs, _chat_run_key, cancel_current_agent_task
 from app.chat.service import save_chat_message, with_attachment_context
 from api_client import create_authenticated_client
@@ -284,6 +290,9 @@ class ChatStreamingApiTest(unittest.TestCase):
         self.assertEqual(run["status"], "completed")
         self.assertEqual(run["result"].content, answer)
         self.assertIsNone(run["assistant_message_id"])
+        summary = self.client.get(f"/agent/runs/current?conversation_id={cid}").json()["run"]
+        self.assertEqual(summary["run_id"], run_id)
+        self.assertTrue(summary["can_resume"])
         messages = self.client.get(f"/chat/messages?conversation_id={cid}").json()
         self.assertEqual([message["role"] for message in messages], ["user"])
 
@@ -763,6 +772,54 @@ class ChatCancellationTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(task, return_exceptions=True)
         self.assertTrue(result["cancelled"])
         self.assertTrue(task.cancelled())
+
+    async def test_chat_stop_preserves_partial_text_and_reports_precheckpoint_disconnect(self) -> None:
+        class PausedRuntime(AgentRuntime):
+            async def run(self, user_content, *, event_callback, **kwargs):
+                await event_callback(AgentStreamEvent(type="text_delta", delta="已经显示的正文"))
+                await asyncio.Event().wait()
+
+        store = AgentRunStore()
+        runtime = PausedRuntime(ModelProviderRegistry(), ToolRegistry(), "test", "manual", 2, run_store=store)
+        for explicit_stop in (True, False):
+            with self.subTest(explicit_stop=explicit_stop):
+                conversation_id = create_conversation("流式中断")['id']
+                run_id = f"stream-stop-{explicit_stop}"
+                disconnected = asyncio.Event()
+
+                async def receive():
+                    await disconnected.wait()
+                    return {"type": "http.disconnect"}
+
+                async def send(message):
+                    body = message.get("body", b"")
+                    if not body.startswith(b"data: ") or json.loads(body[6:])["type"] != "TEXT_MESSAGE_CONTENT":
+                        return
+                    if explicit_stop:
+                        await cancel_current_agent_task(conversation_id)
+                        return
+                    disconnected.set()
+
+                request = RunAgentInput.model_validate({
+                    "threadId": str(conversation_id), "runId": run_id, "state": {},
+                    "messages": [], "tools": [], "context": [], "forwardedProps": {},
+                })
+                with patch.object(main_module, "get_agent_runtime", return_value=runtime):
+                    stream = await main_module.stream_chat_response(
+                        ChatMessageIn(content="你好", conversation_id=conversation_id), ag_ui_input=request,
+                    )
+                    await asyncio.wait_for(stream({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send), timeout=5)
+                run = store.get_run(run_id)
+                expected = "cancelled" if explicit_stop else "failed"
+                self.assertEqual(run["status"], expected)
+                self.assertEqual(run["result"].status, expected)
+                if explicit_stop:
+                    self.assertEqual(run["result"].content, "已经显示的正文")
+                if not explicit_stop:
+                    self.assertEqual(run["stop_reason"], "stream_disconnected_before_checkpoint")
+                with db.connect() as connection:
+                    message = connection.execute("SELECT content FROM chat_messages WHERE id = ?", (run["assistant_message_id"],)).fetchone()
+                self.assertEqual(message["content"], run["result"].content)
 
 if __name__ == "__main__":
     unittest.main()

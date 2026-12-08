@@ -51,7 +51,7 @@ from .brief_delivery import (
     BRIEF_START, BriefReview, brief_candidate, brief_has_claim_support, brief_review_messages,
     brief_source_messages, partial_brief,
 )
-from .capability_resolver import forbids_public_web, is_mixed_run, requests_public_web
+from .capability_resolver import forbids_public_web, is_mixed_run, requests_knowledge_proposal, requests_public_web
 from .completion import validate_completion
 from .citations import (
     MAX_REPAIR_CONTEXT_CHARS, PATCH_FAILURE_MESSAGES, canonical_url, cited_urls,
@@ -94,7 +94,7 @@ from .plan_validator import freeze_route_requirements, validate_plan
 from .progress import DeliveryValidation, TASK_PROGRESS_GUIDANCE, clarification_repair_reason, delivery_review_messages, requests_brief_output, requests_writing_output
 from .resume_policy import clarification_context, clarification_from_events, needs_reply_replanning, relevant_clarification_history, resolve_resume_snapshot, user_intent_preview
 from .run_cancellation import RunCancellationRequested, await_with_cancellation, is_run_cancel_requested
-from .run_store import AgentRunStore, REPLAYABLE_RUN_STATUSES
+from .run_store import AgentRunStore, REPLAYABLE_RUN_STATUSES, RunClaimConflict
 from .tool_executor import ToolExecutor
 
 
@@ -904,7 +904,13 @@ class AgentRuntime:
         if library_read_allowed or has_documents:
             helpers = ("search_library", "read_library_source") if has_documents else ("read_library_source",)
             route = replace(route, allowed_tools=tuple(dict.fromkeys((*route.allowed_tools, *(name for name in helpers if name in self._tools.names())))))
-        plan = resume.plan
+        plan = _drop_tool_from_plan(resume.plan, route)
+        if "propose_library_knowledge" in route.allowed_tools:
+            original = next((message for message in reversed(resume.messages) if message.role == "user"), None)
+            if not (requests_knowledge_proposal(user_content) or (original is not None and
+                    requests_knowledge_proposal(user_intent_preview(original, limit=None)))):
+                route = _drop_tool_from_route(route, "propose_library_knowledge")
+                plan = _drop_tool_from_plan(plan, route)
         tool_specs = {spec.name: spec for spec in self._tools.specs()}
         egress = self._egress_context.get()
         if egress is not None:
@@ -2742,6 +2748,10 @@ class AgentRuntime:
                 )
             )
             plan = parse_plan(response, ctx.user_content, route, tool_specs)
+            validation = validate_plan(route, plan, registered_specs=tool_specs)
+            if not validation.valid or validation.normalized_plan is None:
+                raise ValueError(validation.reason or "同车道重规划未通过校验")
+            plan = validation.normalized_plan
         except Exception:
             failed = ToolEvent(
                 round=round_number,
@@ -2793,6 +2803,8 @@ class AgentRuntime:
         skill_binding: dict[str, Any] | None = None,
         local_evidence: list[dict[str, Any]] | None = None,
         document_targets: list[dict[str, Any]] | None = None,
+        expect_interrupted: bool = False,
+        chat_owns_stream_stop: bool = False,
     ) -> AsyncIterator[AgentStreamEvent]:
         execution_id = run_id or f"agent-{uuid.uuid4().hex}"
         effective_content = user_content
@@ -2817,6 +2829,8 @@ class AgentRuntime:
                 raise ValueError("run_id 已属于其他对话")
             if existing is not None and existing.get("model_selection_invalid"):
                 raise ModelProviderError("model_selection_unavailable", "运行的模型绑定信息损坏，无法恢复")
+            if expect_interrupted and (existing is None or existing["status"] not in REPLAYABLE_RUN_STATUSES | {"interrupted"}):
+                raise RunClaimConflict("本次运行已被其他执行器认领或不可恢复")
             if (
                 existing is not None
                 and existing["status"] in REPLAYABLE_RUN_STATUSES
@@ -2859,7 +2873,10 @@ class AgentRuntime:
                 if receipt_result is not None:
                     # Stay interrupted until the receipt becomes terminal. A concurrent
                     # reconnect must never see a running receipt and dispatch it as chat.
-                    self._run_store.finish(execution_id, receipt_result)
+                    receipt_result = self._run_store.finish(execution_id, receipt_result) or receipt_result
+                elif existing is not None and existing["status"] == "interrupted":
+                    if not self._run_store.claim_interrupted_run(execution_id, conversation_id):
+                        raise RunClaimConflict("本次运行已被取消或已由其他执行器认领")
                 else:
                     self._run_store.start_run(
                         execution_id,
@@ -2869,7 +2886,7 @@ class AgentRuntime:
                         model_selection=effective_selection,
                         web_search_options=effective_options,
                     )
-        queue: asyncio.Queue[AgentStreamEvent | None] = asyncio.Queue()
+        queue: asyncio.Queue[AgentStreamEvent | RunClaimConflict | None] = asyncio.Queue()
 
         async def publish(event: AgentStreamEvent) -> None:
             await queue.put(event)
@@ -2901,7 +2918,7 @@ class AgentRuntime:
                         stop_reason="tool_execution_uncertain",
                     )
                     if self._run_store is not None:
-                        self._run_store.finish(execution_id, result)
+                        result = self._run_store.finish(execution_id, result) or result
                     await queue.put(AgentStreamEvent(type="text_delta", delta=result.content))
                 else:
                     result = await self.run(
@@ -2923,11 +2940,17 @@ class AgentRuntime:
                         document_targets=document_targets,
                     )
                     if self._run_store is not None:
-                        self._run_store.finish(execution_id, result)
+                        result = self._run_store.finish(execution_id, result) or result
                 if result.status == "waiting_user":
                     await queue.put(AgentStreamEvent(type="waiting_user", result=result))
                 await queue.put(AgentStreamEvent(type="completed", result=result))
+            except RunClaimConflict as exc:
+                await queue.put(exc)
             except asyncio.CancelledError:
+                if chat_owns_stream_stop:
+                    return
+                if self._run_store is not None and self._run_store.interrupt_run(execution_id):
+                    return
                 cancelled = AgentRunResult(
                     content="已停止生成。",
                     provider=self._model_provider,
@@ -2946,8 +2969,10 @@ class AgentRuntime:
                             cancelled = mixed_image_partial_result(prepared, ToolError(
                                 code="user_cancelled", message="已停止等待图片；若已提交，服务端可能仍会完成，请先核对记录。",
                             ), status="cancelled")
-                    self._run_store.finish(execution_id, cancelled)
-                await queue.put(AgentStreamEvent(type="cancelled", result=cancelled))
+                    cancelled = self._run_store.finish(execution_id, cancelled) or cancelled
+                await queue.put(AgentStreamEvent(
+                    type="cancelled" if cancelled.status == "cancelled" else "completed", result=cancelled,
+                ))
             except Exception as exc:
                 failed = AgentRunResult(
                     content="Agent 流式执行发生未知异常。",
@@ -2959,10 +2984,10 @@ class AgentRuntime:
                     error=ToolError(code="stream_failed", message=str(exc)),
                 )
                 if self._run_store is not None:
-                    self._run_store.finish(execution_id, failed)
+                    failed = self._run_store.finish(execution_id, failed) or failed
                 await queue.put(
                     AgentStreamEvent(
-                        type="error",
+                        type="error" if failed.status == "failed" else "completed",
                         result=failed,
                     )
                 )
@@ -2975,6 +3000,8 @@ class AgentRuntime:
                 event = await queue.get()
                 if event is None:
                     break
+                if isinstance(event, RunClaimConflict):
+                    raise event
                 yield event
         finally:
             if not task.done():

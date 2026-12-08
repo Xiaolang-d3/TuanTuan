@@ -150,6 +150,9 @@ def requests_knowledge_proposal(text: str) -> bool:
 
 def capability_request_for_content(content: str, kind: str) -> CapabilityRequest:
     text = content or ""
+    proposal_requested = requests_knowledge_proposal(text)
+    if kind == "library_update" and not proposal_requested:
+        kind = "conversation"
     if kind == "library_update":
         # The lane already carries its helper read capability; note-taking
         # signals in the text describe the payload, not a request to read files.
@@ -161,7 +164,7 @@ def capability_request_for_content(content: str, kind: str) -> CapabilityRequest
         intent_kind=kind,
         use_private_library=use_library,
         need_public_web=kind == "web_search" or explicit_web or requests_public_web(text),
-        need_knowledge_proposal=kind == "library_update" or requests_knowledge_proposal(text),
+        need_knowledge_proposal=proposal_requested,
         user_explicitly_requested_web=explicit_web,
     )
 

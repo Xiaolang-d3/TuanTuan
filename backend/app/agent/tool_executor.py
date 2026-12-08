@@ -10,10 +10,11 @@ from ..domain import ToolCall, ToolError, ToolResult
 from ..observability.tool_call_audit import record_tool_call_event
 from ..tools import ToolContext, ToolRegistry
 from ..tools.errors import invalid_arguments
+from ..tools.library import knowledge_proposal_receipts
 from ..tools.limits import govern_tool_result
 from .egress_policy import SEARCH_TOOL_NAME
 from .run_cancellation import await_with_cancellation
-from .run_store import SAFE_RETRY_RISKS, AgentRunStore
+from .run_store import SAFE_RETRY_RISKS, AgentRunStore, RunClaimConflict
 
 
 class ToolExecutor:
@@ -51,6 +52,7 @@ class ToolExecutor:
         """
         spec = self._tools.spec(tool_call.name)
         store = self._run_store
+        attempt = None
         retry_error: ToolError | None = None
         for retry_number in range(self._max_retries + 1):
             if store is not None and run_id is not None and fingerprint is not None:
@@ -58,7 +60,14 @@ class ToolExecutor:
                 if decision.action != "execute":
                     if decision.result is None:
                         raise RuntimeError("持久化工具决策缺少结果")
+                    if tool_call.name == "propose_library_knowledge" and "proposals" in decision.result.data:
+                        # 历史回执可能仍带完整知识，只使用当前允许的字段。
+                        data = decision.result.data
+                        return decision.result.model_copy(update={"data": {
+                            **data, "proposals": knowledge_proposal_receipts(data["proposals"]),
+                        }})
                     return decision.result
+                attempt = decision.attempt
 
             if retry_error is not None:
                 await on_retry(retry_number, retry_error)
@@ -82,7 +91,8 @@ class ToolExecutor:
                 )
 
             if store is not None and run_id is not None and fingerprint is not None:
-                store.record_tool_result(run_id, fingerprint, result)
+                if not store.record_tool_result(run_id, fingerprint, result, attempt=attempt):
+                    raise RunClaimConflict("工具回执所属的执行尝试已失效")
             if (
                 result.status != "failed"
                 or result.error is None
@@ -103,10 +113,8 @@ class ToolExecutor:
         conversation_id: int | None,
     ) -> ToolResult:
         started_at = perf_counter()
-        timeout = (
-            self._tools.spec(tool_call.name).timeout_seconds
-            or self._default_timeout_seconds
-        )
+        spec = self._tools.spec(tool_call.name)
+        timeout = spec.timeout_seconds or self._default_timeout_seconds
         try:
             arguments = self._tools.validate_arguments(tool_call.name, tool_call.arguments)
         except ValidationError as exc:
@@ -120,7 +128,7 @@ class ToolExecutor:
                 )
             except asyncio.TimeoutError:
                 message = f"工具 {tool_call.name} 执行超时"
-                result = ToolResult(
+                result = self._uncertain_result(tool_call.name, spec.risk) or ToolResult(
                     ok=False,
                     status="failed",
                     data={"status": "failed", "error": "timeout"},
@@ -129,7 +137,7 @@ class ToolExecutor:
                 )
             except Exception as exc:
                 message = f"工具执行失败：{exc}"
-                result = ToolResult(
+                result = self._uncertain_result(tool_call.name, spec.risk) or ToolResult(
                     ok=False,
                     status="failed",
                     data={"status": "failed", "error": str(exc)},
@@ -147,6 +155,12 @@ class ToolExecutor:
             started_at=started_at,
         )
         return result
+
+    @staticmethod
+    def _uncertain_result(tool_name: str, risk: str) -> ToolResult | None:
+        if risk in SAFE_RETRY_RISKS:
+            return None
+        return AgentRunStore.uncertain_write_result(tool_name)
 
     @staticmethod
     def _record(

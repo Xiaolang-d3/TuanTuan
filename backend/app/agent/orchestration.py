@@ -198,6 +198,9 @@ def refine_route_from_classifier(
     if understanding is None:
         return route
     classified = understanding.kind
+    proposal_requested = requests_knowledge_proposal(content)
+    if classified == "library_update" and not proposal_requested:
+        classified = route.kind
     if understanding.sources is not None:
         sources = set(understanding.sources)
         if classified == "library_search" and "private_library" not in sources:
@@ -212,7 +215,7 @@ def refine_route_from_classifier(
                 intent_kind=classified,
                 use_private_library="private_library" in sources,
                 need_public_web="public_web" in sources,
-                need_knowledge_proposal=classified == "library_update",
+                need_knowledge_proposal=proposal_requested,
                 user_explicitly_requested_web="public_web" in sources,
                 needs_synthesis=understanding.needs_planning,
             ),
