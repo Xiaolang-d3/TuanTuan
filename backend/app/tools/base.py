@@ -19,6 +19,8 @@ class ToolContext(BaseModel):
     task_id: int | None = None
     user_content: str = ""
     document_attachment_ids: tuple[str, ...] = ()
+    # None 沿用对话范围，空元组表示本轮没有获准的附件版本。
+    attachment_scope: tuple[tuple[str, str], ...] | None = None
     web_search_mode: Literal["auto", "technical", "general"] = "auto"
     web_search_options: WebSearchOptions | None = None
     require_external_query_approval: bool = False

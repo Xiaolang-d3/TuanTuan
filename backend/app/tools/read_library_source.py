@@ -63,6 +63,9 @@ class ReadLibrarySourceTool:
     async def execute(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
         payload = ReadArguments.model_validate(arguments)
         target = DocumentTarget(**payload.model_dump(include={"source_kind", "source_id", "attachment_id", "source_revision"}))
+        if context.attachment_scope is not None and (
+                target.source_kind != "attachment" or (target.attachment_id, target.source_revision) not in context.attachment_scope):
+            raise ValueError("该资料版本不在本轮获准的附件范围内")
         if target.source_kind == "attachment" and context.conversation_id is None:
             raise ValueError("读取附件需要当前对话")
         if target.source_kind == "library":

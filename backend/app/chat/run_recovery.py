@@ -97,6 +97,27 @@ def load_run_recovery(store: AgentRunStore, run_id: str, conversation_id: int) -
     return RunRecovery(persisted_run, cached_execution, recovered_user_message, recovering_terminal_result)
 
 
+def load_builtin_parent_snapshot(
+    store: AgentRunStore, run: dict[str, Any], conversation_id: int,
+) -> AgentRunSnapshot | None:
+    """Return the waiting checkpoint owned by a built-in reply's linked parent."""
+    parent_id = run.get("parent_run_id")
+    if (not parent_id or run.get("kernel") != "tuantuan" or run.get("conversation_id") != conversation_id
+            or not run.get("user_message_id") or not run.get("user_content") or run.get("cancel_requested")
+            or run.get("checkpoint_invalid") or run.get("model_selection_invalid")):
+        return None
+    parent = store.get_run(parent_id)
+    if (parent is None or parent["conversation_id"] != conversation_id or parent["kernel"] != "tuantuan"
+            or parent["status"] != "waiting_user" or parent.get("cancel_requested")
+            or parent.get("resumed_by_run_id") != run["run_id"]
+            or parent.get("checkpoint_invalid") or parent.get("model_selection_invalid")):
+        return None
+    snapshot = parent.get("checkpoint")
+    if snapshot is not None and snapshot.resume_mode == "waiting_user" and snapshot.route_kind != "dsh":
+        return snapshot
+    return None
+
+
 @dataclass(frozen=True)
 class ResumeDecision:
     """恢复运行所用的快照、路由文本和联网搜索选项。"""
@@ -118,9 +139,13 @@ def resolve_run_resume(
     """判断当前请求是否续接旧任务，恢复适用的附件上下文和搜索选项。"""
     persisted_run = recovery.persisted_run
     recovered_user_message = recovery.recovered_user_message
-    # The built-in runtime recovers an interrupted turn from its own checkpoint.
-    # A conversation's waiting snapshot normally belongs to a separate confirmation turn.
     resume_snapshot = load_run_snapshot(conversation_id) if persisted_run is None else None
+    if (conversation_kernel == "tuantuan" and persisted_run is not None and persisted_run["status"] == "interrupted"
+            and persisted_run.get("checkpoint") is None and persisted_run.get("parent_run_id")):
+        # 已绑定的回复只能继续它原来回答的任务。子检查点已落盘时由内核直接接管。
+        resume_snapshot = load_builtin_parent_snapshot(run_store, persisted_run, conversation_id)
+        if resume_snapshot is None:
+            raise HTTPException(status_code=409, detail="原待回复任务不可用，无法恢复本次执行")
     if conversation_kernel == "dsh" and persisted_run is not None and persisted_run["status"] == "interrupted":
         parent_id = persisted_run.get("parent_run_id")
         if parent_id:
@@ -164,6 +189,9 @@ def resolve_run_resume(
             persisted_run is None and is_explicit_abandon(payload.content)
             and not matches_clarification_option(payload.content, resume_snapshot)
         )
+    elif conversation_kernel == "tuantuan" and persisted_run is not None and resume_snapshot is not None:
+        trusted_routing_content = recovered_user_message["content"]
+        abandon_snapshot = False
     else:
         abandon_snapshot = bool(resume_snapshot is not None and should_abandon_snapshot(
             payload.content, resume_snapshot, routing_text=trusted_routing_content,

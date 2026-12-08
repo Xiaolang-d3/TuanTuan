@@ -16,18 +16,19 @@ DOCUMENT_CONTEXT_CHARACTERS = 12000
 SHORT_DOCUMENT_CHARACTERS = 4000
 
 
-def attachment_document_context(conversation_id, refs, *, max_characters=DOCUMENT_CONTEXT_CHARACTERS):
+def attachment_document_context(conversation_id, refs, *, max_characters=DOCUMENT_CONTEXT_CHARACTERS, db_path=None):
+    """Resolve attachment references into a bounded preview and exact evidence cards."""
     parts, cards, targets, ids = [], [], [], []
     remaining = max_characters
     for ref in refs:
         attachment_id = ref.get("attachment_id") or ref.get("id")
         if not isinstance(attachment_id, str) or attachment_id in ids:
             continue
-        attachment = get_attachment(attachment_id)
+        attachment = get_attachment(attachment_id, db_path=db_path)
         if (not attachment or attachment["conversation_id"] != conversation_id or attachment["kind"] != "document"
                 or attachment["parse_status"] != "parsed"):
             continue
-        revision = ref.get("source_revision") or source_state("attachment", attachment_id)["source_revision"]
+        revision = ref.get("source_revision") or source_state("attachment", attachment_id, db_path)["source_revision"]
         header = f"[脱敏资料：{attachment['original_filename']}]\n"
         ids.append(attachment_id)
         if not revision:
@@ -37,7 +38,7 @@ def attachment_document_context(conversation_id, refs, *, max_characters=DOCUMEN
             continue
         target = DocumentTarget(source_kind="attachment", attachment_id=attachment_id, source_revision=revision)
         try:
-            source, version, original = _resolve(target, conversation_id=conversation_id)
+            source, version, original = _resolve(target, db_path, conversation_id=conversation_id)
         except ValueError:
             parts.append(header + "该历史版本已不可用；不能用当前版本冒充原文。")
             continue
@@ -66,13 +67,13 @@ def attachment_document_context(conversation_id, refs, *, max_characters=DOCUMEN
     return "\n\n".join(parts), cards, targets, ids
 
 
-def _legacy_refs(message, conversation_id):
+def _legacy_refs(message, conversation_id, db_path):
     request, marker, _ = message.content.partition(ATTACHMENT_PREFIX)
     if not marker or conversation_id is None:
         return []
     # A legacy checkpoint may have no attachment IDs. Use only an unambiguous
     # persisted user request; never guess among different attachment selections.
-    with connect() as conn:
+    with connect(db_path) as conn:
         rows = conn.execute("""SELECT payload_json FROM chat_messages WHERE conversation_id=?
             AND role='user' AND content=? AND payload_json LIKE '%"attachments"%'
             AND id>COALESCE((SELECT context_cutoff_message_id FROM conversations WHERE id=?),0)""",
@@ -85,38 +86,50 @@ def _legacy_refs(message, conversation_id):
     return next(iter(selections.values())) if len(selections) == 1 else []
 
 
-def document_targets_in_messages(messages, conversation_id):
+def document_targets_in_messages(messages, conversation_id, *, db_path=None):
+    """Collect versioned attachment targets declared by user messages."""
     targets = {}
     for message in messages:
         if message.role != "user":
             continue
         refs = (message.payload.get("document_targets") or message.payload.get("evidence")
                 or [{"id": item} for item in message.payload.get("document_attachment_ids", [])]
-                or _legacy_refs(message, conversation_id))
+                or _legacy_refs(message, conversation_id, db_path))
         for ref in refs:
             if not isinstance(ref, dict) or ref.get("source_kind", "attachment") != "attachment":
                 continue
             attachment_id = ref.get("attachment_id") or ref.get("id")
             if isinstance(attachment_id, str):
-                revision = ref.get("source_revision") or source_state("attachment", attachment_id)["source_revision"]
+                revision = ref.get("source_revision") or source_state("attachment", attachment_id, db_path)["source_revision"]
                 if revision:
                     target = {"source_kind": "attachment", "attachment_id": attachment_id, "source_revision": revision}
                     targets[(attachment_id, revision)] = target
     return list(targets.values())
 
 
-def bounded_document_messages(messages, conversation_id, *, library_read_allowed=True, db_path=None, revalidate_history=False):
-    """Limit document context, dropping unproven legacy data on recovery."""
-    remaining, result = DOCUMENT_CONTEXT_CHARACTERS, []
+def bounded_document_messages(
+    messages, conversation_id, *, library_read_allowed=True, db_path=None, revalidate_history=False,
+    max_characters=DOCUMENT_CONTEXT_CHARACTERS,
+):
+    """Return authorized document context, optionally bounded across the messages.
+
+    A None budget retains whole authorized tool cards for later projection.
+    Attachment previews remain individually bounded in either mode.
+    """
+    remaining, result = max_characters, []
     scope_checked = False
     selected_sources = None
     for message in reversed(messages):
         payload = message.payload
-        refs = document_targets_in_messages([message], conversation_id) if message.role == "user" else []
+        refs = document_targets_in_messages([message], conversation_id, db_path=db_path) if message.role == "user" else []
         request, marker, _ = message.content.partition(ATTACHMENT_PREFIX)
         if refs and not payload.get("retained_evidence"):
-            text, cards, targets, ids = attachment_document_context(conversation_id, refs, max_characters=remaining)
-            remaining -= sum(len(card["excerpt"]) for card in cards)
+            text, cards, targets, ids = attachment_document_context(
+                conversation_id, refs, db_path=db_path,
+                max_characters=DOCUMENT_CONTEXT_CHARACTERS if remaining is None else remaining,
+            )
+            if remaining is not None:
+                remaining -= sum(len(card["excerpt"]) for card in cards)
             updated = {**payload, "document_targets": targets, "document_attachment_ids": ids, "evidence": cards}
             message = message.model_copy(update={"content": request + (ATTACHMENT_PREFIX + text if text else ""), "payload": updated})
         elif marker and (conversation_id is not None or len(message.content) > SHORT_DOCUMENT_CHARACTERS):
@@ -144,29 +157,32 @@ def bounded_document_messages(messages, conversation_id, *, library_read_allowed
                     current = _evidence_card(target, source, block, original=original, automatic=target.source_kind == "library")
                     if any(card.get(k) != current[k] for k in ("citation_id", "excerpt", "excerpt_hash", "locator")):
                         continue
-                    if used + len(card["excerpt"]) > remaining:
+                    if remaining is not None and used + len(card["excerpt"]) > remaining:
                         break
                     permitted.append(card)
                     used += len(card["excerpt"])
                 except (ValueError, KeyError, TypeError, StopIteration):
                     continue
-            if selected_sources is None and payload.get("tool_name") == "read_library_source" and len(permitted) == len(payload.get("evidence", [])) and permitted:
+            if remaining is not None:
                 remaining -= used
-            else:
+            if not (selected_sources is None and payload.get("tool_name") == "read_library_source"
+                    and permitted and len(permitted) == len(payload.get("evidence", []))):
                 extras = payload if library_allowed and selected_sources is None and not revalidate_history and permitted == payload.get("evidence", []) else {}
-                data = {**bounded_evidence_data(permitted, extras), "tool_name": payload.get("tool_name"), "status": payload.get("status")}
+                data = {**bounded_evidence_data(permitted if max_characters is not None else [], extras),
+                        "tool_name": payload.get("tool_name"), "status": payload.get("status")}
+                if max_characters is None:
+                    data["evidence"] = permitted
                 if payload.get("task_observation"):
                     data.update({key: payload[key] for key in ("task_observation", "fingerprint", "step_id")})
                     if permitted == payload.get("evidence", []):
                         data["observed_arguments"] = payload.get("observed_arguments", {})
-                    # 游标指向整页之后，只有整页证据仍在授权范围内时才转交。
-                    if payload.get("tool_name") == "read_library_source" and permitted and data["evidence"] == payload["evidence"]:
-                        data.update({key: payload[key] for key in ("next_cursor", "has_more", "extraction_complete") if key in payload})
+                # 游标指向整页之后，只有整页证据仍在授权范围内时才转交。
+                if payload.get("tool_name") == "read_library_source" and permitted and data["evidence"] == payload["evidence"]:
+                    data.update({key: payload[key] for key in ("next_cursor", "has_more", "extraction_complete") if key in payload})
                 if payload.get("retained_evidence"):
                     data["retained_evidence"] = True
                 data["history_reassembled"] = True
                 data["notice"] = "历史资料仅保留本轮获准片段；缺少精确版本时请用工具重新读取。"
-                remaining -= used
                 message = message.model_copy(update={"content": json.dumps(data, ensure_ascii=False), "payload": data})
         result.append(message)
     return list(reversed(result))

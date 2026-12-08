@@ -249,18 +249,35 @@ def local_citation_ids(markdown: str) -> list[str]:
     return list(dict.fromkeys(re.findall(r"(?<!\\)\[\[cite:(e_[0-9a-f]{32})\]\]", text)))
 
 
-def finalize_local_citations(result, input_evidence, *, conversation_id=None):
+def finalize_local_citations(result, input_evidence, *, conversation_id=None, db_path=None, library_read_allowed=True, strict=False):
+    """Resolve cited cards against local versions, with current authorization in strict mode.
+
+    Pass only evidence delivered to the model when using strict mode. Missing or
+    revoked citations remain in the response with an unverified status.
+    """
     from ..library.evidence import TRUSTED_EVIDENCE_TOOLS, validate_evidence
+
     cards = list(input_evidence)
-    for event in result.events:
-        if event.tool_name in TRUSTED_EVIDENCE_TOOLS and event.status == "done":
-            cards.extend(event.data.get("evidence", []))
+    if not strict:
+        for event in result.events:
+            if event.tool_name in TRUSTED_EVIDENCE_TOOLS and event.status == "done":
+                cards.extend(event.data.get("evidence", []))
     by_id = {card.get("citation_id"): card for card in cards if isinstance(card, dict)}
     markdown = result.content + "\n" + "\n".join(str(b.get("text") or "") for b in result.output_blocks if b.get("type") == "text")
     result.evidence, result.citations = [], []
-    for citation_id in local_citation_ids(markdown):
+    citation_ids = local_citation_ids(markdown)
+    library_allowed = library_read_allowed
+    if strict and library_allowed and any(by_id.get(item, {}).get("source_kind") == "library" for item in citation_ids):
+        from .settings import get_agent_settings
+
+        settings = get_agent_settings(db_path)
+        library_allowed = settings["library_memory_enabled"] and settings["knowledge_memory_enabled"]
+    for citation_id in citation_ids:
         card = by_id.get(citation_id)
-        valid = card is not None and validate_evidence(card, conversation_id=conversation_id)
+        authorized = card is not None and (
+            not strict or (library_allowed if card.get("source_kind") == "library" else conversation_id is not None)
+        )
+        valid = authorized and validate_evidence(card, db_path, conversation_id=conversation_id)
         result.citations.append({"citation_id": citation_id, "status": "verified" if valid else "unverified"})
         if valid:
             result.evidence.append(card)

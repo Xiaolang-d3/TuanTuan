@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
+from typing import Literal
 
-from ..domain import AgentPlan, ToolEvent
+from ..domain import AgentMessage, AgentPlan, ToolEvent
+from ..domain.agent import CompletionCriterion, TaskContract, VerificationResult
 from ..tooling import TOOL_SPECS, ToolSpec
 from .capability_resolver import TaskRoute, capability_group
 from .orchestration import required_tools_for_route
@@ -67,3 +70,108 @@ def validate_completion(
         if name not in completed and _group_for(name, specs) not in completed_groups
     )
     return CompletionValidation(complete=not missing, missing_tools=missing)
+
+
+def contract_criteria(
+    route: TaskRoute, plan: AgentPlan | None, tool_specs: dict[str, ToolSpec], *,
+    request: str, offline: bool, draft: bool, presentation: bool,
+) -> tuple[CompletionCriterion, ...]:
+    """冻结服务端能力义务及现有规划阶段提出的证据检查点。"""
+    criteria = [CompletionCriterion(id=f"tool:{name}", kind="tool", requirement=name)
+                for name in required_tools_for_route(route, tool_specs)]
+    if offline:
+        criteria.append(CompletionCriterion(id="offline", kind="offline", requirement="仅使用获准本地资料"))
+    if plan and (plan.review_task_evidence or plan.review_web_evidence):
+        criteria.extend(CompletionCriterion(id=f"evidence:{index}", kind="evidence", requirement=text)
+                        for index, text in enumerate(plan.success_criteria, 1))
+    if draft and not presentation:
+        criteria.append(CompletionCriterion(id="draft", kind="draft", requirement="实际草稿"))
+    if presentation:
+        criteria.append(CompletionCriterion(id="pptx", kind="presentation", requirement="可访问的 PPTX 文件"))
+    # 普通聊天没有通用文件发布工具。显式文件要求不能由正文替代。
+    if not presentation and any(
+        not re.search(r"如何|怎么|怎样|方法|步骤", clause)
+        and re.search(r"(?:生成|导出|交付|保存为|制作|提供|输出)[^。！？\n]{0,40}(?:docx|pdf|xlsx|pptx)(?![a-z0-9_])", clause, re.I)
+        for clause in re.split(r"[。！？\n，；]", request)
+    ):
+        criteria.append(CompletionCriterion(id="file", kind="file", requirement="用户明确要求的文件"))
+    return tuple(criteria)
+
+
+def verify_contract(
+    contract: TaskContract, events: list[ToolEvent], messages: list[AgentMessage],
+    completed_tools: set[str], tool_specs: dict[str, ToolSpec], *, conversation_id: int | None = None,
+) -> tuple[VerificationResult, ...]:
+    """根据已记录的工具回执、任务状态和复核结果验证契约。"""
+    results = []
+    done = {event.tool_name: event.tool_call_id for event in events if event.status == "done"}
+    done.update({name: done.get(name, "") for name in completed_tools})
+    evidence = next((event for event in reversed(events) if event.tool_name in {"task_evidence_check", "web_evidence_check"}), None)
+    evidence_delivery = next((event for event in reversed(events) if event.tool_name == "agent_delivery_review"), None)
+    draft = next((event for event in reversed(events) if event.tool_name == "delivery_validator"), None)
+    jobs = [message.payload["job"] for message in messages if message.role == "tool"
+            and message.payload.get("tool_name") in {"create_presentation", "get_presentation"}
+            and message.payload.get("status") == "done" and isinstance(message.payload.get("job"), dict)]
+    created = next((message.payload["job"] for message in messages if message.role == "tool"
+                    and message.payload.get("tool_name") == "create_presentation"
+                    and message.payload.get("status") == "done" and isinstance(message.payload.get("job"), dict)), {})
+    job = next((item for item in reversed(jobs) if created.get("id") and item.get("id") == created["id"]), {})
+    for criterion in contract.criteria:
+        method = "receipt"
+        references: tuple[str, ...] = ()
+        status: Literal["pending", "satisfied", "unsatisfied", "unverifiable"] = "unsatisfied"
+        reason = criterion.requirement
+        if criterion.kind == "tool":
+            names = [name for name in done if _group_for(name, tool_specs) == _group_for(criterion.requirement, tool_specs)]
+            if names:
+                status = "satisfied"
+                references = tuple(done[name] for name in names if done[name])
+        elif criterion.kind == "offline":
+            method = "egress_policy"
+            searched = any(event.tool_name == "search_public_web" and event.round > contract.offline_after_round
+                           and event.status in {"done", "failed"} for event in events)
+            status = "unsatisfied" if searched or (not contract.offline_after_round and "search_public_web" in done) else "satisfied"
+        elif criterion.kind == "attachments":
+            method = "authorized_source"
+            references = tuple(dict.fromkeys(card["citation_id"] for message in messages
+                             for card in message.payload.get("evidence", ()) if isinstance(card, dict)
+                             and (card.get("attachment_id"), card.get("source_revision")) in (contract.attachment_scope or ())
+                             and card.get("citation_id")))
+            status = "satisfied" if references else "unverifiable"
+        elif criterion.kind == "evidence":
+            method = "evidence_review"
+            key = criterion.id.removeprefix("evidence:")
+            support = evidence.data.get("support", {}) if evidence else {}
+            references = tuple(support.get(key, support.get(int(key), ())))
+            status = "satisfied" if references and evidence_delivery and evidence_delivery.status == "done" else "unverifiable"
+        elif criterion.kind == "draft":
+            method = "delivery_review"
+            status = "satisfied" if draft and draft.status == "done" else "unverifiable"
+        elif criterion.kind == "presentation":
+            if job.get("status") == "succeeded":
+                from ..artifacts.service import ArtifactService
+                from ..extensions.contracts import ExtensionContext
+                from ..presentations.service import presentation_service
+
+                service = ArtifactService()
+                try:
+                    context = ExtensionContext.current().model_copy(update={"conversation_id": conversation_id})
+                    presentation_service.get(job["id"], context)
+                    for artifact in service.list_for_job(job["id"], context):
+                        if not artifact["filename"].lower().endswith(".pptx"):
+                            continue
+                        service.resolve(artifact["id"], artifact["version"], context)
+                        status, method = "satisfied", "artifact_digest"
+                        references = (f"{artifact['id']}:{artifact['version']}",)
+                        break
+                except (OSError, ValueError):
+                    reason = "已结束的任务没有可读取并通过完整性校验的 PPTX 文件"
+            elif job and job.get("status") not in {"failed", "cancelled", "succeeded"}:
+                status, reason = "pending", "演示文稿任务已提交，文件仍由后台任务处理"
+            if job and not references:
+                references = (job["id"],)
+        else:
+            status, reason = "unverifiable", "本轮没有可核对的文件发布回执"
+        results.append(VerificationResult(criterion_id=criterion.id, status=status, method=method,
+                                          reason="" if status == "satisfied" else reason, references=references))
+    return tuple(results)
