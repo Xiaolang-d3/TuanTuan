@@ -17,13 +17,14 @@ const baseTask = {
   assets: [],
 };
 const doneTask = { ...baseTask, status: "done", assets: [asset], duration_ms: 8250 };
+const acceptedRun = { provider: "local", platform: "local", rounds: 0, status: "done", duration_ms: 100, events: [] };
 const fixtures: Record<string, unknown> = {
   "/auth/me": { user: { id: 1, email: "release@local.test", display_name: "验收用户", has_avatar: false } },
   "/system/database-status": { status: "ready", schema_version: 46, required_schema_version: 46 },
   "/conversations": [{ id: 9, title: "图片直接生成验收", status: "active", message_count: 2, task_status: "active", updated_at: createdAt }],
   "/chat/messages": [
     { id: 91, role: "user", content: prompt, created_at: createdAt },
-    { id: 92, role: "assistant", content: "", created_at: createdAt, payload: { image_proposal: { request_id: requestId, prompt }, agent: { status: "done", duration_ms: 0, events: [] } } },
+    { id: 92, role: "assistant", content: "", created_at: createdAt, payload: { image_proposal: { request_id: requestId, prompt }, agent: acceptedRun } },
   ],
   "/agent/runs/current": { run: null },
   "/agent/kernels": { default_kernel: "tuantuan", choices: [] },
@@ -83,14 +84,18 @@ test("chat image request generates directly without a confirmation card", async 
   });
 
   await page.goto("/#/chat/9");
+  const reply = page.locator(".message.assistant");
+  const completion = reply.getByText("已完成", { exact: true });
   const checking = page.getByRole("status", { name: "正在查询图片任务" });
   await expect(checking.locator(".image-generation-waterfall")).toBeVisible();
+  await expect(completion).toHaveCount(0);
   await expect(page.getByText("正在查询图片任务…")).toHaveCount(0);
   const initialCard = await checking.elementHandle();
   firstRead.resolve();
   const progress = page.getByRole("status", { name: "正在生成图片" });
   await expect(progress).toBeVisible();
-  await expect(page.getByText("用时 0s", { exact: true })).toHaveCount(0);
+  await expect(completion).toHaveCount(0);
+  await expect(reply.getByText(/用时/)).toHaveCount(0);
   expect(await progress.evaluate((card, initial) => card === initial, initialCard)).toBe(true);
   const logo = page.locator(".brand-mark");
   await expect(logo.locator("img")).toBeVisible();
@@ -146,6 +151,8 @@ test("chat image request generates directly without a confirmation card", async 
   thumbnailReady.resolve();
   await expect(page.locator("html")).toHaveAttribute("data-test-preview-decoding", "true");
   await expect(preparing).toBeVisible();
+  await expect(completion).toHaveCount(0);
+  await expect(reply.getByText(/用时/)).toHaveCount(0);
   await page.evaluate(() => window.dispatchEvent(new Event("test:preview-decoded")));
   await expect(page.getByRole("figure", { name: "模型生成图片" }).locator("img")).toBeVisible();
   await expect(preparing).toHaveCount(0);
@@ -159,20 +166,22 @@ test("chat image request generates directly without a confirmation card", async 
   }
   await expect(preview.locator("img")).toHaveCSS("object-fit", "contain");
   await expect(preview.locator("img")).toHaveCSS("animation-name", "none");
-  const reply = page.locator(".message.assistant");
   await expect(reply.getByRole("button", { name: "复制图片", exact: true })).toHaveCount(1);
   await expect(reply.getByRole("button", { name: /复制回答|复制文字/ })).toHaveCount(0);
-  await expect(reply.getByText("生图用时 8.3s", { exact: true })).toBeVisible();
+  await expect(completion).toBeVisible();
+  await expect(reply.getByText("· 用时 8.3 秒", { exact: true })).toBeVisible();
   expect(reads).toBe(1);
   await page.reload();
-  await expect(reply.getByText("生图用时 8.3s", { exact: true })).toBeVisible();
   await page.waitForFunction(() => document.documentElement.dataset.testPreviewDecoding === "true");
+  await expect(completion).toHaveCount(0);
   await page.evaluate(() => window.dispatchEvent(new Event("test:preview-decoded")));
   await expect(preview.locator("img")).toBeVisible();
+  await expect(reply.getByText("· 用时 8.3 秒", { exact: true })).toBeVisible();
   await page.reload();
   await page.waitForFunction(() => document.documentElement.dataset.testPreviewDecoding === "true");
   await page.evaluate(() => window.dispatchEvent(new Event("test:preview-decoded")));
   await expect(preview.locator("img")).toBeVisible();
+  await expect(completion).toBeVisible();
   await expect(reply.getByText(/用时/)).toHaveCount(0);
 });
 
@@ -180,7 +189,7 @@ test("上传单图编辑后刷新只查询原任务", async ({ page, context, ba
   const instruction = "把背景换成星空，保留前景人物";
   const upload = { id: "source-upload", kind: "image", original_filename: "source.png", parse_status: "parsed", conversation_id: 9 };
   const userMessage = { id: 93, role: "user", content: instruction, created_at: createdAt, payload: { attachments: [upload] } };
-  const assistantMessage = { id: 94, role: "assistant", content: "", created_at: createdAt, payload: { image_proposal: { request_id: requestId, prompt: instruction } } };
+  const assistantMessage = { id: 94, role: "assistant", content: "", created_at: createdAt, payload: { image_proposal: { request_id: requestId, prompt: instruction }, agent: acceptedRun } };
   let submissions = 0;
   let complete = false;
   await context.addInitScript(() => {
@@ -219,6 +228,8 @@ test("上传单图编辑后刷新只查询原任务", async ({ page, context, ba
   await page.getByRole("textbox", { name: "输入消息" }).fill(instruction);
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect(page.getByRole("status", { name: "正在生成图片" })).toBeVisible();
+  await expect(page.getByText("已完成", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("· 用时 0.1 秒", { exact: true })).toHaveCount(0);
   complete = true;
   await page.reload();
   await expect(page.getByRole("figure", { name: "模型生成图片" })).toBeVisible();

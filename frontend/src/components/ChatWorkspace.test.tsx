@@ -194,7 +194,10 @@ describe("ChatWorkspace image proposals", () => {
   const prompt = "  小猫与星空\n<img src=x> **不解析**\n";
   const answer: ChatMessage = {
     ...assistantMessage("保留这一段普通回答"),
-    payload: { image_proposal: { request_id: requestId, prompt } },
+    payload: {
+      image_proposal: { request_id: requestId, prompt },
+      agent: { provider: "local", platform: "local", rounds: 0, status: "done", events: [], duration_ms: 100 },
+    },
   };
   const generatedAsset: ChatAttachment = { id: "generated", origin: "generated", kind: "image", original_filename: "生成图片.png", parse_status: "parsed" };
   const receipt: StudioTask = {
@@ -237,9 +240,11 @@ describe("ChatWorkspace image proposals", () => {
         return reads === 1 ? running : receipt;
       });
       renderProposal(fetchJson);
-      await vi.advanceTimersByTimeAsync(0);
+      await act(() => vi.advanceTimersByTimeAsync(0));
       expect(screen.getByRole("status", { name: "正在生成图片" })).toBeVisible();
-      await vi.advanceTimersByTimeAsync(2000);
+      expect(screen.queryByText("已完成", { exact: true })).not.toBeInTheDocument();
+      expect(screen.queryByText("· 用时 0.1 秒")).not.toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(2000));
       expect(await screen.findByRole("figure", { name: "模型生成图片" })).toBeVisible();
       expect(fetchJson.mock.calls.map(([path]) => path)).toEqual([taskPath, `${taskPath}/completion`, taskPath]);
     } finally { vi.useRealTimers(); }
@@ -250,6 +255,8 @@ describe("ChatWorkspace image proposals", () => {
     const fetchJson = vi.fn(async (_path: string) => failed);
     renderProposal(fetchJson);
     expect(await screen.findByText("图片生成失败：模型服务不可用")).toBeVisible();
+    expect(screen.queryByText("已完成", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText(/用时/)).not.toBeInTheDocument();
     expect(screen.queryByRole("figure", { name: "模型生成图片" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "查询原任务" })).not.toBeInTheDocument();
     expect(fetchJson.mock.calls.map(([path]) => path)).toEqual([taskPath]);
