@@ -192,6 +192,10 @@ def _image_clause(clause: str, *, image_model_selected: bool) -> bool:
     # A beneficiary before the verb: “请为读书会配一张封面图”。
     zh = _ZH_IMAGE_FRAME.sub('', head)
     zh = re.sub(rf"^为[^\n，,。；;]{{1,32}}?(?={_IMAGE_VERB}\s*(?:{_COUNTER}|竖版|横版|方形))", '', zh)
+    based_on = _BASED_ON.sub('', zh)
+    # 描述在后续片段里，指令本身只剩“生成图片”。
+    bare_command = based_on != zh
+    zh = based_on
     command = re.match(rf"^{_IMAGE_VERB}\s*(?P<object>.+)$", zh, re.I)
     if command or re.match(rf"^{_COUNTER}", zh):
         obj = command.group('object') if command else zh
@@ -202,7 +206,7 @@ def _image_clause(clause: str, *, image_model_selected: bool) -> bool:
             noun, subject = target['noun'], target['subject'].strip()
             if re.fullmatch(_DIAGRAM, noun, re.I):
                 return image_model_selected and command is not None
-            return bool(subject) and (command is not None or re.fullmatch(_COUNTER, subject) is None or zh != head)
+            return (bool(subject) or bare_command) and (command is not None or re.fullmatch(_COUNTER, subject) is None or zh != head)
         drawing = _DRAW_SUBJECT.fullmatch(zh)
         if drawing:
             subject = drawing['subject']
@@ -216,6 +220,50 @@ def _image_clause(clause: str, *, image_model_selected: bool) -> bool:
             return not (re.match(r"^(?:please\s+)?(?:can|could|would) you\b", head, re.I)
                         and re.fullmatch(rf"(?:an?\s+)?{target_en['noun']}", command_en[1], re.I))
     return False
+
+
+_QUESTION = re.compile(r"[?？]|吗|么|呢|还是|是否|怎么|如何|为什么|能不能|可不可以")
+# 指令之后的片段若在安排执行顺序或等待用户审阅，说的是“何时做”而不是“画什么”，不能当作画面描述。
+_HOLD_WORDS = re.compile(r"先(?!进|锋|生|天|前|驱|知)|之前|之后|然后|等我|等你|等到|等待|确认|通过|同意|批准|草案|草稿|预览|给我看|让我看|审阅|过目|再说|动手")
+_NON_VISUAL_WORK = re.compile(
+    r"代码|脚本|接口|\bAPI\b|Python|JavaScript|TypeScript|\bSQL\b|分析|统计|计算|翻译|总结|概括|搜索|检索|预算|报价", re.I)
+
+
+def _other_task(part: str, image_clause) -> bool:
+    """判断指令后的片段是否是另一项任务、提问或第二条生图指令，而不是对同一幅画的补充描述。"""
+    return bool(_text_clause(part) or _UNSUPPORTED_TASK.match(part) or _QUESTION.search(part)
+                or _NON_VISUAL_WORK.search(part) or _HOLD_WORDS.search(part) or image_clause(part))
+
+
+_CANCEL = re.compile(r"^(?:请|帮我|麻烦你)?\s*(?:取消|停止|终止|撤销|中止)|^(?:不用了|算了)")
+_PROMPT_WORK = re.compile(r"提示词|\bprompt\b", re.I)
+# “按照下面的描述生成图片”：描述在后面的片段里，这一句只是指令。
+_BASED_ON = re.compile(r"^(?:按照?|根据|依据|依照)[^，,：:。；;\n]{0,24}?(?:描述|要求|提示词|内容|说明)[，,]?\s*(?:来|去|再)?\s*")
+
+
+def image_text_signals(text: str) -> tuple[bool, bool]:
+    """返回（用户要求暂缓或附带条件，文字交付）。
+
+    用户已经选择了生图技能，所以不再要求出现“生成/画”等关键词；只有这些明确的非生图信号才拦截。
+    暂缓与文字交付的处理方式不同，所以分开返回。
+    """
+    masked = _QUOTE.sub(lambda match: '\ufffc' * len(match[0]), text.strip())
+    if not masked or masked.startswith('\ufffc'):
+        return False, True
+    head, *rest = [part.strip() for part in _BREAK.split(masked) if part.strip()] or ['']
+    parts = (head, *rest)
+    deferred = bool(_IMAGE_TIMING_CONSTRAINT.search(masked) or _COST_CONSTRAINT.search(masked)
+                    or any(_NO_ACTION.match(part) or _HOLD_WORDS.search(part) for part in parts))
+    text_only = bool(_text_clause(head) or _QUESTION.search(masked) or _CANCEL.match(head)
+                     or any(_META.match(part) or _UNSUPPORTED_TASK.match(part) or _NON_VISUAL_WORK.search(part)
+                            or _PROMPT_WORK.search(part) for part in parts))
+    return deferred, text_only
+
+
+def declines_image_generation(text: str) -> bool:
+    """显式图片技能的反向判断：文字是提问、文字任务或暂缓/付费条件时不得提交付费任务。"""
+    return any(image_text_signals(text))
+
 
 
 def _text_clause(clause: str) -> bool:
@@ -308,12 +356,11 @@ def _parse_image_request(text: str, *, image_model_selected: bool) -> tuple[Imag
         return 'text', None
     if not deferred and clause_kind(text) == 'image':
         return 'direct', None
-    # 仅明确生图且其余片段都是画面描述时保留完整提示词。
+    # 明确生图指令之后的片段，只要不是另一项任务、提问或附加条件，就是画面描述，须随提示词完整保留。
+    # 这里不能再用画面词白名单：用户写的描述不可穷举，漏掉一个词就会让整句退回文字回答。
     if (not deferred and len(parts) > 1 and image_clause(parts[0])
             and not _INLINE_CONDITION.search(text)
-            and all(_VISUAL_QUALIFIER.fullmatch(part) or (
-                _VISUAL_DESCRIPTION.fullmatch(part) and not _text_clause(part) and not _UNSUPPORTED_TASK.match(part)
-            ) for part in parts[1:])):
+            and not any(_other_task(part, image_clause) for part in parts[1:])):
         return 'direct', None
     # Natural need + explicitly requested visual, not a request buried in prose.
     if len(parts) == 2 and re.search(rf"(?:还?缺|还?少)(?:一?[张幅]){_IMAGE_NOUN}$", parts[0], re.I) and re.fullmatch(rf"(?:帮我|请|麻烦(?:你)?){_IMAGE_VERB}{_COUNTER}{_POLITE_END}", parts[1]):

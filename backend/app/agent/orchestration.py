@@ -137,7 +137,7 @@ def classifier_prompt(content: str) -> str:
     lanes = "\n".join(f"- {kind}: {label}" for kind, label in ROUTE_LABELS.items())
     today = datetime.now(timezone.utc).date().isoformat()
     return f"""分析用户当前要完成的任务及所需的信息来源。当前 UTC 日期：{today}。
-只返回 JSON：{{"kind":"车道名","goal":"结合上下文还原的当前完整目标","sources":["private_library","public_web"],"needs_planning":false,"expects_draft":false}}
+只返回 JSON：{{"kind":"车道名","goal":"结合上下文还原的当前完整目标","sources":["private_library","public_web"],"needs_planning":false,"expects_draft":false,"image_request":"none"}}
 允许的车道：
 {lanes}
 规则：kind 描述任务类型，sources 独立描述必要的信息来源，可以为空数组。
@@ -148,6 +148,7 @@ public_web 用于需要核实的近期情况、市场行情、公众讨论或用
 澄清后的最新答复优先于旧任务中的推测；不围绕个人简历、改看公开情况时应重新选择来源。
 library_search 仅用于检索私人资料。不要因为历史中出现简历就选私人来源。
 只选一个车道；不确定则 kind 为 conversation；不要输出工具名；不要解释。来源需求不等于联网授权，程序会另行检查许可。
+image_request 描述用户当前是否要求实际生成或修改图片，须结合最近请求理解“再来一张”“按上面的描述出图”等指代：要求实际出图为 generate，沿用此前描述重新出图为 regenerate，要求修改已有图片为 edit；讨论、提问、只要提示词或文字、要求先不执行、对图片做文字分析均为 none。
 研究、比较、综合行情与多来源讨论需要 needs_planning=true；单个事实查询、一般问答和简单改写为 false。
 用户要求实际起草、修改、提炼成简历条目、文案、文章等成果时，expects_draft=true；仅询问写法、提供材料的方式、一般知识或调研时为 false。已有写作目标后补充材料仍为 true，除非用户明确改了目标。
 用户消息：
@@ -161,6 +162,8 @@ class TaskUnderstanding(BaseModel):
     sources: list[Literal["private_library", "public_web"]] | None = Field(default=None, max_length=2)
     needs_planning: bool = Field(default=False, strict=True)
     expects_draft: bool | None = Field(default=None, strict=True)
+    # 缺省表示旧分类器未输出该字段。
+    image_request: Literal["none", "generate", "edit", "regenerate"] | None = None
 
 
 def parse_task_understanding(response: ModelResponse) -> TaskUnderstanding | None:

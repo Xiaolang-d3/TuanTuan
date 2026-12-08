@@ -175,8 +175,10 @@ class CompletionCriterion(BaseModel):
     """可独立验证的必需工具、证据或交付条件。"""
 
     id: str
-    kind: Literal["tool", "evidence", "draft", "presentation", "file", "offline", "attachments"]
+    kind: Literal["tool", "evidence", "draft", "presentation", "file", "offline", "attachments", "image"]
     requirement: str
+    # 仅 image 条件使用：用户要求的成品数量。
+    quantity: int = Field(default=1, ge=1)
 
 
 class TaskContract(BaseModel):

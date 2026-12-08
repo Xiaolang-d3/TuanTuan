@@ -39,7 +39,7 @@ from .image_assets import (
     split_mixed_image_request,
 )
 from .chat_image_edit import chat_edit_source, explicit_image_edit
-from .image_followup import resolve_image_followup
+from .image_followup import is_image_repeat, resolve_image_followup
 from .image_skill import IMAGE_SKILL_ID, prepare_image_skill, run_image_skill
 from .run_messages import RunMessages, persist_run_result, prepare_run_messages
 from .run_recovery import (
@@ -361,7 +361,15 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
     if image_skill_selected:
         image_skill_binding = _resolve_skill_binding(payload, recovery, resume_snapshot, resume.dsh_waiting)
         prepared_attachments = attachment_context(conversation_id, payload.attachment_ids, payload.vision_attachment_ids)
-        image_skill_request, local_notice = prepare_image_skill(conversation_id, payload.content, prepared_attachments[1])
+        # 续图请求本身没有画面描述，先沿用上一张图的要求；找不到可沿用的要求时不能把原句当作画面描述提交。
+        skill_content = resolve_image_followup(payload.content, conversation_id, image_skill=True)
+        if skill_content is None:
+            local_notice = '上一次图片任务仍在进行或结果尚未确认，请先检查原任务；系统不会自动重新生成。'
+        elif skill_content == payload.content and is_image_repeat(payload.content):
+            local_notice = '对话里没有可沿用的上一张图片要求，请描述要生成的画面。'
+        else:
+            effective_content = skill_content
+            image_skill_request, local_notice = prepare_image_skill(conversation_id, skill_content, prepared_attachments[1])
     if fresh_builtin and not image_skill_selected and explicit_image_edit(payload.content):
         if has_attachments:
             prepared_attachments = attachment_context(conversation_id, payload.attachment_ids, payload.vision_attachment_ids)

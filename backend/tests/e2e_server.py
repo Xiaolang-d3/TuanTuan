@@ -52,7 +52,7 @@ def _image_provider_response(request):
     if path == "/v1/images/generations":
         payload = json.loads(body)
         assert payload["model"] == "gpt-image-1" and payload["n"] == 1
-        assert "画一张夏日海报" in payload["prompt"]
+        assert "画一张夏日海报" in payload["prompt"] or "冷灰无缝背景" in payload["prompt"]
         width, color = 48, "yellow"
     elif path == "/v1/images/edits":
         content_type = request.headers["content-type"].encode("ascii")
@@ -143,6 +143,11 @@ def main() -> None:
                 finalizing = any(message.payload.get("execution_finalization") for message in request.messages)
                 if not request.tools and not finalizing:
                     prompt = request.messages[-1].content
+                    if prompt.startswith("分析用户当前要完成的任务"):
+                        # 语义分类：没有生图指令的画面描述被识别为图片请求，授权仍由用户另行给出。
+                        return ModelResponse(content=json.dumps({
+                            "kind": "conversation", "sources": [], "needs_planning": False,
+                            "image_request": "generate" if "冷灰无缝背景" in prompt else "none"}))
                     if '"kind"' in prompt and "判断" in prompt:
                         return ModelResponse(content='{"kind":"conversation"}')
                     tools = ["get_library_context"]
