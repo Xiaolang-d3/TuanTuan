@@ -14,6 +14,22 @@ afterEach(() => {
 
 const fenced = (language: string, lines: string[]) => `~~~${language}\n${lines.join("\n")}\n~~~`;
 
+it("removes a translated paragraph prefix during a streamed update", () => {
+  const prefix = "我先检查资料。";
+  const { rerender } = render(<MarkdownContent streaming>{`${prefix}**结论**`}</MarkdownContent>);
+  const text = screen.getByText(prefix).firstChild as Text;
+  expect(text.nodeType).toBe(Node.TEXT_NODE);
+  const translation = document.createElement("font");
+  translation.textContent = "I will review the source.";
+  text.replaceWith(translation);
+
+  rerender(<MarkdownContent streaming>{"**结论**"}</MarkdownContent>);
+
+  const conclusion = screen.getByText("结论");
+  expect(conclusion.tagName).toBe("STRONG");
+  expect(conclusion.closest("p")?.textContent).toBe("结论");
+});
+
 it("renders bound web references as source chips and keeps other links separate", () => {
   const url = "https://example.com/report?a=1&b=2";
   render(<MarkdownContent sources={[{ url, title: "报告", domain: "example.com" }]}>
