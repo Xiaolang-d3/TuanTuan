@@ -375,3 +375,22 @@ def test_online_ag_ui_request_queues_job_visible_to_presentation_card(tmp_path, 
         deck = Presentation(BytesIO(download.content))
         assert len(deck.slides) == 5
         assert any(shape.has_text_frame and shape.text == "本季度已发布主版本" for shape in deck.slides[1].shapes)
+
+        from app.agent.completion import verify_contract
+        from app.domain.agent import AgentMessage, CompletionCriterion, TaskContract
+        from app.workspace import use_workspace
+
+        contract = TaskContract(objective=request, criteria=(
+            CompletionCriterion(id="pptx", kind="presentation", requirement="可访问的 PPTX 文件"),
+        ))
+        messages = [AgentMessage(role="tool", tool_call_id="ppt", payload={
+            "tool_name": "create_presentation", "status": "done", "job": job,
+        }), AgentMessage(role="tool", tool_call_id="check-ppt", payload={
+            "tool_name": "get_presentation", "status": "done", "job": {**job, "status": "succeeded"},
+        })]
+        with use_workspace(user_id, ensure_workspace(user_id)):
+            result, = verify_contract(contract, [], messages, {"create_presentation"}, {}, conversation_id=conversation_id)
+            assert result.status == "satisfied" and result.method == "artifact_digest"
+            assert result.references == (f"{item['id']}:{item['version']}",)
+            inaccessible, = verify_contract(contract, [], messages, {"create_presentation"}, {}, conversation_id=-1)
+            assert inaccessible.status == "unsatisfied" and inaccessible.method == "receipt"
