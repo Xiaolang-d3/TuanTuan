@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Archive, ArrowRight, Download, Presentation } from "lucide-react";
 import { ActionButton } from "../../components/ui/ActionButton";
 import { createImageStudioApi, type StudioWork } from "./imageStudioApi";
@@ -88,7 +88,9 @@ function FileDetail({ work, api, close }: { work: FinalWork; api: ReturnType<typ
  * 我的作品：集中展示生成的图片、演示文稿与手动存档的定稿。
  * onOpenRecord 打开对话中产出的演示文稿来源。
  */
-export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = true, onOpenImages, onOpenRecord, linkedWork, onCloseLinkedWork }: StudioConnection & {
+export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = true, embedded = false, workspaceActions, onOpenImages, onOpenRecord, linkedWork, onCloseLinkedWork }: StudioConnection & {
+  embedded?: boolean;
+  workspaceActions?: ReactNode;
   onOpenImages: () => void; onOpenRecord?: (record: Pick<CreationRecord, "kind" | "id" | "conversation_id">) => void;
   linkedWork?: string; onCloseLinkedWork?: () => void;
 }) {
@@ -174,7 +176,10 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
   const settled = sources.every(key => !loading[key] && !errors[key]);
 
   return <section className="studio" aria-label="我的作品">
-    <header className="studio-head works-page-head"><div><p className="studio-kicker">创作空间</p><h1>我的作品</h1><p>生成的图片和演示文稿都在这里；存档的定稿独立于来源保存。</p></div><button onClick={onOpenImages}>去图片创作<ArrowRight size={15}/></button></header>
+    <header className="studio-head works-page-head">
+      <div className="works-page-heading"><p className="studio-kicker">创作空间</p>{embedded ? <h2>我的作品</h2> : <h1>我的作品</h1>}<p>生成的图片和演示文稿都在这里；存档的定稿独立于来源保存。</p></div>
+      <div className="works-page-actions">{workspaceActions}<button onClick={onOpenImages}>去图片创作<ArrowRight size={15}/></button></div>
+    </header>
     <div className="studio-scroll" aria-busy={pending}>
       <div className="final-work-filters" role="group" aria-label="作品类型">
         {(Object.keys(filters) as WorkFilter[]).map(value => <ActionButton key={value} variant="secondary" aria-pressed={filter === value} onClick={() => { setFilter(value); setCount(24); }}>{filters[value]}</ActionButton>)}

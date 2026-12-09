@@ -97,7 +97,7 @@ describe("HomeWorkspaceBar", () => {
     fireEvent.click(screen.getByRole("button", { name: "打开任务中心" }));
     expect(onOpenTaskCenter).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("link", { name: "绑定微信" })).toHaveAttribute("href", "#/settings/channels");
-    expect(screen.getByRole("link", { name: "打开资料库" })).toHaveAttribute("href", "#/chat/library");
+    expect(screen.getByRole("link", { name: "打开资料库" })).toHaveAttribute("href", "#/files");
   });
 
   it("does not promise always-on task syncing when the card only polls running jobs", () => {

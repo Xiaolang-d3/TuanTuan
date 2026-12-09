@@ -47,6 +47,7 @@ def propose_knowledge(
     canonical_key: str = "",
     value: dict[str, Any] | None = None,
     sensitivity: str = "private",
+    status: Literal["pending", "confirmed"] = "pending",
     confidence: float = 0.0,
     source_id: int | None = None,
     excerpt: str = "",
@@ -54,6 +55,10 @@ def propose_knowledge(
     source_kind: str = "agent_proposal",
     db_path: str | Path | None = None,
 ) -> dict[str, Any]:
+    """创建待确认或直接确认的知识条目；重复条目保留已撤回状态并支持待确认晋升。"""
+    normalized_category = " ".join(category.split())[:50]
+    if not normalized_category:
+        raise ValueError("知识类别不能为空")
     clean_statement = " ".join(statement.split())
     if library_id != 1:
         raise ValueError("资料库标识不合法")
@@ -61,11 +66,15 @@ def propose_knowledge(
         raise ValueError("知识内容不能为空")
     if sensitivity not in {"public", "private", "sensitive"}:
         raise ValueError("知识敏感级别不合法")
+    if status not in {"pending", "confirmed"}:
+        raise ValueError("知识状态不合法")
     clean_key = canonical_key.strip()[:200]
+    item_id: int | None = None
     with connect(db_path) as conn:
         conn.execute("INSERT OR IGNORE INTO library_metadata (id) VALUES (1)")
+        existing = None
         if clean_key:
-            keyed = conn.execute(
+            existing = conn.execute(
                 """
                 SELECT * FROM library_knowledge
                 WHERE library_id = ? AND canonical_key = ?
@@ -81,54 +90,68 @@ def propose_knowledge(
                 """,
                 (library_id, clean_key),
             ).fetchone()
-            if keyed is not None:
-                return get_knowledge(int(keyed["id"]), db_path=db_path) or {}
-        duplicate = conn.execute(
-            """
-            SELECT * FROM library_knowledge
-            WHERE library_id = ? AND category = ? AND statement = ?
-              AND status IN ('pending', 'confirmed', 'disputed', 'retracted')
-            ORDER BY CASE status
-                WHEN 'confirmed' THEN 0
-                WHEN 'pending' THEN 1
-                WHEN 'disputed' THEN 2
-                WHEN 'retracted' THEN 3
-                ELSE 4
-            END, id DESC
-            LIMIT 1
-            """,
-            (library_id, category.strip()[:50], clean_statement),
-        ).fetchone()
-        if duplicate is not None:
-            return get_knowledge(int(duplicate["id"]), db_path=db_path) or {}
-        cursor = conn.execute(
-            """
-            INSERT INTO library_knowledge (
-                library_id, category, statement, canonical_key, value_json,
-                status, sensitivity, confidence, source_kind
-            ) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)
-            """,
-            (
-                library_id,
-                category.strip()[:50],
-                clean_statement[:5000],
-                canonical_key.strip()[:200],
-                json_dump(value or {}),
-                sensitivity,
-                max(0.0, min(1.0, float(confidence))),
-                source_kind[:50],
-            ),
-        )
-        item_id = int(cursor.lastrowid)
-        if source_id is not None or excerpt.strip():
-            conn.execute(
+        if existing is None:
+            existing = conn.execute(
                 """
-                INSERT INTO library_evidence (
-                    knowledge_id, source_id, excerpt, locator
-                ) VALUES (?, ?, ?, ?)
+                SELECT * FROM library_knowledge
+                WHERE library_id = ? AND category = ? AND statement = ?
+                  AND status IN ('pending', 'confirmed', 'disputed', 'retracted')
+                ORDER BY CASE status
+                    WHEN 'confirmed' THEN 0
+                    WHEN 'pending' THEN 1
+                    WHEN 'disputed' THEN 2
+                    WHEN 'retracted' THEN 3
+                    ELSE 4
+                END, id DESC
+                LIMIT 1
                 """,
-                (item_id, source_id, excerpt.strip()[:5000], locator.strip()[:500]),
+                (library_id, normalized_category, clean_statement),
+            ).fetchone()
+        if existing is not None:
+            item_id = int(existing["id"])
+            if existing["status"] == "pending" and status == "confirmed":
+                conn.execute(
+                    """
+                    UPDATE library_knowledge
+                    SET status = 'confirmed', reviewed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (item_id,),
+                )
+                _touch_revision(conn)
+        if item_id is None:
+            cursor = conn.execute(
+                """
+                INSERT INTO library_knowledge (
+                    library_id, category, statement, canonical_key, value_json,
+                    status, sensitivity, confidence, source_kind, reviewed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'confirmed' THEN CURRENT_TIMESTAMP ELSE NULL END)
+                """,
+                (
+                    library_id,
+                    normalized_category,
+                    clean_statement[:5000],
+                    clean_key,
+                    json_dump(value or {}),
+                    status,
+                    sensitivity,
+                    max(0.0, min(1.0, float(confidence))),
+                    source_kind[:50],
+                    status,
+                ),
             )
+            item_id = int(cursor.lastrowid)
+            if status == "confirmed":
+                _touch_revision(conn)
+            if source_id is not None or excerpt.strip() or locator.strip():
+                conn.execute(
+                    """
+                    INSERT INTO library_evidence (
+                        knowledge_id, source_id, excerpt, locator
+                    ) VALUES (?, ?, ?, ?)
+                    """,
+                    (item_id, source_id, excerpt.strip()[:5000], locator.strip()[:500]),
+                )
     return get_knowledge(item_id, db_path=db_path) or {}
 
 
@@ -269,6 +292,156 @@ def merge_knowledge(
         )
         _touch_revision(conn)
     return get_knowledge(target_item_id, db_path=db_path) or {}
+
+
+def update_knowledge(
+    item_id: int,
+    *,
+    statement: str | None = None,
+    category: str | None = None,
+    sensitivity: str | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """更新知识条目内容、分类或敏感级别，保留当前审核状态。"""
+    internal_id = _validated_id(item_id)
+    next_statement: str | None = None
+    if statement is not None:
+        next_statement = " ".join(statement.split())[:5000]
+        if not next_statement:
+            raise ValueError("知识内容不能为空")
+    next_category: str | None = None
+    if category is not None:
+        next_category = category.strip()[:50]
+        if not next_category:
+            raise ValueError("知识类别不能为空")
+    if sensitivity is not None and sensitivity not in {"public", "private", "sensitive"}:
+        raise ValueError("知识敏感级别不合法")
+    with connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT status FROM library_knowledge WHERE id = ?", (internal_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError("知识条目不存在")
+        if row["status"] == "superseded":
+            raise ValueError("已合并的知识不能编辑")
+        conn.execute(
+            """
+            UPDATE library_knowledge
+            SET statement = COALESCE(?, statement),
+                category = COALESCE(?, category),
+                sensitivity = COALESCE(?, sensitivity),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (next_statement, next_category, sensitivity, internal_id),
+        )
+        _touch_revision(conn)
+    return get_knowledge(internal_id, db_path=db_path) or {}
+
+
+def search_library_knowledge(
+    query: str,
+    *,
+    limit: int = 10,
+    collection_id: int | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """在已加入知识库的文档片段与知识条目中执行混合检索，严格隔离对话附件。"""
+    from ..knowledge.service import search_knowledge
+
+    clean_query = query.strip()
+    if not clean_query:
+        return {"query": "", "chunks": [], "facts": []}
+    with connect(db_path) as conn:
+        if collection_id is not None and not conn.execute(
+            "SELECT 1 FROM library_collections WHERE id = ?", (collection_id,)
+        ).fetchone():
+            raise ValueError("主题集合不存在")
+        collection_clause = (
+            " AND EXISTS (SELECT 1 FROM library_collection_sources c WHERE c.collection_id = ? AND c.source_id = s.id)"
+            if collection_id is not None
+            else ""
+        )
+        params: tuple[Any, ...] = (collection_id,) if collection_id is not None else ()
+        rows = conn.execute(
+            """
+            SELECT s.id, s.title, s.mime_type, s.privacy_mode, v.current_revision
+            FROM library_sources s
+            LEFT JOIN document_source_state v
+              ON v.source_kind = 'library' AND v.source_key = CAST(s.id AS TEXT)
+            WHERE s.enabled = 1
+              AND s.parse_status = 'ready'
+              AND json_extract(s.metadata_json, '$.organization.trashed_at') IS NULL
+            """
+            + collection_clause,
+            params,
+        ).fetchall()
+
+    sources_by_id = {int(row["id"]): dict(row) for row in rows}
+    source_filters = [
+        ("library_source", str(row["id"]), row["current_revision"])
+        for row in rows
+    ]
+    raw_chunks = (
+        search_knowledge(
+            clean_query,
+            source_types=["library_source"],
+            limit=limit,
+            db_path=db_path,
+            relevant_only=True,
+            source_filters=source_filters,
+            allow_unversioned=True,
+        )
+        if source_filters
+        else []
+    )
+    chunks: list[dict[str, Any]] = []
+    for item in raw_chunks:
+        sid = int(item["source_id"])
+        source_meta = sources_by_id.get(sid)
+        if source_meta is None:
+            continue
+        meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        mime_type = str(source_meta.get("mime_type") or "application/octet-stream")
+        chunks.append(
+            {
+                "id": int(item["id"]),
+                "source_id": sid,
+                "source_title": str(source_meta.get("title") or item.get("title") or "资料"),
+                "mime_type": mime_type,
+                "privacy_mode": str(source_meta.get("privacy_mode") or meta.get("privacy_mode") or "redacted"),
+                "content": str(item.get("content") or ""),
+                "locator": meta.get("locator") if isinstance(meta.get("locator"), dict) else None,
+                "block_id": meta.get("block_id"),
+                "source_revision": meta.get("source_revision"),
+                "similarity": float(item.get("similarity") or 0.0),
+                "is_media_caption": mime_type.startswith(("image/", "video/")),
+            }
+        )
+
+    needle = clean_query.casefold()
+    authorized_ids = set(sources_by_id)
+    facts: list[dict[str, Any]] = []
+    for fact in list_panel_knowledge(db_path):
+        evidence = fact.get("evidence") or []
+        if collection_id is not None and not any(item.get("source_id") in authorized_ids for item in evidence):
+            continue
+        haystack = " ".join(
+            [
+                str(fact.get("statement") or ""),
+                str(fact.get("category") or ""),
+                *(
+                    f"{item.get('source_title') or ''} {item.get('locator') or ''} {item.get('excerpt') or ''}"
+                    for item in evidence
+                ),
+            ]
+        ).casefold()
+        if needle in haystack:
+            facts.append(fact)
+            if len(facts) >= limit:
+                break
+
+    return {"query": clean_query, "chunks": chunks, "facts": facts}
 
 
 def _touch_revision(conn):

@@ -7,19 +7,22 @@ export type SourceOrigin = "all" | "upload" | "note" | "chat";
 export type FileFilters = { origin: SourceOrigin; knowledge: KnowledgeUse };
 export const emptyFileFilters: FileFilters = { origin: "all", knowledge: "all" };
 
+/** 判断来源是否已解析出可用于对话或入库检索的正文内容。 */
 export function hasReadableText(source: LibrarySource | undefined) {
   return Boolean(source && source.parse_status === "ready" && source.character_count > 0);
 }
 
+/** 计算来源在知识库准入维度上的状态分类。 */
 export function knowledgeUse(source: LibrarySource): Exclude<KnowledgeUse, "all"> {
   if (!hasReadableText(source)) return "needs_text";
   return source.enabled ? "ready" : "archive";
 }
 
+/** 返回来源在界面上展示的知识库状态徽标文案。 */
 export function knowledgeLabel(source: LibrarySource) {
-  if (source.trashed_at) return "已移出知识检索";
+  if (source.trashed_at) return "已移出知识库";
   const state = knowledgeUse(source);
-  return state === "ready" ? "长期使用" : state === "archive" ? "仅存档" : "无可检索正文";
+  return state === "ready" ? "已入知识库" : state === "archive" ? "未入知识库" : "无可检索正文";
 }
 
 export function sourceOrigin(source: LibrarySource): Exclude<SourceOrigin, "all"> {

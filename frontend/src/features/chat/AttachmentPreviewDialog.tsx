@@ -1,8 +1,8 @@
-import { createContext, lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createContext, lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, Download, FileText, LoaderCircle, Minus, Plus, RotateCcw, Scan, X } from "lucide-react";
 import { MarkdownContent } from "./ChatMarkdown";
-import type { ChatAttachment, ChatWorkspaceProps } from "./types";
+import type { AttachmentTransferActions, ChatAttachment, ChatWorkspaceProps } from "./types";
 import "./attachment-preview.css";
 import { ImageEditor, type EditGeneratedImage } from "./ImageEditor";
 
@@ -24,7 +24,7 @@ function fileSize(bytes?: number) {
   return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, gallery = [], onNavigate, onClose, onEditGeneratedImage }: {
+export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, gallery = [], onNavigate, onClose, onEditGeneratedImage, transferActions, libraryFooter }: {
   attachment: ChatAttachment;
   localFile?: File;
   loadOriginal?: ChatWorkspaceProps["onLoadAttachment"];
@@ -32,9 +32,35 @@ export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, g
   onClose: () => void;
   gallery?: ChatAttachment[];
   onNavigate?: (attachment: ChatAttachment) => void;
+  transferActions?: AttachmentTransferActions;
+  libraryFooter?: ReactNode;
 }) {
   const format = attachmentFormat(attachment);
   const editorEnabled = format === "image" && attachment.origin === "generated" && !!onEditGeneratedImage;
+  const showTransferActions = Boolean(transferActions && attachment.origin !== "generated");
+  const [saving, setSaving] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => () => { mountedRef.current = false; }, []);
+
+  async function saveToFiles() {
+    if (saving || !transferActions) return;
+    setSaving(true);
+    try {
+      await transferActions.onSaveToFiles(attachment);
+    } finally {
+      if (mountedRef.current) setSaving(false);
+    }
+  }
+
+  const transferButtons = showTransferActions && transferActions ? (
+    <button
+      type="button"
+      disabled={saving}
+      onClick={() => void saveToFiles()}
+    >
+      {saving ? "保存中…" : "保存到我的文件"}
+    </button>
+  ) : null;
   const galleryIndex = gallery.findIndex(item => item.id === attachment.id);
   const loaderRef = useRef(loadOriginal);
   loaderRef.current = loadOriginal;
@@ -195,7 +221,8 @@ export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, g
         }}>
         {format === "image" ? <button ref={closeRef} type="button" className="chat-image-close" onClick={onClose} aria-label="关闭附件预览"><X size={20} /></button> : <header className="chat-attachment-heading">
           <div className="chat-attachment-title"><FileText size={20} aria-hidden="true" /><div><h2 title={attachment.original_filename}>{attachment.original_filename}</h2><p>{formatLabel}{fileSize(blob?.size ?? attachment.size_bytes) ? ` · ${fileSize(blob?.size ?? attachment.size_bytes)}` : ""}</p></div></div>
-          <div className="chat-attachment-actions">
+          <div className="chat-attachment-actions" style={showTransferActions ? { flexWrap: "wrap", justifyContent: "flex-end" } : undefined}>
+            {transferButtons}
             <button type="button" onClick={download} disabled={!blob} aria-label="下载原文件"><Download size={16} /> <span>下载</span></button>
             <button ref={closeRef} type="button" className="chat-attachment-close" onClick={onClose} aria-label="关闭附件预览"><X size={19} /></button>
           </div>
@@ -234,18 +261,31 @@ export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, g
             : format === "text" || format === "word" ? <pre className="chat-attachment-text">{text || (format === "word" ? "暂无提取文字，可下载原文件查看。" : "文件没有文字内容。")}</pre>
             : <div className="chat-attachment-empty"><FileText size={28} /><p>此格式暂不支持在线预览，可下载原文件查看。</p></div>}
         </div>
-        {format === "image" && url && !error ? <div className="chat-image-toolbar">
-          <nav className="chat-image-controls" aria-label="图片缩放">
-            {gallery.length > 1 ? <><button type="button" title="上一张（←）" aria-label="上一张图片" disabled={galleryIndex <= 0} onClick={() => onNavigate?.(gallery[galleryIndex - 1])}><ChevronLeft size={17} /></button><span className="chat-image-counter">{galleryIndex + 1} / {gallery.length}</span><button type="button" title="下一张（→）" aria-label="下一张图片" disabled={galleryIndex < 0 || galleryIndex >= gallery.length - 1} onClick={() => onNavigate?.(gallery[galleryIndex + 1])}><ChevronRight size={17} /></button><span className="chat-image-control-divider" aria-hidden="true" /></> : null}
-            <button type="button" title="缩小（−）" aria-label="缩小图片" disabled={!imageSize || imageScale <= minScale} onClick={() => changeZoom(-1)}><Minus size={17} /></button>
-            <button type="button" className="chat-image-scale" title="查看原始尺寸（100%）" aria-label="查看原始尺寸" disabled={!imageSize} onClick={() => setZoom(1)}>{Math.round(imageScale * 100)}%</button>
-            <button type="button" title="放大（+）" aria-label="放大图片" disabled={!imageSize || imageScale >= 4} onClick={() => changeZoom(1)}><Plus size={17} /></button>
-            <span className="chat-image-control-divider" aria-hidden="true" />
-            <button type="button" className="chat-image-fit" title="适应窗口（0）" aria-label="适应窗口" aria-pressed={zoom === null} disabled={!imageSize} onClick={() => setZoom(null)}><Scan size={16} /><span>适应窗口</span></button>
-            <button type="button" onClick={download} disabled={!blob} aria-label="下载原文件"><Download size={16} /></button>
-          </nav>
-          <span id={imageHintId} className="sr-only">双击查看原图，放大后可拖动</span>
+        {format === "image" && ((url && !error) || showTransferActions || libraryFooter) ? <div className="chat-image-toolbar">
+          {url && !error ? <>
+            <nav className="chat-image-controls" aria-label="图片缩放">
+              {gallery.length > 1 ? <><button type="button" title="上一张（←）" aria-label="上一张图片" disabled={galleryIndex <= 0} onClick={() => onNavigate?.(gallery[galleryIndex - 1])}><ChevronLeft size={17} /></button><span className="chat-image-counter">{galleryIndex + 1} / {gallery.length}</span><button type="button" title="下一张（→）" aria-label="下一张图片" disabled={galleryIndex < 0 || galleryIndex >= gallery.length - 1} onClick={() => onNavigate?.(gallery[galleryIndex + 1])}><ChevronRight size={17} /></button><span className="chat-image-control-divider" aria-hidden="true" /></> : null}
+              <button type="button" title="缩小（−）" aria-label="缩小图片" disabled={!imageSize || imageScale <= minScale} onClick={() => changeZoom(-1)}><Minus size={17} /></button>
+              <button type="button" className="chat-image-scale" title="查看原始尺寸（100%）" aria-label="查看原始尺寸" disabled={!imageSize} onClick={() => setZoom(1)}>{Math.round(imageScale * 100)}%</button>
+              <button type="button" title="放大（+）" aria-label="放大图片" disabled={!imageSize || imageScale >= 4} onClick={() => changeZoom(1)}><Plus size={17} /></button>
+              <span className="chat-image-control-divider" aria-hidden="true" />
+              <button type="button" className="chat-image-fit" title="适应窗口（0）" aria-label="适应窗口" aria-pressed={zoom === null} disabled={!imageSize} onClick={() => setZoom(null)}><Scan size={16} /><span>适应窗口</span></button>
+              <button type="button" onClick={download} disabled={!blob} aria-label="下载原文件"><Download size={16} /></button>
+            </nav>
+            <span id={imageHintId} className="sr-only">双击查看原图，放大后可拖动</span>
+          </> : null}
+          {showTransferActions ? (
+            <div className="chat-image-controls" role="group" aria-label="附件流转操作" style={{ flexWrap: "wrap" }}>
+              {transferButtons}
+            </div>
+          ) : null}
+          {libraryFooter ? (
+            <div className="chat-image-controls" style={{ flexWrap: "wrap", maxWidth: "min(100%, 720px)", padding: "8px 12px" }}>
+              {libraryFooter}
+            </div>
+          ) : null}
         </div> : null}
+        {format !== "image" && libraryFooter ? <div className="chat-attachment-note">{libraryFooter}</div> : null}
         </div>
         </>}
       </section>

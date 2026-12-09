@@ -14,21 +14,56 @@ export type Conversation = {
   last_message_at?: string | null;
 };
 
+/** 知识条目的来源证据记录。 */
+export type LibraryKnowledgeEvidence = {
+  source_id?: number | null;
+  source_title?: string;
+  locator?: string;
+  excerpt?: string;
+  created_at?: string;
+};
+
+/** 知识库中的结构化知识条目。 */
+export type LibraryKnowledgeItem = {
+  id: number;
+  category: string;
+  statement: string;
+  status: "pending" | "confirmed" | "disputed" | "retracted" | "superseded";
+  sensitivity?: "public" | "private" | "sensitive";
+  value?: Record<string, unknown>;
+  source_kind?: string;
+  evidence?: LibraryKnowledgeEvidence[];
+};
+
+/** 知识库混合检索命中的文档片段。 */
+export type KnowledgeSearchChunk = {
+  id: number;
+  source_id: number;
+  source_title: string;
+  mime_type: string;
+  privacy_mode: "redacted" | "original";
+  content: string;
+  locator?: Record<string, unknown> | null;
+  block_id?: string | null;
+  source_revision?: string | null;
+  similarity: number;
+  is_media_caption: boolean;
+};
+
+/** 知识库混合检索接口响应。 */
+export type KnowledgeSearchResponse = {
+  query: string;
+  chunks: KnowledgeSearchChunk[];
+  facts: LibraryKnowledgeItem[];
+};
+
 export type LibraryBundle = {
   profile: {
     name: string;
     privacy_mode: "redacted" | "original";
     knowledge_revision: number;
   } | null;
-  facts: Array<{
-    id: number;
-    category: string;
-    statement: string;
-    status: "pending" | "confirmed" | "disputed" | "retracted";
-    value?: Record<string, unknown>;
-    source_kind?: string;
-    evidence?: Array<{ source_id?: number | null; source_title?: string; locator?: string; excerpt?: string }>;
-  }>;
+  facts: LibraryKnowledgeItem[];
   sources: LibrarySource[];
   folders?: LibraryFolder[];
   collections?: LibraryCollection[];
@@ -99,6 +134,7 @@ export type ViewKey =
   | "projects"
   | "skills"
   | "chat"
+  | "files"
   | "images"
   | "video"
   | "works"

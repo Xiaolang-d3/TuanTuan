@@ -52,7 +52,7 @@ function uncertainWriteAnswer(run: AgentRunResult, content: string): string {
   const error = run.error?.message.trim();
   if (error && error !== legacyError) return error;
   const knowledgeWrite = run.events.some(event => event.status === "blocked" && event.tool_name === "propose_library_knowledge");
-  const destination = knowledgeWrite ? "文件库 → 知识中的待确认和已确认知识" : "本次操作的目标位置";
+  const destination = knowledgeWrite ? "知识库中的待确认和已确认知识" : "本次操作的目标位置";
   return `上次写入中断，结果尚未确认。为避免重复写入，系统已停止自动执行。请先检查${destination}。如果已经写入，无需再次提交；只有确认缺失时，才单独提交缺失的内容。`;
 }
 

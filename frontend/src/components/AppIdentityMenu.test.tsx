@@ -172,12 +172,40 @@ describe("AppIdentityMenu", () => {
     }
   );
 
-  it("does not mark the account menu as active in the file workspace", () => {
+  it("does not mark the account menu as active in the chat workspace", () => {
     render(<AppIdentityMenu userEmail="owner@example.com" activeView="chat"
-      onOpenAccount={vi.fn()} onOpenSettings={vi.fn()} onLogout={vi.fn()} />);
+      onOpenFiles={vi.fn()} onOpenAccount={vi.fn()} onOpenSettings={vi.fn()} onLogout={vi.fn()} />);
     const trigger = screen.getByRole("button", { name: "账号菜单" });
     expect(trigger).not.toHaveClass("active");
     fireEvent.click(trigger);
     expect(screen.queryByRole("menuitem", { current: "page" })).not.toBeInTheDocument();
+  });
+
+  it("exposes my files above account settings, prefetches library, and marks files active", () => {
+    const onOpenFiles = vi.fn();
+    const onPrefetchPage = vi.fn();
+    render(
+      <AppIdentityMenu
+        userEmail="owner@example.com"
+        activeView="files"
+        onOpenFiles={onOpenFiles}
+        onOpenAccount={vi.fn()}
+        onLogout={vi.fn()}
+        onPrefetchPage={onPrefetchPage}
+      />
+    );
+    const trigger = screen.getByRole("button", { name: "账号菜单" });
+    expect(trigger).toHaveClass("active");
+    fireEvent.click(trigger);
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "我的文件", "账号与安全", "退出登录"
+    ]);
+    const filesItem = screen.getByRole("menuitem", { name: "我的文件" });
+    expect(filesItem).toHaveAttribute("aria-current", "page");
+    fireEvent.mouseEnter(filesItem);
+    expect(onPrefetchPage).toHaveBeenCalledWith("library");
+    fireEvent.click(filesItem);
+    expect(onOpenFiles).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 });

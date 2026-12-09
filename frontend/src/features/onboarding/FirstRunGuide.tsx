@@ -78,9 +78,9 @@ export function FirstRunGuide({ onDismiss, onOpenModelSettings, onOpenLibrary }:
           <li className="first-run-step">
             <span className="first-run-step-number" aria-hidden="true">3</span>
             <h2>资料留给下一次</h2>
-            <p>标为「长期使用」的资料，之后的对话会自动检索；只存档的文件不会被带进上下文。</p>
+            <p>把常用文件存进我的文件，随时预览整理，并在对话中按需带入使用。</p>
             <button className="first-run-secondary" type="button" onClick={onOpenLibrary}>
-              打开文件库
+              打开我的文件
               <ArrowRight size={16} aria-hidden="true" />
             </button>
           </li>

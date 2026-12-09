@@ -117,7 +117,7 @@ def test_conversation_failure_cleans_created_files_and_records(library, monkeypa
 
 
 def test_archive_conversation_does_not_enable_source_and_rejects_unusable_batch(library):
-    source = create_text_source(title="仅存档", content="本次对话资料", enabled=False, db_path=library)
+    source = create_text_source(title="未入库文件", content="本次对话资料", enabled=False, db_path=library)
     result = prepare_conversation([source["id"]], library)
     assert result["attachments"] and not get_source(source["id"], library)["enabled"]
     with connect(library) as conn:

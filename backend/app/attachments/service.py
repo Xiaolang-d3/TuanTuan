@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import mimetypes
 import shutil
 import uuid
 from dataclasses import dataclass
@@ -96,9 +95,11 @@ class AttachmentStore:
         return bucket
 
     def put(self, attachment_id: str, filename: str, content: bytes) -> StoredAttachment:
+        from ..library.sources import _guess_mime_type
+
         suffix = Path(filename).suffix.lower()
         object_key = f"{attachment_id[:2]}/{attachment_id}{suffix}"
-        content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        content_type = _guess_mime_type(filename)
         if self.storage == "cos":
             object_key = COS_KEY_PREFIX + object_key
             self._cos_storage().put(object_key, content, content_type)

@@ -23,33 +23,43 @@ export type SettingsPage = "overview" | "account" | "model" | "agent" | "appeara
 
 export type AppRoute =
   | { section: "dashboard"; page?: "records" }
-  | { section: "chat"; conversationId?: number; page?: "library" | "projects"; projectId?: string; startProjectChat?: boolean }
+  | { section: "chat"; conversationId?: number; page?: "projects"; projectId?: string; startProjectChat?: boolean }
+  | { section: "files" }
+  | { section: "works"; work?: string }
   | { section: "skills" }
   | { section: "images"; taskId?: string }
   | { section: "video" }
-  | { section: "works"; work?: string }
   | { section: "settings"; page: "model"; purpose?: "image" }
   | { section: "settings"; page: "extensions"; activityJobId?: string }
   | { section: "settings"; page: Exclude<SettingsPage, "model" | "extensions"> };
 
+/** 将一级视图键转换为规范的应用路由对象。 */
 export function routeForSection(section: ViewKey): AppRoute {
   if (section === "settings") return { section, page: "overview" };
   if (section === "chat") return { section };
   if (section === "history") return { section: "dashboard", page: "records" };
   if (section === "projects") return { section: "chat", page: "projects" };
+  if (section === "files") return { section: "files" };
+  if (section === "works") return { section: "works" };
   if (section === "images" || section === "skills") return { section };
   if (section === "video") return { section };
-  if (section === "works") return { section };
   return { section: "dashboard" };
 }
 
+/** 解析浏览器 hash 为应用路由；未知或已废弃的子路径返回 null。 */
 export function parseAppHash(hash: string): AppRoute | null {
   const value = hash.replace(/^#/, "");
   const [rawPath, query] = value.split("?", 2);
   const path = rawPath.replace(/^\//, "").replace(/\/$/, "");
   if (path === "history" || path === "home/records") return { section: "dashboard", page: "records" };
   if (path === "home" || path === "dashboard") return { section: "dashboard" };
-  if (path === "library" || path === "chat/library" || path === "settings/library") return { section: "chat", page: "library" };
+  if (path === "files" || path === "resources" || path === "resources/files" || path === "library" || path === "chat/library" || path === "settings/library") {
+    return { section: "files" };
+  }
+  if (path === "works" || path === "resources/works") {
+    const work = new URLSearchParams(query).get("work");
+    return work ? { section: "works", work } : { section: "works" };
+  }
   if (path === "chat") return { section: "chat" };
   if (path === "skills") return { section: "skills" };
   if (path === "projects" || path === "chat/projects") {
@@ -64,10 +74,6 @@ export function parseAppHash(hash: string): AppRoute | null {
     return taskId ? { section: "images", taskId } : { section: "images" };
   }
   if (path === "video") return { section: "video" };
-  if (path === "works") {
-    const work = new URLSearchParams(query).get("work");
-    return work ? { section: "works", work } : { section: "works" };
-  }
   const chatRoute = path.match(/^chat\/(\d+)$/);
   if (chatRoute) return { section: "chat", conversationId: Number(chatRoute[1]) };
   if (path === "settings" || path === "settings/overview") {
@@ -94,19 +100,20 @@ export function initialAppRoute(hash: string): AppRoute {
   return parseAppHash(hash) ?? { section: "dashboard" };
 }
 
+/** 将应用路由序列化为规范 hash 地址。 */
 export function appRouteHash(route: AppRoute): string {
   if (route.section === "dashboard") return route.page === "records" ? "#/home/records" : "#/home";
   if (route.section === "chat") {
-    if (route.page === "library") return "#/chat/library";
     if (route.page === "projects") return route.projectId
       ? `#/chat/projects?${new URLSearchParams({ id: route.projectId, ...(route.startProjectChat ? { new: "1" } : {}) })}`
       : "#/chat/projects";
     return route.conversationId ? `#/chat/${route.conversationId}` : "#/chat";
   }
+  if (route.section === "files") return "#/files";
+  if (route.section === "works") return route.work ? `#/works?${new URLSearchParams({ work: route.work })}` : "#/works";
   if (route.section === "skills") return "#/skills";
   if (route.section === "images") return route.taskId ? `#/images?${new URLSearchParams({ task: route.taskId })}` : "#/images";
   if (route.section === "video") return "#/video";
-  if (route.section === "works") return route.work ? `#/works?${new URLSearchParams({ work: route.work })}` : "#/works";
   if (route.page === "overview") return "#/settings";
   if (route.page === "model" && route.purpose === "image") return "#/settings/model?purpose=image";
   if (route.page === "extensions" && route.activityJobId) return `#/settings/extensions?${new URLSearchParams({ job: route.activityJobId })}`;

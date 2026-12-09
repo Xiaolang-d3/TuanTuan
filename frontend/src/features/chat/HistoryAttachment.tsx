@@ -1,10 +1,11 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { FileText, ImagePlus } from "lucide-react";
 import { ImageGenerationProgress } from "./ImageGenerationProgress";
-import type { ChatAttachment, ChatWorkspaceProps } from "./types";
+import type { AttachmentTransferActions, ChatAttachment, ChatWorkspaceProps } from "./types";
 import "./results.css";
 
 export const AttachmentThumbnailContext = createContext<ChatWorkspaceProps["onLoadAttachmentThumbnail"]>(undefined);
+export const AttachmentActionsContext = createContext<AttachmentTransferActions | null>(null);
 
 /** 展示历史附件或生成图的缩略图。
  * @param props.onPreviewReadyChange 生成图的实际预览元素加载成功或失败时，报告对应的资产 ID 和状态。
@@ -14,6 +15,7 @@ export function HistoryAttachment({ attachment, onPreview, variant = "attachment
   onPreviewReadyChange?: (id: string, ready: boolean) => void;
 }) {
   const loader = useContext(AttachmentThumbnailContext);
+  const transferActions = useContext(AttachmentActionsContext);
   const loaderRef = useRef(loader);
   loaderRef.current = loader;
   const ref = useRef<HTMLDivElement>(null);
@@ -22,6 +24,9 @@ export function HistoryAttachment({ attachment, onPreview, variant = "attachment
   const [loadedUrl, setLoadedUrl] = useState("");
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => () => { mountedRef.current = false; }, []);
   useEffect(() => {
     if (attachment.kind !== "image" || !loaderRef.current) return;
     if (typeof IntersectionObserver === "undefined") { setVisible(true); return; }
@@ -51,6 +56,17 @@ export function HistoryAttachment({ attachment, onPreview, variant = "attachment
   // 解码完成后仍需等待页面上的 img 加载，才能交付预览。
   const hasThumbnail = hasImageSource && (variant !== "generated" || loadedUrl === url);
   const preparingPreview = variant === "generated" && attachment.kind === "image" && loader && !hasThumbnail && !failed;
+  const showTransferActions = variant === "attachment" && transferActions !== null && attachment.origin !== "generated";
+
+  async function saveToFiles() {
+    if (saving || !transferActions) return;
+    setSaving(true);
+    try {
+      await transferActions.onSaveToFiles(attachment);
+    } finally {
+      if (mountedRef.current) setSaving(false);
+    }
+  }
   const placeholder = preparingPreview && attachment.width && attachment.height ? {
     width: Math.min(400, attachment.width, 320 * attachment.width / attachment.height),
     aspectRatio: attachment.width / attachment.height,
@@ -76,5 +92,22 @@ export function HistoryAttachment({ attachment, onPreview, variant = "attachment
       {attachment.vision_status === "consented" ? <em>模型看图</em> : null}
     </div> : null}
     {failed ? <button type="button" onClick={() => setAttempt(value => value + 1)}>缩略图加载失败，重试</button> : null}
+    {showTransferActions ? (
+      <div
+        className="chat-history-attachment-actions"
+        role="group"
+        aria-label={`${attachment.original_filename} 流转操作`}
+        style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "4px", maxWidth: "100%" }}
+      >
+        <button
+          type="button"
+          disabled={saving}
+          style={{ fontSize: "11px", padding: "3px 8px" }}
+          onClick={() => void saveToFiles()}
+        >
+          {saving ? "保存中…" : "保存到我的文件"}
+        </button>
+      </div>
+    ) : null}
   </div>;
 }

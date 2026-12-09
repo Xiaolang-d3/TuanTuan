@@ -123,9 +123,26 @@ class LibraryKnowledgeIn(BaseModel):
     canonical_key: str = Field(default="", max_length=200)
     value: dict[str, Any] = Field(default_factory=dict)
     sensitivity: Literal["public", "private", "sensitive"] = "private"
+    status: Literal["pending", "confirmed"] = "pending"
     source_id: int | None = Field(default=None, ge=1)
     excerpt: str = Field(default="", max_length=5_000)
     locator: str = Field(default="", max_length=500)
+
+
+class LibraryKnowledgeUpdateIn(BaseModel):
+    """编辑知识条目时提交的可选字段。"""
+
+    statement: str | None = Field(default=None, min_length=1, max_length=5_000)
+    category: str | None = Field(default=None, min_length=1, max_length=50)
+    sensitivity: Literal["public", "private", "sensitive"] | None = None
+
+
+class AttachmentSaveToLibraryIn(BaseModel):
+    """将对话附件显式转存到我的文件或加入知识库的请求体。"""
+
+    enabled: bool = False
+    folder_id: int | None = Field(default=None, ge=1)
+    title: str | None = Field(default=None, max_length=255)
 
 class LibraryKnowledgeReviewIn(BaseModel):
     action: Literal["confirm", "edit", "reject", "retract"]

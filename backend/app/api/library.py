@@ -9,7 +9,14 @@ from ..library.repository import save_metadata
 from ..jobs.service import job_service
 from ..library.document_review import DocumentReviewInput, create_document_review, public_document_review
 from .jobs import execute as execute_job
-from ..library.knowledge import list_knowledge, merge_knowledge, propose_knowledge, review_knowledge
+from ..library.knowledge import (
+    list_knowledge,
+    merge_knowledge,
+    propose_knowledge,
+    review_knowledge,
+    search_library_knowledge,
+    update_knowledge,
+)
 from ..library.sources import (
     create_text_source,
     delete_source,
@@ -32,6 +39,7 @@ from .schemas import (
     LibraryKnowledgeIn,
     LibraryKnowledgeMergeIn,
     LibraryKnowledgeReviewIn,
+    LibraryKnowledgeUpdateIn,
     LibrarySourceIn,
     LibrarySourceUpdateIn,
     LibraryMetadataIn,
@@ -292,6 +300,18 @@ def library_facts_post(payload: LibraryKnowledgeIn) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@router.patch("/library/facts/{fact_id}")
+def library_fact_patch(
+    fact_id: int,
+    payload: LibraryKnowledgeUpdateIn,
+) -> dict[str, Any]:
+    """编辑知识条目内容、类别或敏感级别，保留当前审核状态。"""
+    try:
+        return update_knowledge(fact_id, **payload.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=404 if "不存在" in str(exc) else 422, detail=str(exc)) from exc
+
+
 @router.post("/library/facts/{fact_id}/review")
 def library_fact_review(
     fact_id: int,
@@ -304,6 +324,15 @@ def library_fact_review(
         raise HTTPException(status_code=404 if "不存在" in str(exc) else 422, detail=str(exc)) from exc
 
 
+@router.post("/library/facts/{fact_id}/retract")
+def library_fact_retract(fact_id: int) -> dict[str, Any]:
+    """撤回知识条目。"""
+    try:
+        return review_knowledge(fact_id, action="retract")
+    except ValueError as exc:
+        raise HTTPException(status_code=404 if "不存在" in str(exc) else 422, detail=str(exc)) from exc
+
+
 @router.post("/library/facts/{fact_id}/merge")
 def library_fact_merge(
     fact_id: int,
@@ -311,6 +340,19 @@ def library_fact_merge(
 ) -> dict[str, Any]:
     try:
         return merge_knowledge(fact_id, payload.target_fact_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404 if "不存在" in str(exc) else 422, detail=str(exc)) from exc
+
+
+@router.get("/library/knowledge/search")
+def library_knowledge_search(
+    q: str = Query(default="", max_length=500),
+    limit: int = Query(default=10, ge=1, le=50),
+    collection_id: int | None = Query(default=None, ge=1),
+) -> dict[str, Any]:
+    """执行知识库混合检索，返回命中的知识片段与知识条目。"""
+    try:
+        return search_library_knowledge(q, limit=limit, collection_id=collection_id)
     except ValueError as exc:
         raise HTTPException(status_code=404 if "不存在" in str(exc) else 422, detail=str(exc)) from exc
 

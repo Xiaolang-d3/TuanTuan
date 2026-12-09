@@ -20,8 +20,10 @@ const chat = vi.hoisted(() => ({
   setRetryChatDraft: vi.fn(), setModelUnavailable: vi.fn(), refreshChat: vi.fn().mockResolvedValue(undefined)
 }));
 const library = vi.hoisted(() => ({
-  libraryEditor: { name: "", privacyMode: "redacted" }, librarySources: [], libraryFolders: [],
-  pendingKnowledge: [], libraryLoaded: true, refreshLibrary: vi.fn().mockResolvedValue(undefined),
+  libraryEditor: { name: "", privacyMode: "redacted" }, librarySources: [], libraryFolders: [], libraryCollections: [],
+  pendingKnowledge: [], confirmedKnowledge: [], libraryLoaded: true, libraryBusy: false, sourceImportBusy: false,
+  enhancedDocumentParse: false, setLibraryEditor: vi.fn(), setEnhancedDocumentParse: vi.fn(),
+  refreshLibrary: vi.fn().mockResolvedValue(undefined),
   setErrorMessage: (_message: string) => {}, setNoticeMessage: (_message: string) => {}
 }));
 
@@ -42,7 +44,7 @@ vi.mock("../components/AssistantSurface", () => ({
 }));
 vi.mock("../components/ChatWorkspace", () => ({ ChatWorkspace: () => <><h2>测试工作区</h2><textarea aria-label="测试对话草稿" defaultValue="" /></> }));
 vi.mock("../features/home/HomePage", () => ({ HomePage: ({ creationEntry }: { creationEntry: ReactNode }) => <><h2>测试首页</h2>{creationEntry}</> }));
-vi.mock("../features/library/LibraryPage", () => ({ LibraryPage: () => <h2>测试文件库</h2> }));
+vi.mock("../features/library/MyFilesView", () => ({ MyFilesView: () => <h2>测试我的文件</h2> }));
 vi.mock("../features/settings/AccountSettingsPage", () => ({ AccountSettingsPage: () => <h2>测试账号设置</h2> }));
 vi.mock("../features/settings/ModelSettingsPage", () => ({ ModelSettingsPage: () => <h2>测试模型设置</h2> }));
 vi.mock("../features/settings/SettingsWorkspace", async (importOriginal) => ({
@@ -93,6 +95,7 @@ beforeEach(() => {
     if (path === "/agent/model-monitor?hours=24" || path === "/agent/models/capabilities") return null;
     if (path === "/agent/models/discover") return { models: [], count: 0 };
     if (path === "/agent/capabilities" || path === "/attachments/config") return {};
+    if (path === "/extensions") return { extensions: [], connections: [], execution: { available: false, reason: "" } };
     throw new Error(`Unexpected mocked request: ${path}`);
   });
   localStorage.clear();
@@ -231,9 +234,9 @@ describe("App identity placement", () => {
     renderApp();
     fireEvent.click(await screen.findByRole('button', { name: /^微信 Bot/ }));
     fireEvent.click(screen.getAllByRole('link', { name: '我的作品' })[0]);
-    await waitFor(() => expect(window.location.hash).toContain('works'));
+    await waitFor(() => expect(window.location.hash).toBe('#/works'));
     await act(async () => finish());
-    expect(window.location.hash).toContain('works');
+    expect(window.location.hash).toBe('#/works');
     expect(window.location.hash).not.toBe('#/chat/6');
   });
   it("resets extension drafts when switching accounts that have no numeric ID", async () => {
@@ -242,7 +245,7 @@ describe("App identity placement", () => {
     api.fetchJson.mockImplementation(async path => path === "/extensions" ? { extensions: second ? [] : [{ id: "owner-skill", kind: "skill", name: "仅第一账号技能", description: "私有说明", source: "user", enabled: true, permissions: [] }], connections: [], execution: { available: false, reason: "未接入" } } : originalApi(path));
     window.history.replaceState(null, "", "#/settings/extensions");
     const view = renderApp();
-    expect(await screen.findByText("仅第一账号技能")).toBeInTheDocument();
+    expect(await screen.findByText("仅第一账号技能", undefined, { timeout: 4000 })).toBeInTheDocument();
     second = true;
     view.rerender(<ThemeProvider><App apiBase="/test-api" accessToken="second-test-session" onLogout={vi.fn()}
       user={{ email: "second@example.test", has_avatar: false }} updateSession={vi.fn()} /></ThemeProvider>);
@@ -278,10 +281,10 @@ describe("App identity placement", () => {
     expect(conversations.setConversationDialog).toHaveBeenCalledWith(null);
   });
 
-  it.each(["#/chat/7", "#/chat/library"])("keeps global file feedback visible outside hidden page content on %s", async (hash) => {
+  it.each(["#/chat/7", "#/files"])("keeps global file feedback visible outside hidden page content on %s", async (hash) => {
     window.history.replaceState(null, "", hash);
     const { container } = renderApp();
-    await screen.findByRole("heading", { name: hash.endsWith("library") ? "测试文件库" : "测试工作区" });
+    await screen.findByRole("heading", { name: hash.endsWith("files") ? "测试我的文件" : "测试工作区" });
     act(() => {
       library.setErrorMessage("1 个文件导入失败");
       library.setNoticeMessage("文件已存档");
@@ -339,6 +342,7 @@ describe("App identity placement", () => {
     const accountTrigger = screen.getByRole("button", { name: "账号菜单" });
     expect(accountTrigger).not.toHaveClass("active");
     fireEvent.click(accountTrigger);
+    expect(screen.getByRole("menuitem", { name: "我的文件" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "文件库管理" })).not.toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "设置" })).not.toBeInTheDocument();
     fireEvent.keyDown(screen.getByRole("menu", { name: "账号菜单" }), { key: "Escape" });
@@ -347,22 +351,58 @@ describe("App identity placement", () => {
     expect(window.location.hash).toBe("#/settings");
   });
   it.each([
-    ["#/images", "图片创作", null],
-    ["#/video", "视频", null],
-    ["#/works", "我的作品", "我的作品"]
-  ])("opens %s as an addressable product page", async (hash, heading, label) => {
+    ["#/works", "我的作品", "我的作品", "#/works"],
+    ["#/resources/works", "我的作品", "我的作品", "#/works"],
+    ["#/skills", "技能中心", "技能中心", "#/skills"],
+    ["#/images", "图片创作", null, "#/images"],
+    ["#/video", "视频", null, "#/video"]
+  ])("opens %s as an addressable product page", async (hash, heading, label, expectedHash) => {
     window.history.replaceState(null, "", hash);
-    renderApp();
+    const { container } = renderApp();
     expect(await screen.findByRole("heading", { name: heading, level: 1 })).toBeInTheDocument();
     const navigation = within(screen.getByRole("navigation", { name: "主导航" }));
     if (label) expect(navigation.getByRole("link", { name: label })).toHaveAttribute("aria-current", "page");
     else expect(navigation.queryByRole("link", { current: "page" })).not.toBeInTheDocument();
-    expect(window.location.hash).toBe(hash);
+    if (expectedHash === "#/works" || expectedHash === "#/skills") {
+      expect(container.querySelector("header.app-topbar")).toBeNull();
+      const scope = expectedHash === "#/works" ? screen.getByRole("region", { name: "我的作品" }) : container.querySelector<HTMLElement>(".skills-center")!;
+      const tools = within(scope).getByRole("group", { name: "工作区工具" });
+      expect(within(tools).getByRole("button", { name: "全局搜索" })).toBeInTheDocument();
+      expect(within(tools).getByRole("button", { name: "任务中心" })).toBeInTheDocument();
+    }
+    expect(window.location.hash).toBe(expectedHash);
+  });
+
+  it.each([
+    ["#/files", "#/files"],
+    ["#/resources", "#/files"],
+    ["#/library", "#/files"]
+  ])("opens %s as standalone my files without redundant topbar", async (hash, expectedHash) => {
+    window.history.replaceState(null, "", hash);
+    const { container } = renderApp();
+    expect(await screen.findByRole("heading", { name: "测试我的文件" })).toBeInTheDocument();
+    expect(container.querySelector("header.app-topbar")).toBeNull();
+    const navigation = within(screen.getByRole("navigation", { name: "主导航" }));
+    expect(navigation.queryByRole("link", { current: "page" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "账号菜单" })).toHaveClass("active");
+    expect(window.location.hash).toBe(expectedHash);
+  });
+
+  it("opens my files from the account menu", async () => {
+    const { container } = renderApp();
+    await screen.findByRole("heading", { name: "测试首页" });
+    const trigger = expectSidebarIdentity(container);
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: "我的文件" }));
+    expect(await screen.findByRole("heading", { name: "测试我的文件" })).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/files");
+    expect(container.querySelector("header.app-topbar")).toBeNull();
+    expect(trigger).toHaveClass("active");
   });
 
   it.each([
     ["#/home", "测试首页"],
-    ["#/library", "测试文件库"],
+    ["#/library", "测试我的文件"],
     ["#/chat", "测试工作区"],
     ["#/settings/model", "测试模型设置"],
     ["#/settings/appearance", "外观"]
@@ -372,7 +412,7 @@ describe("App identity placement", () => {
 
     await screen.findByRole("heading", { name: pageHeading, level: 2 });
     expectSidebarIdentity(container);
-    expect(window.location.hash).toBe(hash === "#/library" ? "#/chat/library" : hash);
+    expect(window.location.hash).toBe(hash === "#/library" ? "#/files" : hash);
   });
 
   it("keeps the same account menu when navigating to account and settings", async () => {

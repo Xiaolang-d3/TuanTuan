@@ -6,6 +6,8 @@ import { useLibrary } from "./useLibrary";
 afterEach(cleanup);
 
 function setup() {
+  const setErrorMessage = vi.fn();
+  const setNoticeMessage = vi.fn();
   const fetchJson = vi.fn(async (path: string, _init?: RequestInit): Promise<unknown> => {
     if (path === "/library") return { profile: null, facts: [], sources: [], collections: [], folders: [] };
     if (path === "/library/sources/import") return { results: [{ ok: true, filename: "test.txt", source: { id: 7 } }] };
@@ -13,9 +15,9 @@ function setup() {
   });
   const hook = renderHook(() => useLibrary({
     fetchJson: fetchJson as unknown as ReturnType<typeof createApiClient>, apiBase: "/api", accessToken: "test-token",
-    setErrorMessage: vi.fn(), setNoticeMessage: vi.fn()
+    setErrorMessage, setNoticeMessage
   }));
-  return { fetchJson, ...hook };
+  return { fetchJson, setErrorMessage, setNoticeMessage, ...hook };
 }
 
 it("archives uploads by default and associates new files with the selected topic", async () => {
@@ -83,4 +85,83 @@ it("creates a collection with file references in one request", async () => {
   await act(() => result.current.createLibraryCollection("阅读", [7]));
   expect(fetchJson).toHaveBeenCalledWith("/library/collections", expect.objectContaining({ body: JSON.stringify({ name: "阅读", source_ids: [7] }) }));
   expect(fetchJson.mock.calls.map(([path]) => path)).toEqual(["/library/collections", "/library"]);
+});
+
+it("creates, edits, retracts and merges knowledge items in place", async () => {
+  const { result, fetchJson, setNoticeMessage } = setup();
+  const created = { id: 31, category: "knowledge", statement: "每周复盘一次", status: "confirmed" as const };
+  fetchJson.mockResolvedValueOnce(created);
+  await act(() => result.current.createKnowledgeItem({ statement: "每周复盘一次", status: "confirmed" }));
+  expect(result.current.confirmedKnowledge).toEqual([created]);
+  expect(setNoticeMessage).toHaveBeenCalledWith("已新增知识条目");
+
+  const updated = { ...created, statement: "每周五复盘一次" };
+  fetchJson.mockResolvedValueOnce(updated);
+  await act(() => result.current.editKnowledgeItem(31, { statement: "每周五复盘一次" }));
+  expect(result.current.confirmedKnowledge).toEqual([updated]);
+  expect(fetchJson).toHaveBeenCalledWith("/library/facts/31", expect.objectContaining({
+    method: "PATCH",
+    body: JSON.stringify({ statement: "每周五复盘一次" })
+  }));
+
+  fetchJson.mockResolvedValueOnce({ ...updated, status: "retracted" });
+  await act(() => result.current.retractKnowledgeItem(31));
+  expect(result.current.confirmedKnowledge).toEqual([]);
+  expect(fetchJson).toHaveBeenCalledWith("/library/facts/31/retract", expect.objectContaining({ method: "POST" }));
+
+  fetchJson.mockResolvedValueOnce({ id: 32, category: "knowledge", statement: "目标条目", status: "confirmed" });
+  fetchJson.mockResolvedValueOnce({ profile: null, facts: [{ id: 32, category: "knowledge", statement: "目标条目", status: "confirmed" }], sources: [], collections: [], folders: [] });
+  await act(() => result.current.mergeKnowledgeItems(31, 32));
+  expect(fetchJson).toHaveBeenCalledWith("/library/facts/31/merge", expect.objectContaining({
+    method: "POST",
+    body: JSON.stringify({ target_fact_id: 32 })
+  }));
+});
+
+it("imports knowledge files and creates knowledge texts with enabled=true", async () => {
+  const { result, fetchJson, setErrorMessage } = setup();
+  await act(() => result.current.importKnowledgeFiles([new File(["知识正文"], "kb.md")], 10));
+  const importCall = fetchJson.mock.calls.find(([path]) => path === "/library/sources/import")!;
+  const form = (importCall[1] as RequestInit).body as FormData;
+  expect(form.get("enabled")).toBe("true");
+  expect(fetchJson).toHaveBeenCalledWith("/library/collections/10/sources", expect.objectContaining({
+    body: JSON.stringify({ source_ids: [7], action: "add" })
+  }));
+
+  await act(() => result.current.createKnowledgeText("知识文本", "正文内容", "redacted", 10));
+  expect(fetchJson).toHaveBeenCalledWith("/library/sources", expect.objectContaining({
+    body: JSON.stringify({ title: "知识文本", content: "正文内容", privacy_mode: "redacted", enabled: true })
+  }));
+
+  fetchJson.mockResolvedValueOnce({
+    results: [
+      { ok: true, filename: "ok.md", source: { id: 8 } },
+      { ok: false, filename: "empty.pdf", error: "该文件没有可检索文字，请先补充正文" }
+    ]
+  });
+  await act(() => result.current.importKnowledgeFiles([new File(["a"], "ok.md"), new File(["b"], "empty.pdf")]));
+  expect(setErrorMessage).toHaveBeenCalledWith(expect.stringContaining("1 个文件已加入知识库，1 个失败：empty.pdf（该文件没有可检索文字，请先补充正文）"));
+});
+
+it("searches knowledge base and transfers conversation attachments explicitly", async () => {
+  const { result, fetchJson, setNoticeMessage } = setup();
+  fetchJson.mockResolvedValueOnce({ query: "测试", chunks: [], facts: [] });
+  await act(() => result.current.searchKnowledgeBase("测试", 5, 12));
+  expect(fetchJson).toHaveBeenCalledWith("/library/knowledge/search?q=%E6%B5%8B%E8%AF%95&limit=12&collection_id=5");
+
+  fetchJson.mockResolvedValueOnce({ source: { id: 9, enabled: false }, reused: false });
+  await act(() => result.current.saveAttachmentToFiles("att-1"));
+  expect(fetchJson).toHaveBeenCalledWith("/attachments/att-1/save-to-library", expect.objectContaining({
+    method: "POST",
+    body: JSON.stringify({ enabled: false })
+  }));
+  expect(setNoticeMessage).toHaveBeenCalledWith("已保存到我的文件");
+
+  fetchJson.mockResolvedValueOnce({ source: { id: 9, enabled: true }, reused: true });
+  await act(() => result.current.addAttachmentToKnowledgeBase("att-1"));
+  expect(fetchJson).toHaveBeenCalledWith("/attachments/att-1/save-to-library", expect.objectContaining({
+    method: "POST",
+    body: JSON.stringify({ enabled: true })
+  }));
+  expect(setNoticeMessage).toHaveBeenCalledWith("已加入知识库");
 });

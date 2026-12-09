@@ -4,9 +4,11 @@ import { sessionHeaders } from "../../api/sessionHeaders";
 import type { HomePendingFact } from "../home/home-metrics";
 import { emptyLibraryEditor } from "../../constants";
 import type {
+  KnowledgeSearchResponse,
   LibraryBundle,
   LibraryCollection,
   LibraryFolder,
+  LibraryKnowledgeItem,
   LibraryOrganization,
   LibrarySource,
   LibrarySourceDetail
@@ -20,6 +22,36 @@ type Options = {
   setNoticeMessage: (message: string) => void;
 };
 
+export type CreateKnowledgeItemInput = {
+  statement: string;
+  category?: string;
+  sensitivity?: "public" | "private" | "sensitive";
+  status?: "pending" | "confirmed";
+  source_id?: number | null;
+  excerpt?: string;
+  locator?: string;
+};
+
+export type EditKnowledgeItemChanges = {
+  statement?: string;
+  category?: string;
+  sensitivity?: "public" | "private" | "sensitive";
+};
+
+function toPendingFact(fact: LibraryKnowledgeItem): HomePendingFact {
+  return {
+    id: fact.id,
+    statement: fact.statement,
+    category: fact.category,
+    value: fact.value as { name?: string } | undefined,
+    sourceKind: fact.source_kind,
+    evidence: fact.evidence
+  };
+}
+
+/**
+ * 管理文件库与知识库的数据读取、文件导入、知识条目变更及附件转存状态。
+ */
 export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, setNoticeMessage }: Options) {
   const [libraryEditor, setLibraryEditor] = useState(emptyLibraryEditor);
 
@@ -27,7 +59,7 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
   const [libraryFolders, setLibraryFolders] = useState<LibraryFolder[]>([]);
   const [libraryCollections, setLibraryCollections] = useState<LibraryCollection[]>([]);
 
-  const [confirmedKnowledge, setConfirmedKnowledge] = useState<LibraryBundle["facts"]>([]);
+  const [confirmedKnowledge, setConfirmedKnowledge] = useState<LibraryKnowledgeItem[]>([]);
   const confirmedKnowledgeCount = confirmedKnowledge.length;
 
   const [sourceCount, setSourceCount] = useState(0);
@@ -44,11 +76,22 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
 
   const reviewRevision = useRef(0);
 
+  function syncKnowledgeItem(fact: LibraryKnowledgeItem) {
+    setPendingKnowledge((current) => {
+      const rest = current.filter((item) => item.id !== fact.id);
+      return fact.status === "pending" ? [...rest, toPendingFact(fact)].sort((a, b) => b.id - a.id) : rest;
+    });
+    setConfirmedKnowledge((current) => {
+      const rest = current.filter((item) => item.id !== fact.id);
+      return fact.status === "confirmed" ? [...rest, fact].sort((a, b) => b.id - a.id) : rest;
+    });
+  }
+
   async function refreshLibrary(): Promise<void> {
     const revision = reviewRevision.current;
     try {
       const bundle = await fetchJson<LibraryBundle>("/library");
-      // 读取期间有审核完成时，重新获取包含该审核及其他更新的快照。
+      // 读取期间有知识条目变更完成时，重新获取包含该更新的最新快照。
       if (revision !== reviewRevision.current) return await refreshLibrary();
       const confirmedFacts = bundle.facts.filter((fact) => fact.status === "confirmed");
       const pendingFacts = bundle.facts.filter((fact) => fact.status === "pending");
@@ -57,16 +100,7 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
       setLibrarySources(bundle.sources);
       setLibraryFolders(bundle.folders || []);
       setLibraryCollections(bundle.collections || []);
-      setPendingKnowledge(
-        pendingFacts.map((fact) => ({
-          id: fact.id,
-          statement: fact.statement,
-          category: fact.category,
-          value: fact.value as { name?: string } | undefined,
-          sourceKind: fact.source_kind,
-          evidence: fact.evidence
-        }))
-      );
+      setPendingKnowledge(pendingFacts.map(toPendingFact));
       setLibraryEditor((current) => ({
         ...current,
         name: bundle.profile?.name || "",
@@ -77,19 +111,92 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
     }
   }
 
-  async function reviewFact(id: number, action: "confirm" | "reject") {
-    const fact = await fetchJson<LibraryBundle["facts"][number]>(`/library/facts/${id}/review`, {
+  /**
+   * 审核或更新待确认/已确认知识条目，并在本地同步更新状态列表。
+   */
+  async function reviewFact(
+    id: number,
+    action: "confirm" | "reject" | "edit" | "retract",
+    statement?: string
+  ): Promise<void> {
+    const fact = await fetchJson<LibraryKnowledgeItem>(`/library/facts/${id}/review`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action })
+      body: JSON.stringify(statement !== undefined ? { action, statement } : { action })
     });
-    // 审核响应已包含持久化后的条目，直接同步两个列表。
     reviewRevision.current += 1;
-    setPendingKnowledge((current) => current.filter((item) => item.id !== fact.id));
-    setConfirmedKnowledge((current) => {
-      const rest = current.filter((item) => item.id !== fact.id);
-      return fact.status === "confirmed" ? [...rest, fact].sort((a, b) => b.id - a.id) : rest;
+    syncKnowledgeItem(fact);
+  }
+
+  /**
+   * 手动创建一条知识条目，默认按调用方指定状态同步至对应列表。
+   */
+  async function createKnowledgeItem(input: CreateKnowledgeItemInput): Promise<LibraryKnowledgeItem> {
+    const fact = await fetchJson<LibraryKnowledgeItem>("/library/facts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input)
     });
+    reviewRevision.current += 1;
+    syncKnowledgeItem(fact);
+    setNoticeMessage("已新增知识条目");
+    return fact;
+  }
+
+  /**
+   * 编辑知识条目内容、分类或敏感级别并保留原有确认状态。
+   */
+  async function editKnowledgeItem(id: number, changes: EditKnowledgeItemChanges): Promise<LibraryKnowledgeItem> {
+    const fact = await fetchJson<LibraryKnowledgeItem>(`/library/facts/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(changes)
+    });
+    reviewRevision.current += 1;
+    syncKnowledgeItem(fact);
+    setNoticeMessage("知识条目已更新");
+    return fact;
+  }
+
+  /**
+   * 撤回指定知识条目并从当前列表移除。
+   */
+  async function retractKnowledgeItem(id: number): Promise<void> {
+    await fetchJson<LibraryKnowledgeItem>(`/library/facts/${id}/retract`, {
+      method: "POST"
+    });
+    reviewRevision.current += 1;
+    setPendingKnowledge((current) => current.filter((item) => item.id !== id));
+    setConfirmedKnowledge((current) => current.filter((item) => item.id !== id));
+    setNoticeMessage("已撤回知识条目");
+  }
+
+  /**
+   * 将源知识条目合并至目标条目并刷新知识库快照。
+   */
+  async function mergeKnowledgeItems(sourceId: number, targetId: number): Promise<LibraryKnowledgeItem> {
+    const merged = await fetchJson<LibraryKnowledgeItem>(`/library/facts/${sourceId}/merge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target_fact_id: targetId })
+    });
+    reviewRevision.current += 1;
+    await refreshLibrary();
+    setNoticeMessage("知识条目已合并");
+    return merged;
+  }
+
+  /**
+   * 执行知识库混合检索（仅限已加入知识库的文档与条目）。
+   */
+  async function searchKnowledgeBase(
+    query: string,
+    collectionId?: number | null,
+    limit = 10
+  ): Promise<KnowledgeSearchResponse> {
+    const params = new URLSearchParams({ q: query, limit: String(limit) });
+    if (collectionId != null) params.set("collection_id", String(collectionId));
+    return fetchJson<KnowledgeSearchResponse>(`/library/knowledge/search?${params.toString()}`);
   }
 
   async function saveLibraryMetadata(): Promise<boolean> {
@@ -105,7 +212,7 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
           privacy_mode: libraryEditor.privacyMode
         })
       });
-      await Promise.all([refreshLibrary()]);
+      await refreshLibrary();
       setNoticeMessage("个性化信息已保存");
       return true;
     } catch (error) {
@@ -116,7 +223,10 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
     }
   }
 
-  async function importLibraryFiles(files: File[], folderId?: number | null, collectionId?: number | null) {
+  async function importSources(
+    files: File[],
+    options: { enabled: boolean; folderId?: number | null; collectionId?: number | null }
+  ) {
     if (!files.length) return;
     setSourceImportBusy(true);
     setErrorMessage("");
@@ -125,7 +235,7 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
       files.forEach((file) => form.append("files", file));
       form.append("mode", enhancedDocumentParse ? "enhanced" : "fast");
       form.append("privacy_mode", "redacted");
-      form.append("enabled", "false");
+      form.append("enabled", options.enabled ? "true" : "false");
       const response = await fetchJson<{
         results: Array<{ filename: string; ok: boolean; error?: string; source?: LibrarySource }>;
       }>("/library/sources/import", {
@@ -133,37 +243,58 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
         body: form
       });
       try {
-        if (folderId) {
+        if (options.folderId) {
           for (const item of response.results) {
             if (item.ok && item.source)
               await fetchJson(`/library/sources/${item.source.id}/organization`, {
                 method: "PATCH",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ folder_id: folderId })
+                body: JSON.stringify({ folder_id: options.folderId })
               });
           }
         }
-        if (collectionId) {
+        if (options.collectionId) {
           const ids = response.results.filter((item) => item.ok && item.source).map((item) => item.source!.id);
-          if (ids.length) await mutateCollectionSources(collectionId, ids, "add");
+          if (ids.length) await mutateCollectionSources(options.collectionId, ids, "add");
         }
       } finally {
         await refreshLibrary();
       }
       const failures = response.results.filter((item) => !item.ok);
+      const succeeded = response.results.length - failures.length;
       if (failures.length) {
+        const failedNames = failures
+          .map((item) => (options.enabled && item.error ? `${item.filename}（${item.error}）` : item.filename))
+          .join("、");
         setErrorMessage(
-          `${response.results.length - failures.length} 个文件已导入，${failures.length} 个失败：${failures.map((item) => item.filename).join("、")}`
+          options.enabled
+            ? `${succeeded} 个文件已加入知识库，${failures.length} 个失败：${failedNames}`
+            : `${succeeded} 个文件已保存到我的文件，${failures.length} 个失败：${failedNames}`
         );
-      } else {
-        setNoticeMessage(`${response.results.length} 个文件已存档，可带入对话或开启长期使用`);
+        return;
       }
+      setNoticeMessage(
+        options.enabled
+          ? `${response.results.length} 个文件已保存`
+          : `${response.results.length} 个文件已保存到我的文件，可随时预览或用于对话`
+      );
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "资料解析失败");
       throw error;
     } finally {
       setSourceImportBusy(false);
     }
+  }
+
+  async function importLibraryFiles(files: File[], folderId?: number | null, collectionId?: number | null) {
+    await importSources(files, { enabled: false, folderId, collectionId });
+  }
+
+  /**
+   * 从知识库直接导入文档并启用知识检索索引（enabled=true）。
+   */
+  async function importKnowledgeFiles(files: File[], collectionId?: number | null) {
+    await importSources(files, { enabled: true, collectionId });
   }
 
   async function createPastedSource(
@@ -189,7 +320,67 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
     } finally {
       await refreshLibrary();
     }
-    setNoticeMessage("笔记已存档，可带入对话或开启长期使用");
+    setNoticeMessage("笔记已保存到我的文件，可随时预览或用于对话");
+  }
+
+  /**
+   * 在知识库直接新建知识文本并立即建立索引（enabled=true）。
+   */
+  async function createKnowledgeText(
+    title: string,
+    content: string,
+    privacyMode: "redacted" | "original",
+    collectionId?: number | null
+  ) {
+    const response = await fetchJson<{ source: LibrarySource }>("/library/sources", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, content, privacy_mode: privacyMode, enabled: true })
+    });
+    try {
+      if (collectionId) await mutateCollectionSources(collectionId, [response.source.id], "add");
+    } finally {
+      await refreshLibrary();
+    }
+    setNoticeMessage("知识文本已加入知识库");
+  }
+
+  /**
+   * 将对话附件显式保存到「我的文件」（不自动入库）。
+   */
+  async function saveAttachmentToFiles(
+    attachmentId: string
+  ): Promise<{ source: LibrarySourceDetail; reused: boolean }> {
+    const result = await fetchJson<{ source: LibrarySourceDetail; reused: boolean }>(
+      `/attachments/${encodeURIComponent(attachmentId)}/save-to-library`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: false })
+      }
+    );
+    await refreshLibrary();
+    setNoticeMessage("已保存到我的文件");
+    return result;
+  }
+
+  /**
+   * 将对话附件显式加入知识库并触发索引（需含可读文字）。
+   */
+  async function addAttachmentToKnowledgeBase(
+    attachmentId: string
+  ): Promise<{ source: LibrarySourceDetail; reused: boolean }> {
+    const result = await fetchJson<{ source: LibrarySourceDetail; reused: boolean }>(
+      `/attachments/${encodeURIComponent(attachmentId)}/save-to-library`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: true })
+      }
+    );
+    await refreshLibrary();
+    setNoticeMessage("已加入知识库");
+    return result;
   }
 
   async function updateLibrarySource(
@@ -202,6 +393,8 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
       body: JSON.stringify(changes)
     });
     await refreshLibrary();
+    if (changes.enabled === true) setNoticeMessage("已加入知识库");
+    if (changes.enabled === false) setNoticeMessage("已移出知识库");
   }
 
   async function downloadLibrarySource(source: LibrarySourceDetail) {
@@ -247,14 +440,18 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
 
   async function createLibraryCollection(name: string, sourceIds: number[] = []) {
     await fetchJson("/library/collections", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, source_ids: sourceIds })
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, source_ids: sourceIds })
     });
     await refreshLibrary();
   }
 
   async function renameLibraryCollection(id: number, name: string) {
     await fetchJson(`/library/collections/${id}`, {
-      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name })
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name })
     });
     await refreshLibrary();
   }
@@ -262,12 +459,13 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
   async function deleteLibraryCollection(id: number) {
     await fetchJson(`/library/collections/${id}`, { method: "DELETE" });
     await refreshLibrary();
-    setNoticeMessage("主题集合已删除，文件仍保留在文件库中");
+    setNoticeMessage("主题集合已删除，文档仍保留在我的文件中");
   }
 
   async function mutateCollectionSources(id: number, sourceIds: number[], action: "add" | "remove") {
     await fetchJson(`/library/collections/${id}/sources`, {
-      method: "PATCH", headers: { "Content-Type": "application/json" },
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ source_ids: sourceIds, action })
     });
   }
@@ -275,7 +473,7 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
   async function updateLibraryCollectionSources(id: number, sourceIds: number[], action: "add" | "remove") {
     await mutateCollectionSources(id, sourceIds, action);
     await refreshLibrary();
-    setNoticeMessage(action === "add" ? "文件已加入主题集合，AI 使用设置保持不变" : "文件已移出主题集合，原件仍保留");
+    setNoticeMessage(action === "add" ? "文档已加入知识主题" : "文档已移出知识主题，原文件仍保留");
   }
 
   async function searchLibrarySources(query: string) {
@@ -284,7 +482,7 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
 
   async function deleteLibrarySource(sourceId: number) {
     await fetchJson(`/library/sources/${sourceId}`, { method: "DELETE" });
-    await Promise.all([refreshLibrary()]);
+    await refreshLibrary();
     setNoticeMessage("来源及本地原文件已删除");
   }
 
@@ -313,9 +511,18 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
     setEnhancedDocumentParse,
     refreshLibrary,
     reviewFact,
+    createKnowledgeItem,
+    editKnowledgeItem,
+    retractKnowledgeItem,
+    mergeKnowledgeItems,
+    searchKnowledgeBase,
     saveLibraryMetadata,
     importLibraryFiles,
+    importKnowledgeFiles,
     createPastedSource,
+    createKnowledgeText,
+    saveAttachmentToFiles,
+    addAttachmentToKnowledgeBase,
     updateLibrarySource,
     downloadLibrarySource,
     deleteLibrarySource

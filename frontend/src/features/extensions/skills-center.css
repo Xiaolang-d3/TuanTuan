@@ -1,5 +1,19 @@
-.skills-center .extensions-heading { flex-wrap: wrap; gap: 14px; }
+.skills-center .extensions-heading { align-items: flex-start; flex-wrap: wrap; gap: 14px; }
 .skills-center .extensions-heading p { line-height: 1.6; }
+.skills-center-header-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; margin-left: auto; }
+.skills-center-header-actions .workspace-actions { display: flex; align-items: center; gap: 4px; }
+.skills-center-header-actions .workspace-actions .ui-button-ghost {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-brand-strong);
+}
+.skills-center-header-actions .workspace-actions .ui-button-ghost:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--color-brand-soft);
+}
 .skills-center-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .skills-center-card { display: flex; flex-direction: column; min-width: 0; padding: 20px; border: 1px solid var(--color-border); border-radius: 14px; background: var(--color-surface); overflow-wrap: anywhere; }
 .skills-center-card-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
@@ -13,5 +27,6 @@
 .skills-center-card .skills-center-reason { margin: 0 0 12px; padding: 8px 10px; border-radius: 7px; background: var(--color-surface-subtle); color: var(--color-text-secondary); }
 .skills-center-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: auto; padding-top: 4px; }
 @media (max-width: 760px) {
+  .skills-center-header-actions { align-items: flex-start; margin-left: 0; }
   .skills-center-grid { grid-template-columns: minmax(0, 1fr); }
 }

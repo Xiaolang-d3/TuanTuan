@@ -110,7 +110,7 @@ export function ResultDialog({ messageId, selector = "answer", saving = false, s
             <label>文件夹<select aria-label="文件夹" value={folder} disabled={busy} onChange={event => setFolder(event.target.value)}><option value="">全部文件</option>{(manifest.folders ?? services.resultFolders)?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
             {!savingImage ? <>
               <label className="chat-result-knowledge"><input type="checkbox" checked={enabled} disabled={busy || !artifact.can_index} onChange={event => setEnabled(event.target.checked)} />作为知识依据使用</label>
-              <p>{artifact.can_index ? "默认只存档；勾选后，模型可检索脱敏文本。" : "该成果没有可检索文字，将完整保存原文件。"}</p>
+              <p>{artifact.can_index ? "默认仅保存文件，不加入知识库；勾选后，模型可检索脱敏文本。" : "该成果没有可检索文字，将完整保存原文件。"}</p>
             </> : null}
             <button type="submit" disabled={busy || !filename.trim()}>{busy ? "正在保存…" : "确认保存"}</button>
           </>}

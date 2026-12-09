@@ -24,9 +24,21 @@ SOURCE_TYPE = "library_source"
 
 
 
-# The system MIME table differs between macOS, Linux and packaged runtimes; pin the
-# text formats the library accepts so previews do not depend on the host.
-_KNOWN_MIME_TYPES = {".md": "text/markdown", ".markdown": "text/markdown", ".txt": "text/plain"}
+# The system MIME table differs between macOS, Linux, Windows and packaged runtimes;
+# pin the text and media formats the library accepts so classification is host-independent.
+_KNOWN_MIME_TYPES = {
+    ".md": "text/markdown",
+    ".markdown": "text/markdown",
+    ".txt": "text/plain",
+    ".webp": "image/webp",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+}
 
 
 def _guess_mime_type(filename: str) -> str:
@@ -237,6 +249,7 @@ def import_file_source(
     enabled: bool = False,
     db_path: str | Path | None = None,
 ) -> dict[str, Any]:
+    """导入本地文件至我的文件或知识库；启用知识库时校验可检索文字并写入索引。"""
     if not content_bytes:
         raise ValueError("资料文件不能为空")
     if privacy_mode not in {"redacted", "original"}:
@@ -252,8 +265,12 @@ def import_file_source(
         # The original is the file library's durable record; extraction is optional.
         parsed = {"warnings": ["文字提取失败，原文件已保存，可预览或下载。"]}
         extracted = ""
-    redacted = str(parsed.get("redacted_text") or scan_and_redact(extracted)[1])
     mime_type = _guess_mime_type(safe_name)
+    if enabled and not extracted:
+        if mime_type.startswith(("image/", "video/")):
+            raise ValueError("请先提取图片文字或补充文字说明后再加入知识库")
+        raise ValueError("该文件没有可检索文字，请先补充正文")
+    redacted = str(parsed.get("redacted_text") or scan_and_redact(extracted)[1])
     digest = sha256(content_bytes).hexdigest()
     metadata = {
         "parser": parsed.get("parser") or "unknown",
@@ -328,6 +345,7 @@ def update_source(
     enabled: bool | None = None,
     db_path: str | Path | None = None,
 ) -> dict[str, Any]:
+    """更新资料标题、正文、隐私模式或知识库启用状态，并同步版本与检索索引。"""
     current = get_source(source_id, db_path=db_path)
     next_title = _clean_title(title, current["title"]) if title is not None else current["title"]
     next_privacy = privacy_mode or current["privacy_mode"]
@@ -335,7 +353,9 @@ def update_source(
         raise ValueError("隐私模式不合法")
     next_enabled = current["enabled"] if enabled is None else enabled
     next_content = current["content"] if content is None else content.strip()
-    if enabled is True and not next_content.strip():
+    if next_enabled is True and not next_content.strip():
+        if str(current.get("mime_type") or "").startswith(("image/", "video/")):
+            raise ValueError("请先提取图片文字或补充文字说明后再加入知识库")
         raise ValueError("该文件没有可检索文字，请先补充正文")
     if content is not None and not next_content:
         raise ValueError("资料内容不能为空")

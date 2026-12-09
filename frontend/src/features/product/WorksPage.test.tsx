@@ -15,7 +15,12 @@ it("为每张作品卡片只保留一个可聚焦的打开入口，标题和封�
   render(<WorksPage apiBase="/api" accessToken="" ready fetchJson={fetchJson as ReturnType<typeof createApiClient>}
     onOpenImages={vi.fn()} onOpenRecord={onOpenRecord}/>);
 
-  fireEvent.click(screen.getByRole("button", { name: "演示文稿" }));
+  const filterGroup = within(screen.getByRole("group", { name: "作品类型" }));
+  expect(filterGroup.getAllByRole("button").map((button) => button.textContent)).toEqual([
+    "图片", "演示文稿"
+  ]);
+  expect(filterGroup.getByRole("button", { name: "图片" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(filterGroup.getByRole("button", { name: "演示文稿" }));
   const finalized = await screen.findByRole("button", { name: "打开 周报.pptx" });
   const original = await screen.findByRole("button", { name: "打开 月报" });
   for (const card of screen.getAllByRole("article")) {

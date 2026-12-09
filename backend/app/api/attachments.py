@@ -16,7 +16,9 @@ from ..attachments.service import (
 )
 from ..config import get_settings
 from ..attachments.service import MAX_BYTES
+from ..library.attachments import save_attachment_to_library
 from .dependencies import require_conversation
+from .schemas import AttachmentSaveToLibraryIn
 
 
 router = APIRouter()
@@ -114,6 +116,27 @@ def attachments_delete(attachment_id: str) -> dict[str, bool]:
     if not deleted:
         raise HTTPException(status_code=404, detail="附件不存在")
     return {"deleted": True}
+
+
+@router.post("/attachments/{attachment_id}/save-to-library")
+def attachments_save_to_library(
+    attachment_id: str,
+    payload: AttachmentSaveToLibraryIn | None = None,
+) -> dict[str, Any]:
+    """将对话附件显式保存到我的文件或加入知识库。"""
+    request = payload or AttachmentSaveToLibraryIn()
+    try:
+        return save_attachment_to_library(
+            attachment_id,
+            enabled=request.enabled,
+            folder_id=request.folder_id,
+            title=request.title,
+        )
+    except ValueError as exc:
+        status_code = 404 if str(exc) == "附件不存在" else 422
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @router.get("/attachments/config")
