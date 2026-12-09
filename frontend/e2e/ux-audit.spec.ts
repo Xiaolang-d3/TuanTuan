@@ -180,6 +180,7 @@ test("audit #5 works cards use a single action to open each work", async ({ page
   await page.goto("/#/works");
   const gallery = page.getByRole("region", { name: "我的作品" });
   await expect(gallery.locator("img")).toBeVisible();
+  await gallery.getByRole("button", { name: "文档", exact: true }).click();
   const open = page.getByRole("button", { name: `打开 ${filename}`, exact: true });
   const card = gallery.getByRole("article").filter({ has: open });
   await expect(card.getByRole("button")).toHaveCount(before ? 2 : 1);
