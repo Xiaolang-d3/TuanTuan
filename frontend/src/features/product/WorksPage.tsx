@@ -11,9 +11,10 @@ import { StudioDialog, StudioOriginal, StudioThumb, useStudioBlob } from "./Stud
 import { failureMessage, type StudioApi } from "./useImageWorkspace";
 import type { StudioConnection } from "./ImageWorkspacePage";
 import "./ImageWorkspace.css";
+import { layoutImageHistory } from "./imageHistoryLayout";
 import "./WorksPage.css";
 
-const filters = { all: "全部", image: "图片", document: "文档", presentation: "演示文稿" } as const;
+const filters = { image: "图片", document: "文档", presentation: "演示文稿" } as const;
 type WorkFilter = keyof typeof filters;
 /** 作品来源：archived 为手动存档的定稿，generated 为生成图片，record 为对话中产出的文档或演示文稿。 */
 type GalleryWork = (FinalWork & { origin: "archived" })
@@ -22,13 +23,33 @@ type GalleryWork = (FinalWork & { origin: "archived" })
   | { origin: "record"; id: string; kind: "document" | "presentation"; filename: string; created_at: string; conversation_id: number | null };
 type WorkSource = "images" | "files" | "generated" | "documents" | "presentations";
 const sources: WorkSource[] = ["images", "files", "generated", "documents", "presentations"];
-const sourceKinds: Record<WorkSource, WorkFilter> = { images: "image", files: "all", generated: "image", documents: "document", presentations: "presentation" };
+const sourcesByKind: Record<WorkFilter, WorkSource[]> = {
+  image: ["images", "generated"],
+  document: ["documents", "files"],
+  presentation: ["presentations", "files"],
+};
 const idle = () => Object.fromEntries(sources.map(key => [key, ""])) as Record<WorkSource, string>;
 const busy = () => Object.fromEntries(sources.map(key => [key, true])) as Record<WorkSource, boolean>;
 
-function WorkDetail({ id, name, load, close }: { id: string; name: string; load: StudioApi["workFile"]; close: () => void }) {
-  const image = useStudioBlob(id, load);
-  return <StudioDialog title="作品详情" onClose={close}><div className="studio-work-preview"><StudioOriginal image={image} name={name}/><h3>{name}</h3><button className="studio-primary" disabled={!image.file} onClick={() => { if (image.file) downloadBlob(image.file.blob, name); }}><Download size={15}/>下载原图</button></div></StudioDialog>;
+function WorkDetail({ work, load, close }: { work: Extract<GalleryWork, { kind: "image" }>; load: StudioApi["workFile"]; close: () => void }) {
+  const image = useStudioBlob(work.id, load);
+  const asset = work.origin === "generated" ? work.asset : work.image.asset;
+  const size = asset.size_bytes ?? image.file?.blob.size;
+  return <StudioDialog title="作品详情" onClose={close}>
+    <div className="studio-work-preview">
+      <StudioOriginal image={image} name={work.filename}/>
+      <div className="studio-detail-info">
+        <h3>{work.filename}</h3>
+        <dl>
+          {asset.width && asset.height ? <><dt>图片尺寸</dt><dd>{asset.width} × {asset.height} 像素</dd></> : null}
+          {size != null && <><dt>文件大小</dt><dd>{new Intl.NumberFormat("zh-CN").format(size)} 字节</dd></>}
+          <dt>{work.origin === "archived" ? "存档时间" : "生成时间"}</dt>
+          <dd><time dateTime={work.created_at}>{new Date(work.created_at).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}</time></dd>
+        </dl>
+      </div>
+      <button className="studio-primary" disabled={!image.file} onClick={() => { if (image.file) downloadBlob(image.file.blob, work.filename); }}><Download size={15}/>下载原图</button>
+    </div>
+  </StudioDialog>;
 }
 
 function FileDetail({ work, api, close }: { work: FinalWork; api: ReturnType<typeof createFinalWorksApi>; close: () => void }) {
@@ -65,11 +86,6 @@ function FileDetail({ work, api, close }: { work: FinalWork; api: ReturnType<typ
   </StudioDialog>;
 }
 
-function dimensions(work: GalleryWork) {
-  const asset = work.origin === "generated" ? work.asset : work.origin === "archived" && work.kind === "image" ? work.image.asset : null;
-  return asset?.width && asset.height ? `${asset.width} × ${asset.height} · ` : null;
-}
-
 /**
  * 我的作品：集中展示生成的图片、文档、演示文稿与手动存档的定稿。
  * onOpenRecord 打开对话中产出的文档或演示文稿的来源。
@@ -88,8 +104,21 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
   const [errors, setErrors] = useState(idle);
   const [selected, setSelected] = useState<GalleryWork | null>(null);
   const [retry, setRetry] = useState(0);
-  const [filter, setFilter] = useState<WorkFilter>("all");
+  const [filter, setFilter] = useState<WorkFilter>("image");
   const [count, setCount] = useState(24);
+  const gallery = useRef<HTMLDivElement>(null);
+  const [gallerySize, setGallerySize] = useState({ width: 0, gap: 6 });
+
+  useEffect(() => {
+    const grid = gallery.current;
+    if (!grid || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => setGallerySize({
+      width: Math.floor(entry.contentRect.width),
+      gap: Number.parseFloat(getComputedStyle(grid).columnGap),
+    }));
+    observer.observe(grid);
+    return () => observer.disconnect();
+  }, [filter]);
 
   useEffect(() => {
     if (!active || !ready) return;
@@ -133,8 +162,18 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
     if (work.origin === "record") onOpenRecord?.({ kind: work.kind, id: work.id, conversation_id: work.conversation_id });
     else setSelected(work);
   }
-  const visible = items.filter(item => filter === "all" || item.kind === filter).sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id));
-  const relevant = sources.filter(key => filter === "all" || sourceKinds[key] === "all" || sourceKinds[key] === filter);
+  const visible = items.filter(item => item.kind === filter).sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id));
+  const cards = visible.slice(0, count).map(work => ({
+    work,
+    asset: work.kind === "image" ? work.origin === "generated" ? work.asset : work.image.asset : null,
+  }));
+  const layout = filter === "image" && gallerySize.width >= 100
+    ? layoutImageHistory(cards.map(({ asset }) => asset?.width && asset.height ? asset.width / asset.height : 0),
+      gallerySize.width, { gap: gallerySize.gap, captionHeight: 0 })
+    : null;
+  const tiles = layout ? layout.tiles.map(tile => ({ ...cards[tile.index], tile }))
+    : cards.map(card => ({ ...card, tile: null }));
+  const relevant = sourcesByKind[filter];
   const pending = relevant.some(key => loading[key]);
   const failed = relevant.some(key => errors[key]);
   const settled = sources.every(key => !loading[key] && !errors[key]);
@@ -147,20 +186,25 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
       </div>
       {linkedWork && !linked && settled && <p role="status">关联的作品已不存在。</p>}
       {failed && <p role="alert" className="studio-error">部分作品未能读取。 <button onClick={() => setRetry(value => value + 1)}>重新加载</button></p>}
-      {pending && !visible.length ? <p role="status">正在读取作品…</p> : !failed && !visible.length ? <div className="studio-empty"><Archive/><h2>还没有{filter === "all" ? "作品" : filters[filter]}</h2><p>在工作台生成图片、文档或 PPT 后，会自动出现在这里。</p></div> : null}
-      <div className="studio-grid">{visible.slice(0, count).map(work => <article className="studio-card" key={`${work.origin}:${work.kind}:${work.id}`}>
-        <button type="button" className="studio-gallery-open" onClick={() => openWork(work)} aria-label={`打开 ${work.filename}`}>
-          <span className={`studio-card-cover${work.kind === "image" ? "" : " final-work-cover"}`}>
-            {work.kind === "image" ? <StudioThumb id={work.id} load={work.origin === "generated" ? api.thumbnail : api.workThumbnail}/> : <>{work.kind === "document" ? <FileText size={34} aria-hidden="true"/> : <Presentation size={34} aria-hidden="true"/>}<span>{work.origin === "record" ? filters[work.kind] : work.kind === "document" ? "Markdown" : "PPTX"}</span></>}
-          </span>
-          <span className="studio-card-body studio-gallery-title"><strong>{work.filename}</strong></span>
-        </button>
-        <div className="studio-card-body studio-gallery-meta"><p>{dimensions(work) ?? `${filters[work.kind]} · `}{work.created_at.slice(0, 10)}{work.origin === "archived" ? " · 已存档" : ""}</p></div>
-      </article>)}</div>
+      {pending && !visible.length ? <p role="status">正在读取作品…</p> : !failed && !visible.length ? <div className="studio-empty"><Archive/><h2>还没有{filters[filter]}</h2><p>在工作台生成图片、文档或 PPT 后，会自动出现在这里。</p></div> : null}
+      <div ref={gallery} className={`studio-grid${filter === "image" ? " studio-image-gallery" : ""}${layout ? " studio-image-gallery-packed" : ""}`}
+        style={layout ? { height: layout.height } : undefined}>
+        {tiles.map(({ work, asset, tile }) => <article className="studio-card" key={`${work.origin}:${work.kind}:${work.id}`}
+          style={tile ? { insetInlineStart: tile.x, top: tile.y, width: tile.width, height: tile.height } : undefined}>
+          <button type="button" className="studio-gallery-open" onClick={() => openWork(work)} aria-label={`打开 ${work.filename}`}>
+            <span className={`studio-card-cover${work.kind === "image" ? "" : " final-work-cover"}`}>
+              {work.kind === "image" ? <StudioThumb id={work.id} load={work.origin === "generated" ? api.thumbnail : api.workThumbnail} width={asset?.width} height={asset?.height}/>
+                : <>{work.kind === "document" ? <FileText size={34} aria-hidden="true"/> : <Presentation size={34} aria-hidden="true"/>}<span>{work.origin === "record" ? filters[work.kind] : work.kind === "document" ? "Markdown" : "PPTX"}</span></>}
+            </span>
+            {work.kind !== "image" && <span className="studio-card-body studio-gallery-title"><strong>{work.filename}</strong></span>}
+          </button>
+          {work.kind !== "image" && <div className="studio-card-body studio-gallery-meta"><p>{filters[work.kind]} · {work.created_at.slice(0, 10)}{work.origin === "archived" ? " · 已存档" : ""}</p></div>}
+        </article>)}
+      </div>
       {visible.length > count && <button onClick={() => setCount(value => value + 24)}>加载更多作品</button>}
     </div>
-    {active && opened && (opened.origin === "generated" ? <WorkDetail key={`generated:${opened.id}`} id={opened.id} name={opened.filename} load={api.assetFile} close={closeWork}/>
-      : opened.origin === "archived" && opened.kind === "image" ? <WorkDetail key={opened.id} id={opened.id} name={opened.filename} load={api.workFile} close={closeWork}/>
+    {active && opened && (opened.origin === "generated" ? <WorkDetail key={`generated:${opened.id}`} work={opened} load={api.assetFile} close={closeWork}/>
+      : opened.origin === "archived" && opened.kind === "image" ? <WorkDetail key={opened.id} work={opened} load={api.workFile} close={closeWork}/>
       : opened.origin === "archived" ? <FileDetail key={`${opened.kind}:${opened.id}`} api={finalApi} work={opened} close={closeWork}/> : null)}
   </section>;
 }

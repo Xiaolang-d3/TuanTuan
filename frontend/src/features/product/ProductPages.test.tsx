@@ -47,19 +47,30 @@ describe("product pages", () => {
       :endpoint.startsWith("/creation-records")?{items:[{kind:"presentation",id:"job1",title:"路演",updated_at:"2026-11-24",conversation_id:9,status:"succeeded"},{kind:"presentation",id:"job2",title:"草稿",updated_at:"2026-11-24",conversation_id:9,status:"running"}],has_more:false}:{items:[]}));
     const onOpenRecord=vi.fn();
     render(<WorksPage apiBase="/api" accessToken="" ready fetchJson={fetchJson as ReturnType<typeof createApiClient>} onOpenImages={vi.fn()} onOpenRecord={onOpenRecord}/>);
-    expect(await screen.findByText("海报.png")).toBeVisible();
-    expect(await screen.findByText("周报")).toBeVisible();
-    expect(await screen.findByText("路演")).toBeVisible();
-    expect(screen.queryByText("草稿")).not.toBeInTheDocument();
-    expect(screen.getAllByText("定稿.png")).toHaveLength(1);
+    const filters = within(screen.getByRole("group", { name: "作品类型" }));
+    expect(filters.getAllByRole("button").map(button => button.textContent)).toEqual(["图片", "文档", "演示文稿"]);
+    expect(filters.getByRole("button", { name: "图片" })).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByRole("button", { name: "打开 海报.png" })).toBeVisible();
+    expect(screen.queryByText("海报.png")).not.toBeInTheDocument();
+    expect(screen.queryByText("周报")).not.toBeInTheDocument();
+    expect(await screen.findAllByRole("button", { name: "打开 定稿.png" })).toHaveLength(1);
     expect(api.history).toHaveBeenCalledWith(expect.objectContaining({status:"done"}));
-    fireEvent.click(screen.getByRole("button",{name:"打开 周报"}));
+    fireEvent.click(filters.getByRole("button", { name: "文档" }));
+    fireEvent.click(await screen.findByRole("button",{name:"打开 周报"}));
     expect(onOpenRecord).toHaveBeenCalledWith({kind:"document",id:"doc1",conversation_id:7});
-    fireEvent.click(screen.getByRole("button",{name:"打开 路演"}));
+    fireEvent.click(filters.getByRole("button", { name: "演示文稿" }));
+    fireEvent.click(await screen.findByRole("button",{name:"打开 路演"}));
+    expect(screen.queryByText("草稿")).not.toBeInTheDocument();
     expect(onOpenRecord).toHaveBeenCalledWith({kind:"presentation",id:"job1",conversation_id:9});
+    fireEvent.click(filters.getByRole("button", { name: "图片" }));
     fireEvent.click(screen.getByRole("button",{name:"打开 海报.png"}));
     const dlg=screen.getByRole("dialog",{name:"作品详情"});
-    await waitFor(()=>expect(within(dlg).getByText("下载原图")).toBeEnabled());fireEvent.click(within(dlg).getByText("下载原图"));
+    expect(within(dlg).getByRole("heading", { name: "海报.png" })).toBeVisible();
+    expect(within(dlg).getByText("1024 × 768 像素")).toBeVisible();
+    expect(within(dlg).getByText("生成时间").nextElementSibling?.querySelector("time")).toHaveAttribute("datetime", "2026-11-22");
+    await waitFor(()=>expect(within(dlg).getByText("下载原图")).toBeEnabled());
+    expect(within(dlg).getByText(`${original.size} 字节`)).toBeVisible();
+    fireEvent.click(within(dlg).getByText("下载原图"));
     expect(api.assetFile).toHaveBeenCalledWith("gen-asset",expect.any(AbortSignal));expect(downloadBlob).toHaveBeenCalledWith(original,"海报.png");
   });
 
@@ -72,6 +83,7 @@ describe("product pages", () => {
       { id: "slides-work", kind: "presentation", filename: "路演.pptx", created_at: "2026-11-21", size: 96 },
     ] : [] }));
     render(<WorksPage apiBase="/api" accessToken="session" ready fetchJson={fetchJson as ReturnType<typeof createApiClient>} onOpenImages={vi.fn()}/>);
+    fireEvent.click(screen.getByRole("button", { name: "演示文稿" }));
     expect(await screen.findByText("路演.pptx")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "文档" }));
     expect(screen.queryByText("路演.pptx")).not.toBeInTheDocument();

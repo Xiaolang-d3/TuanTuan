@@ -15,6 +15,7 @@ it("为每张作品卡片只保留一个可聚焦的打开入口，标题和封�
   render(<WorksPage apiBase="/api" accessToken="" ready fetchJson={fetchJson as ReturnType<typeof createApiClient>}
     onOpenImages={vi.fn()} onOpenRecord={onOpenRecord}/>);
 
+  fireEvent.click(screen.getByRole("button", { name: "文档" }));
   const finalized = await screen.findByRole("button", { name: "打开 周报.md" });
   const original = await screen.findByRole("button", { name: "打开 月报" });
   for (const card of screen.getAllByRole("article")) {
