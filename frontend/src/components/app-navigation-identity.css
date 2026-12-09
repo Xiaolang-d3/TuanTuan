@@ -34,11 +34,6 @@
   }
   .app-shell.has-chat-dock .sidebar.context-navigation .nav-item { min-height: 38px; }
   .app-shell.has-chat-dock .sidebar.context-navigation:not(.collapsed) .nav-item { padding-inline: 8px; gap: 8px; }
-  .app-shell.has-chat-dock .sidebar.context-navigation .nav-item.active {
-    color: var(--color-text);
-    background: var(--color-surface-subtle);
-    box-shadow: none;
-  }
   .app-shell.has-chat-dock .sidebar.context-navigation .brand > .sidebar-header-toggle {
     position: relative;
     display: grid;
