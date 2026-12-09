@@ -75,7 +75,7 @@ test("core smoke: account imports a file, chats with it and reloads saved histor
   const email = `smoke-${randomUUID()}@local.test`;
   const password = "synthetic-core-smoke-password";
   const fact = "核心冒烟资料：每周整理一次阅读笔记。";
-  const question = "根据我的知识库回答：多久整理一次阅读笔记？";
+  const question = "仅使用当前附件回答：多久整理一次阅读笔记？";
 
   // Onboarding is unrelated to this deployment check; only its local UI flag is
   // seeded. Registration, file operations and chat all use the actual APIs.
@@ -123,16 +123,18 @@ test("core smoke: account imports a file, chats with it and reloads saved histor
   await forChat.click();
   await page.getByRole("button", { name: "创建对话", exact: true }).click();
   await expect(page).toHaveURL(/#\/chat\/\d+$/);
-  await expect(page.getByRole("button", { name: "移除 core-smoke.md" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "移除 core-smoke.txt" })).toBeVisible();
   await page.getByRole("textbox", { name: "输入消息", exact: true }).fill(question);
   await page.getByRole("button", { name: "发送", exact: true }).click();
   const log = page.getByRole("log");
   await expect(log).toContainText(question, { timeout: 20_000 });
+  await expect(log).toContainText("每周整理一次阅读笔记");
   await expect(log.getByRole("button", { name: "重新生成回答", exact: true })).toBeVisible({ timeout: 20_000 });
   const conversationUrl = page.url();
 
   await page.reload();
   await expect(page).toHaveURL(conversationUrl);
   await expect(log).toContainText(question);
-  await expect(log).toContainText("core-smoke.md");
+  await expect(log).toContainText("每周整理一次阅读笔记");
+  await expect(log).toContainText("core-smoke.txt");
 });

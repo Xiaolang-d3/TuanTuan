@@ -150,7 +150,13 @@ def main() -> None:
                             "image_request": "generate" if "冷灰无缝背景" in prompt else "none"}))
                     if '"kind"' in prompt and "判断" in prompt:
                         return ModelResponse(content='{"kind":"conversation"}')
-                    tools = ["get_library_context"]
+                    tools = []
+                    if "get_library_context" in prompt:
+                        tools.append("get_library_context")
+                    if "read_library_source" in prompt:
+                        tools.append("read_library_source")
+                    if not tools:
+                        tools = ["get_library_context"]
                     if "propose_library_knowledge" in prompt:
                         tools.append("propose_library_knowledge")
                     return ModelResponse(content=json.dumps({"goal": "处理阅读资料", "steps": [
@@ -159,8 +165,19 @@ def main() -> None:
                     ]}))
                 executed = {message.tool_call_id for message in request.messages if message.role == "tool"}
                 available = {tool.name for tool in request.tools}
+                targets = [
+                    target
+                    for message in request.messages
+                    if message.role == "user"
+                    for target in message.payload.get("document_targets", [])
+                ]
+                calls = []
                 if "get_library_context" in available and "e2e-read" not in executed:
-                    return ModelResponse(tool_calls=[ToolCall(id="e2e-read", name="get_library_context")])
+                    calls.append(ToolCall(id="e2e-read", name="get_library_context"))
+                if targets and "read_library_source" in available and "e2e-read-doc" not in executed:
+                    calls.append(ToolCall(id="e2e-read-doc", name="read_library_source", arguments=targets[-1]))
+                if calls:
+                    return ModelResponse(tool_calls=calls)
                 if "propose_library_knowledge" in available and "e2e-write" not in executed:
                     return ModelResponse(tool_calls=[ToolCall(
                         id="e2e-write", name="propose_library_knowledge",
