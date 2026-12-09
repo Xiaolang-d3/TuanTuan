@@ -36,6 +36,8 @@ async function mockWorkspace(page: Page, theme: "light" | "dark", signedIn = tru
     if (path === "/library") return route.fulfill({ json: { profile: { name: "主题预览", privacy_mode: "redacted" }, facts: [], sources: [] } });
     if (path === "/agent/capabilities") return route.fulfill({ json: { configured: true, active_model_provider: "openai_compatible", active_model_name: "mock-model", tools: [], model_providers: [], platforms: [] } });
     if (path === "/image-studio/options") return route.fulfill({ json: { default_profile_id: null, models: [] } });
+    if (path === "/image-studio/works" || path === "/works/final") return route.fulfill({ json: { items: [] } });
+    if (path === "/image-studio/history") return route.fulfill({ json: { items: [], has_more: false } });
     if (path === "/projects") return route.fulfill({ json: { items: [] } });
     if (path === "/creation-records") return route.fulfill({ json: { items: [], has_more: false } });
     if (path === "/presentations") return route.fulfill({ json: { jobs: [], next_cursor: null } });
@@ -78,6 +80,45 @@ test("registration email suggestions support keyboard selection and native Tab a
   await email.press("Escape");
   await expect(email).toHaveValue("reader@company.test");
   expect(errors).toEqual([]);
+});
+
+test("sidebar selection uses the theme tint in expanded, collapsed and narrow navigation", async ({ page }) => {
+  await mockWorkspace(page, "light");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/#/works");
+
+  const nav = page.getByRole("navigation", { name: "主导航", exact: true });
+  const works = nav.getByRole("link", { name: "我的作品" });
+  const dashboard = nav.getByRole("link", { name: "工作台" });
+  await expect(works).toHaveAttribute("aria-current", "page");
+  await expect(works).toHaveCSS("background-color", "rgb(237, 237, 237)");
+  await expect(works).toHaveCSS("color", "rgb(10, 10, 10)");
+  await expect(works).toHaveCSS("box-shadow", "none");
+  await expect(works.locator("span")).toHaveCSS("font-weight", "750");
+  await dashboard.hover();
+  await expect(dashboard).toHaveCSS("background-color", "rgb(244, 244, 244)");
+  await page.mouse.move(250, 100);
+  await page.locator(".context-navigation").screenshot({ path: resolve(evidenceDir, "sidebar-selection-light.png"), animations: "disabled" });
+
+  await page.getByRole("button", { name: "收起侧边栏" }).click();
+  await expect(works.locator("span")).toBeHidden();
+  await expect(works).toHaveCSS("background-color", "rgb(237, 237, 237)");
+  await page.getByRole("button", { name: /点击切换到深色/ }).click();
+  await expect(works).toHaveCSS("background-color", "rgb(46, 46, 46)");
+  await expect(works).toHaveCSS("color", "rgb(255, 255, 255)");
+  await page.locator(".context-navigation").screenshot({ path: resolve(evidenceDir, "sidebar-selection-dark-collapsed.png"), animations: "disabled" });
+
+  await page.setViewportSize({ width: 375, height: 750 });
+  const mobileNav = page.getByRole("navigation", { name: "移动端主导航" });
+  const mobileWorks = mobileNav.getByRole("link", { name: "我的作品" });
+  await expect(mobileWorks).toHaveCSS("background-color", "rgb(46, 46, 46)");
+  await expect(mobileWorks).toHaveCSS("box-shadow", "none");
+  const mobileDashboard = mobileNav.getByRole("link", { name: "工作台" });
+  await mobileDashboard.focus();
+  await page.keyboard.press("Enter");
+  await expect(mobileDashboard).toHaveAttribute("aria-current", "page");
+  await expect(mobileWorks).not.toHaveAttribute("aria-current");
+  await expect(mobileDashboard).toHaveCSS("background-color", "rgb(46, 46, 46)");
 });
 
 for (const theme of ["light", "dark"] as const) {
