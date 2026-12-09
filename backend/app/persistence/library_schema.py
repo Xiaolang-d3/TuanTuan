@@ -61,4 +61,5 @@ CREATE TABLE IF NOT EXISTS library_evidence (
 
 CREATE INDEX IF NOT EXISTS idx_library_knowledge_status ON library_knowledge(status, id);
 CREATE INDEX IF NOT EXISTS idx_library_evidence_item ON library_evidence(knowledge_id, id);
+CREATE INDEX IF NOT EXISTS idx_library_evidence_source ON library_evidence(source_id);
 """

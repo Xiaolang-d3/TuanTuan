@@ -11,6 +11,12 @@ from .base import ModelProviderError
 
 FALLBACK_ERROR_CODES = frozenset({"route_not_found", "invalid_provider_response", "protocol_unsupported"})
 _SUCCESSFUL_PROTOCOLS: dict[str, str] = {}
+_PROTOCOL_CACHE_VERSION = 0
+
+
+def protocol_cache_version() -> int:
+    """返回自动协商协议缓存的单调版本号，供上层设置缓存失效。"""
+    return _PROTOCOL_CACHE_VERSION
 
 
 def protocol_cache_key(base_url: str | None, model: str, api_key: str) -> str:
@@ -19,7 +25,9 @@ def protocol_cache_key(base_url: str | None, model: str, api_key: str) -> str:
 
 
 def clear_protocol_cache() -> None:
+    global _PROTOCOL_CACHE_VERSION
     _SUCCESSFUL_PROTOCOLS.clear()
+    _PROTOCOL_CACHE_VERSION += 1
 
 
 def get_effective_model_protocol(
@@ -61,7 +69,9 @@ class AutoNegotiatingModelProvider:
         # A durable detection (persisted per connection) seeds the in-memory
         # cache so a restarted backend starts on the protocol that worked.
         if preferred in names and cache_key not in _SUCCESSFUL_PROTOCOLS:
+            global _PROTOCOL_CACHE_VERSION
             _SUCCESSFUL_PROTOCOLS[cache_key] = str(preferred)
+            _PROTOCOL_CACHE_VERSION += 1
         cached = _SUCCESSFUL_PROTOCOLS.get(cache_key)
         if cached:
             providers.sort(key=lambda item: item[0] != cached)
@@ -98,9 +108,12 @@ class AutoNegotiatingModelProvider:
         return self._providers[self._active_index][1]
 
     def _remember(self, index: int) -> None:
+        global _PROTOCOL_CACHE_VERSION
         self._active_index = index
         protocol = str(self._providers[index][0])
-        _SUCCESSFUL_PROTOCOLS[self._cache_key] = protocol
+        if _SUCCESSFUL_PROTOCOLS.get(self._cache_key) != protocol:
+            _SUCCESSFUL_PROTOCOLS[self._cache_key] = protocol
+            _PROTOCOL_CACHE_VERSION += 1
         if self._on_protocol_detected is not None and protocol != self._persisted:
             try:
                 self._on_protocol_detected(protocol)

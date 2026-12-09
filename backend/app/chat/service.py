@@ -221,11 +221,11 @@ def refresh_conversation_summary(conversation_id: int) -> None:
             """
             SELECT role, content, payload_json FROM chat_messages
             WHERE conversation_id = ? AND id > ? AND role IN ('user', 'assistant')
-            ORDER BY id DESC
+            ORDER BY id DESC LIMIT 20 OFFSET ?
             """,
-            (conversation_id, cutoff),
+            (conversation_id, cutoff, limit),
         ).fetchall()
-        older = list(reversed(rows[limit : limit + 20]))
+        older = list(reversed(rows))
         summary = "\n".join(
             f"{'用户目标' if row['role'] == 'user' else 'Agent结论'}：{' '.join(_history_content(row).split())[:180]}"
             for row in older

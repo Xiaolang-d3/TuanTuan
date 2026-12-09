@@ -157,24 +157,41 @@ def _summary(source: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def list_sources(db_path: str | Path | None = None, *, query: str = "") -> list[dict[str, Any]]:
+_SOURCE_SUMMARY_COLUMNS = (
+    "s.id, s.source_kind, s.title, s.original_filename, s.mime_type, "
+    "s.source_uri, s.stored_path, s.privacy_mode, s.enabled, s.parse_status, "
+    "s.character_count, s.metadata_json, s.created_at, s.updated_at"
+)
+
+
+def list_sources(
+    db_path: str | Path | None = None,
+    *,
+    query: str = "",
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    needle = query.strip().casefold()
+    columns = f"{_SOURCE_SUMMARY_COLUMNS}, s.content" if needle else _SOURCE_SUMMARY_COLUMNS
+    limit_clause = " LIMIT ?" if limit is not None and not needle else ""
+    params: tuple[Any, ...] = (limit,) if limit_clause else ()
     with connect(db_path) as conn:
         rows = conn.execute(
-            """SELECT s.*, v.current_revision AS source_revision, v.job_id AS backfill_job_id,
+            f"""SELECT {columns}, v.current_revision AS source_revision, v.job_id AS backfill_job_id,
             CASE WHEN v.backfill_status IN ('pending','running') AND j.status IN ('failed','cancelled','interrupted')
                  THEN 'failed' ELSE v.backfill_status END AS backfill_status
             FROM library_sources s LEFT JOIN document_source_state v
             ON v.source_kind='library' AND v.source_key=CAST(s.id AS TEXT)
             LEFT JOIN background_jobs j ON j.id=v.job_id
-            ORDER BY s.updated_at DESC, s.id DESC"""
+            ORDER BY s.updated_at DESC, s.id DESC{limit_clause}""",
+            params,
         ).fetchall()
-    needle = query.strip().casefold()
     # Search the same workspace snapshot once, without a separate detail read
     # per file. Python casefold preserves Unicode matching across platforms.
-    return [
+    items = [
         _summary(_source_from_row(row)) for row in rows
         if not needle or needle in f"{row['title']} {row['original_filename']} {row['content']}".casefold()
     ]
+    return items[:limit] if limit is not None and needle else items
 
 
 def get_source(

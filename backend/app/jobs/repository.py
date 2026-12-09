@@ -63,6 +63,25 @@ class JobRepository:
         with connect() as conn:
             return [decode(row) for row in conn.execute("SELECT * FROM background_jobs ORDER BY created_at DESC, id DESC LIMIT 100")]
 
+    def list_briefs_by_status(self, context: ExtensionContext, status: str, *, limit: int = 5) -> list[dict]:
+        """按状态返回轻量任务摘要，避免首页聚合解码全部大 JSON 字段。"""
+        context.check_workspace()
+        with connect() as conn:
+            rows = conn.execute(
+                "SELECT id, kind, status, request_json, created_at FROM background_jobs WHERE status=? ORDER BY created_at DESC, id DESC LIMIT ?",
+                (status, limit),
+            ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "kind": row["kind"],
+                "status": row["status"],
+                "request": json.loads(row["request_json"]) if row["request_json"] is not None else None,
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
+
     def event(self, conn, job_id: str, kind: str, data: dict | None = None) -> None:
         conn.execute("INSERT INTO background_job_events(job_id,type,data_json) VALUES(?,?,?)", (job_id, kind, encoded(data or {})))
 

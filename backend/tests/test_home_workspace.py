@@ -95,7 +95,7 @@ def test_single_block_failure_keeps_rest_of_workspace(api, monkeypatch):
     import app.api.home as home_api
     from app.extensions.skills import SkillService
 
-    def fail_sources():
+    def fail_sources(*_args, **_kwargs):
         raise RuntimeError("资料库暂不可用")
 
     def fail_skills(self, context, *, enabled_only=False):

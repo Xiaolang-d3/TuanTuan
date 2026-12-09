@@ -18,6 +18,7 @@ _upgrade_lock = threading.RLock()
 # schema_migrations.name per version. Versions up to 27 were all recorded as
 # 'independent_library' (the v23 library rewrite and its follow-ups).
 _MIGRATION_NAMES = {
+    51: "performance_indexes",
     50: "chat_image_proposals",
     49: "project_context",
     48: "workspace_projects",
@@ -155,6 +156,8 @@ def initialize_workspace(db_path: str | Path | None = None) -> None:
             }.items():
                 if name not in event_columns:
                     conn.execute(f"ALTER TABLE model_service_events ADD COLUMN {name} {definition}")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_model_service_events_run_status ON model_service_events(run_id, status)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_model_service_events_profile_created ON model_service_events(profile_id, created_at DESC)")
             # v43: definite provider failures (received HTTP error responses) are
             # recorded so they never fence a retry like unknown outcomes do.
             ppt_call_columns = {row[1] for row in conn.execute("PRAGMA table_info(presentation_model_calls)")}

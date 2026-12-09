@@ -23,7 +23,7 @@ from .model_contracts import ConnectionCreateIn, ConnectionUpdateIn, DefaultProf
 
 
 def require_admin(request: Request) -> dict[str, Any]:
-    user = current_user(request_authorization(request))
+    user = getattr(request.state, "user", None) or current_user(request_authorization(request))
     if user["role"] != "admin":
         raise HTTPException(status_code=403, detail="需要管理员权限")
     return user

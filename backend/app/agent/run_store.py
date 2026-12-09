@@ -16,7 +16,7 @@ from ..search_options import WebSearchOptions, web_search_options_from_payload
 from ..tooling import ToolSpec
 from .image_progress import image_progress, read_image_progress
 from .model_binding import internal_model_selection
-from .run_cancellation import RunCancellationRequested
+from .run_cancellation import RunCancellationRequested, notify_run_cancelled
 
 
 TERMINAL_RUN_STATUSES = frozenset({"completed", "failed", "cancelled"})
@@ -432,6 +432,8 @@ class AgentRunStore:
                 """,
                 (run_id,),
             ).rowcount
+        if changed:
+            notify_run_cancelled(self._db_path, run_id)
         return bool(changed)
 
     def request_cancel_for_conversation(self, conversation_id: int) -> bool:

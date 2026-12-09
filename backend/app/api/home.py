@@ -54,9 +54,14 @@ def _job_brief(job: dict) -> dict[str, Any]:
 
 def _workspace_jobs(context: ExtensionContext) -> HomeWorkspaceJobs:
     def load():
-        jobs = job_service.repository.list(context)
-        running = [_job_brief(job) for job in jobs if job.get("status") == "running"][:_WORKSPACE_JOBS_LIMIT]
-        pending = [_job_brief(job) for job in jobs if job.get("status") == "waiting_user"][:_WORKSPACE_JOBS_LIMIT]
+        running = [
+            _job_brief(job)
+            for job in job_service.repository.list_briefs_by_status(context, "running", limit=_WORKSPACE_JOBS_LIMIT)
+        ]
+        pending = [
+            _job_brief(job)
+            for job in job_service.repository.list_briefs_by_status(context, "waiting_user", limit=_WORKSPACE_JOBS_LIMIT)
+        ]
         return {"running": running, "pending_confirmations": pending}
 
     try:
@@ -104,7 +109,7 @@ def _home_workspace_snapshot() -> dict[str, Any]:
 
     library_recent = _block(lambda: [
         {"id": item["id"], "title": item.get("title") or "资料", "kind": item.get("source_kind") or "upload", "created_at": item.get("created_at") or ""}
-        for item in list_sources()[:_WORKSPACE_LIBRARY_LIMIT]
+        for item in list_sources(limit=_WORKSPACE_LIBRARY_LIMIT)
     ])
 
     payload = HomeWorkspaceResponse(

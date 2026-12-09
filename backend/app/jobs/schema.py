@@ -22,6 +22,10 @@ CREATE TABLE IF NOT EXISTS background_jobs (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE INDEX IF NOT EXISTS idx_background_jobs_claim ON background_jobs(status, cancel_requested, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_background_jobs_created ON background_jobs(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_background_jobs_lease ON background_jobs(status, lease_expires);
+CREATE INDEX IF NOT EXISTS idx_background_jobs_kind_created ON background_jobs(kind, created_at DESC, id DESC);
 CREATE TABLE IF NOT EXISTS background_job_events (
     cursor INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id TEXT NOT NULL REFERENCES background_jobs(id),

@@ -329,13 +329,13 @@ def current_user(authorization: str | None) -> dict[str, Any]:
     return {"id": user["id"], "email": user["email"], "role": user["role"]}
 
 
-def revoke_session(authorization: str | None) -> None:
-    user = current_user(authorization)
+def revoke_session(authorization: str | None, *, user: dict[str, Any] | None = None) -> None:
+    resolved_user = user if user is not None else current_user(authorization)
     token = (authorization or "").partition(" ")[2].strip()
     with _connect_auth() as conn:
         conn.execute(
             "UPDATE auth_sessions SET revoked_at = ? WHERE token_hash = ? AND user_id = ?",
-            (int(time.time()), _token_hash(token), user["id"]),
+            (int(time.time()), _token_hash(token), resolved_user["id"]),
         )
 
 

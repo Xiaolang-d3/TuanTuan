@@ -28,12 +28,13 @@ def model_context(db_path: str | Path | None = None, *, source_ids: set[int] | N
     settings = get_agent_settings(db_path)
     if not settings["library_memory_enabled"] or (source_ids is not None and not settings["knowledge_memory_enabled"]):
         return {"document": "", "confirmed_facts": [], "sources": [], "disabled": True}
-    bundle = get_library(db_path) if source_ids is None else {"profile": None, "facts": []}
-    profile = bundle["profile"]
+    stored = get_metadata(db_path) if source_ids is None else None
+    profile = {key: stored[key] for key in ("name", "privacy_mode", "knowledge_revision")} if stored else None
+    raw_facts = list_panel_knowledge(db_path) if (source_ids is None and settings["knowledge_memory_enabled"]) else []
     facts = [
         {"id": fact["id"], "statement": fact["statement"]}
-        for fact in bundle["facts"] if fact["status"] == "confirmed"
-    ] if settings["knowledge_memory_enabled"] else []
+        for fact in raw_facts if fact["status"] == "confirmed"
+    ]
     facts = [{**fact, "statement": scan_and_redact(fact["statement"])[1]} for fact in facts]
     sources = enabled_source_details(db_path, source_ids=source_ids)
     excerpts: list[str] = []
