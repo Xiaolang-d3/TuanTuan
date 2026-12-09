@@ -70,11 +70,15 @@ def test_general_knowledge_stays_pending_until_review(library_db):
     assert result.ok
     fact = result.data["proposals"][0]
     assert fact["status"] == "pending"
-    assert fact["evidence"][0]["source_title"] == "来源资料"
+    assert fact == {"id": fact["id"], "status": "pending", "statement": "每周整理一次读书笔记"}
     assert get_library(library_db)["facts"][0]["evidence"][0]["source_title"] == "私人读书笔记"
     assert not model_context(library_db)["confirmed_facts"]
     review_knowledge(fact["id"], action="confirm", db_path=library_db)
     assert any(item["statement"] == "每周整理一次读书笔记" for item in model_context(library_db)["confirmed_facts"])
+    repeated = asyncio.run(ProposeLibraryKnowledgeTool(library_db).execute(
+        {"statements": [fact["statement"]]}, ToolContext(platform_name="manual", library_read_allowed=False),
+    ))
+    assert repeated.data["proposals"] == [{**fact, "status": "confirmed"}]
 
 
 def test_review_edit_retract_and_merge_have_stable_ids_without_document_writes(library_db):

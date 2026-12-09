@@ -7,8 +7,12 @@ import "./results.css";
 export const AttachmentThumbnailContext = createContext<ChatWorkspaceProps["onLoadAttachmentThumbnail"]>(undefined);
 export const AttachmentActionsContext = createContext<AttachmentTransferActions | null>(null);
 
-export function HistoryAttachment({ attachment, onPreview, variant = "attachment" }: {
+/** 展示历史附件或生成图的缩略图。
+ * @param props.onPreviewReadyChange 生成图的实际预览元素加载成功或失败时，报告对应的资产 ID 和状态。
+ */
+export function HistoryAttachment({ attachment, onPreview, variant = "attachment", onPreviewReadyChange }: {
   attachment: ChatAttachment; onPreview: () => void; variant?: "attachment" | "generated";
+  onPreviewReadyChange?: (id: string, ready: boolean) => void;
 }) {
   const loader = useContext(AttachmentThumbnailContext);
   const transferActions = useContext(AttachmentActionsContext);
@@ -17,6 +21,7 @@ export function HistoryAttachment({ attachment, onPreview, variant = "attachment
   const ref = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
   const [url, setUrl] = useState("");
+  const [loadedUrl, setLoadedUrl] = useState("");
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -47,8 +52,10 @@ export function HistoryAttachment({ attachment, onPreview, variant = "attachment
     return () => { abort.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [attachment.id, attachment.kind, visible, attempt, variant]);
   const imageAttachment = attachment.kind === "image" && variant !== "generated";
-  const hasThumbnail = Boolean(url && !failed);
-  const preparingPreview = variant === "generated" && attachment.kind === "image" && loader && !url && !failed;
+  const hasImageSource = Boolean(url && !failed);
+  // 解码完成后仍需等待页面上的 img 加载，才能交付预览。
+  const hasThumbnail = hasImageSource && (variant !== "generated" || loadedUrl === url);
+  const preparingPreview = variant === "generated" && attachment.kind === "image" && loader && !hasThumbnail && !failed;
   const showTransferActions = variant === "attachment" && transferActions !== null && attachment.origin !== "generated";
 
   async function saveToFiles() {
@@ -60,7 +67,6 @@ export function HistoryAttachment({ attachment, onPreview, variant = "attachment
       if (mountedRef.current) setSaving(false);
     }
   }
-
   const placeholder = preparingPreview && attachment.width && attachment.height ? {
     width: Math.min(400, attachment.width, 320 * attachment.width / attachment.height),
     aspectRatio: attachment.width / attachment.height,
@@ -69,7 +75,15 @@ export function HistoryAttachment({ attachment, onPreview, variant = "attachment
     style={placeholder ? { width: placeholder.width } : undefined}>
     <button type="button" onClick={onPreview} disabled={Boolean(preparingPreview)} aria-label={`预览 ${attachment.original_filename}`}
       style={placeholder ? { aspectRatio: placeholder.aspectRatio } : undefined} data-has-thumbnail={variant === "generated" ? hasThumbnail : undefined}>
-      {hasThumbnail ? <img src={url} alt="" onError={() => setFailed(true)} /> : attachment.kind === "image" ? <ImagePlus size={16} /> : <FileText size={16} />}
+      {hasImageSource ? <img key={url} src={url} alt=""
+        onLoad={variant === "generated" ? () => {
+          setLoadedUrl(url);
+          onPreviewReadyChange?.(attachment.id, true);
+        } : undefined}
+        onError={() => {
+          setFailed(true);
+          onPreviewReadyChange?.(attachment.id, false);
+        }} /> : attachment.kind === "image" ? <ImagePlus size={16} /> : <FileText size={16} />}
       {variant !== "generated" && !imageAttachment ? <span>{attachment.original_filename}</span> : null}
     </button>
     {preparingPreview ? <ImageGenerationProgress statusLabel="正在准备图片预览" /> : null}

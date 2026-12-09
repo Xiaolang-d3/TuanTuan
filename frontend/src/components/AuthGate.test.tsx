@@ -128,24 +128,52 @@ describe("AuthGate", () => {
   });
 
   it("clears the code step when the email or login method changes", async () => {
+    let finishResend!: (response: Response) => void;
+    const pendingResend = new Promise<Response>((resolve) => { finishResend = resolve; });
+    const requestCode = vi.fn<() => Response | Promise<Response>>(() => Response.json({ ok: true }))
+      .mockReturnValueOnce(Response.json({ ok: true }))
+      .mockReturnValueOnce(pendingResend);
     const fetchMock = noCookieOnRestore((input) => String(input).endsWith("/auth/config")
       ? Response.json({ setup_required: false, email_otp_available: true })
-      : Response.json({ ok: true }));
+      : requestCode());
     vi.stubGlobal("fetch", fetchMock);
     render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
     const switchToCode = await screen.findByRole("button", { name: "使用邮箱验证码登录" });
     fireEvent.click(switchToCode);
     fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "owner@example.com" } });
-    fireEvent.click(screen.getByRole("button", { name: "获取验证码" }));
-    const code = await screen.findByLabelText("邮箱验证码");
+    vi.useFakeTimers();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "获取验证码" })); });
+    const code = screen.getByLabelText("邮箱验证码");
+    const resend = screen.getByRole("button", { name: "60 秒后可重发" });
+    expect(screen.getByRole("status")).toHaveTextContent("验证码发送成功");
+    expect(screen.queryByText(/验证码请求已受理/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^登录$/ })).toBeEnabled();
+    expect(resend).toBeDisabled();
+    fireEvent.click(resend);
+    expect(requestCode).toHaveBeenCalledTimes(1);
     fireEvent.change(code, { target: { value: "012345" } });
-    fireEvent.click(screen.getByRole("button", { name: "重新获取验证码" }));
-    await waitFor(() => expect(code).toBeEnabled());
+
+    act(() => vi.advanceTimersByTime(3_000));
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+    expect(resend).toHaveAccessibleName("57 秒后可重发");
+    act(() => vi.advanceTimersByTime(56_000));
+    expect(resend).toHaveAccessibleName("1 秒后可重发");
+    expect(resend).toBeDisabled();
+    act(() => vi.advanceTimersByTime(1000));
+    expect(resend).toHaveAccessibleName("重新发送验证码");
+    expect(resend).toBeEnabled();
+    fireEvent.click(resend);
+    expect(resend).toHaveAccessibleName("发送中…");
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+    expect(resend).toBeDisabled();
+    await act(async () => { finishResend(Response.json({ ok: true })); });
+    expect(resend).toHaveAccessibleName("60 秒后可重发");
+    expect(screen.getByRole("status")).toHaveTextContent("验证码发送成功");
     expect(code).toHaveValue("012345");
     fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "other@example.com" } });
     expect(screen.queryByLabelText("邮箱验证码")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "获取验证码" }));
-    expect(await screen.findByLabelText("邮箱验证码")).toHaveValue("");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "获取验证码" })); });
+    expect(screen.getByLabelText("邮箱验证码")).toHaveValue("");
     fireEvent.click(screen.getByRole("button", { name: "返回密码登录" }));
     expect(screen.getByLabelText("密码")).toHaveValue("");
     fireEvent.click(switchToCode);
@@ -403,9 +431,9 @@ describe("AuthGate", () => {
     expect(screen.getByRole("status")).toHaveTextContent("登录已到期");
   });
 
-  it.each(["light", "dark", "blue"] as const)("switches the saved %s theme from the public navigation and preserves it on remount", async initial => {
-    const labels = { light: "浅色", dark: "深色", blue: "主题色蓝" } as const;
-    const nextFor = { light: "dark", dark: "blue", blue: "light" } as const;
+  it.each(["light", "dark"] as const)("switches the saved %s theme from the public navigation and preserves it on remount", async initial => {
+    const labels = { light: "浅色", dark: "深色" } as const;
+    const nextFor = { light: "dark", dark: "light" } as const;
     const labelFor = (value: keyof typeof labels) => `当前${labels[value]}，点击切换到${labels[nextFor[value]]}`;
     localStorage.setItem(THEME_STORAGE_KEY, initial);
     vi.stubGlobal("fetch", vi.fn(async () => authConfig()));
@@ -487,7 +515,7 @@ describe("AuthGate", () => {
     expect(screen.queryByLabelText("保持登录")).not.toBeInTheDocument();
     expect(screen.getByText("账户、资料和对话只保存在这台设备上，不是云端账号。")).toBeInTheDocument();
     expect(screen.getByRole("main")).toHaveClass("auth-gate");
-    expect(screen.getByRole("heading", { name: "团团" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "TuanTuan" })).toBeInTheDocument();
     expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
     expect(screen.queryByText(/沉淀到你的本地知识库/)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "关于 团团" })).not.toBeInTheDocument();
@@ -715,7 +743,7 @@ describe("AuthGate", () => {
     expect(screen.getByText("请输入有效的邮箱地址")).toBeInTheDocument();
     expect(email).toHaveAttribute("aria-invalid", "true");
 
-    fireEvent.click(screen.getByRole("button", { name: "已有账号？ 去登录" }));
+    fireEvent.click(screen.getByRole("button", { name: "切换到登录" }));
     expect(email).toHaveValue("legacy-owner");
     expect(email).toHaveAttribute("aria-invalid", "false");
     expect(screen.queryByText("请输入有效的邮箱地址")).not.toBeInTheDocument();

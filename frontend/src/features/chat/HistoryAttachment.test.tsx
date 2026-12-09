@@ -52,3 +52,28 @@ it("exposes save-to-files action on regular attachments and hides it on generate
   );
   expect(screen.queryByRole("button", { name: "保存到我的文件" })).not.toBeInTheDocument();
 });
+
+it("keeps the generated preview pending until the mounted image loads, including after a retry", async () => {
+  const load = vi.fn().mockResolvedValue(new Blob(["thumbnail"], { type: "image/webp" }));
+  const ready = vi.fn();
+  const view = render(<AttachmentThumbnailContext.Provider value={load}>
+    <HistoryAttachment attachment={image} variant="generated" onPreview={vi.fn()} onPreviewReadyChange={ready} />
+  </AttachmentThumbnailContext.Provider>);
+  const preview = screen.getByRole("button", { name: "预览 示意图.png" });
+  const preparing = () => screen.queryByRole("status", { name: "正在准备图片预览" });
+  await waitFor(() => expect(view.container.querySelector("img")).toHaveAttribute("src", "blob:thumb"));
+  expect(preparing()).toBeVisible();
+  expect(preview).toBeDisabled();
+  expect(ready).not.toHaveBeenCalled();
+
+  fireEvent.error(view.container.querySelector("img")!);
+  expect(preparing()).not.toBeInTheDocument();
+  expect(ready).toHaveBeenLastCalledWith(image.id, false);
+  fireEvent.click(screen.getByRole("button", { name: "缩略图加载失败，重试" }));
+  await waitFor(() => expect(view.container.querySelector("img")).toHaveAttribute("src", "blob:thumb"));
+  expect(preparing()).toBeVisible();
+  fireEvent.load(view.container.querySelector("img")!);
+  expect(ready).toHaveBeenLastCalledWith(image.id, true);
+  expect(preparing()).not.toBeInTheDocument();
+  expect(preview).toBeEnabled();
+});

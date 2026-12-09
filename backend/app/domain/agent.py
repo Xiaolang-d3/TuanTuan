@@ -171,7 +171,47 @@ class BriefDeliveryState(BaseModel):
     pending_search: ToolCall | None = None
 
 
+class CompletionCriterion(BaseModel):
+    """可独立验证的必需工具、证据或交付条件。"""
+
+    id: str
+    kind: Literal["tool", "evidence", "draft", "presentation", "file", "offline", "attachments", "image"]
+    requirement: str
+    # 仅 image 条件使用：用户要求的成品数量。
+    quantity: int = Field(default=1, ge=1)
+
+
+class TaskContract(BaseModel):
+    """当前任务的用户原话及验收条件，随检查点保存。"""
+
+    model_config = {"frozen": True, "extra": "forbid"}
+    objective: str = Field(min_length=1)
+    clarifications: tuple[str, ...] = ()
+    version: int = Field(default=1, ge=1)
+    offline: bool = False
+    offline_after_round: int = Field(default=0, ge=0)
+    attachment_scope: tuple[tuple[str, str], ...] | None = None
+    criteria: tuple[CompletionCriterion, ...] = ()
+    declined: tuple[CompletionCriterion, ...] = ()
+
+    @property
+    def request(self) -> str:
+        """按时间顺序提供目标和有效澄清，保留用户逐字要求。"""
+        return "\n".join((self.objective, *self.clarifications))
+
+
+class VerificationResult(BaseModel):
+    """单项验收结果及可追溯到执行记录的依据。"""
+
+    criterion_id: str
+    status: Literal["pending", "satisfied", "unsatisfied", "unverifiable"]
+    method: str
+    reason: str = ""
+    references: tuple[str, ...] = ()
+
+
 class AgentRunSnapshot(BaseModel):
+    contract: TaskContract | None = Field(default=None, exclude_if=lambda value: value is None)
     skill_catalog: list[dict[str, Any]] = Field(default_factory=list)
     skill_binding: dict[str, Any] | None = None
     # Internal immutable identity only. Credentials are resolved from versioned storage.

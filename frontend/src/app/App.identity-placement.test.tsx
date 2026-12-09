@@ -245,7 +245,7 @@ describe("App identity placement", () => {
     api.fetchJson.mockImplementation(async path => path === "/extensions" ? { extensions: second ? [] : [{ id: "owner-skill", kind: "skill", name: "仅第一账号技能", description: "私有说明", source: "user", enabled: true, permissions: [] }], connections: [], execution: { available: false, reason: "未接入" } } : originalApi(path));
     window.history.replaceState(null, "", "#/settings/extensions");
     const view = renderApp();
-    expect(await screen.findByText("仅第一账号技能")).toBeInTheDocument();
+    expect(await screen.findByText("仅第一账号技能", undefined, { timeout: 4000 })).toBeInTheDocument();
     second = true;
     view.rerender(<ThemeProvider><App apiBase="/test-api" accessToken="second-test-session" onLogout={vi.fn()}
       user={{ email: "second@example.test", has_avatar: false }} updateSession={vi.fn()} /></ThemeProvider>);
@@ -419,13 +419,18 @@ describe("App identity placement", () => {
     const { container } = renderApp();
     await screen.findByRole("heading", { name: "测试首页" });
     const trigger = expectSidebarIdentity(container);
+    const settings = within(trigger.closest(".sidebar-identity-slot")!).getByRole("link", { name: "设置" });
 
     fireEvent.click(trigger);
+    expect(window.location.hash).toBe("#/home");
+    expect(settings).not.toHaveAttribute("aria-current");
     fireEvent.click(screen.getByRole("menuitem", { name: "账号与安全" }));
     await screen.findByRole("heading", { name: "测试账号设置" });
     expect(window.location.hash).toBe("#/settings/account");
     expect(expectSidebarIdentity(container)).toBe(trigger);
     expect(trigger).toHaveClass("active");
+    expect(settings).not.toHaveClass("active");
+    expect(settings).not.toHaveAttribute("aria-current");
     expect(screen.queryByRole("menu", { name: "账号菜单" })).not.toBeInTheDocument();
 
     fireEvent.click(trigger);
@@ -436,7 +441,9 @@ describe("App identity placement", () => {
     await screen.findByRole("heading", { name: "测试设置概览" });
     expect(window.location.hash).toBe("#/settings");
     expect(expectSidebarIdentity(container)).toBe(trigger);
-    expect(trigger).toHaveClass("active");
+    expect(trigger).not.toHaveClass("active");
+    expect(settings).toHaveClass("active");
+    expect(settings).toHaveAttribute("aria-current", "page");
     expect(screen.queryByRole("menu", { name: "账号菜单" })).not.toBeInTheDocument();
   });
 

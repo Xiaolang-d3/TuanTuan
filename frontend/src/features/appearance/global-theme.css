@@ -30,15 +30,6 @@
   --shadow: var(--shadow-md);
   --color-on-brand: #171717;
 }
-/* Brand-blue theme keeps the light surfaces while replacing the accent with the mascot blue. */
-:root[data-theme="blue"] {
-  color-scheme: light;
-  --color-brand: #2e90e0;
-  --color-brand-strong: #1c6fb9;
-  --color-brand-soft: #e4f1fc;
-  --focus-ring: 0 0 0 3px rgb(46 144 224 / 20%);
-  --color-on-brand: #ffffff;
-}
 /* Shared shell, overlays, and forms use semantic surfaces in every module. */
 :root[data-theme="dark"] body { background: var(--color-bg); }
 :root[data-theme="dark"] .app-shell { background: var(--color-bg); }
@@ -49,7 +40,7 @@
 :root[data-theme="dark"] :is(.app-identity-menu, .sidebar-identity-menu, .conversation-dialog, .ui-panel-emphasis, .account-card, .library-foundation-card, .library-source-workspace, .auth-form-panel) { background: var(--color-surface); border-color: var(--color-border); color: var(--color-text); }
 :root[data-theme="dark"] :is(.sidebar-identity, .account-avatar-actions button) { color: var(--color-text-secondary); }
 :root[data-theme="dark"] :is(.account-settings-page, .model-settings-page, .settings-workspace, .conversation-dialog, .auth-form-panel) :is(input:not([type="radio"]):not([type="checkbox"]), textarea, select) { color: var(--color-text); background: var(--color-surface-subtle); border-color: var(--color-border-strong); }
-:root[data-theme="dark"] :is(.sidebar .sidebar-toggle, .account-avatar-actions button, .model-settings-card, .model-monitor-card, .agent-window-switch button.active) { background: var(--color-surface); border-color: var(--color-border); }
+:root[data-theme="dark"] :is(.sidebar .sidebar-toggle, .account-avatar-actions button, .model-settings-card, .model-monitor-card) { background: var(--color-surface); border-color: var(--color-border); }
 :root[data-theme="dark"] :is(.ui-button-primary, .account-primary-button, .file-library .fl-button.primary) { color: var(--color-on-brand); background: var(--color-brand); border-color: var(--color-brand); }
 :root[data-theme="dark"] :is(.ui-button-primary, .account-primary-button, .file-library .fl-button.primary):hover:not(:disabled) { background: var(--color-brand-strong); border-color: var(--color-brand-strong); }
 :root[data-theme="dark"] .model-settings-notice { background: var(--color-warning-soft); border-color: var(--color-warning); color: var(--color-warning); }
@@ -83,7 +74,6 @@
 :root[data-theme="dark"] .assistant-popup .chat-workspace :is(.chat-composer, .chat-session-header),
 :root[data-theme="dark"] .assistant-surface > .chat-dock-header { background: var(--color-surface); border-color: var(--color-border); }
 :root[data-theme="dark"] .assistant-controls button { background: var(--color-surface-subtle); color: var(--color-text-secondary); }
-:root[data-theme="dark"] .chat-workspace .message-edit-composer textarea { color: var(--color-text); background: var(--color-surface-subtle); border-color: var(--color-border-strong); }
 
 /* File-library tokens preserve its existing light colors while sharing dark ones. */
 :root[data-theme="dark"] .file-library {

@@ -10,7 +10,7 @@ type WorkspacePanelOptions = Pick<ChatWorkspaceProps, "chatInputRef" | "currentC
 /** 管理会话内的历史、来源及预览面板，并在关闭来源详情后恢复阅读位置。 */
 export function useWorkspacePanels(props: WorkspacePanelOptions) {
   const [expandedPreview, setExpandedPreview] = useState<ChatAttachment | null>(null);
-  const [resultSelection, setResultSelection] = useState<{ messageId: number; selector?: string; saving?: boolean; editing?: boolean } | null>(null);
+  const [resultSelection, setResultSelection] = useState<{ messageId: number; selector?: string; saving?: boolean } | null>(null);
   const [proposalGalleries, setProposalGalleries] = useState<Record<number, ChatAttachment[]>>({});
   const registerProposalGallery = useCallback((messageId: number, assets: ChatAttachment[]) => {
     setProposalGalleries(current => {

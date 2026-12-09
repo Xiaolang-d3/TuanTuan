@@ -4,23 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatWorkspace } from "./ChatWorkspace";
 import type { AgentRunResult, ChatMessage, ChatRetryDraft, ChatAttachment, ChatComposerDraft, ChatWorkspaceProps } from "../features/chat/types";
 import type { DocumentReviewService } from "../features/chat/document-review-service";
-import type { DocumentService, SavedDocument } from "../features/chat/document-service";
 import { ExtensionPreviewProvider } from "../features/extensions/ExtensionPreviewContext";
 import { ApiError, type createApiClient } from "../api/client";
 import { createImageStudioApi, type StudioPreview, type StudioTask } from "../features/product/imageStudioApi";
 
-it("edits a text answer as a document while retaining the composer draft", async () => {
-  const mixed = assistantMessage("整体回答");
-  const doc: SavedDocument = { document_id: "d".repeat(32), version: 1, latest_version: 1, parent_document_version: null, conversation_id: 1, message_id: 12, title: "图文", markdown: "开头\n\n![图](resources/image.png)\n\n结尾", evidence: [], resources: [], citations: [], incomplete: false, created_at: "2026-11-09" };
-  const documents = { create: vi.fn().mockResolvedValue(doc), latest: vi.fn().mockResolvedValue(doc), versions: vi.fn().mockResolvedValue({ versions: [{ version: 1, parent_document_version: null, created_at: doc.created_at }] }) } as unknown as DocumentService;
-  const p = renderChat([message, mixed], { documentService: documents, onLoadResults: vi.fn().mockResolvedValue({ message_id: 12, snapshot: "a".repeat(64), incomplete: false, artifacts: [{ selector: "answer", kind: "answer", filename: "回答.md", mime_type: "text/markdown", content: "开头和结尾", can_index: true }] }) });
-  const input = screen.getByRole("textbox", { name: "输入消息" });
-  fireEvent.change(input, { target: { value: "不能丢失的聊天草稿" } });
-  fireEvent.click(screen.getByRole("button", { name: "编辑文档" }));
-  expect(await screen.findByRole("textbox", { name: "文档正文" })).toHaveValue(doc.markdown);
-  expect(p.onSend).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "关闭成果" }));
-  expect(input).toHaveValue("不能丢失的聊天草稿");
+it("does not offer document editing on text answers", () => {
+  const reply = assistantMessage("整体回答");
+  renderChat([message, reply], { onLoadResults: vi.fn() });
+  expect(screen.getByRole("button", { name: "复制回答" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "编辑文档" })).not.toBeInTheDocument();
 });
 
 const voiceCaptureMocks = vi.hoisted(() => ({
@@ -93,8 +85,6 @@ function fencedMermaid(source: string): string {
 
 function renderChat(messages: ChatMessage[] = [message], extras: {
   creationComposer?: boolean;
-  documentService?: DocumentService;
-  onEditDocument?: ChatWorkspaceProps["onEditDocument"];
   documentReviewService?: DocumentReviewService;
   voiceInput?: ChatWorkspaceProps["voiceInput"];
   onLoadResults?: ChatWorkspaceProps["onLoadResults"];
@@ -126,8 +116,6 @@ function renderChat(messages: ChatMessage[] = [message], extras: {
 } = {}) {
   const props = {
     creationComposer: extras.creationComposer,
-    documentService: extras.documentService,
-    onEditDocument: extras.onEditDocument,
     documentReviewService: extras.documentReviewService,
     imageProposals: extras.imageProposals,
     voiceInput: extras.voiceInput,
@@ -194,7 +182,10 @@ describe("ChatWorkspace image proposals", () => {
   const prompt = "  小猫与星空\n<img src=x> **不解析**\n";
   const answer: ChatMessage = {
     ...assistantMessage("保留这一段普通回答"),
-    payload: { image_proposal: { request_id: requestId, prompt } },
+    payload: {
+      image_proposal: { request_id: requestId, prompt },
+      agent: { provider: "local", platform: "local", rounds: 0, status: "done", events: [], duration_ms: 100 },
+    },
   };
   const generatedAsset: ChatAttachment = { id: "generated", origin: "generated", kind: "image", original_filename: "生成图片.png", parse_status: "parsed" };
   const receipt: StudioTask = {
@@ -237,9 +228,11 @@ describe("ChatWorkspace image proposals", () => {
         return reads === 1 ? running : receipt;
       });
       renderProposal(fetchJson);
-      await vi.advanceTimersByTimeAsync(0);
+      await act(() => vi.advanceTimersByTimeAsync(0));
       expect(screen.getByRole("status", { name: "正在生成图片" })).toBeVisible();
-      await vi.advanceTimersByTimeAsync(2000);
+      expect(screen.queryByText("已完成", { exact: true })).not.toBeInTheDocument();
+      expect(screen.queryByText("· 用时 0.1 秒")).not.toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(2000));
       expect(await screen.findByRole("figure", { name: "模型生成图片" })).toBeVisible();
       expect(fetchJson.mock.calls.map(([path]) => path)).toEqual([taskPath, `${taskPath}/completion`, taskPath]);
     } finally { vi.useRealTimers(); }
@@ -250,6 +243,8 @@ describe("ChatWorkspace image proposals", () => {
     const fetchJson = vi.fn(async (_path: string) => failed);
     renderProposal(fetchJson);
     expect(await screen.findByText("图片生成失败：模型服务不可用")).toBeVisible();
+    expect(screen.queryByText("已完成", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText(/用时/)).not.toBeInTheDocument();
     expect(screen.queryByRole("figure", { name: "模型生成图片" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "查询原任务" })).not.toBeInTheDocument();
     expect(fetchJson.mock.calls.map(([path]) => path)).toEqual([taskPath]);
@@ -494,7 +489,7 @@ describe("ChatWorkspace", () => {
   it("puts image save and download icons in the reply actions and keeps dimensions out of the thread", () => {
     const asset: ChatAttachment = { id: "generated", origin: "generated", kind: "image", original_filename: "生成图片.png", parse_status: "parsed", width: 1024, height: 1536 };
     const pure: ChatMessage = { ...assistantMessage(""), payload: { agent: { provider: "responses", platform: "local", rounds: 1, status: "done", events: [], assets: [asset], output_blocks: [{ type: "image", asset_id: asset.id }] } } };
-    renderChat([message, pure], { onLoadResults: vi.fn(), onLoadAttachment: vi.fn(), onEditDocument: vi.fn() });
+    renderChat([message, pure], { onLoadResults: vi.fn(), onLoadAttachment: vi.fn() });
     expect(screen.getAllByRole("button", { name: "预览 生成图片.png" })).toHaveLength(1);
     expect(screen.queryByText("1024 × 1536")).not.toBeInTheDocument();
     const actions = within(screen.getByRole("button", { name: "复制图片" }).parentElement!);
@@ -538,7 +533,7 @@ describe("ChatWorkspace", () => {
   it("renders ordered text and images once when a snapshot repeats an image reference", () => {
     const asset: ChatAttachment = { id: "generated", origin: "generated", kind: "image", original_filename: "生成图片.png", parse_status: "parsed" };
     const mixed: ChatMessage = { ...assistantMessage("前言\n后记"), payload: { agent: { provider: "responses", platform: "local", rounds: 1, status: "done", events: [], assets: [asset], output_blocks: [{ type: "text", text: "前言" }, { type: "image", asset_id: asset.id }, { type: "image", asset_id: asset.id }, { type: "text", text: "后记" }] } } };
-    const p = renderChat([message, mixed], { onEditDocument: vi.fn(), onLoadAttachment: vi.fn() });
+    const p = renderChat([message, mixed], { onLoadAttachment: vi.fn() });
     expect(screen.queryByRole("button", { name: "编辑文档" })).not.toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "复制图片" })).toHaveLength(1);
     expect(screen.queryByRole("button", { name: /复制文字|复制回答/ })).not.toBeInTheDocument();
@@ -911,7 +906,7 @@ describe("ChatWorkspace", () => {
 
   it("shows a pending stop without allowing a second request", () => {
     renderChat([message], { chatBusy: true, taskCancelBusy: true });
-    expect(screen.getByRole("status")).toHaveTextContent("正在停止生成");
+    expect(screen.getByRole("status")).toHaveTextContent("正在停止");
     expect(screen.getByRole("button", { name: "正在停止生成" })).toBeDisabled();
   });
 
@@ -921,7 +916,7 @@ describe("ChatWorkspace", () => {
     const toggle = screen.getByRole("button", { name: "展开思考与执行过程" });
     const process = screen.getByRole("region", { name: "思考与执行过程" });
     const answer = within(screen.getByRole("log")).getByText("已生成的部分内容");
-    expect(toggle).toHaveTextContent("已停止");
+    expect(within(process).getByText("已停止")).toBeVisible();
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(answer).toBeInTheDocument();
     expect(process.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -1087,10 +1082,12 @@ describe("ChatWorkspace", () => {
       round: 1, tool_call_id: "search-1", tool_name: "search_library", status: "running", message: "正在查阅项目资料"
     }] };
     renderChat([message, { ...assistantMessage("", -1), payload: { agent } }], { chatBusy: true, latestAgent: agent });
-    expect(within(screen.getByRole("region", { name: "执行任务" })).getByText("正在查阅项目资料")).toBeVisible();
     expect(screen.getByRole("status")).toHaveTextContent("正在查阅项目资料");
     const process = screen.getByRole("region", { name: "思考与执行过程" });
-    expect(within(process).getByRole("button", { name: "收起思考与执行过程" })).toHaveAttribute("aria-expanded", "true");
+    const toggle = within(process).getByRole("button", { name: "展开思考与执行过程" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(within(screen.getByRole("list", { name: "任务过程" })).getByText("正在查阅项目资料")).toBeVisible();
     expect(process.closest(".message.assistant")).not.toBeNull();
     expect(process.closest(".chat-composer")).toBeNull();
     expect(screen.queryByRole("button", { name: "查看过程，打开研究详情" })).not.toBeInTheDocument();
@@ -1213,12 +1210,18 @@ describe("ChatWorkspace", () => {
     expect(screen.getByRole("button", { name: "复制消息" })).toHaveAttribute("title", "复制消息");
   });
 
-  it("explains editing impact and preserves a long replacement without sending on cancel", async () => {
+  it("edits a long replacement in a single input and cancels without sending", async () => {
     const props = renderChat([message, assistantMessage("原回答")]);
     fireEvent.click(screen.getByRole("button", { name: "编辑消息" }));
     const editor = await screen.findByRole("textbox", { name: "编辑消息" });
     expect(editor).toHaveAttribute("maxlength", "200000");
-    expect(screen.getByText("将替换本条消息及后续消息，并重新生成回复")).toBeInTheDocument();
+    const editForm = editor.closest<HTMLFormElement>(".message-edit-composer")!;
+    expect(editor).toHaveValue(message.content);
+    expect(editForm.children).toHaveLength(3);
+    for (const button of within(editForm).getAllByRole("button")) {
+      expect(button.textContent).toBe("");
+    }
+    expect(screen.queryByText("将替换本条消息及后续消息，并重新生成回复")).not.toBeInTheDocument();
     fireEvent.change(editor, { target: { value: "长消息".repeat(500) } });
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(props.onEdit).not.toHaveBeenCalled();
@@ -1858,14 +1861,14 @@ describe("ChatWorkspace", () => {
       }
     ], { chatBusy: true });
 
-    expect(screen.getByRole("status")).toHaveTextContent("正在检索：腾讯科技");
-    const toggle = screen.getByRole("button", { name: "收起思考与执行过程" });
+    expect(screen.getByRole("status")).toHaveTextContent("核验腾讯科技公开信息");
+    const toggle = screen.getByRole("button", { name: "展开思考与执行过程" });
+    fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     const body = screen.getByRole("region", { name: "思考与执行过程" });
     expect(body).not.toHaveTextContent("已识别为公司公开信息研究，需要先规划并限制可用工具");
     expect(body).toHaveTextContent("已规划 1 个步骤");
     expect(body).not.toHaveTextContent("已规划 1 个步骤：核验腾讯科技公开信息");
-    fireEvent.click(screen.getByRole("button", { name: "展开已规划 1 个步骤的执行说明" }));
     expect(body).toHaveTextContent("核验腾讯科技公开信息");
     expect(body).toHaveTextContent("腾讯科技");
     expect(body.closest(".chat-composer")).toBeNull();
@@ -1899,7 +1902,7 @@ describe("ChatWorkspace", () => {
     ], { chatBusy: true });
 
     const process = screen.getByRole("region", { name: "思考与执行过程" });
-    expect(within(process).getByRole("status")).toHaveClass("sr-only");
+    expect(within(process).getByRole("status")).toHaveTextContent("正在分析");
     expect(within(process).queryByRole("button")).not.toBeInTheDocument();
     expect(process).not.toHaveTextContent("尚未收到当前步骤进度");
     expect(screen.queryByText(/已识别为/)).not.toBeInTheDocument();
@@ -1934,8 +1937,8 @@ describe("ChatWorkspace", () => {
     ], { chatBusy: true });
 
     expect(screen.getByRole("status")).toHaveTextContent("必要步骤尚未完成，正在继续执行");
-    const toggle = screen.getByRole("button", { name: "收起思考与执行过程" });
-    expect(toggle).not.toHaveTextContent("search_public_web");
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    expect(screen.getByRole("list", { name: "任务过程" })).not.toHaveTextContent("search_public_web");
     expect(screen.getByRole("region", { name: "思考与执行过程" }))
       .toHaveTextContent("必要步骤尚未完成，正在继续执行");
   });
@@ -1968,8 +1971,8 @@ describe("ChatWorkspace", () => {
     ], { chatBusy: true });
 
     expect(screen.getByRole("status")).toHaveTextContent("已跳过重复工具调用，正在推进下一步");
-    const toggle = screen.getByRole("button", { name: "收起思考与执行过程" });
-    expect(toggle).not.toHaveTextContent("opaque-secret");
+    expect(screen.queryByRole("button", { name: "展开思考与执行过程" })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "思考与执行过程" })).not.toHaveTextContent("opaque-secret");
     expect(screen.getByRole("region", { name: "思考与执行过程" }))
       .toHaveTextContent("已跳过重复工具调用，正在推进下一步");
   });
@@ -2031,8 +2034,8 @@ describe("ChatWorkspace", () => {
     const props = renderChat([message], { chatBusy: true });
 
     const process = screen.getByRole("region", { name: "思考与执行过程" });
-    expect(process.querySelector(".run-loading-indicator")).toBeInTheDocument();
-    expect(within(process).getByRole("status")).toHaveClass("sr-only");
+    expect(process.querySelector("[data-status=running] [data-slot=trace-icon]")).toBeInTheDocument();
+    expect(within(process).getByRole("status")).toHaveTextContent("正在分析");
     expect(process).not.toHaveTextContent("尚未收到当前步骤进度");
     expect(process.closest(".chat-thread")).not.toBeNull();
     expect(process.closest(".chat-composer")).toBeNull();
@@ -2055,9 +2058,11 @@ describe("ChatWorkspace", () => {
     const props = renderChat([message, { ...assistantMessage("最终回答"), payload: { agent } }], { chatBusy: true });
     expect(screen.getAllByRole("region", { name: "思考与执行过程" })).toHaveLength(1);
     expect(props.view.container.querySelectorAll(".message.assistant")).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "展开思考与执行过程" })).toHaveTextContent("用时 3s");
+    expect(screen.getByText("· 用时 3 秒")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "展开思考与执行过程" })).not.toBeInTheDocument();
     expect(screen.queryByText("等待模型响应…")).not.toBeInTheDocument();
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(screen.getByRole("status")).toHaveTextContent("已完成");
     expect(screen.getByText("最终回答")).toBeVisible();
     expect(props.view.container.querySelector(".run-process .spinning")).not.toBeInTheDocument();
   });
@@ -2110,10 +2115,10 @@ describe("ChatWorkspace", () => {
       }
     ], { chatBusy: true });
 
-    const toggle = screen.getByRole("button", { name: "收起思考与执行过程" });
-    expect(screen.getAllByText(/正在进行：搜索公司资料/)).toHaveLength(2);
-    expect(toggle).toHaveTextContent("搜索公司资料");
-    expect(toggle).not.toHaveTextContent(thoughtBody);
+    const toggle = screen.getByRole("button", { name: "展开思考与执行过程" });
+    expect(screen.getByRole("status")).toHaveTextContent("搜索公司资料");
+    fireEvent.click(toggle);
+    expect(within(screen.getByRole("list", { name: "任务过程" })).getByText("正在进行：搜索公司资料")).toBeVisible();
     expect(screen.queryByText(thoughtBody)).not.toBeInTheDocument();
     expect(toggle.closest(".chat-composer")).toBeNull();
   });
@@ -2144,8 +2149,9 @@ describe("ChatWorkspace", () => {
       }
     ], { chatBusy: true });
 
-    expect(within(screen.getByRole("region", { name: "执行任务" })).getByText("正在从简历中定位项目证据")).toBeVisible();
-    expect(screen.getByRole("button", { name: "收起思考与执行过程" })).toHaveTextContent("正在从简历中定位项目证据");
+    expect(screen.getByRole("status")).toHaveTextContent("正在从简历中定位项目证据");
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    expect(within(screen.getByRole("list", { name: "任务过程" })).getByText("正在从简历中定位项目证据")).toBeVisible();
   });
 
   it("shows a thinking status without exposing raw reasoning or an empty source panel", () => {
@@ -2178,7 +2184,7 @@ describe("ChatWorkspace", () => {
     expect(screen.queryByRole("button", { name: "查看过程，打开研究详情" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "来源详情" })).not.toBeInTheDocument();
     expect(screen.queryByText(thoughtBody)).not.toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent("正在思考");
+    expect(screen.getByRole("status")).toHaveTextContent("正在分析");
   });
 
   it("renders in-text source links as numbered citation previews", async () => {

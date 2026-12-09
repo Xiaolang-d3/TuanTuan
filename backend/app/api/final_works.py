@@ -38,11 +38,6 @@ def list_final_works():
     return {"items": _execute(final_works.list_works)}
 
 
-@router.post("/documents/{document_id}/versions/{version}")
-def archive_final_document(document_id: str, version: Version):
-    return _execute(final_works.archive_document, document_id, version)
-
-
 @router.post("/artifacts/{artifact_id}/versions/{version}")
 def archive_final_presentation(artifact_id: str, version: Version):
     return _execute(final_works.archive_presentation, artifact_id, version)

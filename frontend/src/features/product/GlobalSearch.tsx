@@ -6,8 +6,8 @@ import type { FetchCreationJson } from "./creationRecordsApi";
 import "./GlobalSearch.css";
 
 const labels = {
-  chat: "对话", image: "图片记录", document: "文档", presentation: "PPT",
-  project: "项目", image_work: "图片作品", final_work: "文档 / PPT 定稿", knowledge: "知识资料",
+  chat: "对话", image: "图片记录", presentation: "PPT",
+  project: "项目", image_work: "图片作品", final_work: "PPT 定稿", knowledge: "知识资料",
 };
 export type SearchHit = { kind: keyof typeof labels; id: string; title: string; updated_at: string; conversation_id: number | null; status: string | null };
 type Page = { items: SearchHit[]; has_more: boolean };

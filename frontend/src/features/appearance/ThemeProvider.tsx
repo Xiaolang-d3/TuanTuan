@@ -2,11 +2,13 @@ import { readStorageItem } from "../../storage";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import "./global-theme.css";
 
-export type ThemePreference = "light" | "dark" | "blue";
+/** 应用接受的主题偏好。 */
+export type ThemePreference = "light" | "dark";
 export type ResolvedTheme = ThemePreference;
 export const THEME_STORAGE_KEY = "tuantuan-theme";
+/** 判断存储中的值是否是当前支持的主题偏好。 */
 export function isThemePreference(value: unknown): value is ThemePreference {
-  return value === "light" || value === "dark" || value === "blue";
+  return value === "light" || value === "dark";
 }
 function readTheme(): ThemePreference {
   try { const saved = readStorageItem(THEME_STORAGE_KEY); return isThemePreference(saved) ? saved : "light"; }
@@ -28,7 +30,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const setPreference = useCallback((value: ThemePreference) => { setValue(value); persistTheme(value); }, []);
   const migrateHomeTheme = useCallback((accountKey: string) => {
     try {
-      if (isThemePreference(readStorageItem(THEME_STORAGE_KEY))) return;
+      const saved = readStorageItem(THEME_STORAGE_KEY);
+      // 历史蓝色偏好按浅色显示，优先于旧的账号级设置。
+      if (isThemePreference(saved) || saved === "blue") return;
       const legacy = readStorageItem(`tuantuan-home-theme:${accountKey}`);
       if (legacy === "light" || legacy === "dark") {
         setPreference(legacy);

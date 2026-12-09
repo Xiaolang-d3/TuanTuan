@@ -81,8 +81,10 @@ class SearchLibraryTool:
     @tool_error_boundary("检索知识库失败")
     async def execute(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
         payload = SearchArguments.model_validate(arguments)
+        attachment_scope = context.attachment_scope
         settings = get_agent_settings(self._db_path)
-        library_allowed = context.library_read_allowed and settings["library_memory_enabled"] and settings["knowledge_memory_enabled"]
+        library_allowed = (attachment_scope is None and context.library_read_allowed
+                           and settings["library_memory_enabled"] and settings["knowledge_memory_enabled"])
         from ..attachments.service import ATTACHMENT_SOURCE_TYPE
         from ..library.evidence import _resolve
         targets = payload.targets
@@ -102,8 +104,11 @@ class SearchLibraryTool:
             for target in targets:
                 if target.source_kind == "library" and not library_allowed:
                     raise ValueError("知识库读取已关闭；仍可单独检索当前对话附件")
-                if target.source_kind == "attachment" and context.conversation_id is None:
-                    raise ValueError("检索附件需要当前对话")
+                if target.source_kind == "attachment":
+                    if context.conversation_id is None:
+                        raise ValueError("检索附件需要当前对话")
+                    if attachment_scope is not None and (target.attachment_id, target.source_revision) not in attachment_scope:
+                        raise ValueError("该资料版本不在本轮获准的附件范围内")
                 _resolve(target, self._db_path, conversation_id=context.conversation_id, automatic=target.source_kind == "library")
                 scope.append((SOURCE_TYPE if target.source_kind == "library" else ATTACHMENT_SOURCE_TYPE,
                               str(target.source_id or target.attachment_id), target.source_revision))
@@ -116,15 +121,22 @@ class SearchLibraryTool:
                         WHERE s.enabled=1 AND json_extract(s.metadata_json,'$.organization.trashed_at') IS NULL""")
                         if project_sources is None or row["id"] in project_sources)
                 if context.conversation_id is not None:
-                    scope.extend((ATTACHMENT_SOURCE_TYPE, row["id"], row["current_revision"]) for row in conn.execute("""
+                    attachment_revisions = {row["id"]: row["current_revision"] for row in conn.execute("""
                         SELECT a.id,v.current_revision FROM attachments a JOIN document_source_state v
                         ON v.source_kind='attachment' AND v.source_key=a.id
-                        WHERE a.conversation_id=? AND a.kind='document' AND a.parse_status='parsed'""", (context.conversation_id,)))
+                        WHERE a.conversation_id=? AND a.kind='document' AND a.parse_status='parsed'""", (context.conversation_id,))}
+                    revisions = attachment_revisions.items() if attachment_scope is None else (
+                        (attachment_id, revision) for attachment_id, revision in attachment_scope if attachment_id in attachment_revisions
+                    )
+                    scope.extend((ATTACHMENT_SOURCE_TYPE, attachment_id, revision) for attachment_id, revision in revisions)
+        if attachment_scope is not None and not scope:
+            return ToolResult(ok=True, status="done", data={"excerpts": [], "facts": [], "evidence": [], "evidence_status": "empty"},
+                              message="当前没有获准检索的附件版本")
         if not library_allowed and not scope:
             return ToolResult(ok=True, status="done", data={"excerpts": [], "facts": [], "disabled": True}, message="知识库读取已关闭，当前没有获准附件")
         matches = search_knowledge(payload.query, source_types=[SOURCE_TYPE, ATTACHMENT_SOURCE_TYPE], source_filters=scope,
                                    limit=payload.limit, db_path=self._db_path, relevant_only=True,
-                                   allow_unversioned=payload.targets is None)
+                                   allow_unversioned=attachment_scope is None and payload.targets is None)
         excerpts = [
             {"id": item["id"], "source_id": item["source_id"], "title": item.get("title") or "资料",
              "content": str(item.get("content") or "")}
@@ -186,6 +198,11 @@ class SearchLibraryTool:
         )
 
 
+def knowledge_proposal_receipts(proposals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """保留聊天展示所需字段，不把已有知识的证据和元数据带回模型。"""
+    return [{key: item[key] for key in ("id", "status", "statement") if key in item} for item in proposals]
+
+
 class ProposeLibraryKnowledgeTool:
     definition = ToolDefinition(
         name="propose_library_knowledge",
@@ -219,8 +236,5 @@ class ProposeLibraryKnowledgeTool:
             )
             for item in statements
         ]
-        # 提议权限只允许写入待确认知识，不能通过工具回执获取关联资料的标题。
-        for proposal in proposals:
-            for evidence in proposal["evidence"]:
-                evidence["source_title"] = "来源资料"
-        return ToolResult(ok=True, status="done", data={"proposals": proposals}, message="已加入待确认内容，请在知识库中确认")
+        return ToolResult(ok=True, status="done", data={"proposals": knowledge_proposal_receipts(proposals)},
+                          message="已加入待确认内容，请在知识库中确认")

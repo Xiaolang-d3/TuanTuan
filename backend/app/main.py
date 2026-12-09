@@ -49,8 +49,6 @@ async def lifespan(_: FastAPI):
     register_backfill_handler(job_service)
     from .library.document_review import register_document_review_handler
     register_document_review_handler(job_service)
-    from .artifacts.document_export import register_export_handler
-    register_export_handler(job_service)
     from .chat.studio_generate import recover_chat_proposals
     image_recoveries = []
     for user_id in list_user_ids():

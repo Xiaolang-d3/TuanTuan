@@ -19,7 +19,6 @@ router = APIRouter()
 
 _JOB_LABELS = {
     "document.review": "文档评审",
-    "document.export": "文档导出",
     "ppt.": "PPT 制作",
 }
 

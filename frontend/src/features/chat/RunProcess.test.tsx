@@ -50,8 +50,8 @@ describe("RunProcess", () => {
     ];
     const agent = run({ plan: { goal: "阅读", route: "general", requires_confirmation: false, steps } });
     const view = render(<RunProcess streaming agent={agent} />);
-    const tasks = screen.getByRole("region", { name: "任务步骤" });
-    expect(tasks).toHaveTextContent("已完成 1/3");
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    const tasks = screen.getByRole("list", { name: "任务步骤" });
     const rows = within(tasks).getAllByRole("listitem");
     expect(rows[1]).toHaveAttribute("aria-current", "step");
     expect(rows[2]).toHaveTextContent("受阻");
@@ -70,26 +70,24 @@ describe("RunProcess", () => {
     const retry = { ...search, tool_call_id: "search-2", round: 2, message: "正在检索：补查缺口" };
     const events = [planner, search];
     const view = render(<RunProcess streaming agent={run({ events: [...events] })} />);
-    const tasks = screen.getByRole("region", { name: "任务步骤" });
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    const tasks = screen.getByRole("list", { name: "任务步骤" });
     const step = within(tasks).getByRole("listitem");
     expect(step).toHaveAttribute("aria-current", "step");
-    expect(tasks).toHaveTextContent("已完成 0/1");
 
     events.push({ ...search, status: "done", message: "首轮检索已完成" }, check);
     view.rerender(<RunProcess streaming agent={run({ events: [...events] })} />);
-    expect(screen.getByRole("status")).toHaveTextContent("正在核对检索证据");
-    expect(tasks).toHaveTextContent("已完成 1/1");
+    expect(screen.getByRole("status")).toHaveTextContent("检索公开资料");
 
     const gap = "仍有证据缺口，准备补查";
     events.push({ ...check, status: "done", message: gap, data: { decision: "search", gap: "缺少官方发布日期", query: "内部查询建议" } });
     view.rerender(<RunProcess streaming agent={run({ events: [...events] })} />);
-    expect(screen.getByRole("status")).toHaveTextContent(gap);
+    expect(screen.getByRole("status")).toHaveTextContent("检索公开资料");
 
     events.push(retry);
     view.rerender(<RunProcess streaming agent={run({ events: [...events] })} />);
-    expect(screen.getByRole("status")).toHaveTextContent("正在检索：补查缺口");
+    expect(screen.getByRole("status")).toHaveTextContent("检索公开资料");
     expect(step).toHaveAttribute("aria-current", "step");
-    expect(tasks).toHaveTextContent("已完成 0/1");
 
     const covered = "证据已覆盖目标，正在整理回答";
     events.push(
@@ -97,12 +95,9 @@ describe("RunProcess", () => {
       { ...check, tool_call_id: "check-2", round: 2, status: "done", message: covered, data: { decision: "answer" } }
     );
     view.rerender(<RunProcess streaming agent={run({ events: [...events] })} />);
-    expect(screen.getByRole("status")).toHaveTextContent(covered);
-    expect(tasks).toHaveTextContent("已完成 1/1");
-    const log = screen.getByRole("region", { name: "执行记录，可滚动查看" });
+    expect(screen.getByRole("status")).toHaveTextContent("检索公开资料");
+    const log = screen.getByRole("list", { name: "任务过程" });
     expect(within(log).getByText("首轮检索已完成")).toBeVisible();
-    fireEvent.click(within(log).getByRole("button", { name: `展开${gap}的执行说明` }));
-    expect(within(log).getByText("证据缺口：缺少官方发布日期")).toBeVisible();
     expect(within(log).queryByText("内部查询建议")).not.toBeInTheDocument();
     expect(within(log).getByText("补查已完成")).toBeVisible();
     expect(within(log).getByText(covered)).toBeVisible();
@@ -119,14 +114,13 @@ describe("RunProcess", () => {
     const identifiedSearch = { ...search, data: { step_id: "terms" } };
     const events = [planner, search, identifiedSearch];
     const view = render(<RunProcess streaming agent={run({ events: [...events] })} />);
-    const tasks = screen.getByRole("region", { name: "任务步骤" });
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    const tasks = screen.getByRole("list", { name: "任务步骤" });
     const [notice, terms] = within(tasks).getAllByRole("listitem");
     expect(notice).toHaveTextContent("查发布公告待执行");
     expect(notice).not.toHaveAttribute("aria-current");
     expect(terms).toHaveAttribute("aria-current", "step");
-    expect(within(terms).getByText("预期结果：找到官方生效日期")).toBeVisible();
-    expect(within(terms).getByText("依赖步骤：查发布公告")).toBeVisible();
-    expect(screen.getByRole("status")).toHaveTextContent("正在进行：查生效条款");
+    expect(screen.getByRole("status")).toHaveTextContent("查生效条款");
 
     const check = event("evidence", "正在执行 task_evidence_check", {
       tool_name: "task_evidence_check", status: "running", data: { step_id: "terms" }
@@ -137,27 +131,24 @@ describe("RunProcess", () => {
       check
     );
     view.rerender(<RunProcess streaming agent={run({ events: [...events] })} />);
-    expect(screen.getByRole("status")).toHaveTextContent("正在核对任务结果");
+    expect(screen.getByRole("status")).toHaveTextContent("查发布公告");
     expect(notice).toHaveTextContent("查发布公告待执行");
-    expect(tasks).toHaveTextContent("已完成 1/2");
 
     const gap = "缺少官方生效日期";
     const decision = "证据不足，准备交付部分结果";
     events.push({ ...check, status: "done", message: gap,
       data: { step_id: "notice", decision: "partial", gap, query: "内部查询建议" } });
     view.rerender(<RunProcess streaming agent={run({ events: [...events] })} />);
-    expect(screen.getByRole("status")).toHaveTextContent(decision);
+    expect(screen.getByRole("status")).toHaveTextContent("查发布公告");
     expect(notice).toHaveTextContent("查发布公告待执行");
-    expect(tasks).toHaveTextContent("已完成 1/2");
-    const log = screen.getByRole("region", { name: "执行记录，可滚动查看" });
-    fireEvent.click(within(log).getByRole("button", { name: `展开${decision}的执行说明` }));
-    expect(within(log).getByText(`证据缺口：${gap}`)).toBeVisible();
+    const log = screen.getByRole("list", { name: "任务过程" });
+    expect(within(log).getByText(decision)).toBeVisible();
     expect(within(log).queryByText("内部查询建议")).not.toBeInTheDocument();
 
     const agent = run({ events, status: "failed", stop_reason: "partial_result",
       error: { code: "task_evidence_incomplete", message: gap, retryable: false } });
     view.rerender(<RunProcess streaming={false} agent={agent} content="已取得条款摘要。" />);
-    expect(screen.getByRole("button", { name: "展开思考与执行过程" })).toHaveTextContent("部分结果");
+    expect(screen.getByRole("region", { name: "思考与执行过程" }).querySelector(".run-trace-summary")).toHaveTextContent("部分结果");
     expect(screen.getByText(gap)).toBeVisible();
     expect(screen.queryByText("生成失败")).not.toBeInTheDocument();
   });
@@ -172,22 +163,22 @@ describe("RunProcess", () => {
       tool_name: "agent_planner", data: { evidence_replan: true, plan: { steps: [original, added] } }
     });
     render(<RunProcess streaming agent={run({ events: [check, planner] })} />);
-    expect(screen.getByRole("status")).toHaveTextContent("已按证据缺口调整计划");
-    const tasks = screen.getByRole("region", { name: "任务步骤" });
+    expect(screen.getByRole("status")).toHaveTextContent("查生效条款");
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    const tasks = screen.getByRole("list", { name: "任务步骤" });
     expect(within(tasks).getAllByRole("listitem")[1]).toHaveTextContent("查生效条款待执行");
-    expect(tasks).toHaveTextContent("已完成 1/2");
   });
 
   it("shows a partial evidence result when the run finishes with a verified subset", () => {
     const check = event("check", "证据不足，正在整理可核实的结果", { tool_name: "web_evidence_check", data: { decision: "partial" } });
     const view = render(<RunProcess streaming agent={run({ events: [check] })} />);
-    expect(screen.getByRole("status")).toHaveTextContent(check.message);
+    expect(screen.getByRole("status")).toHaveTextContent("正在处理");
     const agent = run({
       events: [check], status: "failed", stop_reason: "partial_result",
       error: { code: "web_evidence_incomplete", message: "缺少官方发布日期", retryable: false }
     });
     view.rerender(<RunProcess streaming={false} agent={agent} content="仍待核实：缺少官方发布日期。" />);
-    expect(screen.getByRole("button", { name: "展开思考与执行过程" })).toHaveTextContent("部分结果");
+    expect(screen.getByRole("region", { name: "思考与执行过程" }).querySelector(".run-trace-summary")).toHaveTextContent("部分结果");
     expect(screen.queryByText("生成失败")).not.toBeInTheDocument();
   });
 
@@ -203,27 +194,26 @@ describe("RunProcess", () => {
       event("later", "重规划未通过", { tool_name: "agent_planner", status: "failed" })
     ];
     const view = render(<RunProcess streaming agent={run({ events })} />);
-    const live = screen.getByRole("region", { name: "任务步骤" });
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    const live = screen.getByRole("list", { name: "任务步骤" });
     expect(within(live).getByRole("listitem")).toHaveTextContent("替代计划待执行");
-    expect(live).toHaveTextContent("已完成 0/1");
     expect(within(live).queryByText("原计划")).not.toBeInTheDocument();
 
     const plan = { goal: "查证", route: "web", requires_confirmation: false, steps: [{ ...replacement, status: "blocked" as const }] };
     const lateSearch = event("retry", "补查已完成", { tool_name: "search_public_web" });
     view.rerender(<RunProcess streaming={false} agent={run({ events: [...events, lateSearch], plan })} />);
     fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
-    const terminal = screen.getByRole("region", { name: "任务步骤" });
+    const terminal = screen.getByRole("list", { name: "任务步骤" });
     expect(within(terminal).getByRole("listitem")).toHaveTextContent("替代计划受阻");
-    expect(terminal).toHaveTextContent("已完成 0/1");
   });
 
-  it("animates a decorative status and updates only a real elapsed time", () => {
+  it("shows a decorative spinner without a running timer", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-24T09:00:00Z"));
     const view = render(<RunProcess streaming agent={run({ started_at: "2026-11-24T09:00:00Z" })} />);
-    expect(view.container.querySelector(".run-loading-indicator")).toHaveAttribute("aria-hidden", "true");
+    expect(view.container.querySelector("[data-status=running] [data-slot=trace-icon]")).toHaveAttribute("aria-hidden", "true");
     act(() => vi.advanceTimersByTime(2000));
-    expect(screen.getByText("已用时 2s")).toBeVisible();
+    expect(screen.queryByText(/已用时/)).not.toBeInTheDocument();
     expect(screen.getByRole("status")).not.toHaveTextContent("已用时");
     view.rerender(<RunProcess streaming={false} />);
     expect(view.container).toBeEmptyDOMElement();
@@ -231,31 +221,31 @@ describe("RunProcess", () => {
   it("shows live internal phases immediately without adding empty execution nodes", () => {
     const classify = event("model-stage-classify", "正在理解你的请求", { tool_name: "agent_run_state", status: "running", data: { stage: "classify" } });
     const view = render(<RunProcess streaming agent={run({ events: [classify] })} />);
-    expect(screen.getByRole("status")).toHaveTextContent("分析任务 · 正在理解你的请求");
-    expect(screen.getByRole("region", { name: "分析任务" })).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("正在分析");
+    expect(screen.getByRole("button", { name: "展开思考与执行过程" })).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
     const plan = event("model-stage-plan", "正在规划步骤", { tool_name: "agent_run_state", status: "running", data: { stage: "plan" } });
     view.rerender(<RunProcess streaming agent={run({ events: [classify, { ...classify, status: "done" }, plan] })} />);
-    expect(screen.getByRole("status")).toHaveTextContent("规划步骤 · 正在规划步骤");
-    expect(screen.getByRole("region", { name: "规划步骤" })).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("正在规划");
+    expect(screen.getByRole("list", { name: "任务过程" })).toBeVisible();
     const past = [{ ...classify, status: "done" as const, message: "已理解请求" }, { ...plan, status: "done" as const, message: "已完成规划" }];
     view.rerender(<RunProcess streaming agent={run({ events: past })} />);
-    expect(screen.getByRole("status")).toHaveClass("sr-only");
-    expect(screen.getByRole("button", { name: "收起思考与执行过程" })).toHaveTextContent("思考与执行过程");
+    expect(screen.getByRole("status")).toHaveTextContent("正在处理");
     expect(screen.queryByText("尚未收到当前步骤进度")).not.toBeInTheDocument();
     const call = event("model-stage-execute", "正在等待模型响应", { tool_name: "agent_run_state", status: "running", data: { stage: "execute" } });
     view.rerender(<RunProcess streaming agent={run({ events: [...past, call] })} />);
-    expect(screen.getByRole("status")).toHaveTextContent("执行任务 · 正在等待模型响应");
+    expect(screen.getByRole("status")).toHaveTextContent("正在处理");
     view.rerender(<RunProcess streaming agent={run({ events: [...past, call] })} content="这是回答" />);
-    expect(screen.getByRole("status")).toHaveTextContent("执行任务 · 正在生成回复");
+    expect(screen.getByRole("status")).toHaveTextContent("正在处理");
   });
 
-  it("shows only the loading indicator before the first progress event", () => {
+  it("shows an inline loading status without a disclosure before the first progress event", () => {
     render(<RunProcess streaming />);
     const process = screen.getByRole("region", { name: "思考与执行过程" });
     expect(within(process).queryByRole("button")).not.toBeInTheDocument();
-    expect(process.querySelector(".run-loading-indicator")).toBeInTheDocument();
-    expect(within(process).getByRole("status")).toHaveClass("sr-only");
-    expect(within(process).getByRole("status")).toHaveTextContent("请求进行中");
+    expect(process.querySelector("[data-status=running] [data-slot=trace-icon]")).toBeInTheDocument();
+    expect(within(process).getByRole("status")).toBeVisible();
+    expect(within(process).getByRole("status")).toHaveTextContent("正在分析");
     expect(process).not.toHaveTextContent("尚未收到当前步骤进度");
     expect(screen.queryByText("等待模型响应…")).not.toBeInTheDocument();
     expect(process).not.toHaveTextContent("已用时");
@@ -267,30 +257,32 @@ describe("RunProcess", () => {
     expect(screen.getByRole("status")).toHaveTextContent("正在读取知识库");
     const agent = run({ events: [read, { ...read, status: "done", message: "已读取知识库" }] });
     view.rerender(<RunProcess streaming agent={agent} />);
-    expect(screen.getByRole("status")).toHaveClass("sr-only");
-    expect(screen.getByRole("button", { name: "收起思考与执行过程" })).toHaveTextContent("思考与执行过程");
+    expect(screen.getByRole("status")).toHaveTextContent("正在处理");
     expect(screen.queryByText("尚未收到当前步骤进度")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
     expect(screen.getByText("已读取知识库")).toBeVisible();
     view.rerender(<RunProcess streaming agent={agent} content="这是回答" />);
-    expect(screen.getByRole("status")).not.toHaveTextContent("正在生成回复");
+    expect(screen.getByRole("status")).toHaveTextContent("正在处理");
     const review = event("draft-review", "正在核对草稿", { tool_name: "delivery_validator", status: "running" });
     view.rerender(<RunProcess streaming agent={run({ events: [...agent.events, review] })} content="这是回答" />);
-    expect(screen.getByRole("status")).toHaveTextContent("核对与交付 · 正在核对草稿");
-    expect(within(screen.getByRole("region", { name: "核对与交付" })).getByText("正在核对草稿")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("正在核对草稿");
+    expect(within(screen.getByRole("list", { name: "任务过程" })).getByText("正在核对草稿")).toBeVisible();
   });
 
   it("shows the current activity in the header and its expandable record", () => {
     const agent = run({ events: [event("search", "正在检索公开资料", { tool_name: "search_public_web", status: "running" })] });
     render(<RunProcess streaming agent={agent} />);
-    expect(screen.getByRole("status")).toHaveTextContent("执行任务 · 正在检索公开资料");
-    expect(within(screen.getByRole("region", { name: "执行任务" })).getByText("正在检索公开资料")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("正在检索公开资料");
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    expect(within(screen.getByRole("list", { name: "任务过程" })).getByText("正在检索公开资料")).toBeVisible();
   });
 
   it("shows the specific tool task in the current execution header", () => {
     const agent = run({ events: [event("search", "正在检索：Python 异步任务", { tool_name: "search_public_web", status: "running" })] });
     render(<RunProcess streaming agent={agent} />);
-    expect(within(screen.getByRole("region", { name: "执行任务" })).getByText("正在检索：Python 异步任务")).toBeVisible();
-    expect(screen.getByRole("button", { name: "收起思考与执行过程" })).toHaveTextContent("Python 异步任务");
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    expect(within(screen.getByRole("list", { name: "任务过程" })).getByText("正在检索：Python 异步任务")).toBeVisible();
+    expect(screen.getByRole("region", { name: "思考与执行过程" }).querySelector(".run-trace-summary")).toHaveTextContent("Python 异步任务");
   });
 
   it("shows only the accessible waterfall animation during image generation", () => {
@@ -301,10 +293,10 @@ describe("RunProcess", () => {
     expect(screen.getByRole("status", { name: "正在生成图片" })).toHaveTextContent("");
     expect(view.container.querySelector(".image-generation-waterfall")).toHaveAttribute("aria-hidden", "true");
     expect(screen.queryByText("正在生成图片")).not.toBeInTheDocument();
-    expect(screen.queryByText("已用时 8s")).not.toBeInTheDocument();
+    expect(screen.queryByText("已用时 8 秒")).not.toBeInTheDocument();
     expect(view.container.querySelector(".spinning")).toBeNull();
     expect(screen.queryByRole("button", { name: /思考与执行过程/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "执行记录，可滚动查看" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "任务过程" })).not.toBeInTheDocument();
   });
 
   it("updates image progress in place and keeps the completed operation inspectable", () => {
@@ -326,7 +318,7 @@ describe("RunProcess", () => {
     const image = event("image", "成品已就绪", { tool_name: "image_generation", status: "done" });
     const review = event("review", "正在检查主体、构图和画面文字", { tool_name: "image_review", status: "running" });
     render(<RunProcess streaming agent={run({ events: [image, review] })} />);
-    expect(screen.getByRole("button", { name: "收起思考与执行过程" })).toHaveTextContent(review.message);
+    expect(screen.getByRole("region", { name: "思考与执行过程" }).querySelector(".run-trace-summary")).toHaveTextContent(review.message);
     expect(screen.queryByRole("status", { name: "正在生成图片" })).not.toBeInTheDocument();
   });
 
@@ -338,8 +330,7 @@ describe("RunProcess", () => {
     expect(view.container).toBeEmptyDOMElement();
     view.rerender(<RunProcess streaming={false} agent={run({ status: "failed", events: [thought, { ...image, status: "failed", message: "生图服务超时" }] })} />);
     fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
-    fireEvent.click(screen.getByRole("button", { name: "展开生图服务超时的执行说明" }));
-    expect(screen.getByText("原因：生图服务超时")).toBeVisible();
+    expect(within(screen.getByRole("list", { name: "任务过程" })).getByText("生图服务超时")).toBeVisible();
   });
 
   it("removes image animation as soon as stopping is requested and keeps the cancelled outcome", () => {
@@ -349,7 +340,7 @@ describe("RunProcess", () => {
     expect(view.container).toBeEmptyDOMElement();
     view.rerender(<RunProcess streaming stopping agent={agent} />);
     expect(view.container.querySelector(".image-generation-waterfall")).toBeNull();
-    expect(screen.getByRole("status")).toHaveTextContent("正在停止生成");
+    expect(screen.getByRole("status")).toHaveTextContent("正在停止");
     view.rerender(<RunProcess streaming={false} agent={{ ...agent, status: "cancelled", duration_ms: 3000 }} />);
     expect(screen.getByText("已停止")).toBeVisible();
     expect(view.container.querySelector(".image-generation-waterfall")).toBeNull();
@@ -363,6 +354,7 @@ describe("RunProcess", () => {
       event("read", "已读取项目资料", { tool_name: "get_library_context" }),
       event("thought-2", "Now decide what to answer.")
     ] })} />);
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
     expect(screen.getByText("已读取项目资料")).toBeVisible();
     expect(view.container.querySelector(".run-process-thought")).toBeNull();
     expect(view.container.textContent).not.toMatch(/Internal reasoning|Private deliberation|Now decide|已识别为/);
@@ -370,7 +362,7 @@ describe("RunProcess", () => {
 
   it("uses only a thinking status when no action has started", () => {
     render(<RunProcess streaming agent={run({ events: [event("thought", "Unfiltered deliberation", { status: "running" })] })} />);
-    expect(screen.getByRole("status")).toHaveTextContent("正在思考");
+    expect(screen.getByRole("status")).toHaveTextContent("正在分析");
     expect(screen.queryByText("Unfiltered deliberation")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /思考与执行过程/ })).not.toBeInTheDocument();
   });
@@ -393,7 +385,7 @@ describe("RunProcess", () => {
     expect(screen.getAllByText("已读取项目资料")).toHaveLength(2);
   });
 
-  it("summarizes only distinct visible execution records and keeps their details expandable", () => {
+  it("shows public execution records as plain rows inside a single disclosure", () => {
     const search = event("search", "正在搜索资料", { tool_name: "search_public_web", status: "running" });
     render(<RunProcess streaming={false} agent={run({ duration_ms: 3200, events: [
       search,
@@ -403,23 +395,23 @@ describe("RunProcess", () => {
       event("write", "写入被阻止", { tool_name: "agent_tool", status: "blocked" })
     ] })} />);
     const toggle = screen.getByRole("button", { name: "展开思考与执行过程" });
-    expect(toggle).toHaveTextContent("用时 3.2s");
-    expect(toggle).toHaveAccessibleDescription("3 条执行记录 · 1 条失败 · 1 条受阻");
-    expect(screen.queryByRole("region", { name: "执行记录，可滚动查看" })).not.toBeInTheDocument();
+    expect(screen.getByText("· 用时 3.2 秒")).toBeVisible();
+    expect(toggle).not.toHaveTextContent(/执行记录|失败|受阻/);
+    expect(screen.queryByRole("list", { name: "任务过程" })).not.toBeInTheDocument();
     fireEvent.click(toggle);
-    const log = screen.getByRole("region", { name: "执行记录，可滚动查看" });
+    const log = screen.getByRole("list", { name: "任务过程" });
     expect(within(log).getByText("已读取知识库")).toBeVisible();
-    fireEvent.click(within(log).getByRole("button", { name: "展开搜索超时的执行说明" }));
-    expect(within(log).getByText("原因：搜索超时")).toBeVisible();
+    expect(within(log).getByText("搜索超时")).toBeVisible();
+    expect(within(log).queryByRole("button")).not.toBeInTheDocument();
   });
 
   it("keeps the user's collapsed choice while live events update", () => {
     const agent = run({ events: [event("read", "已读取资料", { tool_name: "get_library_context" })] });
     const view = render(<RunProcess agent={agent} streaming />);
-    fireEvent.click(screen.getByRole("button", { name: "收起思考与执行过程" }));
+    expect(screen.getByRole("button", { name: "展开思考与执行过程" })).toHaveAttribute("aria-expanded", "false");
     view.rerender(<RunProcess agent={{ ...agent, events: [event("read", "已读取两份资料", { tool_name: "get_library_context" })] }} streaming />);
     expect(screen.getByRole("button", { name: "展开思考与执行过程" })).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByText("已读取两份资料")).not.toBeVisible();
+    expect(screen.queryByText("已读取两份资料")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
     expect(screen.getByText("已读取两份资料")).toBeVisible();
   });
@@ -427,10 +419,11 @@ describe("RunProcess", () => {
   it("collapses when the run ends, freezes its duration and keeps its process available", () => {
     const agent = run({ events: [event("read", "已读取资料", { tool_name: "get_library_context" })] });
     const view = render(<RunProcess agent={agent} streaming />);
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
     view.rerender(<RunProcess agent={{ ...agent, duration_ms: 389_000 }} streaming={false} />);
     const process = screen.getByRole("region", { name: "思考与执行过程" });
-    expect(screen.getByRole("button", { name: "展开思考与执行过程" })).toHaveTextContent("用时 389s");
-    expect(screen.getByText("已读取资料")).not.toBeVisible();
+    expect(screen.getByRole("region", { name: "思考与执行过程" }).querySelector(".run-trace-summary")).toHaveTextContent("用时 6 分 29 秒");
+    expect(screen.queryByText("已读取资料")).not.toBeInTheDocument();
     expect(process.querySelector(".spinning")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
     expect(screen.getByText("已读取资料")).toBeVisible();
@@ -444,8 +437,8 @@ describe("RunProcess", () => {
     const agent = run({ status, duration_ms: 8_000, events: [event("search", "正在检索资料", { tool_name: "search_library", status: "running" })] });
     const view = render(<RunProcess agent={agent} streaming={false} />);
     const toggle = screen.getByRole("button", { name: "展开思考与执行过程" });
-    expect(toggle).toHaveTextContent("用时 8s");
-    expect(within(toggle).getAllByText(label)).toHaveLength(1);
+    expect(screen.getAllByText(label)).toHaveLength(1);
+    expect(screen.queryByText(/用时 8 秒/)).not.toBeInTheDocument();
     expect(view.container.querySelector(".spinning")).not.toBeInTheDocument();
     fireEvent.click(toggle);
     expect(screen.getByText("检索资料")).toBeVisible();
@@ -463,7 +456,7 @@ describe("RunProcess", () => {
   it("does not invent elapsed time for historical messages without run timing", () => {
     const agent = run({ events: [event("read", "已读取资料", { tool_name: "get_library_context" })] });
     render(<RunProcess agent={agent} streaming={false} />);
-    expect(screen.getByRole("button", { name: "展开思考与执行过程" })).toHaveTextContent("思考与执行过程");
+    expect(screen.getByText("已完成")).toBeVisible();
     expect(screen.queryByText(/用时/)).not.toBeInTheDocument();
   });
 
@@ -471,52 +464,40 @@ describe("RunProcess", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-11T03:00:00Z"));
     render(<RunProcess agent={run({ duration_ms: 61_500 })} streaming={false} />);
-    expect(screen.getByRole("button", { name: "展开思考与执行过程" })).toHaveTextContent("用时 61.5s");
+    expect(screen.getByRole("region", { name: "思考与执行过程" }).querySelector(".run-trace-summary")).toHaveTextContent("用时 1 分 2 秒");
     act(() => vi.advanceTimersByTime(120_000));
-    expect(screen.getByRole("button", { name: "展开思考与执行过程" })).toHaveTextContent("用时 61.5s");
+    expect(screen.getByRole("region", { name: "思考与执行过程" }).querySelector(".run-trace-summary")).toHaveTextContent("用时 1 分 2 秒");
   });
 
-  it("uses the run's start time without resetting elapsed time when the activity changes", () => {
+  it("omits the running timer as activity changes", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-11T03:00:11Z"));
     const agent = run({ started_at: "2026-10-11T03:00:00Z", events: [event("search", "正在查阅公开资料", { tool_name: "search_public_web", status: "running" })] });
     const view = render(<RunProcess agent={agent} streaming />);
-    expect(screen.getByText("已用时 11s")).toBeInTheDocument();
+    expect(screen.queryByText(/已用时/)).not.toBeInTheDocument();
     act(() => vi.advanceTimersByTime(4_000));
     const execute = event("execute", "正在等待模型响应", { tool_name: "agent_run_state", status: "running", data: { stage: "execute" } });
     view.rerender(<RunProcess agent={{ ...agent, events: [event("search", "已完成查阅", { tool_name: "search_public_web" }), execute] }} streaming content="回答正在生成" />);
-    expect(screen.getByRole("status")).toHaveTextContent("执行任务 · 正在生成回复");
-    expect(screen.getByText("已用时 15s")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("正在处理");
+    expect(screen.queryByText(/已用时/)).not.toBeInTheDocument();
     act(() => vi.advanceTimersByTime(2_000));
-    expect(screen.getByText("已用时 17s")).toBeInTheDocument();
+    expect(screen.queryByText(/已用时/)).not.toBeInTheDocument();
   });
 
   it("shows the stop request in the same process header", () => {
     const view = render(<RunProcess streaming stopping />);
     const process = screen.getByRole("region", { name: "思考与执行过程" });
-    expect(within(process).getByRole("status")).toHaveTextContent("正在停止生成");
-    expect(screen.getAllByText("正在停止生成")).toHaveLength(1);
+    expect(within(process).getByRole("status")).toHaveTextContent("正在停止");
+    expect(screen.getAllByText("正在停止")).toHaveLength(1);
     view.rerender(<RunProcess agent={run({ status: "cancelled", duration_ms: 3_000 })} streaming={false} />);
     expect(process.querySelector(".spinning")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "展开思考与执行过程" })).toHaveTextContent("已停止");
+    expect(screen.getByRole("region", { name: "思考与执行过程" }).querySelector(".run-trace-summary")).toHaveTextContent("已停止");
   });
 });
 
 
 describe("execution record interaction", () => {
-  it("collapses the previous node when another one is selected", () => {
-    render(<RunProcess streaming agent={run({ events: [
-      event("a", "已检索甲", { tool_name: "search_public_web", data: { query: "甲", sources: [] } }),
-      event("b", "已检索乙", { tool_name: "search_public_web", data: { query: "乙", sources: [] } })
-    ] })} />);
-    fireEvent.click(screen.getByRole("button", { name: "展开已检索甲的执行说明" }));
-    expect(screen.getByText("检索：甲")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "展开已检索乙的执行说明" }));
-    expect(screen.queryByText("检索：甲")).not.toBeInTheDocument();
-    expect(screen.getByText("检索：乙")).toBeVisible();
-  });
-
-  it("merges historical citation repair rounds into one node and identifies the failing stage", () => {
+  it("keeps the citation failure in the public timeline", () => {
     const reason = "来源引用修正未返回有效补丁，已保留原始草稿";
     render(<RunProcess streaming={false} content="保留的草稿" agent={run({ status: "failed", duration_ms: 182200,
       error: { code: "citation_validation_failed", message: reason, retryable: false }, events: [
@@ -528,10 +509,7 @@ describe("execution record interaction", () => {
     fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
     expect(screen.getAllByText("核对引用未通过")).toHaveLength(1);
     expect(screen.queryByText(/检查：/)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "展开核对引用未通过的执行说明" }));
-    expect(screen.getByText("检查：回答未附本轮来源链接")).toBeVisible();
-    expect(screen.getByText(`原因：${reason}`)).toBeVisible();
-    expect(screen.getByText("处理：原始草稿已保留，来源引用尚未核验。")).toBeVisible();
+    expect(within(screen.getByRole("list", { name: "任务过程" })).queryByRole("button")).not.toBeInTheDocument();
   });
 
   it("does not repeat the draft warning already present in the answer", () => {
@@ -541,105 +519,33 @@ describe("execution record interaction", () => {
     expect(screen.queryByText(/展开执行节点可查看原因/)).not.toBeInTheDocument();
   });
 
-  it("never renders a paused-follow hint or jump button in the execution record", () => {
-    const view = render(<RunProcess streaming agent={run({ events: [event("read", "已读取资料", { tool_name: "get_library_context", data: { sources: [] } })] })} />);
-    expect(screen.getByRole("region", { name: "执行记录，可滚动查看" })).toBeVisible();
-    expect(view.container.querySelector(".run-process-followbar")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "收起思考与执行过程" }));
+  it("updates the public row without rendering tool payloads or per-row controls", () => {
+    const running = event("search", "正在检索甲", { tool_name: "search_public_web", status: "running", data: { arguments: { api_key: "private-key" } } });
+    const view = render(<RunProcess streaming agent={run({ events: [running] })} />);
     fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
-    expect(view.container.querySelector(".run-process-followbar")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "展开已读取资料的执行说明" }));
-    expect(view.container.querySelector(".run-process-followbar")).toBeNull();
-    expect(screen.queryByText("已暂停跟随")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /回到最新/ })).not.toBeInTheDocument();
+    const log = screen.getByRole("list", { name: "任务过程" });
+    expect(within(log).getByText("正在检索甲")).toBeVisible();
+    const done = { ...running, status: "done", message: "已检索甲", data: { debug: "private-debug" } };
+    view.rerender(<RunProcess streaming agent={run({ events: [running, done] })} />);
+    expect(within(log).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(log).getByText("已检索甲")).toBeVisible();
+    expect(within(log).queryByRole("button")).not.toBeInTheDocument();
+    expect(view.container.textContent).not.toMatch(/private-key|private-debug|api_key/);
   });
 
-  it("preserves reading position and resumes following after scrolling back to the latest", () => {
-    const a = event("a", "已读取资料", { tool_name: "get_library_context", data: { sources: [] } });
-    const view = render(<RunProcess streaming agent={run({ events: [a] })} />);
-    const records = screen.getByRole("region", { name: "执行记录，可滚动查看" });
-    let height = 600;
-    Object.defineProperties(records, { scrollHeight: { get: () => height }, clientHeight: { value: 200 } });
-    const b = event("b", "正在检索 A", { tool_name: "search_public_web", status: "running", data: { arguments: { query: "A" } } });
-    view.rerender(<RunProcess streaming agent={run({ events: [a, b] })} />);
-    expect(records.scrollTop).toBe(600);
-    records.scrollTop = 90;
-    fireEvent.scroll(records);
-    const c = event("c", "已核对引用", { tool_name: "citation_validator" });
-    height = 800;
-    view.rerender(<RunProcess streaming agent={run({ events: [a, b, c] })} />);
-    expect(records.scrollTop).toBe(90);
-    view.rerender(<RunProcess streaming agent={run({ events: [a, { ...b, status: "done" }, c] })} />);
-    expect(records.scrollTop).toBe(90);
-    records.scrollTop = 800;
-    fireEvent.scroll(records);
-    fireEvent.click(screen.getByRole("button", { name: "展开已读取资料的执行说明" }));
-    height = 900;
-    const d = event("d", "正在生成回答", { tool_name: "model_provider", status: "running" });
-    view.rerender(<RunProcess streaming agent={run({ events: [a, b, c, d] })} />);
-    expect(records.scrollTop).toBe(800);
-    expect(screen.getByRole("button", { name: "收起已读取资料的执行说明" })).toHaveAttribute("aria-expanded", "true");
-    records.scrollTop = 700;
-    fireEvent.scroll(records);
-    expect(view.container.querySelector(".run-process-followbar")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "收起思考与执行过程" }));
-    view.rerender(<RunProcess streaming agent={run({ events: [a, b, c, { ...d, message: "正在生成最终回答" }] })} />);
-    expect(screen.getByRole("button", { name: "展开思考与执行过程" })).toHaveTextContent("正在生成最终回答");
-    expect(records).not.toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
-    expect(records.scrollTop).toBe(900);
-  });
-
-  it("opens only the selected call and updates its result without exposing raw payloads", () => {
-    const a = event("a", "正在检索甲", { tool_name: "search_public_web", status: "running", data: { arguments: { query: "甲", api_key: "secret-key" }, debug: "private-debug" } });
-    const b = event("b", "已检索乙", { tool_name: "search_public_web", data: { query: "乙", sources: [{ title: "乙来源", url: "https://example.com/b", content: "private-body" }] } });
-    const view = render(<RunProcess streaming agent={run({ events: [a, b] })} />);
-    fireEvent.click(screen.getByRole("button", { name: "展开正在检索甲的执行说明" }));
-    expect(screen.getByText("检索：甲")).toBeVisible();
-    expect(screen.queryByText("正在等待返回结果。")).not.toBeInTheDocument();
-    expect(screen.queryByText("检索：乙")).not.toBeInTheDocument();
-    const done = { ...a, status: "done", message: "已检索甲", data: { sources: [{ title: "甲来源", url: "https://example.com/a" }] } };
-    view.rerender(<RunProcess streaming agent={run({ events: [a, done, b] })} />);
-    expect(screen.getByRole("button", { name: "收起已检索甲的执行说明" })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText("检索：甲")).toBeVisible();
-    expect(screen.getByText("找到 1 条公开来源：甲来源")).toBeVisible();
-    expect(view.container.textContent).not.toMatch(/secret-key|private-debug|private-body|https:\/\/example|api_key/);
-    expect(screen.queryByText("详情")).not.toBeInTheDocument();
-  });
-
-  it("ticks from the real node start, freezes recorded seconds and removes the loading indicator at completion", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-10-15T00:00:00.800Z"));
-    const a = event("a", "正在读取资料", { tool_name: "get_library_context", status: "running", started_at: "2026-10-15T00:00:00Z" });
-    const view = render(<RunProcess streaming agent={run({ events: [a] })} />);
-    expect(screen.getByText("已用 0.8s")).toBeVisible();
-    expect(view.container.querySelectorAll(".run-loading-indicator")).toHaveLength(1);
-    expect(view.container.querySelectorAll(".is-current-execution")).toHaveLength(1);
-    act(() => vi.advanceTimersByTime(2000));
-    expect(screen.getByText("已用 2.8s")).toBeVisible();
-    view.rerender(<RunProcess streaming={false} agent={run({ duration_ms: 2800, events: [{ ...a, status: "done", message: "已读取资料", duration_ms: 2800 }] })} />);
-    expect(view.container.querySelector(".is-current-execution")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
-    expect(screen.getByText("2.8s")).toBeVisible();
-    act(() => vi.advanceTimersByTime(60_000));
-    expect(screen.getByText("2.8s")).toBeVisible();
-  });
-
-  it("keeps failed tools inspectable when the answer already contains their error", () => {
+  it("keeps failed tools in the timeline when the answer contains their error", () => {
     const error = "检索服务连接超时";
     render(<RunProcess streaming={false} content={error} agent={run({ status: "failed", error: { code: "timeout", message: error, retryable: true }, events: [event("a", error, { tool_name: "search_public_web", status: "failed", duration_ms: 4200 })] })} />);
     fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
-    expect(screen.getByText("4.2s")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "展开检索公开资料失败的执行说明" }));
-    expect(screen.getByText(`原因：${error}`)).toBeVisible();
+    expect(within(screen.getByRole("list", { name: "任务过程" })).getByText(error)).toBeVisible();
   });
 
-  it("shows the selected call's failure reason and missing history without borrowing the run error", () => {
+  it("shows the public failure message without borrowing an unrelated run error", () => {
     const a = event("a", "搜索连接超时", { tool_name: "search_public_web", status: "failed" });
     const b = event("b", "已读取资料", { tool_name: "get_library_context" });
     render(<RunProcess streaming agent={run({ error: { code: "other", message: "另一处错误", retryable: false }, events: [a, b] })} />);
-    fireEvent.click(screen.getByRole("button", { name: "展开搜索连接超时的执行说明" }));
-    expect(screen.getByText("原因：搜索连接超时")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    expect(screen.getByText("搜索连接超时")).toBeVisible();
     expect(screen.queryByRole("button", { name: "展开已读取资料的执行说明" })).not.toBeInTheDocument();
     expect(screen.getByText("已读取资料")).toBeVisible();
     expect(screen.queryByText("这次调用未保留更多说明。")).not.toBeInTheDocument();

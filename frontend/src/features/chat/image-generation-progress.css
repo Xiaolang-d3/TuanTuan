@@ -1,5 +1,7 @@
+@import "../../styles/creation-border-glow.css";
+
 /* 图片生成中占位：山脊和柔光等样式使用深色底，瀑布扫描使用主题底色。 */
-.image-generation-progress { --ig-bg: #14141b; --ig-radius: 16px; --ig-border-width: 1px; position: relative; width: 320px; max-width: 100%; aspect-ratio: 4 / 3; margin: 0; padding: 0; border: var(--ig-border-width) solid #2a2a36; border-radius: var(--ig-radius); background: var(--ig-bg); box-shadow: none; color: #8f8fa6; }
+.image-generation-progress { --ig-bg: #14141b; position: relative; width: 320px; max-width: 100%; aspect-ratio: 4 / 3; margin: 0; padding: 0; border: 1px solid #2a2a36; border-radius: 16px; background: var(--ig-bg); box-shadow: none; color: #8f8fa6; }
 .image-generation-progress > * { pointer-events: none; }
 .image-generation-ridge { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; }
 /* 柔光：三团模糊色块以滤色叠加；与山脊同用时整体减弱，避免盖过光线。 */
@@ -47,20 +49,9 @@
 .image-generation-icon-slot.is-top { top: 15%; }
 .image-generation-icon { display: block; width: 100%; height: 100%; }
 @keyframes image-generation-breathe { 50% { opacity: .75; transform: scale(1.08); } }
-/* 光晕和描边对齐卡片外沿，逐层继承圆角，光束轨迹使用同一半径。 */
-.image-generation-edge { position: absolute; inset: calc(-1 * var(--ig-border-width)); border-radius: inherit; }
-.image-generation-edge span { position: absolute; inset: 0; border: 2px solid transparent; border-radius: inherit; -webkit-mask: linear-gradient(#000 0 0) padding-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) padding-box exclude, linear-gradient(#000 0 0); }
-.image-generation-edge span.is-halo { border-width: 4px; opacity: .8; filter: blur(9px); }
-/* 对称光斑只沿路径平移，避免转角时光带旋转造成亮度突变。 */
-.image-generation-edge i { position: absolute; width: 120px; aspect-ratio: 1; background: radial-gradient(circle closest-side, #22d3ee, #8b5cf6 42%, transparent 100%); offset-path: inset(0 round var(--ig-radius)); offset-rotate: 0deg; animation: image-generation-beam 5s linear infinite; }
-.image-generation-progress.is-waterfall .image-generation-edge i {
-  background: radial-gradient(circle closest-side, var(--color-brand-strong), currentColor 42%, transparent 100%);
-}
-.image-generation-edge i + i { animation-delay: -2.5s; }
-@keyframes image-generation-beam { from { offset-distance: 0%; } to { offset-distance: 100%; } }
-/* 减少动态效果：光束、柔光、图标静止，扫描光带隐藏，山脊只绘制一帧。 */
+/* 减少动态效果：柔光、图标静止，扫描光带隐藏，山脊只绘制一帧。 */
 @media (prefers-reduced-motion: reduce) {
-  .image-generation-edge i, .image-generation-glow i, .image-generation-icon-slot { animation: none; }
+  .image-generation-glow i, .image-generation-icon-slot { animation: none; }
   .image-generation-scan, .image-generation-waterfall::after { display: none; }
 }
-@media (forced-colors: active) { .image-generation-progress { border-color: CanvasText; } .image-generation-edge { display: none; } }
+@media (forced-colors: active) { .image-generation-progress { border-color: CanvasText; } .image-generation-progress::after { display: none; } }

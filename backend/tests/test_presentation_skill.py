@@ -333,9 +333,10 @@ def test_online_ag_ui_request_queues_job_visible_to_presentation_card(tmp_path, 
         assert upload.status_code in {200, 201}, upload.text
         attachment_id = upload.json()["id"]
         assert client.post(f"/attachments/{attachment_id}/parse", data={"mode": "fast"}).status_code == 200
+        request = "仅使用上传的资料，帮我制作一份5页PPT，介绍季度产品复盘" if render_file else "帮我制作一份5页PPT，介绍季度产品复盘"
         response = client.post("/ag-ui", json={
             "threadId": str(conversation_id), "runId": "ppt-chat-run", "state": {},
-            "messages": [{"id": "user-ppt", "role": "user", "content": "帮我制作一份5页PPT，介绍季度产品复盘"}],
+            "messages": [{"id": "user-ppt", "role": "user", "content": request}],
             "tools": [], "context": [], "forwardedProps": {"skillId": None, "attachmentIds": [attachment_id]},
         })
         assert response.status_code == 200
@@ -345,6 +346,7 @@ def test_online_ag_ui_request_queues_job_visible_to_presentation_card(tmp_path, 
         assert job["kind"] == "ppt.quick_generate" and job["status"] == "queued"
         assert job["source_count"] == 1
         assert job["id"] in response.text
+        assert "delivery_pending" in response.text
         if not render_file:
             return
 
@@ -373,3 +375,22 @@ def test_online_ag_ui_request_queues_job_visible_to_presentation_card(tmp_path, 
         deck = Presentation(BytesIO(download.content))
         assert len(deck.slides) == 5
         assert any(shape.has_text_frame and shape.text == "本季度已发布主版本" for shape in deck.slides[1].shapes)
+
+        from app.agent.completion import verify_contract
+        from app.domain.agent import AgentMessage, CompletionCriterion, TaskContract
+        from app.workspace import use_workspace
+
+        contract = TaskContract(objective=request, criteria=(
+            CompletionCriterion(id="pptx", kind="presentation", requirement="可访问的 PPTX 文件"),
+        ))
+        messages = [AgentMessage(role="tool", tool_call_id="ppt", payload={
+            "tool_name": "create_presentation", "status": "done", "job": job,
+        }), AgentMessage(role="tool", tool_call_id="check-ppt", payload={
+            "tool_name": "get_presentation", "status": "done", "job": {**job, "status": "succeeded"},
+        })]
+        with use_workspace(user_id, ensure_workspace(user_id)):
+            result, = verify_contract(contract, [], messages, {"create_presentation"}, {}, conversation_id=conversation_id)
+            assert result.status == "satisfied" and result.method == "artifact_digest"
+            assert result.references == (f"{item['id']}:{item['version']}",)
+            inaccessible, = verify_contract(contract, [], messages, {"create_presentation"}, {}, conversation_id=-1)
+            assert inaccessible.status == "unsatisfied" and inaccessible.method == "receipt"

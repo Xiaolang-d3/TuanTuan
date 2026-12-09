@@ -21,8 +21,6 @@ class JobService:
             raise JobConflict("PPT 任务必须通过专用制作入口创建")
         if kind == "document.review":
             raise JobConflict("全文审阅任务必须通过专用入口创建")
-        if kind == "document.export":
-            raise JobConflict("文档导出任务必须通过专用入口创建")
         if kind not in self.handlers:
             raise JobConflict("此任务的执行适配器尚未就绪")
         snapshot = snapshot or bind_extensions(context)

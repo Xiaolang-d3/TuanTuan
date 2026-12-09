@@ -11,8 +11,6 @@ import { useWeixinBot } from '../features/chat/useWeixinBot';
 import { useWeixinStatus } from '../features/chat/useWeixinStatus';
 import { ExtensionPreviewProvider } from "../features/extensions/ExtensionPreviewContext";
 import { LocalCitationProvider } from "../features/chat/LocalCitation";
-import { createDocumentService, type DocumentService, type SavedDocument } from "../features/chat/document-service";
-import { DocumentLibraryDialog } from "../features/chat/DocumentLibraryDialog";
 import { PageLoading } from "../components/PageLoading";
 import { downloadConversationMarkdown } from "../features/chat/conversationActions";
 import { useImageEdits } from "../features/chat/useImageEdits";
@@ -147,14 +145,6 @@ export function App({
   const fetchJson = useMemo(() => createApiClient(apiBase, accessToken), [apiBase, accessToken]);
   const imageStudioApi = useMemo(() => createImageStudioApi(apiBase, accessToken, fetchJson), [apiBase, accessToken, fetchJson]);
   const documentReviewService = useMemo(() => createDocumentReviewService(apiBase, accessToken), [apiBase, accessToken]);
-  const documentService = useMemo(() => createDocumentService(apiBase, accessToken), [apiBase, accessToken]);
-  const documentOwner = useRef(documentService); documentOwner.current = documentService;
-  const documentContinuation = useRef<{ service: DocumentService; documentId: string; version: number; conversationId: number | null; key: string } | null>(null);
-  const continuingDocument = useRef<symbol | null>(null);
-  const [documentsOpen, setDocumentsOpen] = useState(false);
-  const [initialDocumentId, setInitialDocumentId] = useState<string | null>(null);
-  const documentCreation = useRef<AbortController | null>(null);
-  useEffect(() => () => { documentCreation.current?.abort(); documentCreation.current = null; }, [documentService]);
   const voiceInput = useMemo(() => createVoiceInputService(fetchJson), [fetchJson]);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [avatarEpoch, setAvatarEpoch] = useState(0);
@@ -527,10 +517,7 @@ export function App({
   function openCreationRecord(record: Pick<CreationRecord, "kind" | "id" | "conversation_id">) {
     const intent = ++recordNavigation.current;
     if (record.kind === "image") navigateRoute({ section: "images", taskId: record.id });
-    else if (record.kind === "document") {
-      setInitialDocumentId(record.id);
-      setDocumentsOpen(true);
-    } else if (record.conversation_id !== null) {
+    else if (record.conversation_id !== null) {
       const conversationId = record.conversation_id;
       const origin = window.location.hash;
       const stillOpening = () => recordNavigation.current === intent && recordClient.current === fetchJson && window.location.hash === origin;
@@ -579,45 +566,6 @@ export function App({
     setLibraryAttachments({ conversationId: result.conversation.id, attachments: result.attachments });
     selectConversation(result.conversation.id);
     setNoticeMessage(`${result.attachments.length} 个文件已加入新对话，输入问题后发送`);
-  }
-
-  async function editChatDocument(messageId: number) {
-    if (documentCreation.current || !currentConversationId) return;
-    const service = documentService, conversationId = currentConversationId, controller = new AbortController();
-    documentCreation.current = controller;
-    try {
-      const manifest = await fetchJson<ArtifactManifest>(`/chat/messages/${messageId}/artifacts`, { signal: controller.signal });
-      const document = await service.create({ conversation_id: conversationId, message_id: messageId, snapshot: manifest.snapshot,
-        idempotency_key: `document:${conversationId}:${messageId}:${manifest.snapshot}` }, controller.signal);
-      if (controller.signal.aborted || documentOwner.current !== service || currentConversationIdRef.current !== conversationId) return;
-      setInitialDocumentId(document.document_id); setDocumentsOpen(true);
-    } catch (caught) {
-      if (!controller.signal.aborted && documentOwner.current === service) setErrorMessage(caught instanceof Error ? caught.message : "文档打开失败，请重试");
-    } finally { if (documentCreation.current === controller) documentCreation.current = null; }
-  }
-
-  async function continueDocument(document: SavedDocument, signal: AbortSignal) {
-    if (continuingDocument.current) throw new Error("正在准备文档对话，请稍候");
-    const service = documentService, token = Symbol(); continuingDocument.current = token;
-    let intent = documentContinuation.current;
-    if (!intent || intent.service !== service || intent.documentId !== document.document_id || intent.version !== document.version) {
-      intent = { service, documentId: document.document_id, version: document.version, conversationId: null, key: crypto.randomUUID() };
-      documentContinuation.current = intent;
-    }
-    try {
-      if (!intent.conversationId) {
-        const created = await fetchJson<Conversation>("/conversations", { method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: `继续修改 · ${document.title}`.slice(0, 60) }) });
-        intent.conversationId = created.id;
-      }
-      if (signal.aborted || documentOwner.current !== service) return;
-      const attachment = await service.attach(document.document_id, document.version, intent.conversationId, intent.key, signal);
-      await refreshConversations();
-      if (signal.aborted || documentOwner.current !== service) return;
-      setLibraryAttachments({ conversationId: intent.conversationId, attachments: [attachment] });
-      selectConversation(intent.conversationId);
-      setNoticeMessage(`文档 v${document.version} 已加入新对话，输入修改要求后发送`);
-      documentContinuation.current = null;
-    } finally { if (continuingDocument.current === token) continuingDocument.current = null; }
   }
 
   function openImageConversation(conversationId: number) {
@@ -707,7 +655,6 @@ export function App({
                 modelIssue={conversationModels.modelProfileUnavailable ? "所选模型不可用，请切换模型后发送。"
                   : conversationModels.modelSelectionFeedback?.kind === "error" ? conversationModels.modelSelectionFeedback.text : undefined}
                 onOpenVideo={() => navigateRoute({ section: "video" })}
-                onOpenDocuments={() => { setInitialDocumentId(null); setDocumentsOpen(true); }}
                 onOpenSkills={() => navigateRoute({ section: "skills" })}
                 voiceInput={voiceInput}
                 ready={databaseReady && !conversationModels.modelProfileUnavailable}
@@ -790,7 +737,6 @@ export function App({
             <MyFilesView
               workspaceActions={workspaceActions}
               documentReviewService={documentReviewService}
-              onOpenDocuments={() => { setInitialDocumentId(null); setDocumentsOpen(true); }}
               initialSourceId={openLibraryResultId}
               onInitialSourceConsumed={() => setOpenLibraryResultId(null)}
               editor={libraryEditor}
@@ -901,10 +847,6 @@ export function App({
         <Suspense fallback={<PageLoading label="正在加载对话…" />}>
           <ChatWorkspace
             documentReviewService={documentReviewService}
-            documentService={documentService}
-            onEditDocument={messageId => { void editChatDocument(messageId); }}
-            onContinueDocument={continueDocument}
-            onDocumentArchived={() => { void refreshLibrary(); }}
             density={activeView === "chat" ? "page" : "dock"}
             workspaceActions={activeView === "chat" ? workspaceActions : null}
             focused={activeView === "chat"}
@@ -1033,7 +975,6 @@ export function App({
         onOpenSource={openTaskSource} onOpenConfirmation={openTaskConfirmation} />}
       {databaseReady && searchScope === creationScope && <GlobalSearch key={creationScope} fetchJson={fetchJson}
         onClose={() => setSearchScope(null)} onOpen={openSearchHit} />}
-      {documentsOpen ? <DocumentLibraryDialog key={user.id ?? user.email} initialDocumentId={initialDocumentId} service={documentService} folders={libraryFolders} onClose={() => { setDocumentsOpen(false); setInitialDocumentId(null); }} onContinue={continueDocument} onArchived={() => { void refreshLibrary(); }} /> : null}
       {conversationDialog ? (
         <ConversationDialog
           dialog={conversationDialog}

@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
+
+from PIL import Image
 
 from app import db
 from app.agent.run_store import AgentRunStore
@@ -18,10 +23,13 @@ from app.agent.kernels.base import (
     validate_kernel_selection,
 )
 from app.agent.kernels.builtin import BuiltinKernelRuntime
+from app.chat import studio_generate
 from app.chat.conversations import create_conversation
 from app.chat.conversations import ensure_active_task
 from app.db import connect
-from app.domain import AgentRunResult, AgentStreamEvent
+from app.domain import AgentRunResult, AgentStreamEvent, ModelResponse
+from app.domain.agent import ModelImageOutput
+from app.models.openai_images import OpenAIImagesProvider
 from app.main import app
 from api_client import create_authenticated_client
 
@@ -123,6 +131,51 @@ class KernelRoutingTest(unittest.TestCase):
             self.assertIn("生成一张猫咪海报", proposals[2]["prompt"])
             self.assertTrue(all(row["assistant_message_id"] for row in proposals))
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM chat_image_operations").fetchone()[0], 0)
+
+    def test_conversation_submits_complete_image_brief_without_text_model(self) -> None:
+        conversation = create_conversation("多句画面描述")
+        prompt = (
+            "画一张等距视角的治愈系游戏场景。"
+            "暖色阁楼里有窗边书架、木地板和一张小床，一位角色坐在床上读书。"
+            "用细密线稿和柔和的午后阳光表现空间层次。"
+        )
+        image = BytesIO()
+        Image.new("RGB", (8, 8), "blue").save(image, "PNG")
+        output = ModelImageOutput(item_id="scene", base64_data=base64.b64encode(image.getvalue()).decode())
+        connection = {"api_key": "fixture", "model_name": "gpt-image-1", "model_protocol": "images",
+                      "model_base_url": "https://model.invalid/v1"}
+        started_at = (datetime.now(timezone.utc) - timedelta(seconds=8)).isoformat(timespec="milliseconds")
+        with (
+            patch("app.agent.run_store._utc_now", return_value=started_at),
+            patch.object(main_module, "get_agent_runtime", side_effect=AssertionError("不应调用聊天模型")),
+            patch.object(studio_generate, "bind_image_selection", return_value=connection),
+            patch.object(OpenAIImagesProvider, "generate", return_value=ModelResponse(images=[output])) as generate,
+            self.client,
+        ):
+            status, events = self.run_ag_ui(conversation["id"], prompt, "multisentence-image-brief")
+            self.assertEqual(status, 200)
+            self.assertEqual(events[-1]["type"], "RUN_FINISHED")
+            history = self.client.get("/chat/messages", params={"conversation_id": conversation["id"]}).json()
+            self.assertEqual(history[0]["content"], prompt)
+            request_id = history[1]["payload"]["image_proposal"]["request_id"]
+            task = self.client.get(f"/image-studio/tasks/{request_id}/completion").json()
+            self.assertEqual(task["status"], "done")
+            self.assertEqual(history[1]["payload"]["agent"]["duration_ms"], 0)
+            self.assertGreaterEqual(task["duration_ms"], 8_000)
+            [asset] = task["assets"]
+            status, _ = self.run_ag_ui(conversation["id"], prompt, "multisentence-image-brief")
+            self.assertEqual(status, 200)
+            reloaded = self.client.get("/chat/messages", params={"conversation_id": conversation["id"]}).json()
+            self.assertEqual(len(reloaded), 2)
+            self.assertEqual(reloaded[1]["payload"]["image_proposal"]["request_id"], request_id)
+            saved_task = self.client.get(f"/image-studio/tasks/{request_id}").json()
+            self.assertEqual(saved_task["assets"], [asset])
+            self.assertEqual(saved_task["duration_ms"], task["duration_ms"])
+            response = self.client.get(f"/chat-assets/{asset['id']}/file")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(Image.open(BytesIO(response.content)).getpixel((0, 0)), (0, 0, 255))
+        generate.assert_awaited_once()
+        self.assertEqual(generate.await_args.args[0].messages[0].content, prompt)
 
     def test_image_result_backfill_enqueues_once_after_atomic_rollback(self) -> None:
         conversation = create_conversation("图片回复补写")

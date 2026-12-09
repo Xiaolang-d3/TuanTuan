@@ -1,0 +1,36 @@
+@property --creation-glow-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+.creation-prompt-surface, .image-generation-progress {
+  --creation-accent-edge: #5684c9;
+}
+:root[data-theme="dark"] :is(.creation-prompt-surface, .image-generation-progress) {
+  --creation-accent-edge: #769ef0;
+}
+
+.creation-entry-form::before, .image-generation-progress::after {
+  position: absolute;
+  inset: -1px;
+  padding: 2px;
+  border-radius: inherit;
+  background: conic-gradient(from var(--creation-glow-angle), transparent 0deg 170deg, var(--creation-accent-edge) 225deg, #56d5ff 265deg, #b495ff 300deg, #eef6ff 320deg, #75bbff 340deg, transparent 360deg);
+  content: "";
+  pointer-events: none;
+  opacity: .85;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: creation-border-glow 6s linear infinite;
+}
+
+@keyframes creation-border-glow {
+  to { --creation-glow-angle: 360deg; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .creation-entry-form::before, .image-generation-progress::after { animation: none; }
+}

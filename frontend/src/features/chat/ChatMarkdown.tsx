@@ -245,6 +245,12 @@ function MarkdownPreRenderer({
 }
 
 const MARKDOWN_COMPONENTS: Components = {
+  p: ({ node: _node, children, ...props }) => (
+    <p {...props}>
+      {/* 翻译工具可能替换文本节点。段落更新时让 React 移除外层元素。 */}
+      {Children.map(children, (child) => typeof child === "string" ? <span>{child}</span> : child)}
+    </p>
+  ),
   span: MarkdownSpanRenderer,
   a: MarkdownLinkRenderer,
   code: MarkdownCodeRenderer,

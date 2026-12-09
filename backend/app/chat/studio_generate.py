@@ -224,7 +224,7 @@ def enqueue_chat_proposal(conn: Connection, proposal: dict, message_id: int, cid
                  source['id'] if source and source['kind'] == 'generated' else None))
 
 
-_CHAT_BINDING = """SELECT t.*,p.assistant_message_id,
+_CHAT_BINDING = """SELECT t.*,p.assistant_message_id,r.started_at AS run_started_at,
         json_extract(u.payload_json,'$.image_edit_source') edit_source,o.status operation_status
     FROM image_studio_tasks t JOIN chat_image_proposals p ON p.request_id=t.id AND p.prompt=t.prompt
     JOIN chat_messages u ON u.id=p.user_message_id AND u.conversation_id=t.conversation_id AND u.role='user'
@@ -371,7 +371,8 @@ async def _execute_chat(task: Row, connection: dict, render: Callable[[], Awaita
     try:
         with model_call_scope(connection, task_id, selection_reason=connection.get('selection_reason', '')):
             response = await render()
-        result = persist_images(task_id, response, connection['model_name'], prompt=task['prompt'])
+        result = persist_images(task_id, response, connection['model_name'], prompt=task['prompt'],
+                                run_started_at=task['run_started_at'])
         _publish(task_id, task['conversation_id'], result, '', message_id)
     except asyncio.CancelledError:
         _set_error(task_id, 'uncertain', _UNCERTAIN, message_id)

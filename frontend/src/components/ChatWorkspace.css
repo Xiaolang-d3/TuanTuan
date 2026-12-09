@@ -192,12 +192,6 @@
 }
 
 .chat-workspace .run-process { width: 100%; min-width: 0; margin: 0 0 10px; padding-inline: 8px; }
-.chat-workspace .run-process-toggle { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-height: 36px; max-width: 100%; padding: 4px 0; border: 0; border-bottom: 1px solid var(--color-border); border-radius: 0; color: var(--color-text-muted); background: transparent; font: inherit; font-size: 13px; line-height: 1.5; text-align: left; cursor: pointer; }
-.chat-workspace .run-process-toggle:hover { color: var(--color-text-secondary); }
-.chat-workspace .run-process-toggle:focus { outline: none; box-shadow: none; }
-.chat-workspace .run-process-toggle > svg { flex: none; }
-.chat-workspace .run-process-toggle small { font: inherit; font-variant-numeric: tabular-nums; }
-.chat-workspace .run-process-chevron { transition: transform .15s ease; }
 .chat-workspace .run-process.is-expanded .run-process-chevron { transform: rotate(180deg); }
 .chat-workspace .run-process-outcome { font-size: 12px; }
 .chat-workspace .run-process-outcome::before { content: "·"; margin-right: 7px; }
@@ -212,7 +206,6 @@
 .chat-workspace .run-process-tool.is-failed > svg { color: var(--color-danger); }
 .chat-workspace .run-process-empty { margin: 0 0 8px; color: var(--color-text-muted); font-size: 13px; }
 .chat-workspace .run-process-error { margin: 6px 0 10px; color: var(--color-text-secondary); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
-@media (pointer: coarse) { .chat-workspace .run-process-toggle { min-height: 44px; } }
 @media (prefers-reduced-motion: reduce) { .chat-workspace .run-process-chevron { transition: none; } }
 
 /* 触屏聚焦消息容器时显示操作按钮，焦点轮廓留给具体控件。 */
@@ -397,19 +390,12 @@
   font-size: 13.5px;
   font-weight: 520;
   line-height: 1.7;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
 .chat-workspace .chat-thread .message.user .message-content > p.message-dialog {
   margin: 0;
-}
-
-.chat-workspace .chat-thread .message.user .user-message-summary-meta {
-  color: var(--color-brand-strong);
-}
-
-.chat-workspace .chat-thread .message.user .user-message-summary > button {
-  color: var(--color-brand-strong);
 }
 
 .chat-workspace .chat-thread .message.user .user-message-actions {
@@ -1637,19 +1623,61 @@
 
 .chat-workspace .message-markdown { min-width: 0; width: 100%; }
 
-.chat-workspace .chat-thread .message.message-editing .message-content {
-  width: 100%;
-  padding: 12px;
-  border: 1px solid var(--color-brand);
-  border-radius: 12px;
-  background: var(--color-surface);
-  box-shadow: var(--focus-ring);
-}
 .chat-workspace .chat-thread .message.message-editing,
-.assistant-page .chat-workspace .chat-thread .message.message-editing { width: 100%; max-width: 100%; }
-.chat-workspace .message-edit-composer textarea { max-height: 30dvh; resize: vertical; font-size: 15px; }
-.chat-workspace .message-edit-impact { margin: 8px 0; font-size: 12px; line-height: 1.6; color: var(--color-text-muted); }
-.chat-workspace .message.message-editing .message-meta { flex-wrap: wrap; }
+.assistant-page .chat-workspace .chat-thread .message.message-editing {
+  width: min(100%, 36rem);
+  max-width: 100%;
+}
+.chat-workspace .message-edit-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 4px;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 14px;
+  background: var(--color-surface);
+}
+.chat-workspace .message-edit-composer:focus-within { border-color: var(--color-brand); }
+.chat-workspace .message-edit-composer textarea {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+  max-height: 30dvh;
+  padding: 4px;
+  border: 0;
+  outline: 0;
+  resize: none;
+  color: var(--color-text);
+  background: transparent;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.55;
+}
+.chat-workspace .message-edit-composer textarea:focus-visible { box-shadow: none; }
+.chat-workspace .message-edit-composer button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--color-text-secondary);
+  background: transparent;
+}
+.chat-workspace .message-edit-composer button:first-of-type { grid-column: 2; }
+.chat-workspace .message-edit-composer button:hover { background: var(--color-surface-emphasis); }
+.chat-workspace .message-edit-composer .message-edit-send {
+  color: var(--color-on-brand, #fff);
+  background: var(--color-brand);
+}
+.chat-workspace .message-edit-composer .message-edit-send:hover { background: var(--color-brand-strong); }
+.chat-workspace .message-edit-composer button:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
+.chat-workspace .message-edit-composer button:disabled { cursor: not-allowed; opacity: .45; }
+@media (pointer: coarse) {
+  .chat-workspace .message-edit-composer button { width: 44px; height: 44px; }
+}
 .chat-workspace .chat-thread .message .message-actions .message-icon-action { justify-content: center; width: 32px; height: 32px; padding: 0; }
 @media (max-width: 600px), (pointer: coarse) {
   .chat-workspace .chat-thread .message .message-actions .message-icon-action { width: 40px; height: 40px; }
@@ -1707,14 +1735,10 @@
 .chat-workspace .conversation-history-item:focus-within .conversation-history-actions { opacity: 1; }
 .chat-workspace .conversation-history-select[aria-current="page"] strong { color: var(--color-brand-strong); }
 @media (max-width: 600px) {
-  .chat-workspace .message-edit-actions { flex-wrap: wrap; }
-  .chat-workspace .message-edit-composer textarea { font-size: 16px; }
   .chat-workspace .conversation-history-actions { opacity: 1; }
   .chat-workspace .conversation-history-actions > button { width: 36px; height: 36px; }
   .chat-workspace .conversation-history-menu [role="menuitem"] { min-height: 38px; }
 }
-
-.chat-workspace .message.message-editing .message-meta span { display: inline; }
 
 /* Reading density: recover space from chrome and gaps while keeping body text legible. */
 .assistant-page .chat-workspace.has-history .chat-main > .chat-thread-surface > .chat-thread { padding-top: 16px; }
@@ -1730,7 +1754,6 @@
   .assistant-page .chat-workspace.has-history .chat-main > .chat-composer { padding-block: 8px max(24px, env(safe-area-inset-bottom)); }
 }
 @media (min-width: 821px) and (hover: hover) and (pointer: fine) {
-  .assistant-page .chat-workspace.has-history .run-process-toggle { min-height: 28px; }
   .assistant-page .chat-workspace.has-history .chat-thread .message.user:not(.message-editing) { max-width: min(100%, 36rem); }
 }
 @media (max-width: 600px) {

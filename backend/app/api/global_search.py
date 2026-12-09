@@ -35,7 +35,7 @@ class _SearchRoute(APIRoute):
 
 router = APIRouter(tags=["global search"], route_class=_SearchRoute)
 SearchKind = Literal[
-    "chat", "image", "document", "presentation", "project", "image_work", "final_work", "knowledge"
+    "chat", "image", "presentation", "project", "image_work", "final_work", "knowledge"
 ]
 
 
@@ -63,13 +63,6 @@ def _chat_title(title: str, first_message: str | None) -> str:
     if title.endswith("（分支）") or title == " ".join((first_message or "").strip().split())[:28]:
         return "对话"
     return title
-
-
-def _document_title(title: str, markdown_prefix: str | None) -> str:
-    # Document titles come from the first nonempty line, which may be a private
-    # paragraph rather than an explicitly marked title.
-    first_line = next((line for line in (markdown_prefix or "").splitlines() if line.strip()), "")
-    return title if first_line.startswith("# ") else "文档"
 
 
 # Use the same visibility rules as creation records and the original read APIs.
@@ -121,15 +114,6 @@ _SOURCES = {
         WHERE (t.status <> 'done' OR EXISTS (SELECT 1 FROM chat_image_assets a WHERE a.operation_id = t.id))
           AND keyword_match(t.prompt, :needle)
     """,
-    "document": f"""
-        SELECT 'document', d.id, document_title(d.title, (
-                   SELECT substr(original.markdown, 1, 4096) FROM authored_document_versions original
-                   WHERE original.document_id = d.id AND original.version = 1
-               )), strftime('{_UTC}', COALESCE(v.created_at, d.created_at)), d.conversation_id, NULL
-        FROM authored_documents d
-        LEFT JOIN authored_document_versions v ON v.document_id = d.id AND v.version = d.latest_version
-        WHERE keyword_match(d.title, :needle)
-    """,
     "presentation": f"""
         SELECT 'presentation', j.id, '演示文稿', strftime('{_UTC}', j.updated_at), {_PPT_CONVERSATION}, j.status
         FROM background_jobs j
@@ -146,7 +130,7 @@ _SOURCES = {
     """,
     "final_work": f"""
         SELECT 'final_work', w.id, w.filename, strftime('{_UTC}', w.created_at), NULL, NULL
-        FROM final_works w WHERE keyword_match(w.filename, :needle)
+        FROM final_works w WHERE w.kind = 'presentation' AND keyword_match(w.filename, :needle)
     """,
     "knowledge": f"""
         SELECT 'knowledge', CAST(s.id AS TEXT), s.title, strftime('{_UTC}', s.updated_at), NULL, NULL
@@ -160,7 +144,7 @@ _SOURCES = {
     """,
 }
 _FALLBACK_TITLES = {
-    "chat": "对话", "image": "图片创作", "document": "文档", "presentation": "演示文稿",
+    "chat": "对话", "image": "图片创作", "presentation": "演示文稿",
     "project": "项目", "image_work": "图片作品", "final_work": "定稿作品", "knowledge": "资料",
 }
 
@@ -192,7 +176,6 @@ def _search_workspace(root: Path, needle: str, kind: SearchKind | None, limit: i
         conn.row_factory = sqlite3.Row
         conn.create_function("keyword_match", 2, _matches, deterministic=True)
         conn.create_function("chat_title", 2, _chat_title, deterministic=True)
-        conn.create_function("document_title", 2, _document_title, deterministic=True)
         rows = conn.execute(query, args).fetchall()
     items = []
     for row in rows[:limit]:

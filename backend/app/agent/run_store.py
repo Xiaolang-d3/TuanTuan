@@ -16,11 +16,23 @@ from ..search_options import WebSearchOptions, web_search_options_from_payload
 from ..tooling import ToolSpec
 from .image_progress import image_progress, read_image_progress
 from .model_binding import internal_model_selection
+from .run_cancellation import RunCancellationRequested
 
 
 TERMINAL_RUN_STATUSES = frozenset({"completed", "failed", "cancelled"})
 REPLAYABLE_RUN_STATUSES = TERMINAL_RUN_STATUSES | {"waiting_user"}
 SAFE_RETRY_RISKS = frozenset({"read_only", "derived_analysis", "external_read"})
+RUN_RESULT_STATUSES = {"done": "completed", "failed": "failed", "waiting_user": "waiting_user", "cancelled": "cancelled"}
+RUN_RESULT_PREDECESSORS = {
+    "completed": frozenset({"running", "interrupted", "waiting_user"}),
+    "failed": frozenset({"running", "interrupted", "waiting_user"}),
+    "waiting_user": frozenset({"running", "waiting_user"}),
+    "cancelled": frozenset({"running", "interrupted", "waiting_user", "queued"}),
+}
+
+
+class RunClaimConflict(ValueError):
+    """当前执行器未能认领中断的运行。"""
 
 
 def _utc_now() -> str:
@@ -41,6 +53,7 @@ def _parse_timestamp(value: str | None) -> datetime | None:
 class ToolExecutionDecision:
     action: Literal["execute", "replay", "block"]
     result: ToolResult | None = None
+    attempt: int = 0
 
 
 def _safe_row_to_dict(row: Any) -> dict[str, Any] | None:
@@ -137,13 +150,13 @@ class AgentRunStore:
                 ).fetchone()
         return self._decode_run_with_search_options(_safe_row_to_dict(row))
 
-    def claim_interrupted_run(self, run_id: str, conversation_id: int) -> bool:
+    def claim_interrupted_run(self, run_id: str, conversation_id: int | None) -> bool:
         """领取同一对话中未取消的中断运行，只有完成状态切换的调用返回 True。"""
         with connect(self._db_path) as conn:
             cursor = conn.execute(
                 """
                 UPDATE agent_execution_runs SET status = 'running', updated_at = CURRENT_TIMESTAMP
-                WHERE run_id = ? AND conversation_id = ? AND status = 'interrupted'
+                WHERE run_id = ? AND conversation_id IS ? AND status = 'interrupted'
                   AND cancel_requested = 0
                 """,
                 (run_id, conversation_id),
@@ -163,7 +176,7 @@ class AgentRunStore:
             row = conn.execute(
                 """
                 SELECT * FROM agent_execution_runs
-                WHERE conversation_id = ? ORDER BY updated_at DESC LIMIT 1
+                WHERE conversation_id = ? ORDER BY rowid DESC LIMIT 1
                 """,
                 (conversation_id,),
             ).fetchone()
@@ -241,9 +254,9 @@ class AgentRunStore:
             updated = conn.execute(
                 """
                 UPDATE agent_execution_runs
-                SET status = 'running', route_kind = ?, round_number = ?,
+                SET route_kind = ?, round_number = ?,
                     checkpoint_json = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE run_id = ? AND status IN ('queued', 'running', 'interrupted')
+                WHERE run_id = ? AND status = 'running' AND cancel_requested = 0
                 """,
                 (
                     snapshot.route_kind,
@@ -314,17 +327,27 @@ class AgentRunStore:
             )
             return cursor.rowcount == 1
 
-    def finish(self, run_id: str, result: AgentRunResult) -> None:
+    def finish(self, run_id: str, result: AgentRunResult) -> AgentRunResult | None:
+        """保存结果；若已有终态，返回先提交的结果，不改写记录。"""
+        original = result
+        status = RUN_RESULT_STATUSES[result.status]
         with connect(self._db_path) as conn:
             # Serialize the timestamp read with its write so concurrent finish
             # calls cannot replace the first recorded completion time.
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT status, started_at, completed_at, result_json, checkpoint_json FROM agent_execution_runs WHERE run_id = ?",
+                "SELECT status, started_at, completed_at, result_json, checkpoint_json, cancel_requested FROM agent_execution_runs WHERE run_id = ?",
                 (run_id,),
             ).fetchone()
             if row is not None:
                 stored_result = self._decode_model(AgentRunResult, _safe_row_to_dict(row).get("result"))
+                if row["status"] not in TERMINAL_RUN_STATUSES and row["cancel_requested"] and result.status != "cancelled":
+                    result = AgentRunResult(
+                        content="已停止生成。已提交的后台操作可能仍会完成，请先核对任务记录。",
+                        provider=result.provider, platform=result.platform, rounds=result.rounds,
+                        model_selection=result.model_selection, status="cancelled",
+                        error=ToolError(code="user_cancelled", message="用户已停止生成"),
+                    )
                 started_at = _parse_timestamp(row["started_at"])
                 reuse_completion = row["status"] in TERMINAL_RUN_STATUSES or (
                     row["status"] == "waiting_user" and result.status == "waiting_user"
@@ -339,18 +362,20 @@ class AgentRunStore:
                     # Keep the runtime result and persisted terminal message in sync.
                     result.started_at = started_at.isoformat(timespec="milliseconds")
                     result.duration_ms = max(0, round((completed_at - started_at).total_seconds() * 1000))
+                if row["status"] in TERMINAL_RUN_STATUSES:
+                    if stored_result is None:
+                        raise ValueError("已结束运行的结果无法读取")
+                    return stored_result
+                status = RUN_RESULT_STATUSES[result.status]
+                if row["status"] not in RUN_RESULT_PREDECESSORS[status]:
+                    raise ValueError(f"不允许将运行从 {row['status']} 变更为 {status}")
+            adjusted = result is not original
             result = result.model_copy(update={
                 "model_selection": internal_model_selection(result.model_selection),
                 "snapshot": (result.snapshot.model_copy(update={
                     "model_selection": internal_model_selection(result.snapshot.model_selection),
                 }) if result.snapshot is not None else None),
             })
-            status = {
-                "done": "completed",
-                "failed": "failed",
-                "waiting_user": "waiting_user",
-                "cancelled": "cancelled",
-            }[result.status]
             checkpoint_json = (
                 result.snapshot.model_dump_json() if result.snapshot is not None else None
             )
@@ -384,6 +409,7 @@ class AgentRunStore:
                     run_id,
                 ),
             )
+            return result if adjusted else None
 
     def load_checkpoint(self, run_id: str) -> AgentRunSnapshot | None:
         run = self.get_run(run_id)
@@ -415,7 +441,8 @@ class AgentRunStore:
                 SELECT run_id FROM agent_execution_runs
                 WHERE conversation_id = ?
                   AND status IN ('queued', 'running', 'waiting_user', 'interrupted')
-                ORDER BY updated_at DESC LIMIT 1
+                  AND resumed_by_run_id IS NULL
+                ORDER BY rowid DESC LIMIT 1
                 """,
                 (conversation_id,),
             ).fetchone()
@@ -508,7 +535,7 @@ class AgentRunStore:
             ).fetchall()
         if not rows:
             return None
-        return self._uncertain_write_result(rows[0]["tool_name"] if len(rows) == 1 else None)
+        return self.uncertain_write_result(rows[0]["tool_name"] if len(rows) == 1 else None)
 
     def prepare_tool_call(
         self,
@@ -517,7 +544,14 @@ class AgentRunStore:
         tool_call: ToolCall,
         spec: ToolSpec,
     ) -> ToolExecutionDecision:
+        """原子登记一次派发；无法确认终态回执时禁止重新派发。"""
         with connect(self._db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            run = conn.execute("SELECT status, cancel_requested FROM agent_execution_runs WHERE run_id = ?", (run_id,)).fetchone()
+            if run is None or run["status"] in REPLAYABLE_RUN_STATUSES:
+                raise RunClaimConflict("该运行已无权派发工具")
+            if run["cancel_requested"]:
+                raise RunCancellationRequested()
             row = conn.execute(
                 """
                 SELECT * FROM agent_tool_executions
@@ -541,7 +575,7 @@ class AgentRunStore:
                         spec.risk,
                     ),
                 )
-                return ToolExecutionDecision("execute")
+                return ToolExecutionDecision("execute", attempt=1)
 
             status = str(row["status"])
             stored = self._decode_tool_result(str(row["result_json"] or ""))
@@ -549,10 +583,18 @@ class AgentRunStore:
                 return ToolExecutionDecision("replay", self._replayed_result(stored))
             if status in {"waiting_approval", "blocked"} and stored is not None:
                 return ToolExecutionDecision("replay", stored)
+            if status in {"done", "waiting_approval", "blocked"}:
+                if status == "done" and spec.risk not in SAFE_RETRY_RISKS:
+                    return ToolExecutionDecision("block", self.uncertain_write_result(tool_call.name))
+                message = "已有工具回执不可用，未自动重新执行。"
+                return ToolExecutionDecision("block", ToolResult(
+                    ok=False, status="blocked", message=message,
+                    error=ToolError(code="tool_receipt_unavailable", message=message),
+                ))
             if status == "failed" and spec.risk not in SAFE_RETRY_RISKS:
-                return ToolExecutionDecision("replay", stored or self._uncertain_write_result(tool_call.name))
+                return ToolExecutionDecision("replay", stored or self.uncertain_write_result(tool_call.name))
             if status in {"running", "interrupted"} and spec.risk not in SAFE_RETRY_RISKS:
-                return ToolExecutionDecision("block", self._uncertain_write_result(tool_call.name))
+                return ToolExecutionDecision("block", self.uncertain_write_result(tool_call.name))
 
             conn.execute(
                 """
@@ -563,22 +605,26 @@ class AgentRunStore:
                 """,
                 (tool_call.id, run_id, fingerprint),
             )
-        return ToolExecutionDecision("execute")
+        return ToolExecutionDecision("execute", attempt=int(row["attempt_count"]) + 1)
 
     def record_tool_result(
         self,
         run_id: str,
         fingerprint: str,
         result: ToolResult,
-    ) -> None:
+        *,
+        attempt: int | None = None,
+    ) -> bool:
+        """只接受当前派发尝试的回执；拒绝覆盖已结算或更新的尝试。"""
         with connect(self._db_path) as conn:
-            conn.execute(
+            return conn.execute(
                 """
                 UPDATE agent_tool_executions
                 SET status = ?, result_json = ?,
                     completed_at = CASE WHEN ? != 'running' THEN CURRENT_TIMESTAMP ELSE NULL END,
                     updated_at = CURRENT_TIMESTAMP
-                WHERE run_id = ? AND fingerprint = ?
+                WHERE run_id = ? AND fingerprint = ? AND status = 'running'
+                  AND (? IS NULL OR attempt_count = ?)
                 """,
                 (
                     result.status,
@@ -586,8 +632,10 @@ class AgentRunStore:
                     result.status,
                     run_id,
                     fingerprint,
+                    attempt,
+                    attempt,
                 ),
-            )
+            ).rowcount == 1
 
     @staticmethod
     def _decode_model(model: type, raw: Any) -> Any | None:
@@ -652,14 +700,15 @@ class AgentRunStore:
         )
 
     @staticmethod
-    def _uncertain_write_result(tool_name: str | None) -> ToolResult:
+    def uncertain_write_result(tool_name: str | None) -> ToolResult:
+        """构建禁止重发的统一写入未知结果。"""
         destination = (
             "文件库 → 知识中的待确认和已确认记录"
             if tool_name == "propose_library_knowledge"
             else "本次操作的目标位置"
         )
         message = (
-            "上次写入中断，无法确认是否已保存。为避免重复写入，系统不会自动重试。"
+            "无法确认写入是否已保存。为避免重复写入，系统不会自动重试。"
             f"请先到{destination}核对。如果已保存，无需再次提交；确认缺失后，再单独提交缺失的内容。"
         )
         return ToolResult(

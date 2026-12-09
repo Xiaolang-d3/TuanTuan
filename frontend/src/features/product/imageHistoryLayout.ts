@@ -1,16 +1,15 @@
-const GAP = 8;
 const BORDER = 2;
-const CAPTION = 36;
-const CARD_CHROME = BORDER + CAPTION;
 
 export type HistoryTile = { index: number; x: number; y: number; width: number; height: number };
 
-function rowImageHeight(ratios: number[], width: number) {
-  const imageWidth = width - (ratios.length - 1) * GAP - ratios.length * BORDER;
+function rowImageHeight(ratios: number[], width: number, gap: number) {
+  const imageWidth = width - (ratios.length - 1) * gap - ratios.length * BORDER;
   return imageWidth / ratios.reduce((sum, ratio) => sum + ratio, 0);
 }
 
-export function layoutImageHistory(imageRatios: number[], width: number) {
+/** 按容器宽度、图片比例及卡片样式计算紧凑布局。 */
+export function layoutImageHistory(imageRatios: number[], width: number, { gap = 8, captionHeight = 36 } = {}) {
+  const cardChrome = BORDER + captionHeight;
   const ratios = imageRatios.map(ratio => Number.isFinite(ratio) && ratio > 0
     ? Math.min(3, Math.max(0.4, ratio))
     : 4 / 3);
@@ -20,13 +19,13 @@ export function layoutImageHistory(imageRatios: number[], width: number) {
   let y = 0;
 
   function addRow(indices: number[], top: number, rowWidth: number, maxHeight = Infinity) {
-    const imageHeight = Math.min(maxHeight, rowImageHeight(indices.map(index => ratios[index]), rowWidth));
-    const height = imageHeight + CARD_CHROME;
+    const imageHeight = Math.min(maxHeight, rowImageHeight(indices.map(index => ratios[index]), rowWidth, gap));
+    const height = imageHeight + cardChrome;
     let x = 0;
     for (const index of indices) {
       const tileWidth = imageHeight * ratios[index] + BORDER;
       tiles.push({ index, x, y: top, width: tileWidth, height });
-      x += tileWidth + GAP;
+      x += tileWidth + gap;
     }
     return height;
   }
@@ -42,15 +41,15 @@ export function layoutImageHistory(imageRatios: number[], width: number) {
       const heightPerPixel = 1 / (ratios[first[0]] + ratios[first[1]])
         + 1 / (ratios[second[0]] + ratios[second[1]]);
       const portraitRatio = ratios[portrait];
-      const leftWidth = (width - GAP - BORDER
-        - portraitRatio * (CARD_CHROME + GAP - heightPerPixel * (GAP + 2 * BORDER)))
+      const leftWidth = (width - gap - BORDER
+        - portraitRatio * (cardChrome + gap - heightPerPixel * (gap + 2 * BORDER)))
         / (1 + portraitRatio * heightPerPixel);
       const firstHeight = addRow(first, y, leftWidth);
-      const secondTop = y + firstHeight + GAP;
-      const totalHeight = firstHeight + GAP + rowImageHeight(second.map(index => ratios[index]), leftWidth) + CARD_CHROME;
-      tiles.push({ index: portrait, x: leftWidth + GAP, y, width: width - leftWidth - GAP, height: totalHeight });
+      const secondTop = y + firstHeight + gap;
+      const totalHeight = firstHeight + gap + rowImageHeight(second.map(index => ratios[index]), leftWidth, gap) + cardChrome;
+      tiles.push({ index: portrait, x: leftWidth + gap, y, width: width - leftWidth - gap, height: totalHeight });
       addRow(second, secondTop, leftWidth);
-      y += totalHeight + GAP;
+      y += totalHeight + gap;
       start += 5;
       continue;
     }
@@ -58,7 +57,7 @@ export function layoutImageHistory(imageRatios: number[], width: number) {
     let row = indices.slice(0, 1);
     let best = Infinity;
     for (let count = 1; count <= Math.min(rowLimit, indices.length); count++) {
-      const height = rowImageHeight(ratios.slice(start, start + count), width);
+      const height = rowImageHeight(ratios.slice(start, start + count), width, gap);
       const leavesOne = ratios.length - start - count === 1 && rowLimit > 1;
       const score = Math.abs(Math.log(height / target)) + (leavesOne ? 0.35 : 0);
       if (score < best) {
@@ -66,9 +65,9 @@ export function layoutImageHistory(imageRatios: number[], width: number) {
         row = indices.slice(0, count);
       }
     }
-    y += addRow(row, y, width, rowLimit === 1 ? Infinity : target * 1.75) + GAP;
+    y += addRow(row, y, width, rowLimit === 1 ? Infinity : target * 1.75) + gap;
     start += row.length;
   }
 
-  return { tiles, height: Math.max(0, y - GAP) };
+  return { tiles, height: Math.max(0, y - gap) };
 }

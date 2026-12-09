@@ -62,8 +62,7 @@ export function sidebarHighlightForView(
   if (view === "chat") return "chat";
   if (view === "images" || view === "video" || view === "works") return view;
   if (view === "files") return null;
-  if (view === "settings" && extras.settingsPage) return "settings";
-  if (view === "settings") return "settings";
+  if (view === "settings" && extras.settingsPage !== "account") return "settings";
   return null;
 }
 

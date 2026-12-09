@@ -104,15 +104,6 @@
 :root[data-theme="dark"] .chat-workspace .message-attachments em {
   color: var(--color-success);
 }
-:root[data-theme="dark"] .chat-workspace .message-edit-actions button:not(:last-child) {
-  color: var(--color-text-secondary);
-  background: var(--color-surface);
-  border-color: var(--color-border-strong);
-}
-:root[data-theme="dark"] .chat-workspace .message-edit-actions button:not(:last-child):hover {
-  color: var(--color-brand-strong);
-  background: var(--color-brand-soft);
-}
 
 :root[data-theme="dark"] .chat-workspace :is(.research-panel-header, .conversation-history-header) {
   background: var(--color-surface);

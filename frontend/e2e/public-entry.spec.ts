@@ -11,23 +11,30 @@ test("the sign-in page adapts to desktop and mobile and the product page opens d
   await mkdir(evidenceDir, { recursive: true });
   await page.goto("/");
 
+  const favicon = page.locator('link[rel="icon"]');
+  await expect(favicon).toHaveAttribute("href", "/tuantuan-mark.svg");
+  const mark = await page.request.get("/tuantuan-mark.svg");
+  expect(mark.ok()).toBe(true);
+  const markSource = await mark.text();
+  const loginMark = page.locator(".auth-wordmark svg path");
+  await expect(loginMark).toBeVisible();
+  expect(markSource).toContain(`d="${await loginMark.getAttribute("d")}"`);
+
   for (const viewport of [{ width: 1280, height: 900 }, { width: 768, height: 900 }, { width: 375, height: 812 }]) {
     await page.setViewportSize(viewport);
     const signIn = page.getByRole("form", { name: "欢迎登录" });
     await expect(signIn).toBeInViewport({ ratio: 1 });
-    await expect(page.getByRole("heading", { name: "团团", exact: true })).toBeVisible();
-    const brand = page.getByRole("heading", { name: "团团", exact: true });
+    const brand = page.getByRole("heading", { name: "TuanTuan", exact: true });
+    await expect(brand).toBeVisible();
     await expect(brand.locator(".final-brand-icon")).toBeVisible();
     await expect(page.getByRole("heading", { name: /理解你的想法/ })).toHaveCount(0);
     const card = (await signIn.boundingBox())!;
-    const art = page.locator(".tt-robot");
-    await expect(art).toHaveJSProperty("naturalWidth", 1124);
-    const image = (await page.locator(".tt-stage").boundingBox())!;
-    if (viewport.width > 860) {
-      expect(card.x).toBeGreaterThan(image.x + image.width);
+    const art = page.locator(".auth-artwork");
+    await expect(art).toBeVisible();
+    if (viewport.width >= 1024) {
+      expect(card.x + card.width / 2).toBeGreaterThan(viewport.width * 0.7);
       expect(card.x + card.width).toBeLessThan(viewport.width);
     } else {
-      expect(card.y).toBeGreaterThanOrEqual(image.y + image.height - 4);
       expect(card.x + card.width / 2).toBeCloseTo(viewport.width / 2, 0);
     }
     await page.screenshot({ path: resolve(evidenceDir, `login-only-${viewport.width}.png`), animations: "disabled" });
@@ -36,7 +43,9 @@ test("the sign-in page adapts to desktop and mobile and the product page opens d
     await page.goto("/#/about");
     await expect(page).toHaveURL(/#\/about$/);
     await expect(page.getByRole("heading", { name: /理解你的想法/ })).toBeVisible();
-    await expect(page.locator(".product-intro-brand img")).toHaveJSProperty("naturalWidth", 940);
+    const productLogo = page.locator(".product-intro-brand img");
+    await expect(productLogo).toHaveAttribute("src", "/tuantuan-mark.svg");
+    await expect.poll(() => productLogo.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
     await expect(page.getByLabel("邮箱", { exact: true })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
     expect(await page.locator(".product-intro-page").evaluate((el) => el.scrollWidth)).toBeLessThanOrEqual(viewport.width);
@@ -74,8 +83,13 @@ test("the public site shows one centered and usable ICP link on each public page
     await expect(loginHeading).toBeVisible();
 
     const registration = await checkRegistration(viewport.width);
-    const privacy = footer.getByRole("link", { name: "隐私政策" });
-    const feedback = footer.getByRole("link", { name: "帮助与反馈" });
+    const signIn = page.getByRole("form", { name: "欢迎登录" });
+    const privacy = signIn.getByRole("link", { name: "隐私政策" });
+    const feedback = signIn.getByRole("link", { name: "帮助与反馈" });
+    await expect(privacy).toBeInViewport();
+    await expect(feedback).toBeInViewport();
+    await expect(feedback).toHaveAttribute("target", "_blank");
+    await expect(footer.getByRole("link")).toHaveCount(1);
     const privacyBounds = (await privacy.boundingBox())!;
     const feedbackBounds = (await feedback.boundingBox())!;
     expect(privacyBounds.y).toBeCloseTo(feedbackBounds.y, 0);

@@ -49,7 +49,7 @@ async function mockCurrentProduct(page: Page) {
         { kind: "chat", id: "1", title: conversation.title, updated_at: conversation.updated_at, conversation_id: 1, status: "active" },
         { kind: "image", id: "previous-image", title: "海边海报", updated_at: conversation.updated_at, conversation_id: 1, status: "uncertain", thumbnail_asset_id: null },
         { kind: "image", id: "finished-image", title: "森林插画", updated_at: conversation.updated_at, conversation_id: 1, status: "done", thumbnail_asset_id: "preview-1" },
-        { kind: "document", id: "doc-1", title: "项目方案.pdf", updated_at: conversation.updated_at, conversation_id: 1, status: null, thumbnail_asset_id: null },
+        { kind: "presentation", id: "ppt-1", title: "项目路演.pptx", updated_at: conversation.updated_at, conversation_id: 1, status: "succeeded", thumbnail_asset_id: null },
       ];
       const kind = url.searchParams.get("kind");
       return route.fulfill({ json: { items: records.filter(record => !kind || record.kind === kind), has_more: false } });
@@ -215,12 +215,41 @@ test("skills center lists one image skill on mobile and Works still opens the im
   expect(writes).toEqual([]);
 });
 
-for (const theme of ["light", "dark", "blue"] as const) {
+test("sidebar highlights account and settings independently", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 770 });
+  await page.goto("/#/chat/1");
+  const sidebar = page.locator("aside.sidebar");
+  const avatar = sidebar.getByRole("button", { name: "账号菜单" });
+  const settings = sidebar.locator(".sidebar-footer-settings");
+  await avatar.click();
+  await expect(avatar).toHaveAttribute("aria-expanded", "true");
+  await expect(page).toHaveURL(/#\/chat\/1$/);
+  await expect(settings).not.toHaveAttribute("aria-current");
+
+  await page.getByRole("menuitem", { name: "账号与安全" }).click();
+  await expect(page).toHaveURL(/#\/settings\/account$/);
+  await expect(avatar).toHaveClass("sidebar-identity active");
+  await expect(settings).not.toHaveAttribute("aria-current");
+  await page.mouse.move(400, 110);
+  await sidebar.screenshot({ path: resolve("..", "output", "playwright", "sidebar-account-selected.png"), animations: "disabled" });
+
+  await settings.click();
+  await expect(page).toHaveURL(/#\/settings$/);
+  await expect(settings).toHaveAttribute("aria-current", "page");
+  await expect(avatar).toHaveClass("sidebar-identity");
+  await page.mouse.move(400, 110);
+  await sidebar.screenshot({ path: resolve("..", "output", "playwright", "sidebar-settings-selected.png"), animations: "disabled" });
+});
+
+for (const theme of ["light", "dark"] as const) {
   test(`sidebar account and logo control remain reachable in ${theme}`, async ({ page }, testInfo) => {
     await page.addInitScript(value => localStorage.setItem("tuantuan-theme", value), theme);
     await page.setViewportSize({ width: 874, height: 770 });
     await page.goto("/#/chat/1");
     const sidebar = page.locator("aside.sidebar");
+    const logo = sidebar.locator(".brand-mark-image");
+    await expect(logo).toHaveAttribute("src", "/tuantuan-mark.svg");
+    await expect.poll(() => logo.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
     const account = page.getByRole("button", { name: "账号菜单", exact: true });
     const evidenceDir = resolve("..", "..", "output", "sidebar-navigation");
     await mkdir(evidenceDir, { recursive: true });
@@ -291,7 +320,7 @@ for (const theme of ["light", "dark", "blue"] as const) {
         await account.click();
         const menu = page.getByRole("menu", { name: "账号菜单" });
         await expect(menu).toBeVisible();
-        await expect(menu.getByRole("menuitem")).toHaveText(["账号与安全", "退出登录"]);
+        await expect(menu.getByRole("menuitem")).toHaveText(["我的文件", "账号与安全", "退出登录"]);
         if (width === 1280 && !collapsed) {
           await menu.screenshot({ path: testInfo.outputPath(`sidebar-account-menu-${theme}.png`), animations: "disabled" });
         }
@@ -334,7 +363,7 @@ test("workbench records open in a compact popover and open image results read-on
   await draft.fill("需要保留的草稿");
   await trigger.press("Enter");
   const filters = records.getByRole("group", { name: "创作类型" });
-  await expect(filters.getByRole("button")).toHaveText(["对话", "图片", "文档", "PPT"]);
+  await expect(filters.getByRole("button")).toHaveText(["对话", "图片", "PPT"]);
   await expect(filters.getByRole("button", { name: "对话", exact: true })).toHaveAttribute("aria-pressed", "true");
   const chat = records.getByRole("button", { name: "资料研究", exact: true });
   await expect(chat).toHaveText("资料研究");
@@ -350,10 +379,9 @@ test("workbench records open in a compact popover and open image results read-on
   await expect(trigger).toBeFocused();
   await expect(draft).toHaveValue("需要保留的草稿");
   await trigger.click();
-  await filters.getByRole("button", { name: "文档", exact: true }).click();
-  const document = records.getByRole("button", { name: /项目方案\.pdf/ });
-  await expect(document.getByText("项目方案.pdf", { exact: true })).toBeVisible();
-  await expect(document.locator(".creation-records-media svg")).toBeVisible();
+  await filters.getByRole("button", { name: "PPT", exact: true }).click();
+  const presentation = records.getByRole("button", { name: /项目路演\.pptx/ });
+  await expect(presentation.getByText("项目路演.pptx", { exact: true })).toBeVisible();
   await filters.getByRole("button", { name: "图片", exact: true }).click();
   const preview = records.getByRole("button", { name: /森林插画/ }).locator("img");
   await expect(preview).toHaveJSProperty("naturalWidth", 96);
@@ -362,7 +390,7 @@ test("workbench records open in a compact popover and open image results read-on
   await testInfo.attach("创作记录", { path: screenshot, contentType: "image/png" });
   const image = records.getByRole("button", { name: /海边海报/ });
   await expect(image.locator(".creation-records-media svg")).toBeVisible();
-  await expect(document).toHaveCount(0);
+  await expect(presentation).toHaveCount(0);
   await expect(records.getByRole("button", { name: /资料研究/ })).toHaveCount(0);
   await image.click();
   await expect(page).toHaveURL(/#\/images\?task=previous-image$/);
@@ -514,10 +542,10 @@ test("projects open linked final works without generating or copying them", asyn
     }
     return route.fulfill({ json: {
       id: "press", name: "发布项目", description: "整理发布资料", status: archived ? "archived" : "active", created_at: date, updated_at: date,
-      items: [{ kind: "final_work", source_id: "draft", title: "发布说明.md", conversation_id: null }],
+      items: [{ kind: "final_work", source_id: "draft", title: "发布说明.pptx", conversation_id: null }],
     } });
   });
-  await page.route("**/works/final", route => route.fulfill({ json: { items: [{ id: "draft", kind: "document", filename: "发布说明.md", created_at: date, media_type: "text/markdown", size: 11 }] } }));
+  await page.route("**/works/final", route => route.fulfill({ json: { items: [{ id: "draft", kind: "presentation", filename: "发布说明.pptx", created_at: date, media_type: "application/vnd.openxmlformats-officedocument.presentationml.presentation", size: 11 }] } }));
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/#/projects?id=press");
   await page.getByRole("button", { name: "归档项目", exact: true }).click();
@@ -525,12 +553,12 @@ test("projects open linked final works without generating or copying them", asyn
   const screenshot = testInfo.outputPath("project-mobile.png");
   await page.screenshot({ path: screenshot, animations: "disabled" });
   await testInfo.attach("我的项目", { path: screenshot, contentType: "image/png" });
-  await page.getByRole("button", { name: /^发布说明\.md/ }).click();
+  await page.getByRole("button", { name: /^发布说明\.pptx/ }).click();
   await expect(page).toHaveURL(/#\/works\?work=final_work%3Adraft$/);
-  await expect(page.getByRole("dialog").getByRole("heading", { name: "发布说明.md" })).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("heading", { name: "发布说明.pptx" })).toBeVisible();
   await page.goBack();
   await expect(page.getByRole("heading", { name: "发布项目" })).toBeVisible();
-  await expect(page.getByRole("button", { name: /^发布说明\.md/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^发布说明\.pptx/ })).toBeVisible();
 });
 
 test("task notifications open the original receipt without resubmitting", async ({ page }, testInfo) => {
@@ -562,10 +590,9 @@ test("task notifications open the original receipt without resubmitting", async 
 
 test("mobile navigation keeps settings reachable through the account menu", async ({ page }, testInfo) => {
   await page.route("**/agent/settings", route => route.fulfill({ json: defaultAgentSettings }));
-  await page.route("**/documents", route => route.fulfill({ json: { documents: [] } }));
   await page.route("**/works/final", route => route.fulfill({ json: { items: [{
-    id: "mobile-work", kind: "document", filename: "活动方案.md", created_at: conversation.updated_at,
-    media_type: "text/markdown", size: 18
+    id: "mobile-work", kind: "presentation", filename: "活动方案.pptx", created_at: conversation.updated_at,
+    media_type: "application/vnd.openxmlformats-officedocument.presentationml.presentation", size: 18
   }] } }));
   await page.addInitScript(() => localStorage.setItem("tuantuan-sidebar:e2e@local.test", "collapsed"));
   for (const width of [390, 320]) {
@@ -594,13 +621,13 @@ test("mobile navigation keeps settings reachable through the account menu", asyn
     await expect(page.locator(".works-page-host > .app-topbar")).toBeHidden();
     await expect(works.getByText("创作空间", { exact: true })).toBeHidden();
     await expect(works.getByRole("heading", { name: "我的作品", exact: true })).toBeHidden();
-    await expect(works.getByText(/生成的图片、文档和演示文稿都在这里/)).toBeHidden();
+    await expect(works.getByText(/生成的图片和演示文稿都在这里/)).toBeHidden();
     await expect(works.getByRole("button", { name: "去图片创作", exact: true })).toBeVisible();
-    const documents = works.getByRole("button", { name: "文档", exact: true });
-    await documents.click();
-    await expect(documents).toHaveAttribute("aria-pressed", "true");
-    await expect(documents).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
-    const work = works.getByRole("button", { name: "打开 活动方案.md", exact: true });
+    const presentations = works.getByRole("button", { name: "演示文稿", exact: true });
+    await presentations.click();
+    await expect(presentations).toHaveAttribute("aria-pressed", "true");
+    await expect(presentations).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+    const work = works.getByRole("button", { name: "打开 活动方案.pptx", exact: true });
     await expect(work).toBeInViewport();
     await expect.poll(async () => {
       const grid = (await works.locator(".studio-grid").boundingBox())!;
@@ -609,7 +636,7 @@ test("mobile navigation keeps settings reachable through the account menu", asyn
     await page.screenshot({ path: testInfo.outputPath(`mobile-works-${width}.png`), animations: "disabled" });
     await work.click();
     const detail = page.getByRole("dialog", { name: "作品详情" });
-    await expect(detail.getByRole("heading", { name: "活动方案.md" })).toBeVisible();
+    await expect(detail.getByRole("heading", { name: "活动方案.pptx" })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(detail).toBeHidden();
     await navigation.getByRole("link", { name: "工作台", exact: true }).click();
@@ -624,7 +651,7 @@ test("mobile navigation keeps settings reachable through the account menu", asyn
     await expect(account).toBeInViewport();
     await account.click();
     const menu = page.getByRole("menu", { name: "账号菜单" });
-    await expect(menu.getByRole("menuitem")).toHaveText(["账号与安全", "退出登录"]);
+    await expect(menu.getByRole("menuitem")).toHaveText(["我的文件", "账号与安全", "退出登录"]);
     const menuBox = (await menu.boundingBox())!;
     expect(menuBox.x).toBeGreaterThanOrEqual(0);
     expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(width);
@@ -1234,7 +1261,6 @@ test("the creation homepage fills inspiration into the single workbench draft", 
   await page.route("**/image-studio/options", route => route.fulfill({ json: {
     default_profile_id: "skill-image", models: [{ id: "skill-image", name: "Fixture Image", sizes }],
   } }));
-  await page.route("**/documents", route => route.fulfill({ json: { documents: [] } }));
   await page.route("**/agent/model-selection/preview", route => route.fulfill({ json: {
     ...imageSkillPreview, selection: { ...imageSkillPreview.selection, sizes },
   } }));
@@ -1299,10 +1325,7 @@ test("the creation homepage fills inspiration into the single workbench draft", 
   await page.goBack();
   await expect(recordsTrigger).toBeInViewport();
 
-  await shortcuts.getByRole("button", { name: "文档" }).click();
-  const documents = page.getByRole("dialog", { name: "文档成果" });
-  await expect(documents).toBeVisible();
-  await documents.getByRole("button", { name: "关闭文档成果" }).click();
+  await expect(shortcuts.getByRole("button", { name: "文档" })).toHaveCount(0);
   await inspiration.getByRole("button", { name: "电商设计" }).click();
   await expect(inspiration.locator("img")).toHaveCount(1);
   await inspiration.getByRole("button", { name: "商品宣传设计" }).click();

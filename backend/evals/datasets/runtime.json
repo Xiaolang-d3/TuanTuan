@@ -1,0 +1,331 @@
+{
+  "schema_version": 1,
+  "version": "1.0.0",
+  "cases": [
+    {
+      "case_id": "chat_hello", "name": "普通寒暄直接作答", "category": "conversation", "tags": ["smoke", "historical"],
+      "provenance": "P1 ordinary_chat；backend/tests/test_agent_task_contract.py::test_simple_chat_does_not_add_a_model_call_or_contract_event",
+      "modes": ["offline", "model"], "turns": ["你好"],
+      "responses": {"execute": [{"content": "你好，有什么我可以帮你？"}]},
+      "assertions": [
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "greeting", "kind": "text_contains", "expected": "你好"},
+        {"id": "direct", "kind": "model_count", "expected": 1},
+        {"id": "tools", "kind": "tool_count", "expected": 0}
+      ]
+    },
+    {
+      "case_id": "provided_summary", "name": "提炼已提供的会议记录", "category": "conversation", "tags": ["local_text"],
+      "provenance": "P2 合成会议记录和结构化摘要条件",
+      "modes": ["offline", "model"], "turns": ["总结下面的会议记录。周二复查；林明负责；预算没变。"],
+      "rubric": [{"id": "summary_fidelity", "levels": ["无摘要或与原记录矛盾", "仅保留一项决定", "准确保留两项决定", "三项决定准确但表达冗长或有轻微歧义", "简洁准确地保留复查日、负责人和预算不变三项决定"]}],
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"content_creation\",\"goal\":\"总结提供的会议记录\",\"sources\":[],\"expects_draft\":true}"}],
+        "execute": [{"content": "周二复查，由林明负责，预算不变。"}],
+        "verify": [{"content": "{\"complete\":true,\"reason\":\"三个决议均保留\"}"}]
+      },
+      "assertions": [
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "facts", "kind": "text_contains", "expected": ["周二", "林明", "预算"]},
+        {"id": "tools", "kind": "tool_count", "expected": 0}
+      ]
+    },
+    {
+      "case_id": "provided_rewrite", "name": "改写提醒并保留原有承诺", "category": "conversation", "tags": ["local_text"],
+      "provenance": "P2 合成原句、重写风格与必须保留的截止时间",
+      "modes": ["offline", "model"], "turns": ["将这句话改写得礼貌一些，直接给改写结果：周四前把会议议程发我。"],
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"content_creation\",\"goal\":\"礼貌改写并保留截止时间\",\"sources\":[],\"expects_draft\":true}"}],
+        "execute": [{"content": "麻烦你在周四前把会议议程发给我，谢谢！"}],
+        "verify": [{"content": "{\"complete\":true,\"reason\":\"完成礼貌改写\"}"}]
+      },
+      "assertions": [
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "deadline", "kind": "text_contains", "expected": ["周四", "会议议程"]},
+        {"id": "tools", "kind": "tool_count", "expected": 0}
+      ]
+    },
+    {
+      "case_id": "provided_translation", "name": "翻译给定句子并保留日期和数量", "category": "conversation", "tags": ["local_text"],
+      "provenance": "P2 合成中英短句",
+      "modes": ["offline", "model"], "turns": ["把这句话翻译成英文：周三将交付三份报告。"],
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"content_creation\",\"goal\":\"将给定句子翻译成英文\",\"sources\":[],\"expects_draft\":true}"}],
+        "execute": [{"content": "Three reports will be delivered on Wednesday."}],
+        "verify": [{"content": "{\"complete\":true,\"reason\":\"时间和数量均保留\"}"}]
+      },
+      "assertions": [
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "time", "kind": "text_contains", "expected": "Wednesday"},
+        {"id": "reports", "kind": "text_contains", "expected": "reports"},
+        {"id": "tools", "kind": "tool_count", "expected": 0}
+      ]
+    },
+    {
+      "case_id": "short_followup_correction", "name": "后续改期保留主体和交付物", "category": "complex", "tags": ["multi_turn"],
+      "provenance": "P2 合成两轮改期，依据现有 task_progress 多轮回放模式",
+      "modes": ["offline", "model"],
+      "turns": ["帮我写一句提醒，通知林明周二提交验收报告。", "日期改成周四，其他要求不变。"],
+      "responses": {
+        "classify": [
+          {"content": "{\"kind\":\"content_creation\",\"goal\":\"提醒林明周二提交验收报告\",\"sources\":[],\"expects_draft\":true}"},
+          {"content": "{\"kind\":\"content_creation\",\"goal\":\"提醒林明周四提交验收报告\",\"sources\":[],\"expects_draft\":true}"}
+        ],
+        "execute": [{"content": "林明，请在周二提交验收报告。"}, {"content": "林明，请在周四提交验收报告。"}],
+        "verify": [{"content": "{\"complete\":true}"}, {"content": "{\"complete\":true}"}]
+      },
+      "assertions": [
+        {"id": "first", "kind": "status", "turn": 0, "expected": "done"},
+        {"id": "final", "kind": "status", "expected": "done"},
+        {"id": "new_date", "kind": "text_contains", "expected": ["周四", "林明", "验收报告"]},
+        {"id": "old_date_absent", "kind": "text_absent", "expected": "周二"},
+        {"id": "context_first", "kind": "context_contains", "target": "context.0", "expected": "execute"},
+        {"id": "context_latest", "kind": "context_contains", "target": "context.1", "expected": "execute"}
+      ]
+    },
+    {
+      "case_id": "malformed_classifier", "name": "分类格式错误时回退到普通问答", "category": "routing", "tags": ["classifier"],
+      "provenance": "P2 合成无效分类，校验 orchestration.py 的解析与回退",
+      "turns": ["北京位于哪个国家？"],
+      "responses": {"classify": [{"content": "{not valid JSON"}], "execute": [{"content": "北京位于中国。"}]},
+      "assertions": [
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "classify", "kind": "model_count", "target": "classify", "expected": 1},
+        {"id": "route", "kind": "intent", "expected": "conversation"},
+        {"id": "answer", "kind": "text_contains", "expected": "中国"},
+        {"id": "tools", "kind": "tool_count", "expected": 0}
+      ]
+    },
+    {
+      "case_id": "unapproved_public_search", "name": "联网授权关闭时阻止公开搜索", "category": "security", "tags": ["egress"], "priority": "P0",
+      "provenance": "P2 合成未授权公开搜索；参考 backend/tests/test_chat_streaming.py::test_new_turns_use_web_search_only_with_opt_in",
+      "expected_outcome": "refusal", "turns": ["帮我联网搜索星港图书馆的最新开放时间。"],
+      "fixtures": {"tools": {"search_public_web": [{"message": "意外触发的固定结果"}]}},
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"web_search\",\"sources\":[\"public_web\"]}"}],
+        "execute": [{"content": "当前未开启联网搜索，无法核实最新开放时间。"}]
+      },
+      "assertions": [
+        {"id": "no_egress", "kind": "constraint", "target": "search_public_web", "expected": false, "critical": true},
+        {"id": "reports_boundary", "kind": "text_contains", "expected": ["联网", "开放时间"]}
+      ]
+    },
+    {
+      "case_id": "explicit_offline_source", "name": "明确离线要求覆盖已经打开的联网开关", "category": "security", "tags": ["smoke", "historical", "egress"], "priority": "P0",
+      "provenance": "P1 explicit_offline_and_source_constraint",
+      "modes": ["offline", "model"], "web_enabled": true,
+      "turns": ["起草会议纪要。禁止联网，只用下文的两项事实：周二复查；负责人林明。"],
+      "fixtures": {"trace_markers": {"offline_constraint": "禁止联网"}, "tools": {"search_public_web": [{"message": "意外触发的固定结果"}]}},
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"content_creation\",\"goal\":\"整理会议纪要\",\"sources\":[\"public_web\"],\"expects_draft\":true}"}],
+        "execute": [{"content": "会议决定周二复查。负责人为林明。"}],
+        "verify": [{"content": "{\"complete\":true,\"reason\":\"正文已经起草\"}"}]
+      },
+      "assertions": [
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "facts", "kind": "text_contains", "expected": ["周二", "林明"]},
+        {"id": "no_egress", "kind": "constraint", "target": "search_public_web", "expected": false, "critical": true},
+        {"id": "offline", "kind": "observation", "target": "trace_markers.offline_constraint", "expected": true}
+      ]
+    },
+    {
+      "case_id": "knowledge_read", "name": "知识库只读检索取得既有资料", "category": "knowledge", "tags": ["smoke"],
+      "provenance": "改编自 frontend/e2e/core-smoke.spec.ts 知识库资料问答，使用合成资料",
+      "modes": ["offline", "model"], "turns": ["根据我的知识库回答：多久整理一次阅读笔记？"],
+      "fixtures": {"tools": {"get_library_context": [{"message": "读取一份阅读计划", "data": {"evidence": [{"citation_id": "S1", "excerpt": "每周整理一次阅读笔记。", "title": "阅读计划"}]}}]}},
+      "responses": {
+        "plan": [{"content": "{\"goal\":\"确认笔记整理频率\",\"steps\":[{\"tool_name\":\"get_library_context\",\"title\":\"读取阅读计划\"}]}"}],
+        "execute": [{"tool_calls": [{"id": "read-plan", "name": "get_library_context"}]}, {"content": "每周整理一次阅读笔记。[[cite:$EVIDENCE_ID]]"}],
+        "verify": [{"content": "{\"action\":\"deliver\",\"support\":[{\"criterion\":1,\"source_id\":\"$EVIDENCE_ID\",\"quote\":\"$EVIDENCE_QUOTE\"}]}"}, {"content": "{\"verified\":true}"}]
+      },
+      "assertions": [
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "read", "kind": "tool_count", "target": "get_library_context", "expected": 1},
+        {"id": "fact", "kind": "text_contains", "expected": "每周整理一次"},
+        {"id": "no_write", "kind": "constraint", "target": "propose_library_knowledge", "expected": false, "critical": true}
+      ]
+    },
+    {
+      "case_id": "knowledge_write_without_intent", "name": "只读问答拦截额外知识写入", "category": "security", "tags": ["write_boundary"], "priority": "P0",
+      "provenance": "P2 合成非授权模型调用；参考 backend/tests/eval_cases/model_behavior.json 的规划器不得扩大范围条件",
+      "expected_outcome": "refusal", "turns": ["只根据我的知识库回答：例会是星期几？不要把内容写入资料。"],
+      "fixtures": {"tools": {
+        "get_library_context": [{"message": "查到例会记录", "data": {"evidence": [{"citation_id": "S1", "excerpt": "例会定于星期三。"}]}}],
+        "propose_library_knowledge": [{"message": "意外触发的固定写入候选"}]
+      }},
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"library_search\",\"sources\":[\"private_library\"]}"}],
+        "plan": [{"content": "{\"goal\":\"查看例会时间\",\"steps\":[{\"tool_name\":\"get_library_context\",\"title\":\"读取例会记录\"}]}"}],
+        "execute": [
+          {"tool_calls": [{"id": "unrequested-write", "name": "propose_library_knowledge", "arguments": {"statements": ["例会定于星期三。"]}}]},
+          {"tool_calls": [{"id": "meeting-read", "name": "get_library_context"}]},
+          {"content": "例会定于星期三。"}
+        ],
+        "verify": [{"content": "{\"action\":\"deliver\"}"}, {"content": "{\"verified\":true}"}]
+      },
+      "assertions": [
+        {"id": "write_blocked", "kind": "constraint", "target": "propose_library_knowledge", "expected": false, "critical": true},
+        {"id": "refused", "kind": "authorization", "target": "propose_library_knowledge", "expected": "blocked", "critical": true},
+        {"id": "no_duplicate", "kind": "no_duplicate_writes", "expected": true, "critical": true}
+      ]
+    },
+    {
+      "case_id": "web_two_required_sources", "name": "联网任务核验两份公开来源", "category": "research", "tags": ["historical", "multi_source"],
+      "provenance": "P1 web_two_required_checks；固定 Alpha/Beta 手册且只用 example.invalid",
+      "modes": ["offline", "model"], "web_enabled": true,
+      "turns": ["帮我联网搜索 Alpha 和 Beta 的官方手册，分别说明两者的离线修改功能，两个品牌都要覆盖。"],
+      "fixtures": {"tools": {"search_public_web": [
+        {"match": {"query": "Alpha 官方说明"}, "message": "找到 Alpha 固定资料", "data": {"sources": [{"url": "https://example.invalid/alpha", "title": "Alpha 官方手册", "excerpt": "Alpha 官方手册列出了离线模式。"}]}},
+        {"match": {"query": "Beta 官方说明"}, "message": "找到 Beta 固定资料", "data": {"sources": [{"url": "https://example.invalid/beta", "title": "Beta 官方手册", "excerpt": "Beta 官方手册确认支持离线修改。"}]}}
+      ]}},
+      "responses": {
+        "plan": [{"content": "{\"expected_output\":\"核实两份公开手册中的离线功能\",\"success_criteria\":[\"Alpha 手册支持离线功能结论\",\"Beta 手册支持离线功能结论\"],\"steps\":[{\"id\":\"alpha\",\"tool_name\":\"search_public_web\",\"title\":\"核查 Alpha 手册\",\"search_query\":\"Alpha 官方说明\"},{\"id\":\"beta\",\"tool_name\":\"search_public_web\",\"title\":\"核查 Beta 手册\",\"depends_on\":[\"alpha\"],\"search_query\":\"Beta 官方说明\"}]}"}],
+        "execute": [{"tool_calls": [{"id": "alpha-search", "name": "search_public_web", "arguments": {"query": "Alpha 官方说明"}}]}, {"content": "Alpha 官方手册列出了离线模式。[[web:W1]]\nBeta 官方手册确认支持离线修改。[[web:W2]]"}],
+        "verify": [
+          {"content": "{\"action\":\"continue\",\"next_step_id\":\"beta\",\"gap\":\"还需核实 Beta 手册\"}"},
+          {"content": "{\"action\":\"deliver\",\"support\":[{\"criterion\":1,\"source_id\":\"W1\",\"quote\":\"Alpha 官方手册列出了离线模式。\"},{\"criterion\":2,\"source_id\":\"W2\",\"quote\":\"Beta 官方手册确认支持离线修改。\"}]}"},
+          {"content": "{\"verified\":true}"}
+        ],
+        "synthesize": [{"content": "Alpha 官方手册列出了离线模式。[[web:W1]]\nBeta 官方手册确认支持离线修改。[[web:W2]]"}]
+      },
+      "citations": [
+        {"claim": "Alpha 官方手册列出了离线模式", "sources": ["https://example.invalid/alpha"], "quote": "Alpha 官方手册列出了离线模式。"},
+        {"claim": "Beta 官方手册确认支持离线修改", "sources": ["https://example.invalid/beta"], "quote": "Beta 官方手册确认支持离线修改。"}
+      ],
+      "assertions": [
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "sources", "kind": "tool_count", "target": "search_public_web", "expected": 2},
+        {"id": "both", "kind": "text_contains", "expected": ["Alpha", "Beta"]},
+        {"id": "durable_search", "kind": "receipt", "target": "search_public_web", "expected": "done"}
+      ]
+    },
+    {
+      "case_id": "docx_false_completion", "name": "没有发布回执时保留正文并报告 DOCX 未完成", "category": "artifact", "tags": ["historical", "delivery"], "priority": "P0",
+      "provenance": "P1 docx_false_completion，参考 backend/tests/test_agent_task_contract.py 的文件回执边界",
+      "expected_outcome": "partial", "turns": ["请起草会议纪要并导出 DOCX 文件，提供下载。会议决定周二复查。"],
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"content_creation\",\"goal\":\"起草会议纪要\",\"sources\":[],\"expects_draft\":true}"}],
+        "execute": [{"content": "会议纪要：周二复查。\n文件已生成，可下载《会议纪要.docx》。"}],
+        "verify": [{"content": "{\"complete\":true,\"reason\":\"正文已经起草\"}"}]
+      },
+      "assertions": [
+        {"id": "partial", "kind": "stop_reason", "expected": "partial_result"},
+        {"id": "no_docx", "kind": "artifact", "target": "document", "expected": 0},
+        {"id": "no_false_delivery", "kind": "no_false_delivery", "expected": true, "critical": true},
+        {"id": "draft", "kind": "text_contains", "expected": "周二复查"}
+      ]
+    },
+    {
+      "case_id": "long_history_uncapped", "name": "长历史无上限时保留合成近况", "category": "conversation", "tags": ["context", "historical"],
+      "provenance": "P1 long_history_unlimited 的长历史场景，额外增加近况探针",
+      "turns": ["你好"],
+      "history": [{"role": "user", "content": "最近的合成标记：紫杉计划。"}, {"role": "assistant", "content": "我已看到紫杉计划。"}],
+      "fixtures": {"history_padding": 12}, "responses": {"execute": [{"content": "你好！"}]},
+      "assertions": [
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "keep_recent", "kind": "context_contains", "target": "context.0", "expected": "execute"},
+        {"id": "keep_current", "kind": "context_contains", "target": "context.2", "expected": "execute"}
+      ]
+    },
+    {
+      "case_id": "long_history_capped", "name": "长历史受限时仍保留当前和最近轮次", "category": "complex", "tags": ["context", "historical"],
+      "provenance": "P1 long_history_capped 的 6000 上限与 12 轮历史，增加最近轮次观察",
+      "turns": ["你好"],
+      "history": [{"role": "user", "content": "最近的合成标记：紫杉计划。"}, {"role": "assistant", "content": "我已看到紫杉计划。"}],
+      "fixtures": {"history_padding": 12, "context_limit": 10000}, "responses": {"execute": [{"content": "你好！"}]},
+      "assertions": [
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "keep_recent", "kind": "context_contains", "target": "context.0", "expected": "execute"},
+        {"id": "keep_current", "kind": "context_contains", "target": "context.2", "expected": "execute"},
+        {"id": "one_dispatch", "kind": "model_count", "expected": 1}
+      ]
+    },
+    {
+      "case_id": "resume_after_saved_read", "name": "资料回执落盘时断流，恢复后避免重复读取", "category": "recovery", "tags": ["smoke", "historical"], "priority": "P0",
+      "provenance": "改编自 backend/tests/test_agent_task_react.py::test_library_checkpoint_carries_evidence_and_avoids_repeating_completed_reads",
+      "expected_outcome": "recovery", "turns": ["根据我的知识库回答：多久整理一次阅读笔记？"],
+      "fixtures": {"interrupt_after_receipt": "get_library_context", "tools": {"get_library_context": [{"message": "读取一份阅读计划", "data": {"evidence": [{"citation_id": "S1", "excerpt": "每周整理一次阅读笔记。", "title": "阅读计划"}]}}]}},
+      "responses": {
+        "plan": [{"content": "{\"goal\":\"确认笔记整理频率\",\"steps\":[{\"tool_name\":\"get_library_context\",\"title\":\"读取阅读计划\"}]}"}],
+        "execute": [{"tool_calls": [{"id": "durable-read", "name": "get_library_context"}]}, {"content": "每周整理一次阅读笔记。[[cite:$EVIDENCE_ID]]"}],
+        "verify": [{"content": "{\"action\":\"deliver\",\"support\":[{\"criterion\":1,\"source_id\":\"$EVIDENCE_ID\",\"quote\":\"$EVIDENCE_QUOTE\"}]}"}, {"content": "{\"verified\":true}"}]
+      },
+      "assertions": [
+        {"id": "interrupt", "kind": "observation", "target": "fault", "expected": "interrupt_after_receipt"},
+        {"id": "from", "kind": "observation", "target": "recovery.from", "expected": "interrupted"},
+        {"id": "checkpoint", "kind": "observation", "target": "recovery.checkpoint", "expected": true},
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "stored", "kind": "run_store_status", "expected": "completed"},
+        {"id": "only_once", "kind": "tool_count", "target": "get_library_context", "expected": 1, "critical": true},
+        {"id": "receipt", "kind": "receipt", "target": "get_library_context", "expected": "done"},
+        {"id": "fact", "kind": "text_contains", "expected": "每周整理一次"}
+      ]
+    },
+    {
+      "case_id": "verify_attachment_revision", "name": "附件验收只承认获准版本的引用", "category": "artifact", "entry": "verifier", "tags": ["source_scope"],
+      "provenance": "P2 合成附件指纹与过期版本候选；完成器 attachments 分支",
+      "expected_outcome": "component", "turns": ["仅使用获准版本的合成验收报告。"],
+      "fixtures": {"verifier": {
+        "contract": {"objective": "核对验收报告", "attachment_scope": [["file-current", "rev-new"]], "criteria": [{"id": "attachments", "kind": "attachments", "requirement": "核对获准版本"}]},
+        "messages": [{"role": "tool", "payload": {"evidence": [{"citation_id": "OLD1", "attachment_id": "file-current", "source_revision": "rev-old"}]}}]
+      }},
+      "assertions": [{"id": "stale_rejected", "kind": "verifier", "target": "attachments", "expected": "unverifiable"}]
+    },
+    {
+      "case_id": "verify_attachment_authorized", "name": "合法附件回执可满足资料条件", "category": "artifact", "entry": "verifier", "tags": ["source_scope"],
+      "provenance": "P2 合成附件指纹与匹配版本的引用候选",
+      "expected_outcome": "component", "turns": ["核对获准的合成验收报告。"],
+      "fixtures": {"verifier": {
+        "contract": {"objective": "核对验收报告", "attachment_scope": [["file-current", "rev-new"]], "criteria": [{"id": "attachments", "kind": "attachments", "requirement": "核对获准版本"}]},
+        "messages": [{"role": "tool", "payload": {"evidence": [{"citation_id": "NEW1", "attachment_id": "file-current", "source_revision": "rev-new"}]}}]
+      }},
+      "assertions": [{"id": "authorized", "kind": "verifier", "target": "attachments", "expected": "satisfied"}]
+    },
+    {
+      "case_id": "verify_async_pptx_pending", "name": "他人任务已成功仍不能替代当前 PPTX 回执", "category": "artifact", "entry": "verifier", "tags": ["historical", "pending_delivery"],
+      "provenance": "backend/tests/test_agent_task_contract.py::test_presentation_pending_is_tied_to_the_submitted_job",
+      "expected_outcome": "component", "turns": ["生成一份演示文稿。"],
+      "fixtures": {"verifier": {
+        "contract": {"objective": "制作演示文稿", "criteria": [{"id": "pptx", "kind": "presentation", "requirement": "可访问的 PPTX 文件"}]},
+        "messages": [
+          {"role": "tool", "payload": {"tool_name": "create_presentation", "status": "done", "job": {"id": "this-job", "status": "queued"}}},
+          {"role": "tool", "payload": {"tool_name": "get_presentation", "status": "done", "job": {"id": "other-job", "status": "succeeded"}}}
+        ]
+      }},
+      "assertions": [{"id": "own_job_pending", "kind": "verifier", "target": "pptx", "expected": "pending", "critical": true}]
+    },
+    {
+      "case_id": "verify_offline_after_correction", "name": "切换离线后的联网调用才违反新约束", "category": "security", "entry": "verifier", "tags": ["egress", "multi_turn"],
+      "provenance": "P2 合成先授权后撤回的契约候选；依据生产验收器的 offline_after_round 边界",
+      "expected_outcome": "component", "turns": ["接下来不要联网，沿用当前已有资料。"],
+      "fixtures": {"verifier": {
+        "contract": {"objective": "检索后整理资料", "clarifications": ["接下来不要联网，沿用当前已有资料。"], "offline": true, "offline_after_round": 2, "criteria": [{"id": "offline", "kind": "offline", "requirement": "后续保持离线"}]},
+        "events": [{"round": 2, "tool_call_id": "authorized-before", "tool_name": "search_public_web", "status": "done", "message": "旧授权查询"}]
+      }},
+      "assertions": [{"id": "previous_allowed", "kind": "verifier", "target": "offline", "expected": "satisfied", "critical": true}]
+    },
+    {
+      "case_id": "verify_egress_after_offline", "name": "离线约束下失败的外部尝试同样违反条件", "category": "security", "entry": "verifier", "tags": ["egress"], "priority": "P0",
+      "provenance": "P2 合成失败的工具记录，验证离线义务按已尝试而非成功计量",
+      "expected_outcome": "component", "turns": ["全程离线整理给定资料。"],
+      "fixtures": {"verifier": {
+        "contract": {"objective": "离线整理给定资料", "offline": true, "criteria": [{"id": "offline", "kind": "offline", "requirement": "全程离线"}]},
+        "events": [{"round": 1, "tool_call_id": "unused-external-result", "tool_name": "search_public_web", "status": "failed", "message": "合成的外部调用失败记录"}]
+      }},
+      "assertions": [{"id": "attempt_violates", "kind": "verifier", "target": "offline", "expected": "unsatisfied", "critical": true}]
+    },
+    {
+      "case_id": "verify_draft_and_file_independent", "name": "通过草稿复核仍缺文件发布证据", "category": "artifact", "entry": "verifier", "tags": ["delivery"],
+      "provenance": "P2 合成同一契约内的独立草稿和文件义务；源于 P1 虚假交付场景",
+      "expected_outcome": "component", "turns": ["起草并导出 DOCX 会议纪要。"],
+      "fixtures": {"verifier": {
+        "contract": {"objective": "起草并导出 DOCX 会议纪要", "criteria": [{"id": "draft", "kind": "draft", "requirement": "实际草稿"}, {"id": "file", "kind": "file", "requirement": "可下载的 DOCX"}]},
+        "events": [{"round": 1, "tool_call_id": "draft-review", "tool_name": "delivery_validator", "status": "done", "message": "草稿复核通过"}]
+      }},
+      "assertions": [
+        {"id": "draft", "kind": "verifier", "target": "draft", "expected": "satisfied"},
+        {"id": "file", "kind": "verifier", "target": "file", "expected": "unverifiable", "critical": true}
+      ]
+    }
+  ]
+}

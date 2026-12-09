@@ -65,8 +65,8 @@ test("registration stays reachable in short viewports without scrolling the docu
     await expect(submit).toBeInViewport();
     expect(await page.evaluate(() => document.scrollingElement!.scrollTop)).toBe(0);
     expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(viewport.height);
-    await page.getByRole("button", { name: "已有账号？ 去登录" }).scrollIntoViewIfNeeded();
-    await expect(page.getByRole("button", { name: "已有账号？ 去登录" })).toBeInViewport();
+    await page.getByRole("button", { name: "切换到登录" }).scrollIntoViewIfNeeded();
+    await expect(page.getByRole("button", { name: "切换到登录" })).toBeInViewport();
     await page.locator(".auth-gate").evaluate(el => { el.scrollTop = 0; });
     await expect(page.getByRole("button", { name: "切换到注册", pressed: true })).toBeInViewport();
   }

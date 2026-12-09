@@ -790,13 +790,16 @@ button.composer-context-status {
 .app-shell.has-chat-dock .sidebar.shell-light .nav-item { color: var(--color-text-secondary); }
 .app-shell.has-chat-dock .sidebar.shell-light .nav-item:hover {
   color: var(--color-text);
-  background: var(--color-brand-soft);
+  background: var(--color-surface-subtle);
 }
 .app-shell.has-chat-dock .sidebar.shell-light .nav-item.active {
   color: var(--color-brand-strong);
   border-color: transparent;
   background: var(--color-brand-soft);
-  box-shadow: inset 3px 0 var(--color-brand);
+  box-shadow: none;
+}
+.app-shell.has-chat-dock .sidebar.shell-light .nav-item.active span {
+  font-weight: 750;
 }
 .app-shell.has-chat-dock .sidebar.shell-light .sidebar-toggle {
   color: var(--color-text-secondary);

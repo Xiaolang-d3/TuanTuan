@@ -114,10 +114,14 @@ def resolve_sources(conversation_id: int, references: list[dict], topic: str) ->
     return pinned, inputs
 
 
-async def create(payload: QuickInput, context, *, service: PresentationService):
-    """在当前工作区创建快速制作任务，或返回内容相同的幂等任务。"""
+async def create(
+    payload: QuickInput, context, *, service: PresentationService, source_versions: dict[str, str] | None = None,
+):
+    """创建或复用同一任务。内部调用可提供已授权的附件版本。"""
     context.check_workspace()
     ids = payload.attachment_ids
+    references = [{"id": value, "revision": source_versions[value]} if source_versions is not None else {"id": value}
+                  for value in ids]
     if not payload.topic and not ids:
         raise ValueError("请填写主题、粘贴内容，或添加一份资料。")
     topic = scan_and_redact(payload.topic)[1]
@@ -130,11 +134,12 @@ async def create(payload: QuickInput, context, *, service: PresentationService):
         job = decode(existing)
         request = job["request"]
         if (job["kind"] != KIND or request["conversation_id"] != payload.conversation_id or request["topic_hash"] != topic_hash
-                or [item["id"] for item in request["sources"]] != ids or request.get("page_count") != payload.page_count):
+                or [item["id"] for item in request["sources"]] != ids or request.get("page_count") != payload.page_count
+                or (source_versions is not None and request["sources"] != references)):
             raise JobConflict("相同请求标识不能用于不同任务内容")
         return job
     conversation = service._conversation(payload.conversation_id)
-    pinned, _ = await asyncio.to_thread(resolve_sources, payload.conversation_id, [{"id": value} for value in ids], topic)
+    pinned, _ = await asyncio.to_thread(resolve_sources, payload.conversation_id, references, topic)
     dependency = await check_runner(service)
     selection = service._model(conversation.get("model_profile_id"))
     snapshot = ExtensionRunSnapshot(user_id=context.user_id, model_selection=selection, grants=(GRANT,), dependency_digest=dependency)

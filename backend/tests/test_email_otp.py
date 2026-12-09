@@ -23,8 +23,6 @@ def otp(tmp_path, monkeypatch):
     settings = {
         "ENABLED": "true",
         "SECRET": "test-only-email-otp-key-with-32-characters",
-        "DAILY_BUDGET": "3",
-        "TOTAL_BUDGET": "4",
         "SMTP_HOST": "smtp.example.com",
         "SMTP_PORT": "465",
         "SMTP_SECURITY": "ssl",
@@ -132,7 +130,9 @@ def test_expired_and_exhausted_codes_cannot_log_in(otp):
     assert _verify(client, valid_code).status_code == 401
 
 
-def test_failed_send_keeps_quota_and_daily_limit_resets(otp):
+def test_failed_code_is_invalid_and_legacy_global_limits_do_not_block_login(otp, monkeypatch):
+    monkeypatch.setenv("TUANTUAN_EMAIL_OTP_TOTAL_BUDGET", "4")
+    monkeypatch.setenv("TUANTUAN_EMAIL_OTP_DAILY_BUDGET", "2")
     client = TestClient(app)
     headers, _ = _register(client)
     _enable(client, otp, headers)
@@ -146,19 +146,46 @@ def test_failed_send_keeps_quota_and_daily_limit_resets(otp):
     assert _verify(client, otp.mail[-1][2]).status_code == 200
     otp.now += 61
     _request(client)
-    assert len(otp.mail) == 3
+    assert len(otp.mail) == 4
     assert client.post("/auth/login", json={"email": EMAIL, "password": PASSWORD}).status_code == 200
 
     otp.now += 86_400
     _request(client)
-    assert len(otp.mail) == 4
-    otp.now += 86_400
+    assert len(otp.mail) == 5
+    assert _verify(client, otp.mail[-1][2]).status_code == 200
+
+
+def test_daily_budget_is_per_email_and_resets_at_beijing_midnight(otp):
+    client = TestClient(app)
+    otp.now = (otp.now + 28_800) // 86_400 * 86_400 - 28_800
+    day_start = otp.now
+    headers, _ = _register(client)
+    _enable(client, otp, headers)
+
+    otp.now += 721
+    otp.fail = True
     _request(client)
-    assert len(otp.mail) == 4
+    otp.fail = False
+    for _ in range(28):
+        otp.now += 721
+        _request(client)
+    assert len(otp.mail) == 30
+
+    otp.now = day_start + 86_399
+    _request(client, " OWNER@EXAMPLE.COM ")
+    assert len(otp.mail) == 30
+    _request(client, "other@example.com")
+    assert otp.mail[-1][:2] == ("register", "other@example.com")
+    assert len(otp.mail) == 31
+
+    otp.now += 1
+    _request(client)
+    assert len(otp.mail) == 32
+    assert _verify(client, otp.mail[-1][2]).status_code == 200
 
 
 def test_disabled_configuration_preserves_password_login(otp, monkeypatch):
-    monkeypatch.setenv("TUANTUAN_EMAIL_OTP_TOTAL_BUDGET", "0")
+    monkeypatch.setenv("TUANTUAN_EMAIL_OTP_ENABLED", "false")
     get_settings.cache_clear()
     client = TestClient(app)
     headers, _ = _register(client)
@@ -184,10 +211,7 @@ def test_ip_budget_counts_requests_for_ineligible_accounts(otp):
     assert len(otp.mail) == 2
 
 
-def test_cooldown_and_hourly_limit_share_quota_across_purposes(otp, monkeypatch):
-    monkeypatch.setenv("TUANTUAN_EMAIL_OTP_DAILY_BUDGET", "20")
-    monkeypatch.setenv("TUANTUAN_EMAIL_OTP_TOTAL_BUDGET", "20")
-    get_settings.cache_clear()
+def test_cooldown_and_hourly_limit_share_quota_across_purposes(otp):
     client = TestClient(app)
     headers, _ = _register(client)
     _enable(client, otp, headers)
@@ -208,18 +232,16 @@ def test_cooldown_and_hourly_limit_share_quota_across_purposes(otp, monkeypatch)
 
 def test_concurrent_sends_and_verification_are_atomic(otp):
     client = TestClient(app)
-    first_headers, _ = _register(client)
-    second_email = "second@example.com"
-    second_headers, _ = _register(client, second_email)
-    _enable(client, otp, first_headers)
-    _enable(client, otp, second_headers)
+    headers, _ = _register(client)
+    _enable(client, otp, headers)
+    otp.now += 61
 
     def send(address):
         return email_otp.issue_email_otp(purpose="login", ip="192.0.2.1", email=address)
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        assert sorted(executor.map(send, [EMAIL, second_email])) == [False, True]
-    assert len(otp.mail) == 3
+        assert sorted(executor.map(send, [EMAIL, EMAIL])) == [False, True]
+    assert len(otp.mail) == 2
     _, address, code = otp.mail[-1]
 
     def consume():

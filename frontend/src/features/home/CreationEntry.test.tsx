@@ -7,7 +7,7 @@ afterEach(cleanup);
 function props() {
   return {
     draft: "", files: [], onFiles: vi.fn(), onDraft: vi.fn(), onOpen: vi.fn(),
-    onOpenVideo: vi.fn(), onOpenDocuments: vi.fn(), onOpenSkills: vi.fn(),
+    onOpenVideo: vi.fn(), onOpenSkills: vi.fn(),
     voiceInput: { prepare: vi.fn(), open: vi.fn() }, ready: true, busy: false,
     webSearchAvailable: true, webSearchEnabled: false, onWebSearchChange: vi.fn(),
   };
