@@ -333,3 +333,55 @@ it("shows a readable title while retaining full multiline requirements for revie
   expect(screen.getByLabelText("演示主题与要求")).toHaveValue(topic);
   expect(service.create).not.toHaveBeenCalled();
 });
+
+it("pauses polling when hidden or document is hidden, aborts in-flight poll, and resumes when visible", async () => {
+  vi.useFakeTimers();
+  const service = fixture();
+  let abortedSignal: AbortSignal | undefined;
+  let rejectPending!: (error: unknown) => void;
+  service.list.mockImplementationOnce((_conversationId: number, signal?: AbortSignal) => {
+    abortedSignal = signal;
+    return new Promise((_resolve, reject) => { rejectPending = reject; });
+  });
+
+  const viewProps = (visible: boolean) => (
+    <PresentationChat service={service as unknown as PresentationService} conversationId={1} request={0} visible={visible} onOpenModelSettings={vi.fn()} />
+  );
+  const rendered = render(viewProps(true));
+  expect(service.list).toHaveBeenCalledTimes(1);
+  expect(abortedSignal?.aborted).toBe(false);
+
+  // Hiding via prop aborts in-flight poll and prevents scheduled timer polling.
+  rendered.rerender(viewProps(false));
+  expect(abortedSignal?.aborted).toBe(true);
+  await act(async () => { rejectPending(new DOMException("Aborted", "AbortError")); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+  expect(service.list).toHaveBeenCalledTimes(1);
+
+  // Becoming visible resumes polling immediately.
+  rendered.rerender(viewProps(true));
+  await act(async () => { await Promise.resolve(); });
+  expect(service.list).toHaveBeenCalledTimes(2);
+
+  // Hiding the document tab pauses polling until visibilitychange restores it.
+  const originalHidden = Object.getOwnPropertyDescriptor(document, "hidden");
+  const originalVisibilityState = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  try {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(service.list).toHaveBeenCalledTimes(2);
+
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    await act(async () => { await Promise.resolve(); });
+    expect(service.list).toHaveBeenCalledTimes(3);
+  } finally {
+    if (originalHidden) Object.defineProperty(document, "hidden", originalHidden);
+    else Reflect.deleteProperty(document, "hidden");
+    if (originalVisibilityState) Object.defineProperty(document, "visibilityState", originalVisibilityState);
+    else Reflect.deleteProperty(document, "visibilityState");
+  }
+});

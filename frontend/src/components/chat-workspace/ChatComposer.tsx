@@ -1,6 +1,7 @@
 import { ComposerPrimitive } from "@assistant-ui/react";
+import { useAuiState } from "@assistant-ui/store";
 import { ArrowUp, FileText, Globe, ImagePlus, LoaderCircle, Mic, Plug, Square, X } from "lucide-react";
-import type { ReactNode } from "react";
+import { useCallback, useLayoutEffect, useState, type ReactNode } from "react";
 import { CHAT_ATTACHMENT_ACCEPT, DOCUMENT_ATTACHMENT_ACCEPT, chatAttachmentKind } from "../../features/chat/attachment-formats";
 import { ComposerModelPicker } from "../../features/chat/ComposerModelPicker";
 import { ChatContextChips } from "../../features/chat/MessagePresentation";
@@ -22,13 +23,12 @@ type ChatComposerProps = Pick<ChatWorkspaceProps,
   | "sessionContext" | "taskCancelBusy" | "webSearchAvailable"
 > & {
   composer: Pick<ReturnType<typeof useConversationComposer>,
-    "composerText" | "showComposerHint" | "setComposerFocused" | "voiceListening" | "voiceError"
-    | "voiceIconRef" | "toggleVoice" | "hasIncomingDraft" | "importIncomingDraft"
+    "voiceListening" | "voiceError" | "voiceIconRef" | "toggleVoice" | "hasIncomingDraft" | "importIncomingDraft"
   >;
   attachmentInput: ReturnType<typeof useComposerAttachments>;
   quickPresentation: Pick<ReturnType<typeof useQuickPresentationComposer>,
-    "presentationService" | "quickMode" | "quickStatus" | "quickBusy" | "quickDisabled" | "quickError"
-    | "pptProblem" | "submitQuickPpt" | "retryQuickCheck"
+    "presentationService" | "quickMode" | "quickStatus" | "quickBusy" | "quickBaseDisabled" | "quickError"
+    | "pptAttachmentProblem" | "submitQuickPpt" | "retryQuickCheck"
   >;
   pendingAttachments: ChatAttachment[];
   previewUrls: Record<string, string>;
@@ -36,6 +36,7 @@ type ChatComposerProps = Pick<ChatWorkspaceProps,
   onPreviewAttachment: (attachment: ChatAttachment) => void;
   onRemovePendingAttachment: (attachmentId: string) => Promise<void>;
   hasConversationContent: boolean;
+  hasMessages: boolean;
   hasClarification: boolean;
   webSearchActive: boolean;
   modelFeedback: ReactNode;
@@ -46,9 +47,45 @@ type ChatComposerProps = Pick<ChatWorkspaceProps,
 /** 渲染输入框、附件、输入选项和发送操作。 */
 export function ChatComposer(props: ChatComposerProps) {
   const { composer, attachmentInput, quickPresentation, currentConversationId: conversationId, webSearchActive } = props;
-  const { composerText, showComposerHint, setComposerFocused, voiceListening, voiceError, voiceIconRef, toggleVoice } = composer;
+  const composerText = useAuiState((state) => state.composer.text);
+  const [composerFocused, setComposerFocused] = useState(false);
+  const showComposerHint = (!props.chatBusy && (composerFocused || (!props.hasMessages && props.density !== "dock"))) || composerText.length >= 180_000;
+  const { voiceListening, voiceError, voiceIconRef, toggleVoice } = composer;
   const { attachmentInputRef, isDraggingAttachment, draftFiles, hasDraftFiles, uploadDraftFile } = attachmentInput;
-  const { presentationService, quickMode, quickStatus, quickBusy, quickDisabled, quickError, pptProblem, submitQuickPpt, retryQuickCheck } = quickPresentation;
+  const { presentationService, quickMode, quickStatus, quickBusy, quickBaseDisabled, quickError, pptAttachmentProblem, submitQuickPpt, retryQuickCheck } = quickPresentation;
+  const pptProblem = pptAttachmentProblem
+    || ([...composerText.trim()].length > 16_000 ? "主题或粘贴内容最多 16,000 字，请精简后发送。" : "");
+  const quickDisabled = quickBaseDisabled || Boolean(pptProblem) || (!composerText.trim() && !props.pendingAttachments.length);
+
+  const resizeInput = useCallback(() => {
+    const input = props.chatInputRef.current;
+    if (!input) return;
+    const style = window.getComputedStyle(input);
+    const min = Number.parseFloat(style.minHeight) || 40;
+    const max = Number.parseFloat(style.maxHeight) || Math.min(240, window.innerHeight * .3);
+    input.style.height = "0px";
+    const height = Math.max(min, input.scrollHeight);
+    input.style.height = `${Math.min(max, height)}px`;
+    input.style.overflowY = height > max ? "auto" : "hidden";
+  }, [props.chatInputRef]);
+
+  useLayoutEffect(() => {
+    const input = props.chatInputRef.current;
+    if (!input) return;
+    resizeInput();
+    let width = input.getBoundingClientRect().width;
+    const observer = new ResizeObserver(() => {
+      const next = input.getBoundingClientRect().width;
+      if (next !== width) { width = next; resizeInput(); }
+    });
+    observer.observe(input);
+    window.addEventListener("resize", resizeInput);
+    return () => { observer.disconnect(); window.removeEventListener("resize", resizeInput); };
+  }, [props.chatInputRef, resizeInput]);
+
+  useLayoutEffect(() => {
+    resizeInput();
+  }, [composerText, resizeInput]);
   const sendTitle = hasDraftFiles ? "请先上传或移除草稿附件"
     : props.attachmentBusy ? "资料处理完成后即可发送"
     : props.modelSelectionBusy ? "模型选择保存后即可发送"

@@ -6,10 +6,15 @@ export function useConversationScroll(conversationId: number | null, messages: C
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const following = useRef(true);
-  const previous = useRef({ conversationId, firstId: messages[0]?.id, count: 0, height: 0, signature: "" });
+  const previous = useRef<{
+    conversationId: number | null;
+    firstId: number | undefined;
+    count: number;
+    height: number;
+    items: Array<{ id: number; content: string }>;
+  }>({ conversationId, firstId: messages[0]?.id, count: 0, height: 0, items: [] });
   const [away, setAway] = useState(false);
   const [unread, setUnread] = useState(false);
-  const signature = JSON.stringify(messages.map((message) => [message.id, message.content]));
   const jumpToLatest = useCallback(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
@@ -30,14 +35,22 @@ export function useConversationScroll(conversationId: number | null, messages: C
     const viewport = viewportRef.current;
     if (!viewport) return;
     const old = previous.current;
+    const contentChanged = old.items.length !== messages.length
+      || messages.some((message, index) => old.items[index]?.id !== message.id || old.items[index]?.content !== message.content);
     if (old.conversationId !== conversationId || old.count === 0) jumpToLatest();
     else if (messages[0]?.id !== old.firstId && messages.some((message) => message.id === old.firstId)) {
       // Loading older history should keep the same visible text in place.
       viewport.scrollTop += viewport.scrollHeight - old.height;
     } else if (following.current && !suspended) jumpToLatest();
-    else if (signature !== old.signature) setUnread(true);
-    previous.current = { conversationId, firstId: messages[0]?.id, count: messages.length, height: viewport.scrollHeight, signature };
-  }, [conversationId, messages, signature, jumpToLatest, suspended]);
+    else if (contentChanged) setUnread(true);
+    previous.current = {
+      conversationId,
+      firstId: messages[0]?.id,
+      count: messages.length,
+      height: viewport.scrollHeight,
+      items: messages.map((message) => ({ id: message.id, content: message.content }))
+    };
+  }, [conversationId, messages, jumpToLatest, suspended]);
   useLayoutEffect(() => {
     const content = contentRef.current;
     if (!content) return;

@@ -506,4 +506,40 @@ describe("developer HomePage", () => {
     expect(screen.getByText("还没有关注技术栈")).toBeInTheDocument();
     expect(screen.queryByText("可直接升级")).not.toBeInTheDocument();
   });
+
+  it("pauses the 1s clock interval when active is false and resumes immediately when active is true", async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date(2026, 9, 8, 11, 59, 58));
+    const page = setup();
+    const view = render(<HomePage {...page} active />);
+    await load();
+    expect(screen.getByLabelText("当前时间")).toHaveTextContent("11:59");
+
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(screen.getByLabelText("当前时间")).toHaveTextContent("12:00");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("下午好");
+
+    const clearSpy = vi.spyOn(window, "clearInterval");
+    view.rerender(<HomePage {...page} active={false} />);
+    expect(clearSpy).toHaveBeenCalled();
+
+    vi.setSystemTime(new Date(2026, 9, 8, 18, 5, 0));
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(screen.getByLabelText("当前时间")).toHaveTextContent("12:00");
+
+    view.rerender(<HomePage {...page} active />);
+    expect(screen.getByLabelText("当前时间")).toHaveTextContent("18:05");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("晚上好");
+
+    vi.setSystemTime(new Date(2026, 9, 8, 18, 5, 59));
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(screen.getByLabelText("当前时间")).toHaveTextContent("18:06");
+  });
 });

@@ -12,12 +12,15 @@ const briefExamples = [
   { label: "知识分享", template: "面向初学者介绍【请填写分享主题】，重点解释【请填写核心概念】，再给出应用场景与练习建议。", previous: "面向初学者制作一份知识分享，先解释核心概念，再给出应用场景与练习建议。" }
 ];
 
-type Props = { service: PresentationService; conversationId: number; request: number; modelScope?: string; disabled?: boolean; hideStoredForm?: boolean; submittedJob?: PresentationJob; onReuseQuick?: (job: PresentationJob) => void; onOpenModelSettings: () => void; onContentChange?: (conversationId: number, hasContent: boolean) => void };
+type Props = { service: PresentationService; conversationId: number; request: number; visible?: boolean; modelScope?: string; disabled?: boolean; hideStoredForm?: boolean; submittedJob?: PresentationJob; onReuseQuick?: (job: PresentationJob) => void; onOpenModelSettings: () => void; onContentChange?: (conversationId: number, hasContent: boolean) => void };
+function isDocumentVisible() {
+  return typeof document === "undefined" || (!document.hidden && document.visibilityState !== "hidden");
+}
 // The keyed inner component drops all draft, preview and request state on scope changes.
 export function PresentationChat(props: Props) {
   return <ConversationPresentations key={props.conversationId} {...props} />;
 }
-function ConversationPresentations({ service, conversationId, request, modelScope, disabled, hideStoredForm, submittedJob, onReuseQuick, onOpenModelSettings, onContentChange }: Props) {
+function ConversationPresentations({ service, conversationId, request, visible = true, modelScope, disabled, hideStoredForm, submittedJob, onReuseQuick, onOpenModelSettings, onContentChange }: Props) {
   const drafts = presentationDrafts(service);
   const initialDraft = useRef(drafts.get(conversationId));
   const [jobs, setJobs] = useState<PresentationJob[]>([]);
@@ -78,9 +81,17 @@ function ConversationPresentations({ service, conversationId, request, modelScop
   useEffect(() => {
     if (submittedJob?.conversation_id === conversationId) { merge([submittedJob]); setRefresh(value => value + 1); }
   }, [submittedJob, conversationId, merge]);
+  const [docVisible, setDocVisible] = useState(isDocumentVisible);
   useEffect(() => {
+    const onVisibilityChange = () => setDocVisible(isDocumentVisible());
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, []);
+  const pollingActive = visible && docVisible;
+  useEffect(() => {
+    if (!pollingActive) return;
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     async function poll() {
       let receivedActive = false;
       try {
@@ -101,7 +112,7 @@ function ConversationPresentations({ service, conversationId, request, modelScop
     }
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [service, conversationId, merge, refresh]);
+  }, [service, conversationId, merge, refresh, pollingActive]);
   useEffect(() => {
     if (!formVisible) return;
     const controller = new AbortController();

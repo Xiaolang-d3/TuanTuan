@@ -23,8 +23,10 @@ from ..config import get_settings
 from ..domain import AgentRunResult, AgentRunSnapshot, ToolError, ToolEvent
 from ..agent.snapshots import clear_run_snapshot
 from ..agent.run_store import AgentRunStore, RunClaimConflict
+from ..agent.runtime import AgentRuntime
 from ..agent.model_binding import internal_model_selection, is_bound_selection, is_legacy_selection
 from ..agent.kernels.base import KernelRuntime, KernelUnavailable, normalize_kernel, resolve_kernel_runtime, validate_kernel_selection
+from ..agent.kernels.builtin import BuiltinKernelRuntime
 from ..observability.model_context import public_model_selection
 from ..secret_store import SecretStoreUnavailable
 from ..search_options import WebSearchOptions, legacy_web_search_mode, normalize_web_search_options
@@ -495,11 +497,16 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
     )
 
 
-def _persist_run_result(context: _RunContext, result: AgentRunResult) -> dict[str, Any] | None:
+def _persist_run_result(
+    context: _RunContext,
+    result: AgentRunResult,
+    *,
+    already_finished: bool = False,
+) -> dict[str, Any] | None:
     """保存并绑定助手消息；写入失败时返回 None，同一 run 之后可以补写。"""
     try:
         # 保留内核的原始结果，消息写入失败时同一 run 可以补写。
-        if not context.recovery.recovering_terminal_result:
+        if not context.recovery.recovering_terminal_result and not already_finished:
             result = context.run_store.finish(context.run_id, result) or result
         return persist_run_result(
             context.run_store, context.run_id, context.conversation_id, context.messages, result,
@@ -514,8 +521,10 @@ def _publish_run_result(
     queue: asyncio.Queue[tuple[str, dict[str, Any]] | None],
     result: AgentRunResult,
     event_name: str = "completed",
+    *,
+    already_finished: bool = False,
 ) -> None:
-    completed = _persist_run_result(context, result)
+    completed = _persist_run_result(context, result, already_finished=already_finished)
     if completed is None:
         queue.put_nowait(("result_persist_failed", {}))
         return
@@ -532,9 +541,11 @@ async def _publish_completed(
     context: _RunContext,
     queue: asyncio.Queue[tuple[str, dict[str, Any]] | None],
     result: AgentRunResult,
+    *,
+    already_finished: bool = False,
 ) -> None:
     """回复落库后，对话里的图片请求直接提交到图片服务，再通知前端读取。"""
-    completed = _persist_run_result(context, result)
+    completed = _persist_run_result(context, result, already_finished=already_finished)
     if completed is None:
         await queue.put(("result_persist_failed", {}))
         return
@@ -629,6 +640,12 @@ async def _execute_run(
 
         kernel_runtime = context.kernel_runtime
         assert kernel_runtime is not None
+        underlying_runtime = (
+            kernel_runtime._runtime
+            if isinstance(kernel_runtime, BuiltinKernelRuntime)
+            else kernel_runtime
+        )
+        runtime_finished = False
         result = None
         if context.resume_snapshot is not None and (recovery.persisted_run is None or (
             context.conversation_kernel == "dsh" and not context.dsh_waiting
@@ -677,13 +694,26 @@ async def _execute_run(
                 context.conversation_kernel == "dsh" and stream_event.type == "waiting_user"
             ):
                 result = stream_event.result
+                if (
+                    stream_event.type in {"completed", "error", "cancelled"}
+                    and result is not None
+                    and isinstance(underlying_runtime, AgentRuntime)
+                    and getattr(underlying_runtime, "_run_store", None) is not None
+                ):
+                    runtime_finished = True
         if result is None:
             raise RuntimeError("Agent 流已结束，但没有返回结果")
 
         if result.status == "done":
-            await _publish_completed(context, queue, result)
+            await _publish_completed(context, queue, result, already_finished=runtime_finished)
             return
-        _publish_run_result(context, queue, result, "cancelled" if result.status == "cancelled" else "completed")
+        _publish_run_result(
+            context,
+            queue,
+            result,
+            "cancelled" if result.status == "cancelled" else "completed",
+            already_finished=runtime_finished,
+        )
     except asyncio.CancelledError:
         if context.conversation_kernel == "tuantuan" and not run_store.is_cancel_requested(run_id):
             recorded = run_store.get_run(run_id) or {}

@@ -1,6 +1,6 @@
-import { useAui, useAuiState } from "@assistant-ui/store";
+import { useAui } from "@assistant-ui/store";
 import { flushTapSync } from "@assistant-ui/tap";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { quoteForComposer } from "../../features/chat/conversationActions";
 import type { ChatWorkspaceProps } from "../../features/chat/types";
 import { VoiceDraftEditor } from "../../features/chat/voiceDraft";
@@ -9,24 +9,25 @@ import { useVoiceAnswer } from "../../hooks/useVoiceAnswer";
 
 type ComposerOptions = Pick<ChatWorkspaceProps,
   "chatBusy" | "chatInputRef" | "composerDraft" | "composerDrafts" | "currentConversationId"
-  | "density" | "messages" | "onComposerDraftConsumed" | "onPersistComposerDrafts" | "voiceInput"
+  | "messages" | "onComposerDraftConsumed" | "onPersistComposerDrafts" | "voiceInput"
 >;
 
 /** 在会话间恢复和保存输入，协调草稿导入、引用插入及语音输入。 */
 export function useConversationComposer(props: ComposerOptions) {
   const aui = useAui();
-  const composerText = useAuiState((state) => state.composer.text);
-  const [composerFocused, setComposerFocused] = useState(false);
-  const showComposerHint = (!props.chatBusy && (composerFocused || (props.messages.length === 0 && props.density !== "dock"))) || composerText.length >= 180_000;
   const localDrafts = useRef(new Map<number, string>());
   const drafts = props.composerDrafts ?? localDrafts.current;
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
   const auiRef = useRef(aui);
   auiRef.current = aui;
+  const currentConversationIdRef = useRef(props.currentConversationId);
+  currentConversationIdRef.current = props.currentConversationId;
 
   const voiceDraftRef = useRef(new VoiceDraftEditor());
-  useLayoutEffect(() => { voiceDraftRef.current.observe(composerText); }, [composerText]);
+  useEffect(() => aui.subscribe(() => {
+    voiceDraftRef.current.observe(auiRef.current.composer().getState().text);
+  }), [aui]);
   const appendVoiceTranscript = useCallback((update: VoiceTranscript) => {
     const current = auiRef.current.composer().getState().text;
     const input = props.chatInputRef.current;
@@ -49,13 +50,13 @@ export function useConversationComposer(props: ComposerOptions) {
   stopVoiceRef.current = voice.cancelListening;
   useLayoutEffect(() => { stopVoiceRef.current(); }, [props.chatBusy, props.currentConversationId, props.voiceInput]);
 
-  function toggleVoice() {
+  const toggleVoice = useCallback(() => {
     if (voice.listening) voice.stopListening();
     else {
       voiceDraftRef.current = new VoiceDraftEditor();
       void voice.startListening();
     }
-  }
+  }, [voice.listening, voice.stopListening, voice.startListening]);
 
   const persistDraftsRef = useRef(props.onPersistComposerDrafts);
   persistDraftsRef.current = props.onPersistComposerDrafts;
@@ -99,38 +100,15 @@ export function useConversationComposer(props: ComposerOptions) {
     return () => window.removeEventListener("pagehide", flush);
   }, [aui, drafts, props.currentConversationId, props.onPersistComposerDrafts]);
 
-  useLayoutEffect(() => {
-    const input = props.chatInputRef.current;
-    if (!input) return;
-    const resize = () => {
-      const style = window.getComputedStyle(input);
-      const min = Number.parseFloat(style.minHeight) || 40;
-      const max = Number.parseFloat(style.maxHeight) || Math.min(240, window.innerHeight * .3);
-      input.style.height = "0px";
-      const height = Math.max(min, input.scrollHeight);
-      input.style.height = `${Math.min(max, height)}px`;
-      input.style.overflowY = height > max ? "auto" : "hidden";
-    };
-    resize();
-    let width = input.getBoundingClientRect().width;
-    const observer = new ResizeObserver(() => {
-      const next = input.getBoundingClientRect().width;
-      if (next !== width) { width = next; resize(); }
-    });
-    observer.observe(input);
-    window.addEventListener("resize", resize);
-    return () => { observer.disconnect(); window.removeEventListener("resize", resize); };
-  }, [composerText, props.chatInputRef]);
-
   const appliedDraftId = useRef<string | null>(null);
   const incomingDraft = props.composerDraft?.conversationId === props.currentConversationId
     ? props.composerDraft
     : null;
 
-  function importIncomingDraft() {
+  const importIncomingDraft = useCallback(() => {
     if (!incomingDraft || props.chatBusy) return;
     const draft = incomingDraft.content;
-    aui.composer().setText(draft);
+    auiRef.current.composer().setText(draft);
     window.requestAnimationFrame(() => {
       const input = props.chatInputRef.current;
       input?.focus();
@@ -139,7 +117,7 @@ export function useConversationComposer(props: ComposerOptions) {
     });
     appliedDraftId.current = incomingDraft.id;
     props.onComposerDraftConsumed?.();
-  }
+  }, [incomingDraft, props.chatBusy, props.chatInputRef, props.onComposerDraftConsumed]);
 
   useEffect(() => {
     if (!incomingDraft || props.chatBusy || appliedDraftId.current === incomingDraft.id) return;
@@ -157,38 +135,38 @@ export function useConversationComposer(props: ComposerOptions) {
     return () => window.clearTimeout(timer);
   }, [props.chatBusy, props.chatInputRef, props.currentConversationId, props.messages.length]);
 
-  function applyQuote(selected: string) {
-    const next = quoteForComposer(selected, aui.composer().getState().text);
+  const applyQuote = useCallback((selected: string) => {
+    const next = quoteForComposer(selected, auiRef.current.composer().getState().text);
     flushTapSync(() => {
-      aui.composer().setText(next);
+      auiRef.current.composer().setText(next);
     });
-    const id = props.currentConversationId;
+    const id = currentConversationIdRef.current;
     if (id) {
-      if (next) drafts.set(id, next);
-      else drafts.delete(id);
+      if (next) draftsRef.current.set(id, next);
+      else draftsRef.current.delete(id);
     }
-    props.onPersistComposerDrafts?.();
+    persistDraftsRef.current?.();
     window.requestAnimationFrame(() => props.chatInputRef.current?.focus());
-  }
+  }, [props.chatInputRef]);
 
-  function getText() {
+  const getText = useCallback(() => {
     return auiRef.current.composer().getState().text;
-  }
+  }, []);
 
-  function setText(text: string) {
+  const setText = useCallback((text: string) => {
     auiRef.current.composer().setText(text);
-  }
+  }, []);
 
-  function clearDraft(conversationId: number) {
-    setText("");
+  const clearDraft = useCallback((conversationId: number) => {
+    auiRef.current.composer().setText("");
     draftsRef.current.delete(conversationId);
-    props.onPersistComposerDrafts?.();
-  }
+    persistDraftsRef.current?.();
+  }, []);
 
-  return {
-    composerText, showComposerHint, setComposerFocused,
+  const hasIncomingDraft = !!incomingDraft && appliedDraftId.current !== incomingDraft.id;
+  return useMemo(() => ({
     voiceListening: voice.listening, voiceError: voice.error, voiceIconRef, toggleVoice,
-    hasIncomingDraft: !!incomingDraft && appliedDraftId.current !== incomingDraft.id,
+    hasIncomingDraft,
     importIncomingDraft, applyQuote, getText, setText, clearDraft,
-  };
+  }), [voice.listening, voice.error, toggleVoice, hasIncomingDraft, importIncomingDraft, applyQuote, getText, setText, clearDraft]);
 }

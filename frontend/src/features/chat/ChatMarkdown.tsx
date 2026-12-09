@@ -1,4 +1,4 @@
-import { Children, createContext, isValidElement, useContext, useEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import { Children, createContext, isValidElement, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronUp, Code2, Copy, Download, GitCompareArrows } from "lucide-react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -284,10 +284,14 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   </a>;
 }
 
-export function MarkdownContent({
+const EMPTY_SOURCES: WebSource[] = [];
+const EMPTY_EVIDENCE: LocalEvidence[] = [];
+const REMARK_PLUGINS = [remarkGfm, remarkLocalCitations];
+
+export const MarkdownContent = memo(function MarkdownContent({
   children,
-  sources = [],
-  localEvidence = [],
+  sources = EMPTY_SOURCES,
+  localEvidence = EMPTY_EVIDENCE,
   streaming = false,
   onOpenSource,
   imageLoader,
@@ -301,11 +305,15 @@ export function MarkdownContent({
   imageLoader?: MarkdownImageLoader;
   allowRemoteImages?: boolean;
 }) {
+  const renderContext = useMemo(
+    () => ({ sources, localEvidence, streaming, onOpenSource, imageLoader, allowRemoteImages }),
+    [sources, localEvidence, streaming, onOpenSource, imageLoader, allowRemoteImages]
+  );
   return (
     <div className="message-markdown">
-      <MarkdownRenderContext.Provider value={{ sources, localEvidence, streaming, onOpenSource, imageLoader, allowRemoteImages }}>
+      <MarkdownRenderContext.Provider value={renderContext}>
         <ReactMarkdown
-          remarkPlugins={[remarkGfm, remarkLocalCitations]}
+          remarkPlugins={REMARK_PLUGINS}
           skipHtml
           components={MARKDOWN_COMPONENTS}
         >
@@ -314,4 +322,4 @@ export function MarkdownContent({
       </MarkdownRenderContext.Provider>
     </div>
   );
-}
+});

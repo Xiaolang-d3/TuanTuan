@@ -469,3 +469,153 @@ it("preserves current and legacy plan risks in streamed events and the final sna
   expect(result.current.chatMessages[1].payload?.agent?.plan?.steps.map((step) => step.risk)).toEqual(risks);
   await act(async () => { finish(); await pending; });
 });
+
+describe("useChatRun rAF delta batching", () => {
+  it("coalesces multiple text and reasoning deltas into a single rAF update", async () => {
+    let nextRafId = 1;
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    const requestAnimationFrameMock = vi.fn((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    const cancelAnimationFrameMock = vi.fn((id: number) => {
+      rafCallbacks.delete(id);
+    });
+    vi.stubGlobal("requestAnimationFrame", requestAnimationFrameMock);
+    vi.stubGlobal("cancelAnimationFrame", cancelAnimationFrameMock);
+
+    const { result, finish } = setup();
+    let pending!: Promise<void | false>;
+    act(() => { pending = result.current.sendChatMessage(userMessage.content); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+
+    act(() => {
+      emit("onReasoningMessageStartEvent", { event: { messageId: "reasoning:think-1" } });
+      emit("onTextMessageStartEvent", { event: { messageId: "answer-1" } });
+    });
+    requestAnimationFrameMock.mockClear();
+
+    act(() => {
+      emit("onTextMessageContentEvent", { event: { messageId: "answer-1", delta: "第一段" } });
+      emit("onTextMessageContentEvent", { event: { messageId: "answer-1", delta: "第二段" } });
+      emit("onReasoningMessageContentEvent", { event: { messageId: "reasoning:think-1", delta: "思考A" }, reasoningMessageBuffer: "" });
+      emit("onReasoningMessageContentEvent", { event: { messageId: "reasoning:think-1", delta: "思考B" }, reasoningMessageBuffer: "思考A" });
+    });
+
+    expect(requestAnimationFrameMock).toHaveBeenCalledTimes(1);
+    expect(result.current.chatMessages[1].content).toBe("");
+    expect(result.current.chatMessages[1].payload?.agent?.events[0].message).toBe("");
+
+    act(() => {
+      for (const [id, cb] of [...rafCallbacks.entries()]) {
+        rafCallbacks.delete(id);
+        cb(16);
+      }
+    });
+
+    expect(result.current.chatMessages[1].content).toBe("第一段第二段");
+    expect(result.current.chatMessages[1].payload?.agent?.events[0]).toMatchObject({
+      tool_call_id: "think-1",
+      status: "running",
+      message: "思考A思考B"
+    });
+
+    await act(async () => { emit("onStateSnapshotEvent", { event: { snapshot } }); finish(); await pending; });
+  });
+
+  it("clears stale text deltas on TextMessageStart and prevents rAF from reverting ended reasoning", async () => {
+    let nextRafId = 1;
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    vi.stubGlobal("requestAnimationFrame", vi.fn((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    }));
+    const cancelAnimationFrameMock = vi.fn((id: number) => {
+      rafCallbacks.delete(id);
+    });
+    vi.stubGlobal("cancelAnimationFrame", cancelAnimationFrameMock);
+
+    const { result, finish } = setup();
+    let pending!: Promise<void | false>;
+    act(() => { pending = result.current.sendChatMessage(userMessage.content); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+
+    act(() => {
+      emit("onReasoningMessageStartEvent", { event: { messageId: "reasoning:think-1" } });
+      emit("onTextMessageContentEvent", { event: { messageId: "answer-1", delta: "陈旧片段" } });
+      emit("onTextMessageStartEvent", { event: { messageId: "answer-2" } });
+      emit("onTextMessageContentEvent", { event: { messageId: "answer-2", delta: "新正文" } });
+      emit("onReasoningMessageContentEvent", { event: { messageId: "reasoning:think-1", delta: "思考中" }, reasoningMessageBuffer: "" });
+      emit("onReasoningMessageEndEvent", { event: { messageId: "reasoning:think-1" }, reasoningMessageBuffer: "思考完成" });
+    });
+
+    expect(result.current.chatMessages[1].payload?.agent?.events[0]).toMatchObject({
+      tool_call_id: "think-1",
+      status: "done",
+      message: "思考完成"
+    });
+
+    act(() => {
+      for (const [id, cb] of [...rafCallbacks.entries()]) {
+        rafCallbacks.delete(id);
+        cb(16);
+      }
+    });
+
+    expect(result.current.chatMessages[1].content).toBe("新正文");
+    expect(result.current.chatMessages[1].payload?.agent?.events[0]).toMatchObject({
+      tool_call_id: "think-1",
+      status: "done",
+      message: "思考完成"
+    });
+
+    await act(async () => { emit("onStateSnapshotEvent", { event: { snapshot } }); finish(); await pending; });
+  });
+
+  it("cancels pending rAF on terminal snapshot and on unmount", async () => {
+    let nextRafId = 1;
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    vi.stubGlobal("requestAnimationFrame", vi.fn((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    }));
+    const cancelAnimationFrameMock = vi.fn((id: number) => {
+      rafCallbacks.delete(id);
+    });
+    vi.stubGlobal("cancelAnimationFrame", cancelAnimationFrameMock);
+
+    const { result, unmount, finish } = setup();
+    let pending!: Promise<void | false>;
+    act(() => { pending = result.current.sendChatMessage(userMessage.content); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+
+    act(() => {
+      emit("onTextMessageContentEvent", { event: { messageId: "answer-1", delta: "未刷新片段" } });
+    });
+    expect(rafCallbacks.size).toBe(1);
+
+    await act(async () => {
+      emit("onStateSnapshotEvent", { event: { snapshot } });
+      finish();
+      await pending;
+    });
+    expect(cancelAnimationFrameMock).toHaveBeenCalled();
+    expect(rafCallbacks.size).toBe(0);
+    expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]);
+
+    // Verify unmount cancels any newly scheduled rAF callback.
+    let pendingSecond!: Promise<void | false>;
+    act(() => { pendingSecond = result.current.sendChatMessage("第二轮"); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledTimes(2));
+    act(() => {
+      emit("onTextMessageContentEvent", { event: { messageId: "answer-2", delta: "卸载前片段" } });
+    });
+    expect(rafCallbacks.size).toBe(1);
+    unmount();
+    expect(rafCallbacks.size).toBe(0);
+    await act(async () => { finish(); await pendingSecond; });
+  });
+});

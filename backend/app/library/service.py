@@ -10,6 +10,7 @@ from .sources import enabled_source_details, list_sources
 from .organization import list_folders
 from .collections import list_collections
 from ..agent.settings import get_agent_settings
+from ..db import connect
 from ..privacy import scan_and_redact
 
 
@@ -81,3 +82,20 @@ def model_context(db_path: str | Path | None = None, *, source_ids: set[int] | N
         ],
         "profile": {"name": profile["name"]} if profile else None,
     }
+
+
+def confirmed_facts_context(db_path: str | Path | None = None) -> list[dict[str, Any]]:
+    """仅查询并脱敏已确认的轻量知识条目，避免加载启用资料正文与证据块。"""
+    settings = get_agent_settings(db_path)
+    if not settings["library_memory_enabled"] or not settings["knowledge_memory_enabled"]:
+        return []
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, statement FROM library_knowledge
+            WHERE library_id = 1 AND status = 'confirmed'
+              AND category NOT IN ('career_goal', 'career_strategy', 'job_preference')
+            ORDER BY id DESC LIMIT 100
+            """
+        ).fetchall()
+    return [{"id": int(row["id"]), "statement": scan_and_redact(row["statement"])[1]} for row in rows]

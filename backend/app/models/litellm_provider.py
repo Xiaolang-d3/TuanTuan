@@ -15,6 +15,7 @@ equivalent for arbitrary gateways.
 """
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -184,6 +185,22 @@ class LiteLLMProvider:
         if self._hosted_client is None:
             self._hosted_client = hosted_http_handler(self._timeout)
         return self._hosted_client
+
+    async def aclose(self) -> None:
+        """关闭底层原生 Provider 以及托管 HTTP 客户端。"""
+        hosted = self._hosted_client
+        self._hosted_client = None
+        if hosted is not None:
+            close = getattr(hosted, "aclose", None) or getattr(hosted, "close", None)
+            if callable(close):
+                outcome = close()
+                if inspect.isawaitable(outcome):
+                    await outcome
+        native_close = getattr(self._native, "aclose", None)
+        if callable(native_close):
+            outcome = native_close()
+            if inspect.isawaitable(outcome):
+                await outcome
 
     # ------------------------------------------------------------------
     # Identity

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+import inspect
 from time import perf_counter
 from typing import Any
 
@@ -160,6 +161,40 @@ class RoutedModelProvider:
 
     async def probe_vision(self) -> dict[str, str]:
         return await self._primary.probe_vision()
+
+    async def aclose(self) -> None:
+        """关闭主模型、所有备用模型及已缓存的路由器客户端。"""
+        seen: set[int] = set()
+        candidates: list[Any] = [self._primary]
+        for targets in self._fallbacks.values():
+            for target in targets:
+                candidates.append(target.provider)
+        for provider in candidates:
+            if provider is None or id(provider) in seen:
+                continue
+            seen.add(id(provider))
+            close = getattr(provider, "aclose", None)
+            if callable(close):
+                outcome = close()
+                if inspect.isawaitable(outcome):
+                    await outcome
+        routers = list(self._routers.values())
+        self._routers.clear()
+        for router in routers:
+            for target in (
+                router,
+                getattr(router, "async_client", None),
+                getattr(router, "client", None),
+                getattr(router, "_client", None),
+            ):
+                if target is None or id(target) in seen:
+                    continue
+                close = getattr(target, "aclose", None) or getattr(target, "close", None)
+                if callable(close):
+                    seen.add(id(target))
+                    outcome = close()
+                    if inspect.isawaitable(outcome):
+                        await outcome
 
     # --- routing ---
     def _primary_target(self) -> RouteTarget | None:

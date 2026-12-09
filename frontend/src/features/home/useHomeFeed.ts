@@ -25,6 +25,7 @@ type FeedSession = {
   digestTask: Promise<void> | null;
   curationTask: Promise<void> | null;
   request: (request: FeedRequest) => Promise<void>;
+  syncPoll: () => void;
 };
 
 function errorMessage(reason: unknown) {
@@ -33,13 +34,15 @@ function errorMessage(reason: unknown) {
   return "首页资讯请求失败，请重试";
 }
 
-export function useHomeFeed(fetchJson: FetchJson) {
+/** 拉取首页资讯并在存在后台任务时按可见状态轮询更新。 */
+export function useHomeFeed(fetchJson: FetchJson, enabled = true) {
   const [feed, setFeed] = useState<HomeFeedResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const sessionRef = useRef<FeedSession | null>(null);
+  const enabledRef = useRef(enabled);
 
   useEffect(() => {
     const session: FeedSession = {
@@ -55,7 +58,8 @@ export function useHomeFeed(fetchJson: FetchJson) {
       refreshTask: null,
       digestTask: null,
       curationTask: null,
-      request: async () => undefined
+      request: async () => undefined,
+      syncPoll: () => undefined
     };
     sessionRef.current = session;
     setFeed(null);
@@ -70,13 +74,28 @@ export function useHomeFeed(fetchJson: FetchJson) {
     };
 
     const schedulePoll = () => {
-      if (!session.active || (!session.backgroundRefreshing && !session.digestGenerating && !session.curationGenerating) || session.timer !== null) return;
+      if (
+        !session.active
+        || !enabledRef.current
+        || document.hidden
+        || (!session.backgroundRefreshing && !session.digestGenerating && !session.curationGenerating)
+        || session.timer !== null
+      ) return;
       session.timer = window.setTimeout(() => {
         session.timer = null;
         // Requests share a queue so an old poll cannot overwrite a saved preference
         // or a newer bookmark/hidden state returned by a mutation.
         void session.request({ path: "/home/feed" });
       }, POLL_INTERVAL_MS);
+    };
+
+    session.syncPoll = () => {
+      if (!session.active) return;
+      if (!enabledRef.current || document.hidden) {
+        clearPoll();
+        return;
+      }
+      schedulePoll();
     };
 
     session.request = ({ path, options, throwOnError = false, notice: successNotice, refresh = false }) => {
@@ -124,6 +143,7 @@ export function useHomeFeed(fetchJson: FetchJson) {
       return task;
     };
 
+    document.addEventListener("visibilitychange", session.syncPoll);
     const initialTask = session.request({ path: "/home/feed" });
     session.reloadTask = initialTask;
     void initialTask.finally(() => {
@@ -132,11 +152,17 @@ export function useHomeFeed(fetchJson: FetchJson) {
 
     return () => {
       session.active = false;
+      document.removeEventListener("visibilitychange", session.syncPoll);
       clearPoll();
       session.controller?.abort();
       if (sessionRef.current === session) sessionRef.current = null;
     };
   }, [fetchJson]);
+
+  useEffect(() => {
+    enabledRef.current = enabled;
+    sessionRef.current?.syncPoll();
+  }, [enabled]);
 
   const reload = useCallback((): Promise<void> => {
     const session = sessionRef.current;

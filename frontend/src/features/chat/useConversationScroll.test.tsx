@@ -41,3 +41,14 @@ it("preserves position for older history and resets when switching conversations
   expect(viewport.scrollTop).toBe(1300);
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });
+
+it("detects updates in earlier messages without JSON.stringify when scrolled away", () => {
+  const view = render(<Harness messages={[message(1, "旧内容"), message(2, "第二条")]} />);
+  const viewport = screen.getByTestId("viewport");
+  Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 1000 });
+  Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 200 });
+  viewport.scrollTop = 100;
+  fireEvent.scroll(viewport);
+  view.rerender(<Harness messages={[message(1, "更新后的第一条"), message(2, "第二条")]} />);
+  expect(screen.getByRole("button", { name: "有新内容" })).toBeInTheDocument();
+});

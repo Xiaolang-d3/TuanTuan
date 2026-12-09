@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
+from weakref import WeakKeyDictionary
 
 import httpx
 
@@ -11,8 +15,64 @@ from .options import SearchRequest, SearchResponse, TECHNICAL_DOMAINS, legacy_se
 from .web import AgentSearchClient, WebResearchError, is_public_source_url
 
 
+_POOL_MAX_PER_LOOP = 16
+_shared_clients_lock = threading.Lock()
+_shared_clients: WeakKeyDictionary[asyncio.AbstractEventLoop, OrderedDict[tuple[str, float], httpx.AsyncClient]] = WeakKeyDictionary()
+
+
 def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
+
+
+def _normalize_results(raw_results: list[Any], limit: int) -> list[dict[str, Any]]:
+    sources: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw_results:
+        if not isinstance(item, dict):
+            continue
+        try:
+            normalized = AgentSearchClient._normalize_result({
+                "url": _text(item.get("url")),
+                "title": _text(item.get("title")),
+                "snippet": _text(item.get("content")),
+                "content": _text(item.get("raw_content")),
+                "published_at": _text(item.get("published_date")),
+                "score": item.get("score"),
+                "source": "Tavily",
+            })
+        except ValueError:
+            continue
+        if normalized is None or normalized["url"] in seen:
+            continue
+        seen.add(normalized["url"])
+        sources.append(normalized)
+        if len(sources) >= limit:
+            break
+    return sources
+
+
+def _missing_public_urls(sources: list[dict[str, Any]]) -> list[str]:
+    return list(dict.fromkeys(
+        source["url"] for source in sources
+        if not source.get("content") and is_public_source_url(source["url"])
+    ))[:4]
+
+
+async def aclose_shared_clients() -> None:
+    """关闭当前事件循环关联的共享 Tavily HTTP 客户端，并清理已关闭循环条目。"""
+    loop = asyncio.get_running_loop()
+    to_close: list[httpx.AsyncClient] = []
+    with _shared_clients_lock:
+        pool = _shared_clients.pop(loop, None)
+        if pool is not None:
+            to_close.extend(client for client in pool.values() if not client.is_closed)
+        for dead_loop in [item for item in list(_shared_clients) if item.is_closed()]:
+            _shared_clients.pop(dead_loop, None)
+    for client in to_close:
+        try:
+            await client.aclose()
+        except Exception:
+            pass
 
 
 @dataclass(frozen=True)
@@ -54,29 +114,7 @@ class TavilySearchClient:
         raw_results = payload.get("results")
         if not isinstance(raw_results, list):
             raise WebResearchError("invalid_response", "Tavily 搜索结果格式不正确")
-        sources: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        for item in raw_results:
-            if not isinstance(item, dict):
-                continue
-            try:
-                normalized = AgentSearchClient._normalize_result({
-                    "url": _text(item.get("url")),
-                    "title": _text(item.get("title")),
-                    "snippet": _text(item.get("content")),
-                    "content": _text(item.get("raw_content")),
-                    "published_at": _text(item.get("published_date")),
-                    "score": item.get("score"),
-                    "source": "Tavily",
-                })
-            except ValueError:
-                continue
-            if normalized is None or normalized["url"] in seen:
-                continue
-            seen.add(normalized["url"])
-            sources.append(normalized)
-            if len(sources) >= limit:
-                break
+        sources = await asyncio.to_thread(_normalize_results, raw_results, limit)
         if legacy:
             return sources
         returned_parameters = payload.get("auto_parameters")
@@ -104,10 +142,9 @@ class TavilySearchClient:
     ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
         # Search often already supplies raw_content. Extract only missing pages,
         # in one bounded batch, rather than depending on the local AgentSearch.
-        missing = list(dict.fromkeys(
-            source["url"] for source in sources
-            if not source.get("content") and is_public_source_url(source["url"])
-        ))[:4]
+        if not any(not source.get("content") for source in sources):
+            return sources, []
+        missing = await asyncio.to_thread(_missing_public_urls, sources)
         if not missing:
             return sources, []
         try:
@@ -145,6 +182,55 @@ class TavilySearchClient:
         ]
         return enriched, warnings
 
+    async def _get_shared_client(self, headers: dict[str, str]) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+        key = (self.api_key.strip(), float(self.timeout_seconds))
+        evicted: list[httpx.AsyncClient] = []
+        with _shared_clients_lock:
+            pool = _shared_clients.get(loop)
+            if pool is None:
+                pool = OrderedDict()
+                _shared_clients[loop] = pool
+            client = pool.get(key)
+            if client is not None and not client.is_closed:
+                pool.move_to_end(key)
+                return client
+            if client is not None:
+                del pool[key]
+            client = httpx.AsyncClient(
+                headers=headers,
+                timeout=self.timeout_seconds,
+                follow_redirects=False,
+            )
+            pool[key] = client
+            pool.move_to_end(key)
+            while len(pool) > _POOL_MAX_PER_LOOP:
+                _, old_client = pool.popitem(last=False)
+                if not old_client.is_closed:
+                    evicted.append(old_client)
+        for old_client in evicted:
+            try:
+                await old_client.aclose()
+            except Exception:
+                pass
+        return client
+
+    async def _send_with_client(
+        self, client: httpx.AsyncClient, path: str, payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        async with client.stream("POST", f"https://api.tavily.com{path}", json=payload) as response:
+            if response.status_code != 200:
+                raise self._http_error(response.status_code)
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                body.extend(chunk)
+                if len(body) > 3_000_000:
+                    raise WebResearchError("response_too_large", "Tavily 响应超过大小限制")
+        decoded = json.loads(body)
+        if not isinstance(decoded, dict):
+            raise WebResearchError("invalid_response", "Tavily 返回格式不正确")
+        return decoded
+
     async def _request(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         headers = {
             "Authorization": f"Bearer {self.api_key.strip()}",
@@ -152,22 +238,14 @@ class TavilySearchClient:
             "User-Agent": USER_AGENT,
         }
         try:
-            async with httpx.AsyncClient(
-                headers=headers, timeout=self.timeout_seconds,
-                transport=self.transport, follow_redirects=False,
-            ) as client:
-                async with client.stream("POST", f"https://api.tavily.com{path}", json=payload) as response:
-                    if response.status_code != 200:
-                        raise self._http_error(response.status_code)
-                    body = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        body.extend(chunk)
-                        if len(body) > 3_000_000:
-                            raise WebResearchError("response_too_large", "Tavily 响应超过大小限制")
-            decoded = json.loads(body)
-            if not isinstance(decoded, dict):
-                raise WebResearchError("invalid_response", "Tavily 返回格式不正确")
-            return decoded
+            if self.transport is not None:
+                async with httpx.AsyncClient(
+                    headers=headers, timeout=self.timeout_seconds,
+                    transport=self.transport, follow_redirects=False,
+                ) as client:
+                    return await self._send_with_client(client, path, payload)
+            client = await self._get_shared_client(headers)
+            return await self._send_with_client(client, path, payload)
         except httpx.TimeoutException as exc:
             raise WebResearchError("tavily_timeout", "Tavily 搜索或正文提取超时，请稍后重试", retryable=True) from exc
         except httpx.RequestError as exc:

@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import inspect
 import json
+from typing import Any
 
 from ..domain import AgentMessage, ModelRequest, ModelResponse
 from ..model_protocol import protocol_requires_api_key
@@ -53,6 +55,17 @@ def _review_connection(bindings: list[dict]) -> dict | None:
         return connection
 
 
+async def _close_provider(provider: Any) -> None:
+    close = getattr(provider, "aclose", None)
+    if callable(close):
+        try:
+            outcome = close()
+            if inspect.isawaitable(outcome):
+                await outcome
+        except Exception:
+            pass
+
+
 async def request_image_skill_model(connection: dict, request: ModelRequest, *, stage: str = "image.review") -> ModelResponse:
     """使用调用方已确认授权的模型连接发起一次调用，失败与取消直接传播。"""
     protocol = connection["model_protocol"]
@@ -68,10 +81,13 @@ async def request_image_skill_model(connection: dict, request: ModelRequest, *, 
         price_per_million_input=connection.get("price_per_million_input"),
         price_per_million_output=connection.get("price_per_million_output"),
     )
-    with model_call_scope(connection, stage=stage):
-        return await asyncio.wait_for(
-            provider.generate(request.model_copy(update={"allow_option_fallback": False})), timeout=60,
-        )
+    try:
+        with model_call_scope(connection, stage=stage):
+            return await asyncio.wait_for(
+                provider.generate(request.model_copy(update={"allow_option_fallback": False})), timeout=60,
+            )
+    finally:
+        await _close_provider(provider)
 
 
 def _data_url(mime: str, data: bytes) -> str:

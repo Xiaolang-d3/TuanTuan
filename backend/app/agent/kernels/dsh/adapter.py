@@ -247,88 +247,115 @@ class DshKernelRuntime:
         finished = False
         finish_status = "done"
         finish_error: ToolError | None = None
-        while not finished:
-            try:
-                request = await client.next_request(timeout=0.05)
-            except DshTimeoutError:
-                request = None
-            if request is not None:
-                session.last_active = time.monotonic()
-                request_id = request.rpc_id if request.rpc_id is not None else request.params.get("requestId")
-                if type(request_id) not in {str, int} or request_id == "":
-                    self._manager.terminate(conversation_id)
-                    raise DshClientError("DeepSeek Harness 等待请求缺少有效标识")
-                is_approval = request.method == "approval/request"
-                clarification = approval_clarification(request) if is_approval else question_clarification(request)
-                token = uuid4().hex
-                session.pending = DshPendingRequest(token, request_id, request)
-                snapshot = AgentRunSnapshot(
-                    route_kind="dsh", needs_plan=False, clarification=clarification,
-                    messages=[AgentMessage(role="user", content=user_content)],
-                    model_selection=selection, dsh_wait_token=token,
-                )
-                wait_event = ToolEvent(
-                    round=round_number, tool_call_id=f"dsh-wait-{uuid4().hex}",
-                    tool_name="dsh_approval" if is_approval else "dsh_clarification",
-                    status="waiting_approval" if is_approval else "waiting_user",
-                    message=clarification.question,
-                    data={"clarification": clarification.model_dump(mode="json")},
-                )
-                events.append(wait_event)
-                yield AgentStreamEvent(type="agent_event", event=wait_event)
-                yield AgentStreamEvent(
-                    type="waiting_user",
-                    result=AgentRunResult(
-                        content="".join(text_parts) or clarification.question,
-                        provider=provider, platform="dsh", rounds=round_number,
-                        model_selection=selection, status="waiting_user", events=events,
-                        snapshot=snapshot, started_at=started_at,
-                    ),
-                )
-                return
-            try:
-                notification = await client.next_notification(timeout=0.5)
-            except DshTimeoutError:
-                continue
-            session.last_active = time.monotonic()
-            if notification.method != "session.event":
-                if notification.method == "session.status" and notification.params.get("status") == "idle":
-                    finished = True
-                continue
-            event = notification.params.get("event")
-            if not isinstance(event, dict):
-                continue
-            event_type = event.get("type")
-            data = event.get("data") if isinstance(event.get("data"), dict) else {}
-            if event_type == "assistant/message":
-                content = data.get("message", {})
-                if isinstance(content, dict):
-                    content = content.get("content")
-                delta = _text_from_content(content)
-                if delta:
-                    text_parts.append(delta)
-                    yield AgentStreamEvent(type="text_delta", delta=delta)
-            elif event_type in {"reasoning/delta", "assistant/attempt"}:
-                delta = str(data.get("delta") or _text_from_content(data.get("message")))
-                if delta:
-                    reasoning_parts.append(delta)
-                    yield AgentStreamEvent(type="reasoning_delta", delta=delta)
-            elif event_type in {"tool/call", "tool/result"}:
-                tool_event = _tool_event(event_type, event, round_number=round_number)
-                if tool_event is not None:
-                    events.append(tool_event)
-                    yield AgentStreamEvent(type="agent_event", event=tool_event)
-            elif event_type == "turn/end":
-                reason = data.get("reason") or {}
-                kind = reason.get("kind") if isinstance(reason, dict) else reason
-                if kind != "completed":
-                    finish_status = "failed"
-                    error_data = reason.get("error") if isinstance(reason, dict) else None
-                    finish_error = ToolError(
-                        code=str(error_data.get("code") or "dsh_turn_error") if isinstance(error_data, dict) else "dsh_turn_error",
-                        message=str(error_data.get("message") or "任务未完成") if isinstance(error_data, dict) else str(reason),
-                    )
-                finished = True
+        req_task: asyncio.Task[Any] | None = None
+        notif_task: asyncio.Task[Any] | None = None
+        wait_notif_before_req = False
+        try:
+            while not finished:
+                if notif_task is None:
+                    notif_task = asyncio.create_task(client.next_notification(timeout=0.5))
+                if req_task is None and not wait_notif_before_req:
+                    req_task = asyncio.create_task(client.next_request(timeout=0.5))
+                active_tasks = [task for task in (req_task, notif_task) if task is not None]
+                done, _ = await asyncio.wait(active_tasks, return_when=asyncio.FIRST_COMPLETED)
+                # 同一批次同时到达通知和等待请求时，先处理通知，避免丢失前面的文本分片或事件。
+                if notif_task is not None and notif_task in done:
+                    completed_notif = notif_task
+                    notif_task = None
+                    wait_notif_before_req = False
+                    try:
+                        notification = completed_notif.result()
+                    except DshTimeoutError:
+                        notification = None
+                    if notification is not None:
+                        session.last_active = time.monotonic()
+                        if notification.method != "session.event":
+                            if notification.method == "session.status" and notification.params.get("status") == "idle":
+                                finished = True
+                        else:
+                            event = notification.params.get("event")
+                            if isinstance(event, dict):
+                                event_type = event.get("type")
+                                data = event.get("data") if isinstance(event.get("data"), dict) else {}
+                                if event_type == "assistant/message":
+                                    content = data.get("message", {})
+                                    if isinstance(content, dict):
+                                        content = content.get("content")
+                                    delta = _text_from_content(content)
+                                    if delta:
+                                        text_parts.append(delta)
+                                        yield AgentStreamEvent(type="text_delta", delta=delta)
+                                elif event_type in {"reasoning/delta", "assistant/attempt"}:
+                                    delta = str(data.get("delta") or _text_from_content(data.get("message")))
+                                    if delta:
+                                        reasoning_parts.append(delta)
+                                        yield AgentStreamEvent(type="reasoning_delta", delta=delta)
+                                elif event_type in {"tool/call", "tool/result"}:
+                                    tool_event = _tool_event(event_type, event, round_number=round_number)
+                                    if tool_event is not None:
+                                        events.append(tool_event)
+                                        yield AgentStreamEvent(type="agent_event", event=tool_event)
+                                elif event_type == "turn/end":
+                                    reason = data.get("reason") or {}
+                                    kind = reason.get("kind") if isinstance(reason, dict) else reason
+                                    if kind != "completed":
+                                        finish_status = "failed"
+                                        error_data = reason.get("error") if isinstance(reason, dict) else None
+                                        finish_error = ToolError(
+                                            code=str(error_data.get("code") or "dsh_turn_error") if isinstance(error_data, dict) else "dsh_turn_error",
+                                            message=str(error_data.get("message") or "任务未完成") if isinstance(error_data, dict) else str(reason),
+                                        )
+                                    finished = True
+                if req_task is not None and req_task in done:
+                    completed_req = req_task
+                    req_task = None
+                    try:
+                        request = completed_req.result()
+                    except DshTimeoutError:
+                        request = None
+                        if notif_task is not None:
+                            wait_notif_before_req = True
+                    if request is not None:
+                        session.last_active = time.monotonic()
+                        request_id = request.rpc_id if request.rpc_id is not None else request.params.get("requestId")
+                        if type(request_id) not in {str, int} or request_id == "":
+                            self._manager.terminate(conversation_id)
+                            raise DshClientError("DeepSeek Harness 等待请求缺少有效标识")
+                        is_approval = request.method == "approval/request"
+                        clarification = approval_clarification(request) if is_approval else question_clarification(request)
+                        token = uuid4().hex
+                        session.pending = DshPendingRequest(token, request_id, request)
+                        snapshot = AgentRunSnapshot(
+                            route_kind="dsh", needs_plan=False, clarification=clarification,
+                            messages=[AgentMessage(role="user", content=user_content)],
+                            model_selection=selection, dsh_wait_token=token,
+                        )
+                        wait_event = ToolEvent(
+                            round=round_number, tool_call_id=f"dsh-wait-{uuid4().hex}",
+                            tool_name="dsh_approval" if is_approval else "dsh_clarification",
+                            status="waiting_approval" if is_approval else "waiting_user",
+                            message=clarification.question,
+                            data={"clarification": clarification.model_dump(mode="json")},
+                        )
+                        events.append(wait_event)
+                        yield AgentStreamEvent(type="agent_event", event=wait_event)
+                        yield AgentStreamEvent(
+                            type="waiting_user",
+                            result=AgentRunResult(
+                                content="".join(text_parts) or clarification.question,
+                                provider=provider, platform="dsh", rounds=round_number,
+                                model_selection=selection, status="waiting_user", events=events,
+                                snapshot=snapshot, started_at=started_at,
+                            ),
+                        )
+                        return
+        finally:
+            remaining = [task for task in (req_task, notif_task) if task is not None]
+            for task in remaining:
+                if not task.done():
+                    task.cancel()
+            if remaining:
+                await asyncio.gather(*remaining, return_exceptions=True)
         content = "".join(text_parts)
         yield AgentStreamEvent(
             type="completed" if finish_status == "done" else "error",

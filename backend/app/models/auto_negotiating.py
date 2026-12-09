@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
 from hashlib import sha256
+import inspect
 from typing import Any
 
 from ..domain import ModelRequest, ModelResponse, ModelStreamEvent
@@ -184,3 +185,16 @@ class AutoNegotiatingModelProvider:
             self._remember(index)
             return
         raise RuntimeError("自动协议匹配没有可用候选")
+
+    async def aclose(self) -> None:
+        """关闭所有候选协议的底层 Provider。"""
+        seen: set[int] = set()
+        for _, provider in self._providers:
+            if id(provider) in seen:
+                continue
+            seen.add(id(provider))
+            close = getattr(provider, "aclose", None)
+            if callable(close):
+                outcome = close()
+                if inspect.isawaitable(outcome):
+                    await outcome

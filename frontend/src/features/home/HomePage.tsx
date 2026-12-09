@@ -17,6 +17,8 @@ import { HomeNewsSummary } from "./HomeNewsSummary";
 
 type HomePageProps = {
   fetchJson: FetchJson;
+  /** 当前页面是否处于激活状态，非激活时暂停 1 秒时钟定时器。 */
+  active?: boolean;
   accountName: string;
   accountKey: string;
   onAnalyze: (item: HomeReadableItem) => Promise<void>;
@@ -54,8 +56,8 @@ function publishedTime(article: HomeArticle) {
   return Number.isFinite(time) ? time : -Infinity;
 }
 
-export function HomePage({ fetchJson, accountName, accountKey, onAnalyze, onLibraryChanged, onOpenTask, onOpenTaskCenter, onOpenLibrarySource, weixinLive, creationEntry }: HomePageProps) {
-  const { feed, loading, error, refreshing, notice, setNotice, refresh, savePreferences, setItemState, generateDigest, regenerateCuration } = useHomeFeed(fetchJson);
+export function HomePage({ fetchJson, active = true, accountName, accountKey, onAnalyze, onLibraryChanged, onOpenTask, onOpenTaskCenter, onOpenLibrarySource, weixinLive, creationEntry }: HomePageProps) {
+  const { feed, loading, error, refreshing, notice, setNotice, refresh, savePreferences, setItemState, generateDigest, regenerateCuration } = useHomeFeed(fetchJson, active);
   const { workspace, loading: workspaceLoading, error: workspaceError, refresh: refreshWorkspace } = useHomeWorkspace(fetchJson);
   const [now, setNow] = useState(() => new Date());
   const [mode, setMode] = useState<"info" | "compact">(() => readDisplayPreference(`tuantuan-home-mode:${accountKey}`, "info") === "compact" ? "compact" : "info");
@@ -89,11 +91,28 @@ export function HomePage({ fetchJson, accountName, accountKey, onAnalyze, onLibr
 
   useEffect(() => {
     const updateTime = () => setNow(new Date());
-    const timer = window.setInterval(updateTime, 1000);
-    window.addEventListener("focus", updateTime);
-    document.addEventListener("visibilitychange", updateTime);
-    return () => { window.clearInterval(timer); window.removeEventListener("focus", updateTime); document.removeEventListener("visibilitychange", updateTime); };
-  }, []);
+    let timer: number | null = null;
+    const stopTimer = () => {
+      if (timer !== null) window.clearInterval(timer);
+      timer = null;
+    };
+    const syncTimer = () => {
+      if (!active || document.hidden) {
+        stopTimer();
+        return;
+      }
+      updateTime();
+      if (timer === null) timer = window.setInterval(updateTime, 1000);
+    };
+    syncTimer();
+    window.addEventListener("focus", syncTimer);
+    document.addEventListener("visibilitychange", syncTimer);
+    return () => {
+      stopTimer();
+      window.removeEventListener("focus", syncTimer);
+      document.removeEventListener("visibilitychange", syncTimer);
+    };
+  }, [active]);
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => { setNotice(null); setUndoItem(null); }, 7000); return () => window.clearTimeout(timer); }, [notice, setNotice]);
 
   function normalizedTag(value: string) { return ({ "评测": "eval", "开发工具": "tools" }[value] || value).toLowerCase(); }

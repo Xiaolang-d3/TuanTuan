@@ -20,7 +20,7 @@ import { VideoPage, WorksPage } from "../features/product/ProductPages";
 import { ImageWorkspacePage } from "../features/product/ImageWorkspacePage";
 import { createImageStudioApi } from "../features/product/imageStudioApi";
 import { useLibrary } from "../features/library/useLibrary";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createApiClient, fetchWithTimeout } from "../api/client";
 import { sessionHeaders } from "../api/sessionHeaders";
 import { createDocumentReviewService } from "../features/chat/document-review-service";
@@ -194,6 +194,10 @@ export function App({
   const [attachmentConfig, setAttachmentConfig] = useState<AttachmentConfig | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [hasOpenedChat, setHasOpenedChat] = useState(() => activeView === "chat" || assistantOpen);
+  useEffect(() => {
+    if (activeView === "chat" || assistantOpen) setHasOpenedChat(true);
+  }, [activeView, assistantOpen]);
   const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [databaseReady, setDatabaseReady] = useState(false);
   useEffect(() => {
@@ -308,6 +312,39 @@ export function App({
   }
 
   const hasLibrarySources = librarySources.some((source) => source.enabled && !source.trashed_at && source.parse_status === "ready");
+  const readyLibrarySourceTitle = librarySources.find((source) => source.enabled && !source.trashed_at && source.parse_status === "ready")?.title ?? null;
+  const sessionSourceLabel = hasLibrarySources ? (readyLibrarySourceTitle || "已保存资料") : null;
+  const chatSessionContext = useMemo(
+    () => ({ sourceLabel: sessionSourceLabel, analysisLabel: null }),
+    [sessionSourceLabel]
+  );
+  const navigateRouteRef = useRef(navigateRoute);
+  navigateRouteRef.current = navigateRoute;
+  const handleOpenImageHistory = useCallback(() => {
+    setAssistantOpen(false);
+    navigateRouteRef.current({ section: "images" });
+  }, []);
+  const chatImageProposals = useMemo(
+    () => ({ api: imageStudioApi, onOpenHistory: handleOpenImageHistory }),
+    [imageStudioApi, handleOpenImageHistory]
+  );
+  const handleLoadAttachmentThumbnail = useCallback(async (attachment: ChatAttachment, signal?: AbortSignal) => {
+    const response = await fetchWithTimeout(`${apiBase}/${attachment.origin === "generated" ? "chat-assets" : "attachments"}/${encodeURIComponent(attachment.id)}/thumbnail`, { signal, headers: sessionHeaders(apiBase, accessToken) });
+    if (!response.ok) throw new Error("缩略图读取失败");
+    return response.blob();
+  }, [apiBase, accessToken]);
+  const handleLoadResults = useCallback((messageId: number, signal?: AbortSignal) => (
+    fetchJson<ArtifactManifest>(`/chat/messages/${messageId}/artifacts`, { signal })
+  ), [fetchJson]);
+  const saveAttachmentToFilesRef = useRef(saveAttachmentToFiles);
+  saveAttachmentToFilesRef.current = saveAttachmentToFiles;
+  const handleSaveAttachmentToFiles = useCallback(async (attachment: ChatAttachment) => {
+    try {
+      await saveAttachmentToFilesRef.current(attachment.id);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : "保存到我的文件失败");
+    }
+  }, []);
   const imageEdits = useImageEdits({ fetchJson, currentConversationId, currentConversationIdRef, refreshChat, refreshConversations, accountKey: userEmail });
   const displayedChatMessages = [...chatMessages, ...imageEdits.messages.filter(message => !chatMessages.some(saved => saved.id === message.id))];
   const hiddenMessageCount = Math.max(0, displayedChatMessages.length - visibleMessageCount);
@@ -622,6 +659,7 @@ export function App({
           <Suspense fallback={<PageLoading label="正在加载首页…" />}>
             <HomePage
               key={creationScope}
+              active={activeView === "dashboard"}
               fetchJson={fetchJson}
               accountName={user.display_name?.trim() || (user.qq_only ? "QQ 用户" : userEmail.split("@")[0])}
               accountKey={userEmail}
@@ -844,8 +882,10 @@ export function App({
       <AssistantSurface page={activeView === "chat"} open={assistantOpen} busy={chatBusy} onClose={() => setAssistantOpen(false)} onExpand={() => { setAssistantOpen(false); navigateRoute({ section: "chat", conversationId: currentConversationId ?? undefined }); }}>
 
         <AIWorkspaceModules active={activeView === "chat"}>
+        {hasOpenedChat ? (
         <Suspense fallback={<PageLoading label="正在加载对话…" />}>
           <ChatWorkspace
+            visible={activeView === "chat" || assistantOpen}
             documentReviewService={documentReviewService}
             density={activeView === "chat" ? "page" : "dock"}
             workspaceActions={activeView === "chat" ? workspaceActions : null}
@@ -896,10 +936,7 @@ export function App({
             retryDraft={retryChatDraft}
             chatEndRef={chatEndRef}
             chatInputRef={chatInputRef}
-            sessionContext={{
-              sourceLabel: hasLibrarySources ? (librarySources.find((source) => source.enabled && !source.trashed_at && source.parse_status === "ready")?.title || "已保存资料") : null,
-              analysisLabel: null,
-            }}
+            sessionContext={chatSessionContext}
             onLoadMore={() => setVisibleMessageCount((count) => count + 12)}
             onSelectConversation={selectConversation}
             onCreateConversation={() => void createNewConversation()}
@@ -912,31 +949,18 @@ export function App({
             onUploadAttachment={uploadChatAttachment}
             voiceInput={voiceInput}
             onEditGeneratedImage={imageEdits.editImage}
-            imageProposals={{ api: imageStudioApi, onOpenHistory: () => {
-              setAssistantOpen(false);
-              navigateRoute({ section: "images" });
-            } }}
+            imageProposals={chatImageProposals}
             onLoadAttachment={loadChatAttachment}
-            onLoadAttachmentThumbnail={async (attachment, signal) => {
-              const response = await fetchWithTimeout(`${apiBase}/${attachment.origin === "generated" ? "chat-assets" : "attachments"}/${encodeURIComponent(attachment.id)}/thumbnail`, { signal, headers: sessionHeaders(apiBase, accessToken) });
-              if (!response.ok) throw new Error("缩略图读取失败");
-              return response.blob();
-            }}
+            onLoadAttachmentThumbnail={handleLoadAttachmentThumbnail}
             resultFolders={libraryFolders}
-            onLoadResults={(messageId, signal) => fetchJson<ArtifactManifest>(`/chat/messages/${messageId}/artifacts`, { signal })}
+            onLoadResults={handleLoadResults}
             onSaveResult={async (messageId, request, signal) => {
               const result = await fetchJson<{ source: LibrarySourceDetail; reused: boolean }>(`/chat/messages/${messageId}/save-to-library`, { method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) });
               void refreshLibrary();
               return result;
             }}
             onOpenSavedResult={sourceId => { setOpenLibraryResultId(sourceId); navigateRoute({ section: "files" }); }}
-            onSaveAttachmentToFiles={async (attachment) => {
-              try {
-                await saveAttachmentToFiles(attachment.id);
-              } catch (error) {
-                setErrorMessage(error instanceof Error ? error.message : "保存到我的文件失败");
-              }
-            }}
+            onSaveAttachmentToFiles={handleSaveAttachmentToFiles}
             onRemoveAttachment={removeChatAttachment}
             onAttachmentInvalid={setErrorMessage}
             onSuggestedAction={handleSuggestedAction}
@@ -961,6 +985,7 @@ export function App({
             onOpenLibrary={() => navigateRoute({ section: "files" })}
           />
         </Suspense>
+        ) : null}
         </AIWorkspaceModules>
       </AssistantSurface>
 

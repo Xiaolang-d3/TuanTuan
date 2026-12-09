@@ -38,6 +38,10 @@ class OllamaChatProvider:
             headers["authorization"] = f"Bearer {api_key}"
         self._client = model_http_client(headers=headers, timeout=timeout_seconds)
 
+    async def aclose(self) -> None:
+        """关闭底层 httpx 客户端并释放连接池。"""
+        await self._client.aclose()
+
     @property
     def chat_url(self) -> str:
         suffix = "/chat" if self._base_url.endswith("/api") else "/api/chat"

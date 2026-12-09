@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+from collections import OrderedDict
+import copy
 import json
 from pathlib import Path
+import threading
 from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
@@ -11,15 +15,80 @@ from ..agent.settings import get_agent_settings
 from ..knowledge import search_knowledge
 from ..library.repository import ensure_library
 from ..library.knowledge import propose_knowledge
-from ..library.service import model_context
+from ..library.service import confirmed_facts_context, model_context
 from ..library.project_scope import project_source_ids
 from ..library.sources import SOURCE_TYPE, get_source
 from ..library.evidence import bounded_evidence_data, evidence_for_target
 from ..agent.citations import LOCAL_CITATION_GUIDANCE
 from ..documents.blocks import DocumentTarget
-from ..db import connect
+from ..db import connect, db_write_version
+from ..workspace import resolve_db_path
 from .base import ToolContext
 from .errors import tool_error_boundary
+
+
+_ORIGINAL_SEARCH_KNOWLEDGE = search_knowledge
+_SEARCH_CACHE_MAX_SIZE = 128
+_search_cache_lock = threading.Lock()
+_search_cache: OrderedDict[tuple[Any, ...], list[dict[str, Any]]] = OrderedDict()
+
+
+def _cached_search_knowledge(
+    query: str,
+    *,
+    source_types: list[str],
+    source_filters: list[tuple[str, str, str | None]] | None,
+    limit: int,
+    db_path: str | Path | None,
+    relevant_only: bool,
+    allow_unversioned: bool,
+) -> list[dict[str, Any]]:
+    if search_knowledge is not _ORIGINAL_SEARCH_KNOWLEDGE:
+        return search_knowledge(
+            query,
+            source_types=source_types,
+            source_filters=source_filters,
+            limit=limit,
+            db_path=db_path,
+            relevant_only=relevant_only,
+            allow_unversioned=allow_unversioned,
+        )
+    resolved_path = str(resolve_db_path(db_path))
+    version = db_write_version(db_path)
+    key = (
+        resolved_path,
+        version,
+        query,
+        tuple(source_types),
+        tuple(source_filters or ()),
+        limit,
+        relevant_only,
+        allow_unversioned,
+    )
+    with _search_cache_lock:
+        cached = _search_cache.get(key)
+        if cached is not None:
+            _search_cache.move_to_end(key)
+            return copy.deepcopy(cached)
+    results = search_knowledge(
+        query,
+        source_types=source_types,
+        source_filters=source_filters,
+        limit=limit,
+        db_path=db_path,
+        relevant_only=relevant_only,
+        allow_unversioned=allow_unversioned,
+    )
+    post_version = db_write_version(db_path)
+    # search_knowledge 在有 source_filters 时会写入临时表，使本次 connect 自身推进一次写版本号。
+    if post_version == version or (bool(source_filters) and post_version == version + 1):
+        store_key = (key[0], post_version, *key[2:])
+        with _search_cache_lock:
+            _search_cache[store_key] = copy.deepcopy(results)
+            _search_cache.move_to_end(store_key)
+            while len(_search_cache) > _SEARCH_CACHE_MAX_SIZE:
+                _search_cache.popitem(last=False)
+    return results
 
 
 class EmptyArguments(BaseModel):
@@ -81,6 +150,9 @@ class SearchLibraryTool:
     @tool_error_boundary("检索知识库失败")
     async def execute(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
         payload = SearchArguments.model_validate(arguments)
+        return await asyncio.to_thread(self._execute_sync, payload, context)
+
+    def _execute_sync(self, payload: SearchArguments, context: ToolContext) -> ToolResult:
         attachment_scope = context.attachment_scope
         settings = get_agent_settings(self._db_path)
         library_allowed = (attachment_scope is None and context.library_read_allowed
@@ -134,9 +206,15 @@ class SearchLibraryTool:
                               message="当前没有获准检索的附件版本")
         if not library_allowed and not scope:
             return ToolResult(ok=True, status="done", data={"excerpts": [], "facts": [], "disabled": True}, message="知识库读取已关闭，当前没有获准附件")
-        matches = search_knowledge(payload.query, source_types=[SOURCE_TYPE, ATTACHMENT_SOURCE_TYPE], source_filters=scope,
-                                   limit=payload.limit, db_path=self._db_path, relevant_only=True,
-                                   allow_unversioned=attachment_scope is None and payload.targets is None)
+        matches = _cached_search_knowledge(
+            payload.query,
+            source_types=[SOURCE_TYPE, ATTACHMENT_SOURCE_TYPE],
+            source_filters=scope,
+            limit=payload.limit,
+            db_path=self._db_path,
+            relevant_only=True,
+            allow_unversioned=attachment_scope is None and payload.targets is None,
+        )
         excerpts = [
             {"id": item["id"], "source_id": item["source_id"], "title": item.get("title") or "资料",
              "content": str(item.get("content") or "")}
@@ -169,7 +247,7 @@ class SearchLibraryTool:
             except (ValueError, KeyError):
                 continue
         facts = [
-            fact for fact in (model_context(self._db_path)["confirmed_facts"] if library_allowed and project_sources is None and payload.targets is None and payload.source_ids is None else [])
+            fact for fact in (confirmed_facts_context(self._db_path) if library_allowed and project_sources is None and payload.targets is None and payload.source_ids is None else [])
             if payload.query.casefold() in fact["statement"].casefold()
         ][:payload.limit]
         evidence = list({card["citation_id"]: card for card in evidence}.values())
