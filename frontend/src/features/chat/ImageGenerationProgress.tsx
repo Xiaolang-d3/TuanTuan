@@ -54,7 +54,7 @@ const LAYERS: Record<ImageProgressStyle, { waterfall?: true; ridge?: true; glow?
 };
 
 /**
- * 图片生成中的占位动画：深色面板内按个性化设置叠加山脊光线、柔光、扫描网格与图标，外圈两道光束环绕；无文字。
+ * 图片生成中的占位动画：深色面板内按个性化设置叠加山脊光线、柔光、扫描网格与图标，外圈使用与输入框一致的渐变描边。
  * @param variant 指定样式用于设置页预览；预览不是状态提示，对辅助技术隐藏。省略时使用用户保存的样式。
  * @param statusLabel 向辅助技术说明等待阶段，默认为正在生成图片。
  */
@@ -89,9 +89,5 @@ export function ImageGenerationProgress({ variant, statusLabel = "正在生成�
     {layers.scan ? <div className="image-generation-sweep" aria-hidden="true"><div className="image-generation-grid" /><div className="image-generation-scan" /></div> : null}
     {layers.icon ? <div className={`image-generation-icon-slot is-${layers.icon}`}>{ICON}</div> : null}
     {layers.glow ? <div className="image-generation-grain" aria-hidden="true" /> : null}
-    <div className="image-generation-edge" aria-hidden="true">
-      <span className="is-halo"><i /><i /></span>
-      <span><i /><i /></span>
-    </div>
   </div>;
 }

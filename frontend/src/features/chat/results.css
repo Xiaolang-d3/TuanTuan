@@ -48,9 +48,10 @@
 
 /* 生成中与缺少尺寸的缩略图使用默认占位比例。 */
 .message-image-output { --chat-image-ratio: 5 / 4; }
-.message-image-output > .image-generation-progress, .chat-generated-image { width: 400px; max-width: 100%; }
-.message-image-output > .image-generation-progress { aspect-ratio: var(--chat-image-ratio); }
-.chat-generated-image { margin: 0; min-width: 0; }
+.message-image-output:has(> .image-generation-progress) { width: 100%; grid-template-columns: minmax(0, 1fr); }
+.message-image-output > .image-generation-progress { width: min(100%, 320px); aspect-ratio: var(--chat-image-ratio); }
+@media (max-width: 600px) { .message-image-output > .image-generation-progress { width: min(100%, 240px); } }
+.chat-generated-image { width: 400px; max-width: 100%; margin: 0; min-width: 0; }
 .chat-workspace .message-image-output { display: grid; justify-items: start; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
 .chat-image-proposal { display: grid; gap: 8px; min-width: 0; margin-top: 10px; padding: 12px; border: 1px solid var(--color-border); border-radius: 12px; font-size: 13px; }
 .chat-image-proposal > p { margin: 0; line-height: 1.55; }
