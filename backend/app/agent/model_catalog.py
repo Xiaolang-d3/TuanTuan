@@ -1,17 +1,20 @@
 """Workspace model connections, profiles and immutable configuration versions."""
 from __future__ import annotations
 
-from ..branding import display_name
+from ..branding import display_name, env
 
 import hashlib
 import hmac
 import json
 import math
+import os
+import sqlite3
 from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
 
 from .. import chatgpt_subscription as subscription
+from ..db import db_write_version
 from ..workspace import resolve_db_path
 from ..model_connection import normalize_api_root, resolve_model_connection
 from ..model_protocol import model_protocol_for_profile, PROTOCOL_LABELS, connection_protocol_label, normalize_detected_protocol, normalize_model_protocol, resolve_model_protocol
@@ -22,6 +25,24 @@ from . import settings
 
 _CAPABILITY_NAMES = ("vision", "tools", "streaming", "image_generation")
 REASONING_EFFORTS = ("low", "medium", "high")
+_SETTINGS_CACHE_LIMIT = 256
+_PUBLIC_SETTINGS_CACHE: dict[str, dict[str, Any]] = {}
+_ENSURED_CATALOGS: dict[str, tuple[int, int, int]] = {}
+
+
+def _catalog_file_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return (stat.st_dev, stat.st_ino)
+
+
+def _store_public_settings_cache(key: str, entry: dict[str, Any]) -> None:
+    if key not in _PUBLIC_SETTINGS_CACHE and len(_PUBLIC_SETTINGS_CACHE) >= _SETTINGS_CACHE_LIMIT:
+        oldest = next(iter(_PUBLIC_SETTINGS_CACHE))
+        _PUBLIC_SETTINGS_CACHE.pop(oldest, None)
+    _PUBLIC_SETTINGS_CACHE[key] = entry
 
 
 def connect(db_path):
@@ -147,21 +168,56 @@ def _public_connection(connection: dict[str, Any], db_path) -> dict[str, Any]:
 
 
 def _ensure_catalog(db_path) -> None:
+    resolved = resolve_db_path(db_path)
+    key = str(resolved.resolve())
     with settings._settings_lock(db_path):
-        row = settings._initialize_connection(db_path)
+        ident = _catalog_file_identity(resolved)
+        write_ver = db_write_version(resolved)
+        if ident is not None and _ENSURED_CATALOGS.get(key) == (*ident, write_ver):
+            return
         with connect(db_path) as conn:
-            # Routing preferences exist independently of a selected model.
-            conn.execute("INSERT OR IGNORE INTO model_routing_policy (id, version, payload_json) VALUES (1, 1, '{}')")
+            row_raw = conn.execute("SELECT * FROM agent_settings WHERE id = 1").fetchone()
+            if row_raw is None:
+                raise ValueError("模型设置尚未初始化")
+            row = dict(row_raw)
+            has_policy = conn.execute("SELECT 1 FROM model_routing_policy WHERE id = 1").fetchone() is not None
+            profile_ok = bool(row.get("default_model_profile_id")) and conn.execute(
+                "SELECT 1 FROM model_profiles WHERE id = ?", (row["default_model_profile_id"],)
+            ).fetchone() is not None
+        if row.get("model_config_initialized") and row.get("connection_id") and has_policy:
+            if profile_ok:
+                if row.get("model_api_key") and not row.get("model_secret_ref"):
+                    settings._credential(row, db_path)
+                new_ident = _catalog_file_identity(resolved)
+                if new_ident is not None:
+                    _ENSURED_CATALOGS[key] = (*new_ident, db_write_version(resolved))
+                return
+            if not str(row.get("model_name") or "").strip():
+                new_ident = _catalog_file_identity(resolved)
+                if new_ident is not None:
+                    _ENSURED_CATALOGS[key] = (*new_ident, db_write_version(resolved))
+                return
+        row = settings._initialize_connection(db_path)
+        if not has_policy:
+            with connect(db_path) as conn:
+                # Routing preferences exist independently of a selected model.
+                conn.execute("INSERT OR IGNORE INTO model_routing_policy (id, version, payload_json) VALUES (1, 1, '{}')")
         with connect(db_path) as conn:
             if row.get("default_model_profile_id") and conn.execute("SELECT 1 FROM model_profiles WHERE id = ?", (row["default_model_profile_id"],)).fetchone():
                 if row.get("model_api_key") and not row.get("model_secret_ref"):
                     settings._credential(row, db_path)
+                new_ident = _catalog_file_identity(resolved)
+                if new_ident is not None:
+                    _ENSURED_CATALOGS[key] = (*new_ident, db_write_version(resolved))
                 return
         if not str(row.get("model_name") or "").strip():
+            new_ident = _catalog_file_identity(resolved)
+            if new_ident is not None:
+                _ENSURED_CATALOGS[key] = (*new_ident, db_write_version(resolved))
             return
-        key, _, _ = settings._credential(row, db_path)
+        key_secret, _, _ = settings._credential(row, db_path)
         row = settings._row(db_path)
-        resolved = settings._connection(row, key)
+        resolved_conn = settings._connection(row, key_secret)
         connection_id = row["connection_id"]
         reference = str(row.get("model_secret_ref") or "none")
         if not row.get("model_secret_ref") and row.get("model_api_key"):
@@ -173,32 +229,47 @@ def _ensure_catalog(db_path) -> None:
             if existing and conn.execute("SELECT 1 FROM model_profiles WHERE id = ?", (existing,)).fetchone():
                 return
             conn.execute("""INSERT OR IGNORE INTO model_connections (id, name, base_url, effective_base_url, protocol, secret_ref, data_boundary)
-                            VALUES (?, '默认连接', ?, ?, ?, ?, ?)""", (connection_id, row["model_base_url"], resolved["model_base_url"], row["model_protocol"], reference, connection_id))
+                            VALUES (?, '默认连接', ?, ?, ?, ?, ?)""", (connection_id, row["model_base_url"], resolved_conn["model_base_url"], row["model_protocol"], reference, connection_id))
             conn.execute("INSERT INTO model_profiles (id, connection_id, model_name, name) VALUES (?, ?, ?, ?)", (profile_id, connection_id, row["model_name"], row["model_name"]))
             if not conn.execute("SELECT 1 FROM model_connection_versions WHERE connection_id = ?", (connection_id,)).fetchone():
                 _version(conn, "connection", _connection(conn, connection_id))
             _version(conn, "profile", _profile(conn, profile_id))
             conn.execute("UPDATE agent_settings SET default_model_profile_id = ? WHERE id = 1", (profile_id,))
             conn.execute("INSERT OR IGNORE INTO model_routing_policy (id, version, payload_json) VALUES (1, 1, '{}')")
+        new_ident = _catalog_file_identity(resolved)
+        if new_ident is not None:
+            _ENSURED_CATALOGS[key] = (*new_ident, db_write_version(resolved))
 
 
 def get_model_catalog(db_path: str | Path | None = None) -> dict[str, Any]:
     from .model_purposes import catalog_vision_statuses, profile_with_vision_status, purpose_defaults, model_output_types, supported_purposes
     from ..models.catalog_discovery import discovered_entry
     _ensure_catalog(db_path)
-    with connect(db_path) as conn:
-        connections = [_decode_connection(row) for row in conn.execute("SELECT * FROM model_connections WHERE deleted_at IS NULL ORDER BY created_at, id")]
-        profiles = [_decode_profile(row) for row in conn.execute("SELECT p.* FROM model_profiles p JOIN model_connections c ON c.id=p.connection_id WHERE c.deleted_at IS NULL ORDER BY p.created_at, p.id")]
-        row = conn.execute("SELECT default_model_profile_id, config_revision FROM agent_settings WHERE id = 1").fetchone()
-        policy = conn.execute("SELECT payload_json FROM model_routing_policy WHERE id=1").fetchone()
-        execution_profile = (json.loads(policy[0]) if policy else {}).get("roles", {}).get("execute") or row["default_model_profile_id"]
-        defaults, purpose_version = purpose_defaults(conn)
-        vision_records = catalog_vision_statuses(conn)
-        connection_versions = {item["id"]: item["revision"] for item in connections}
-        for profile in profiles:
-            entry = discovered_entry(conn, profile["connection_id"], connection_versions[profile["connection_id"]], profile["model_name"])
-            if entry:
-                profile["discovery"] = entry
+
+    def _load():
+        with connect(db_path) as conn:
+            connections = [_decode_connection(row) for row in conn.execute("SELECT * FROM model_connections WHERE deleted_at IS NULL ORDER BY created_at, id")]
+            profiles = [_decode_profile(row) for row in conn.execute("SELECT p.* FROM model_profiles p JOIN model_connections c ON c.id=p.connection_id WHERE c.deleted_at IS NULL ORDER BY p.created_at, p.id")]
+            row = conn.execute("SELECT default_model_profile_id, config_revision FROM agent_settings WHERE id = 1").fetchone()
+            policy = conn.execute("SELECT payload_json FROM model_routing_policy WHERE id=1").fetchone()
+            execution_profile = (json.loads(policy[0]) if policy else {}).get("roles", {}).get("execute") or row["default_model_profile_id"]
+            defaults, purpose_version = purpose_defaults(conn)
+            vision_records = catalog_vision_statuses(conn)
+            connection_versions = {item["id"]: item["revision"] for item in connections}
+            for profile in profiles:
+                entry = discovered_entry(conn, profile["connection_id"], connection_versions[profile["connection_id"]], profile["model_name"])
+                if entry:
+                    profile["discovery"] = entry
+        return connections, profiles, row, policy, execution_profile, defaults, purpose_version, vision_records
+
+    try:
+        connections, profiles, row, policy, execution_profile, defaults, purpose_version, vision_records = _load()
+    except sqlite3.OperationalError as exc:
+        if "model_catalog_entries" not in str(exc):
+            raise
+        from ..db import init_db
+        init_db(db_path)
+        connections, profiles, row, policy, execution_profile, defaults, purpose_version, vision_records = _load()
     sources = {item["id"]: item for item in connections}
     default_profile = next((item for item in profiles if item["id"] == row["default_model_profile_id"]), None)
     routing_payload = json.loads(policy[0]) if policy else {}
@@ -741,29 +812,19 @@ def save_default_agent_settings(values: dict[str, Any], db_path: str | Path | No
     return public_default_agent_settings(db_path)
 
 
-def public_default_agent_settings(db_path: str | Path | None = None) -> dict[str, Any]:
-    _ensure_catalog(db_path)
-    row = settings._row(db_path)
-    if display_name(str(row.get("display_name") or "")) != row.get("display_name"):
-        row["display_name"] = display_name(str(row.get("display_name") or ""))
-        with connect(db_path) as conn:
-            conn.execute("UPDATE agent_settings SET display_name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1", (row["display_name"],))
-    if not row["default_model_profile_id"]:
-        result = settings._settings_fallback(settings.get_settings())
-        result.update({key: row[key] for key in settings._SAVE_FIELDS})
-        for field in settings._MEMORY_FIELDS:
-            result[field] = bool(result[field])
-        result.update(configured_model_base_url=row["model_base_url"], config_revision=row["config_revision"], last_save_request_id=row.get("last_save_request_id", ""), profile_id=None, connection_id="", api_key_configured=False, api_key_source="none")
-        return result
-    with connect(db_path) as conn:
-        profile = _profile(conn, row["default_model_profile_id"])
-        connection = _connection(conn, profile["connection_id"])
+def _assemble_public_settings(
+    row: dict[str, Any],
+    profile: dict[str, Any],
+    connection: dict[str, Any],
+    db_path: str | Path | None,
+) -> dict[str, Any]:
+    from ..models.auto_negotiating import get_negotiated_model_protocol
+
     try:
         key, source, warning, configured, status = _secret_preview(connection, profile["model_name"], db_path)
     except SecretStoreUnavailable as exc:
         key, source, warning, configured, status = "", "none", str(exc), False, "unavailable"
     effective = resolve_model_connection({"model_name": profile["model_name"], "model_base_url": connection["effective_base_url"], "model_protocol": model_protocol_for_profile(profile["model_name"], connection["protocol"]), "api_key": key})
-    from ..models.auto_negotiating import get_negotiated_model_protocol
     detected = normalize_detected_protocol(connection.get("detected_protocol")) if normalize_model_protocol(connection["protocol"]) == "auto" else None
     if effective["resolved_model_protocol"] == "images":
         detected = None
@@ -778,3 +839,178 @@ def public_default_agent_settings(db_path: str | Path | None = None) -> dict[str
         model_protocol_label=connection_protocol_label(connection["protocol"], actual, profile["model_name"], effective["model_base_url"]),
         api_key_configured=configured, credential_status=status, api_key_source=source if configured else "none", secret_storage=secret_backend_name(), secret_storage_writable=secret_storage_writable(), secret_migration_warning=warning)
     return result
+
+
+def _fallback_public_settings(row: dict[str, Any]) -> dict[str, Any]:
+    result = settings._settings_fallback(settings.get_settings())
+    result.update({key: row[key] for key in settings._SAVE_FIELDS})
+    for field in settings._MEMORY_FIELDS:
+        result[field] = bool(result[field])
+    result.update(configured_model_base_url=row["model_base_url"], config_revision=row["config_revision"], last_save_request_id=row.get("last_save_request_id", ""), profile_id=None, connection_id="", api_key_configured=False, api_key_source="none")
+    return result
+
+
+def _settings_row_signature(row: dict[str, Any], joined: Any, env_sig: tuple[Any, ...]) -> tuple[Any, ...]:
+    public_fields = tuple(
+        (key, row[key])
+        for key in sorted(row)
+        if key not in {"model_api_key", "model_secret_ref", "model_config_initialized", "updated_at"}
+    )
+    return (
+        public_fields,
+        joined["_p_id"],
+        joined["_p_model_name"],
+        joined["_p_revision"],
+        joined["_c_id"],
+        joined["_c_revision"],
+        joined["_c_detected_protocol"],
+        joined["_c_secret_ref"],
+        env_sig,
+    )
+
+
+def public_default_agent_settings(db_path: str | Path | None = None) -> dict[str, Any]:
+    from ..models.auto_negotiating import protocol_cache_version
+
+    resolved = resolve_db_path(db_path)
+    key = str(resolved.resolve())
+    env_sig = (secret_backend_name(), secret_storage_writable(), env("TUANTUAN_DEPLOYMENT_MODE", "local"), protocol_cache_version())
+    with settings._settings_lock(db_path):
+        ident = _catalog_file_identity(resolved)
+        write_ver = db_write_version(resolved)
+        cached = _PUBLIC_SETTINGS_CACHE.get(key)
+        # Tier 1：文件身份、库写版本号与环境签名均未变且非动态凭据时直接命中内存。
+        if (
+            cached is not None
+            and cached["static_secret"]
+            and ident is not None
+            and cached["ident"] == ident
+            and cached["write_ver"] == write_ver
+            and cached["env_sig"] == env_sig
+        ):
+            return dict(cached["value"])
+
+        # Tier 2：仅用单次只读 JOIN 查询核对行与版本，避免无关表写入后重开 5 次连接。
+        with connect(db_path) as conn:
+            joined = conn.execute(
+                """
+                SELECT s.*,
+                       p.id AS _p_id, p.connection_id AS _p_connection_id,
+                       p.model_name AS _p_model_name, p.name AS _p_name,
+                       p.enabled AS _p_enabled, p.revision AS _p_revision,
+                       p.parameters_json AS _p_parameters_json,
+                       p.capabilities_json AS _p_capabilities_json,
+                       p.context_limit AS _p_context_limit,
+                       p.price_per_million_input AS _p_price_per_million_input,
+                       p.price_per_million_output AS _p_price_per_million_output,
+                       p.reasoning_effort AS _p_reasoning_effort,
+                       p.created_at AS _p_created_at, p.updated_at AS _p_updated_at,
+                       c.id AS _c_id, c.name AS _c_name, c.base_url AS _c_base_url,
+                       c.effective_base_url AS _c_effective_base_url,
+                       c.protocol AS _c_protocol, c.detected_protocol AS _c_detected_protocol,
+                       c.secret_ref AS _c_secret_ref, c.data_boundary AS _c_data_boundary,
+                       c.enabled AS _c_enabled, c.deleted_at AS _c_deleted_at,
+                       c.revision AS _c_revision,
+                       c.created_at AS _c_created_at, c.updated_at AS _c_updated_at,
+                       EXISTS(SELECT 1 FROM model_routing_policy WHERE id = 1) AS _has_routing_policy
+                FROM agent_settings s
+                LEFT JOIN model_profiles p ON p.id = s.default_model_profile_id
+                LEFT JOIN model_connections c ON c.id = p.connection_id
+                WHERE s.id = 1
+                """
+            ).fetchone()
+        if joined is None:
+            raise ValueError("模型设置尚未初始化")
+        needs_ensure = (
+            not joined["model_config_initialized"]
+            or not joined["connection_id"]
+            or not joined["_has_routing_policy"]
+            or (bool(joined["model_api_key"]) and not joined["model_secret_ref"])
+            or (not joined["_p_id"] and bool(str(joined["model_name"] or "").strip()))
+            or (bool(joined["default_model_profile_id"]) and not joined["_p_id"])
+            or (bool(joined["_p_id"]) and not joined["_c_id"])
+        )
+        needs_display_fix = display_name(str(joined["display_name"] or "")) != joined["display_name"]
+        if needs_ensure or needs_display_fix:
+            _ensure_catalog(db_path)
+            row = settings._row(db_path)
+            if display_name(str(row.get("display_name") or "")) != row.get("display_name"):
+                row["display_name"] = display_name(str(row.get("display_name") or ""))
+                with connect(db_path) as conn:
+                    conn.execute("UPDATE agent_settings SET display_name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1", (row["display_name"],))
+            if not row["default_model_profile_id"]:
+                return _fallback_public_settings(row)
+            with connect(db_path) as conn:
+                profile = _profile(conn, row["default_model_profile_id"])
+                connection = _connection(conn, profile["connection_id"])
+            result = _assemble_public_settings(row, profile, connection, db_path)
+            secret_ref = str(connection.get("secret_ref") or "none")
+            static_secret = secret_ref not in {settings._ENVIRONMENT_REF, subscription.AUTH_KIND, ""} and not secret_ref.startswith(("memory:", "legacy:"))
+            new_ident = _catalog_file_identity(resolved)
+            if static_secret and new_ident is not None:
+                _store_public_settings_cache(key, {
+                    "ident": new_ident,
+                    "write_ver": db_write_version(resolved),
+                    "env_sig": env_sig,
+                    "row_sig": None,
+                    "static_secret": True,
+                    "value": dict(result),
+                })
+            return result
+
+        row = {col: joined[col] for col in joined.keys() if not col.startswith(("_p_", "_c_", "_has_"))}
+        if not row["default_model_profile_id"]:
+            return _fallback_public_settings(row)
+
+        secret_ref = str(joined["_c_secret_ref"] or "none")
+        static_secret = secret_ref not in {settings._ENVIRONMENT_REF, subscription.AUTH_KIND, ""} and not secret_ref.startswith(("memory:", "legacy:"))
+        row_sig = _settings_row_signature(row, joined, env_sig)
+        new_ident = _catalog_file_identity(resolved)
+        current_write_ver = db_write_version(resolved)
+        if static_secret and cached is not None and cached["static_secret"] and cached.get("row_sig") == row_sig:
+            cached["ident"] = new_ident
+            cached["write_ver"] = current_write_ver
+            return dict(cached["value"])
+
+        profile = _decode_profile({
+            "id": joined["_p_id"],
+            "connection_id": joined["_p_connection_id"],
+            "model_name": joined["_p_model_name"],
+            "name": joined["_p_name"],
+            "enabled": joined["_p_enabled"],
+            "revision": joined["_p_revision"],
+            "parameters_json": joined["_p_parameters_json"],
+            "capabilities_json": joined["_p_capabilities_json"],
+            "context_limit": joined["_p_context_limit"],
+            "price_per_million_input": joined["_p_price_per_million_input"],
+            "price_per_million_output": joined["_p_price_per_million_output"],
+            "reasoning_effort": joined["_p_reasoning_effort"],
+            "created_at": joined["_p_created_at"],
+            "updated_at": joined["_p_updated_at"],
+        })
+        connection = _decode_connection({
+            "id": joined["_c_id"],
+            "name": joined["_c_name"],
+            "base_url": joined["_c_base_url"],
+            "effective_base_url": joined["_c_effective_base_url"],
+            "protocol": joined["_c_protocol"],
+            "detected_protocol": joined["_c_detected_protocol"],
+            "secret_ref": joined["_c_secret_ref"],
+            "data_boundary": joined["_c_data_boundary"],
+            "enabled": joined["_c_enabled"],
+            "deleted_at": joined["_c_deleted_at"],
+            "revision": joined["_c_revision"],
+            "created_at": joined["_c_created_at"],
+            "updated_at": joined["_c_updated_at"],
+        })
+        result = _assemble_public_settings(row, profile, connection, db_path)
+        if static_secret and new_ident is not None:
+            _store_public_settings_cache(key, {
+                "ident": new_ident,
+                "write_ver": current_write_ver,
+                "env_sig": env_sig,
+                "row_sig": row_sig,
+                "static_secret": True,
+                "value": dict(result),
+            })
+        return result

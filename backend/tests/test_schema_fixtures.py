@@ -46,7 +46,7 @@ def test_real_old_workspace_upgrades_to_current(tmp_path, version):
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         migrations = dict(conn.execute("SELECT version, name FROM schema_migrations"))
         assert migrations[old_version] == ("litellm_model_layer" if version == "29_litellm" else "independent_library")
-        assert migrations[DB_SCHEMA_VERSION] == migration_name(DB_SCHEMA_VERSION) == "chat_image_proposals"
+        assert migrations[DB_SCHEMA_VERSION] == migration_name(DB_SCHEMA_VERSION) == "performance_indexes"
         # No existing row is lost (schema_migrations gains one row).
         for table, count in before_counts.items():
             expected = count + 1 if table == "schema_migrations" else count
@@ -80,7 +80,7 @@ def test_fresh_workspace_records_named_current_migration(tmp_path):
     init_db(path)
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT version, name FROM schema_migrations").fetchall() == [
-            (DB_SCHEMA_VERSION, "chat_image_proposals"),
+            (DB_SCHEMA_VERSION, "performance_indexes"),
         ]
 
 
@@ -101,7 +101,7 @@ def test_project_context_upgrade_preserves_projects_and_legacy_sources(tmp_path)
     init_db(path)
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT version, name FROM schema_migrations ORDER BY version").fetchall() == [
-            (48, "workspace_projects"), (DB_SCHEMA_VERSION, "chat_image_proposals"),
+            (48, "workspace_projects"), (DB_SCHEMA_VERSION, "performance_indexes"),
         ]
         assert conn.execute("SELECT id, name, default_model_profile_id FROM projects").fetchall() == [("prior-project", "旧项目", None)]
         assert conn.execute("SELECT * FROM conversation_project_scopes").fetchall() == []

@@ -344,12 +344,19 @@ def get_attachment_metadata(
     return result
 
 
+_ATTACHMENT_LIST_COLUMNS = (
+    "id, conversation_id, kind, original_filename, content_type, "
+    "size_bytes, sha256, parse_status, metadata_json, vision_status, "
+    "vision_consent_at, created_at, updated_at"
+)
+
+
 def list_attachments(
     conversation_id: int, *, db_path: str | Path | None = None
 ) -> list[dict[str, Any]]:
     with connect(db_path) as conn:
         rows = conn.execute(
-            "SELECT * FROM attachments WHERE conversation_id = ? ORDER BY created_at ASC",
+            f"SELECT {_ATTACHMENT_LIST_COLUMNS} FROM attachments WHERE conversation_id = ? ORDER BY created_at ASC",
             (conversation_id,),
         ).fetchall()
     return [_safe_attachment(row) for row in rows_to_dicts(rows)]

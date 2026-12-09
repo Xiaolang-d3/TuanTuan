@@ -7,6 +7,7 @@ pointing ``connect()`` and current document/attachment storage at
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -72,20 +73,80 @@ def use_workspace(user_id: int, root: Path | None = None) -> Iterator[Path]:
         _root.reset(token_root)
 
 
+_init_cache_lock = threading.RLock()
+_initialized_auth_dbs: dict[str, tuple[int, int]] = {}
+_initialized_workspaces: dict[str, tuple[int, int]] = {}
+
+
+def _file_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return (stat.st_dev, stat.st_ino)
+
+
+def invalidate_workspace_cache(db_path: str | Path | None = None) -> None:
+    """清除 auth.db 与工作区数据库初始化缓存。"""
+    with _init_cache_lock:
+        if db_path is None:
+            _initialized_auth_dbs.clear()
+            _initialized_workspaces.clear()
+            return
+        key = str(Path(db_path).resolve())
+        _initialized_auth_dbs.pop(key, None)
+        _initialized_workspaces.pop(key, None)
+
+
+def mark_workspace_initialized(db_path: Path) -> None:
+    """记录指定工作区数据库已完成当前版本初始化。"""
+    ident = _file_identity(db_path)
+    if ident is None:
+        return
+    key = str(db_path.resolve())
+    with _init_cache_lock:
+        _initialized_workspaces[key] = ident
+
+
+def ensure_workspace_db(db_path: Path) -> None:
+    """按进程级文件身份缓存初始化工作区数据库，避免热路径重复迁移与扩展播种。"""
+    key = str(db_path.resolve())
+    ident = _file_identity(db_path)
+    if ident is not None:
+        with _init_cache_lock:
+            if _initialized_workspaces.get(key) == ident:
+                return
+    db_module.init_db(db_path)
+    mark_workspace_initialized(db_path)
+
+
 def init_auth_db() -> None:
     path = auth_db_path()
-    with db_module.connect(path) as conn:
-        from .persistence.schema import AUTH_SCHEMA
-        conn.executescript(AUTH_SCHEMA)
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
-        if "display_name" not in columns:
-            conn.execute("ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
-        if "avatar_relpath" not in columns:
-            conn.execute("ALTER TABLE users ADD COLUMN avatar_relpath TEXT NOT NULL DEFAULT ''")
-        if "role" not in columns:
-            conn.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
-        # 升级前没有角色：最早创建的账户视为管理员，保证旧部署仍有人能进管理端。
-        conn.execute("UPDATE users SET role = 'admin' WHERE id = (SELECT MIN(id) FROM users) AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')")
+    key = str(path.resolve())
+    ident = _file_identity(path)
+    if ident is not None:
+        with _init_cache_lock:
+            if _initialized_auth_dbs.get(key) == ident:
+                return
+    with _init_cache_lock:
+        ident = _file_identity(path)
+        if ident is not None and _initialized_auth_dbs.get(key) == ident:
+            return
+        with db_module.connect(path) as conn:
+            from .persistence.schema import AUTH_SCHEMA
+            conn.executescript(AUTH_SCHEMA)
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+            if "display_name" not in columns:
+                conn.execute("ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
+            if "avatar_relpath" not in columns:
+                conn.execute("ALTER TABLE users ADD COLUMN avatar_relpath TEXT NOT NULL DEFAULT ''")
+            if "role" not in columns:
+                conn.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+            # 升级前没有角色：最早创建的账户视为管理员，保证旧部署仍有人能进管理端。
+            conn.execute("UPDATE users SET role = 'admin' WHERE id = (SELECT MIN(id) FROM users) AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')")
+        new_ident = _file_identity(path)
+        if new_ident is not None:
+            _initialized_auth_dbs[key] = new_ident
 
 
 def list_user_ids() -> list[int]:
@@ -232,10 +293,17 @@ def ensure_workspace(user_id: int) -> Path:
     """Create or adopt the on-disk workspace for ``user_id`` and apply migrations."""
     root = workspace_root_for(user_id)
     db_file = workspace_db_path(root)
+    key = str(db_file.resolve())
+    ident = _file_identity(db_file)
+    if ident is not None:
+        with _init_cache_lock:
+            if _initialized_workspaces.get(key) == ident:
+                return root
     if not db_file.exists() and _legacy_payload_exists() and list_user_ids()[:1] == [user_id]:
         adopt_legacy_into(root)
+        db_file = workspace_db_path(root)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    db_module.init_db(workspace_db_path(root))
+    ensure_workspace_db(db_file)
     return root
 
 

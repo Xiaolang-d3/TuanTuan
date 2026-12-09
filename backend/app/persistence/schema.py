@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS image_studio_tasks (
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now'))
 );
 CREATE INDEX IF NOT EXISTS idx_studio_tasks_created ON image_studio_tasks(created_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS idx_studio_tasks_conversation ON image_studio_tasks(conversation_id);
 CREATE TABLE IF NOT EXISTS image_studio_deleted_requests (id TEXT PRIMARY KEY);
 CREATE TRIGGER IF NOT EXISTS studio_task_deleted AFTER DELETE ON image_studio_tasks
 BEGIN
@@ -403,6 +404,8 @@ CREATE INDEX IF NOT EXISTS idx_agent_tool_calls_tool_call_id
     ON agent_tool_calls(tool_call_id);
 CREATE INDEX IF NOT EXISTS idx_agent_tool_calls_conversation_id
     ON agent_tool_calls(conversation_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_tool_calls_created_at
+    ON agent_tool_calls(created_at);
 
 
 
@@ -465,6 +468,7 @@ CREATE TABLE IF NOT EXISTS conversation_project_sources (
 );
 
 CREATE INDEX IF NOT EXISTS idx_chat_conversation ON chat_messages(conversation_id, id);
+CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_tasks_conversation ON conversation_tasks(conversation_id, status);
 CREATE INDEX IF NOT EXISTS idx_knowledge_source ON knowledge_chunks(source_type, source_id);
 CREATE INDEX IF NOT EXISTS idx_attachments_conversation ON attachments(conversation_id, created_at DESC);
@@ -533,6 +537,7 @@ CREATE TABLE IF NOT EXISTS auth_login_attempts (
     locked_until INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE INDEX IF NOT EXISTS idx_auth_login_attempts_window ON auth_login_attempts(window_expires_at);
 CREATE TABLE IF NOT EXISTS auth_sessions (
     token_hash TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id),
@@ -540,6 +545,7 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
     revoked_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);
 
 CREATE TABLE IF NOT EXISTS auth_qq_identities (
     app_id TEXT NOT NULL,

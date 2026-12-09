@@ -258,6 +258,7 @@ async def require_login(request: Request, call_next: Any) -> Any:
         except PermissionError as exc:
             return JSONResponse(status_code=403, content={"detail": str(exc)},
                                 headers={"Cache-Control": "no-store"})
+        request.state.confirmation_scope = scope
         with use_workspace(scope.user_id, ensure_workspace(scope.user_id)):
             response = await call_next(request)
             response.headers["Cache-Control"] = "no-store"
@@ -269,6 +270,7 @@ async def require_login(request: Request, call_next: Any) -> Any:
     except HTTPException as exc:
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail},
                             headers={**(exc.headers or {}), "Cache-Control": "no-store"})
+    request.state.user = user
     root = ensure_workspace(int(user["id"]))
     with use_workspace(int(user["id"]), root):
         response = await call_next(request)

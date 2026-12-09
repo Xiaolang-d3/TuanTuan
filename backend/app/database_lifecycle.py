@@ -115,6 +115,10 @@ def rebuild_database_v2(
         backup_path.chmod(0o600)
     for candidate in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
         candidate.unlink(missing_ok=True)
+    from .workspace import invalidate_workspace_cache
+
+    db_module.invalidate_db_cache(path)
+    invalidate_workspace_cache(path)
     try:
         db_module.init_db(path)
     except Exception:

@@ -92,10 +92,17 @@ def login_by_email_code(payload: EmailOtpLoginIn, request: Request, response: Re
     return _session_response(request, response, token, web=web)
 
 
+def _request_user(request: Request) -> dict[str, Any]:
+    cached = getattr(request.state, "user", None)
+    if cached is not None:
+        return cached
+    return current_user(request_authorization(request))
+
+
 @router.get("/auth/email-otp/status")
 def get_email_otp_status(request: Request) -> dict[str, bool]:
     """返回当前账号是否支持及是否已启用邮箱验证码登录。"""
-    user = current_user(request_authorization(request))
+    user = _request_user(request)
     email = user["email"]
     return {
         "available": email_otp_available() and not email.endswith(QQ_ACCOUNT_SUFFIX),
@@ -108,7 +115,7 @@ def send_email_otp_enable_code(payload: EmailOtpEnableIn, request: Request) -> d
     """凭当前密码或本次密码登录凭据，向当前账号发送启用码。"""
     _require_email_otp()
     authorization = request_authorization(request) or ""
-    user = current_user(authorization)
+    user = _request_user(request)
     request_email_otp_enrollment(
         user["id"], request.client.host if request.client else "unknown",
         password=payload.current_password, ticket=payload.enrollment_ticket, token=authorization.partition(" ")[2].strip(),
@@ -121,7 +128,7 @@ def confirm_email_otp_enable(payload: EmailOtpCodeIn, request: Request) -> dict[
     """核验当前账号的启用码并记录启用状态。"""
     _require_email_otp()
     authorization = request_authorization(request) or ""
-    user = current_user(authorization)
+    user = _request_user(request)
     if not confirm_email_otp_enrollment(user["id"], user["email"], payload.code, authorization.partition(" ")[2].strip()):
         raise HTTPException(422, "验证码无效或已过期，请检查后重试")
     return {"enabled": True}
@@ -143,7 +150,7 @@ def bootstrap_admin(payload: RegisterIn, request: Request, response: Response) -
 
 @router.post("/auth/logout", status_code=204)
 def logout(request: Request) -> Response:
-    revoke_session(request_authorization(request))
+    revoke_session(request_authorization(request), user=_request_user(request))
     response = Response(status_code=204)
     if "Authorization" not in request.headers:
         clear_web_session(request, response)
@@ -153,7 +160,7 @@ def logout(request: Request) -> Response:
 @router.get("/auth/me")
 def get_current_user(request: Request) -> dict[str, Any]:
     authorization = request_authorization(request) or ""
-    user = get_account(int(current_user(authorization)["id"]))
+    user = get_account(int(_request_user(request)["id"]))
     if "Authorization" not in request.headers:
         return web_session_payload(authorization.removeprefix("Bearer "), user)
     return {"user": user}
@@ -161,14 +168,14 @@ def get_current_user(request: Request) -> dict[str, Any]:
 
 @router.patch("/auth/me")
 def patch_current_user(payload: AccountUpdateIn, request: Request) -> dict[str, Any]:
-    user = current_user(request_authorization(request))
+    user = _request_user(request)
     return {"user": update_account(int(user["id"]), payload.display_name)}
 
 
 @router.post("/auth/me/password")
 def change_current_password(payload: PasswordChangeIn, request: Request, response: Response) -> dict[str, Any]:
     authorization = request_authorization(request) or ""
-    user = current_user(authorization)
+    user = _request_user(request)
     web = "Authorization" not in request.headers
     token = change_password(
         int(user["id"]), payload.current_password, payload.new_password,
@@ -180,7 +187,7 @@ def change_current_password(payload: PasswordChangeIn, request: Request, respons
 
 @router.get("/auth/me/avatar")
 def get_current_avatar(request: Request) -> Response:
-    user = current_user(request_authorization(request))
+    user = _request_user(request)
     path = avatar_path(int(user["id"]))
     if path is None:
         raise HTTPException(status_code=404, detail="还没有上传头像")
@@ -189,7 +196,7 @@ def get_current_avatar(request: Request) -> Response:
 
 @router.post("/auth/me/avatar")
 async def upload_current_avatar(request: Request, file: UploadFile = File(...)) -> dict[str, Any]:
-    user = current_user(request_authorization(request))
+    user = _request_user(request)
     try:
         content = await file.read(2 * 1024 * 1024 + 1)
         account = save_avatar(int(user["id"]), file.filename or "avatar.jpg", content)
@@ -200,5 +207,5 @@ async def upload_current_avatar(request: Request, file: UploadFile = File(...)) 
 
 @router.delete("/auth/me/avatar")
 def remove_current_avatar(request: Request) -> dict[str, Any]:
-    user = current_user(request_authorization(request))
+    user = _request_user(request)
     return {"user": delete_avatar(int(user["id"]))}

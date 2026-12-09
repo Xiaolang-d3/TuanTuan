@@ -4,13 +4,12 @@ import asyncio
 from contextlib import suppress
 from pathlib import Path
 
-from ..db import init_db
 from ..extensions.contracts import ExtensionContext
 from ..extensions.runtime_snapshot import ExtensionRunSnapshot, resolve_snapshot
 from ..models.base import ModelProviderError
 from ..presentations.errors import PresentationOutputError
 from ..redaction import known_secrets, redact_secrets
-from ..workspace import list_user_ids, use_workspace
+from ..workspace import ensure_workspace_db, list_user_ids, resolve_db_path, use_workspace
 from .repository import JobConflict, JobExecutionError
 from .service import JobService, job_service
 from .model_ledger import ADDITION_SCHEMA, JobBudgetExceeded, JobModelCallLedger
@@ -173,7 +172,7 @@ class JobWorker:
     async def run_once(self, user_id: int, root: Path | None = None) -> dict | None:
         # Never inherit a request's workspace or the process-wide default DB.
         with use_workspace(user_id, root):
-            init_db()
+            ensure_workspace_db(resolve_db_path())
             context = ExtensionContext.current()
             repository = self.service.repository
             repository.interrupt_expired(context)

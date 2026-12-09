@@ -284,7 +284,7 @@ async def proxy_confirmation(job_id: str, request: Request, route: str = ""):
     owns_submission = False
     try:
         # Even a main bearer must not bypass this surface's Cookie/Origin/CSRF.
-        scope = confirmation_request_scope(request)
+        scope = getattr(request.state, "confirmation_scope", None) or confirmation_request_scope(request)
         if scope.user_id != context.user_id or scope.job_id != job_id:
             raise PermissionError("确认账号不匹配")
         if request.url.query:
