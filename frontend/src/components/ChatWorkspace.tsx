@@ -1,6 +1,6 @@
 import { AssistantRuntimeProvider, ThreadPrimitive, type ThreadMessageLike, useExternalStoreRuntime } from "@assistant-ui/react";
 import { CheckCircle2, Download, History, Plus, TriangleAlert, X } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { AttachmentPreviewContext, AttachmentPreviewDialog } from "../features/chat/AttachmentPreviewDialog";
 import { DocumentReviewPanel } from "../features/chat/DocumentReviewPanel";
 import { AssetOriginalContext, LatestGeneratedImageContext, ProposalGalleryContext } from "../features/chat/GeneratedImage";
@@ -8,7 +8,7 @@ import { AttachmentActionsContext, AttachmentThumbnailContext } from "../feature
 import { DeleteTurnContext, QuoteSelectionContext, ResearchPanel, ResearchPanelActionsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
 import { ResultDialog } from "../features/chat/ResultDialog";
 import { ResultActionsContext } from "../features/chat/result-types";
-import type { AgentRunResult, AttachmentTransferActions, ChatClarification, ChatClarificationOption, ChatMessage, ChatWorkspaceProps } from "../features/chat/types";
+import type { AgentRunResult, AttachmentTransferActions, ChatAttachment, ChatClarification, ChatClarificationOption, ChatMessage, ChatWorkspaceProps } from "../features/chat/types";
 import { PresentationChat } from "../features/extensions/PresentationChat";
 import { ChatComposer } from "./chat-workspace/ChatComposer";
 import { ChatComposerStatus } from "./chat-workspace/ChatComposerStatus";
@@ -81,6 +81,46 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
     conversationListOpen, setConversationListOpen, researchPanelOpen, activeResearch,
     scrolling, openResearchDetails, closeResearchDetails,
   } = useWorkspacePanels({ ...props, pendingAttachments });
+  const openResearchDetailsRef = useRef(openResearchDetails);
+  openResearchDetailsRef.current = openResearchDetails;
+  const researchPanelActions = useMemo(
+    () => ({ openDetails: (...args: Parameters<typeof openResearchDetails>) => openResearchDetailsRef.current(...args) }),
+    []
+  );
+  const latestGeneratedImageId = useMemo(
+    () => props.messages.flatMap(message => message.payload?.agent?.assets ?? []).at(-1)?.id,
+    [props.messages]
+  );
+  const onDeleteTurnRef = useRef(props.onDeleteTurn);
+  onDeleteTurnRef.current = props.onDeleteTurn;
+  const hasDeleteTurn = Boolean(props.onDeleteTurn);
+  const deleteTurn = useMemo(
+    () => (hasDeleteTurn ? (userMessageId: number) => onDeleteTurnRef.current!(userMessageId) : null),
+    [hasDeleteTurn]
+  );
+  const onLoadAttachmentRef = useRef(props.onLoadAttachment);
+  onLoadAttachmentRef.current = props.onLoadAttachment;
+  const hasLoadAttachment = Boolean(props.onLoadAttachment);
+  const assetOriginalLoader = useMemo(
+    () => (hasLoadAttachment
+      ? (attachment: ChatAttachment, signal?: AbortSignal) => onLoadAttachmentRef.current!(attachment, signal)
+      : undefined),
+    [hasLoadAttachment]
+  );
+  const onLoadAttachmentThumbnailRef = useRef(props.onLoadAttachmentThumbnail);
+  onLoadAttachmentThumbnailRef.current = props.onLoadAttachmentThumbnail;
+  const hasLoadAttachmentThumbnail = Boolean(props.onLoadAttachmentThumbnail);
+  const attachmentThumbnailLoader = useMemo(
+    () => (hasLoadAttachmentThumbnail
+      ? (attachment: ChatAttachment, signal?: AbortSignal) => onLoadAttachmentThumbnailRef.current!(attachment, signal)
+      : undefined),
+    [hasLoadAttachmentThumbnail]
+  );
+  const hasLoadResults = Boolean(props.onLoadResults);
+  const resultActions = useMemo(
+    () => (hasLoadResults ? (messageId: number, selector?: string, saving?: boolean) => setResultSelection({ messageId, selector, saving }) : null),
+    [hasLoadResults]
+  );
   const projectContext = props.conversations.find(conversation => conversation.id === conversationId)?.project_context;
   const clarification = clarificationFromAgent(props.latestAgent);
   const attachmentTransferActions = useMemo<AttachmentTransferActions | null>(() => {
@@ -101,16 +141,16 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
 
   return (
     <section className={`chat-workspace ${props.density === "dock" ? "is-dock" : "is-page"} ${props.creationComposer ? "is-creation-chat" : ""} ${props.focused ? "is-focused" : ""} ${hasConversationContent ? "has-history" : "is-empty"} ${props.chatBusy ? "is-running" : ""} ${researchPanelOpen ? "has-research-panel" : ""}`}>
-      <ResearchPanelActionsContext.Provider value={{ openDetails: openResearchDetails }}>
+      <ResearchPanelActionsContext.Provider value={researchPanelActions}>
       <QuoteSelectionContext.Provider value={composer.applyQuote}>
-      <DeleteTurnContext.Provider value={props.onDeleteTurn ?? null}>
+      <DeleteTurnContext.Provider value={deleteTurn}>
       <AttachmentPreviewContext.Provider value={setExpandedPreview}>
-      <LatestGeneratedImageContext.Provider value={props.messages.flatMap(message => message.payload?.agent?.assets ?? []).at(-1)?.id}>
+      <LatestGeneratedImageContext.Provider value={latestGeneratedImageId}>
       <ProposalGalleryContext.Provider value={registerProposalGallery}>
-      <AssetOriginalContext.Provider value={props.onLoadAttachment}>
-      <AttachmentThumbnailContext.Provider value={props.onLoadAttachmentThumbnail}>
+      <AssetOriginalContext.Provider value={assetOriginalLoader}>
+      <AttachmentThumbnailContext.Provider value={attachmentThumbnailLoader}>
       <AttachmentActionsContext.Provider value={attachmentTransferActions}>
-      <ResultActionsContext.Provider value={props.onLoadResults ? (messageId, selector, saving) => setResultSelection({ messageId, selector, saving }) : null}>
+      <ResultActionsContext.Provider value={resultActions}>
       <ThreadPrimitive.Root className="chat-main">
         <header className="chat-session-header" aria-label="对话操作栏">
           {projectContext && <details key={conversationId} className="chat-project-scope">
@@ -168,7 +208,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           modelFeedback={hasConversationContent ? modelFeedback : null}
           imageProposals={props.imageProposals}
         >
-          {presentationService && conversationId ? <PresentationChat service={presentationService} conversationId={conversationId} request={pptSelected && !quickMode ? 1 : 0} hideStoredForm={quickMode} modelScope={modelScope} disabled={Boolean(props.modelSelectionBusy)} submittedJob={submittedJob} onReuseQuick={reuseQuickPpt} onContentChange={handlePresentationContentChange} onOpenModelSettings={() => props.onOpenModelSettings?.()} /> : null}
+          {presentationService && conversationId ? <PresentationChat service={presentationService} conversationId={conversationId} request={pptSelected && !quickMode ? 1 : 0} visible={props.visible ?? true} hideStoredForm={quickMode} modelScope={modelScope} disabled={Boolean(props.modelSelectionBusy)} submittedJob={submittedJob} onReuseQuick={reuseQuickPpt} onContentChange={handlePresentationContentChange} onOpenModelSettings={() => props.onOpenModelSettings?.()} /> : null}
           {props.documentReviewService && conversationId ? <DocumentReviewPanel service={props.documentReviewService} conversationId={conversationId} attachments={[...props.messages.flatMap(message => message.payload?.attachments ?? []), ...pendingAttachments]} onContentChange={handleReviewContentChange} /> : null}
         </ChatThread>
         <ChatComposer
@@ -182,6 +222,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           onPreviewAttachment={setExpandedPreview}
           onRemovePendingAttachment={attachments.removePendingAttachment}
           hasConversationContent={hasConversationContent}
+          hasMessages={props.messages.length > 0}
           hasClarification={Boolean(clarification)}
           webSearchActive={webSearchActive}
           modelFeedback={hasConversationContent ? null : modelFeedback}

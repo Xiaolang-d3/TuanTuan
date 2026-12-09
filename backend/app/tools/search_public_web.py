@@ -180,7 +180,7 @@ class SearchPublicWebTool:
 
         enriched_sources, extraction_warnings = await client.enrich_sources(
             sources[:4],
-            concurrency=1,
+            concurrency=4,
         )
         sources = [*enriched_sources, *sources[4:]]
         evidence = build_evidence_bundle(sources)

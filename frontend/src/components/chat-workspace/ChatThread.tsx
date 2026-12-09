@@ -1,6 +1,6 @@
 import { ThreadPrimitive } from "@assistant-ui/react";
 import { ArrowDown } from "lucide-react";
-import type { ReactNode } from "react";
+import { useCallback, type ComponentProps, type ReactNode } from "react";
 import { ChatTurn, EditMessageComposer, RunProcess } from "../../features/chat/MessagePresentation";
 import type { ChatWorkspaceProps } from "../../features/chat/types";
 import type { useConversationScroll } from "../../features/chat/useConversationScroll";
@@ -15,6 +15,12 @@ type ChatThreadProps = Pick<ChatWorkspaceProps,
 
 /** 展示会话消息、运行过程和滚动控件，并在消息后的同一滚动区域嵌入扩展内容。 */
 export function ChatThread({ scrolling, modelFeedback, children, ...props }: ChatThreadProps) {
+  const renderMessage = useCallback(({ message }: Parameters<Exclude<ComponentProps<typeof ThreadPrimitive.Messages>["children"], undefined>>[0]) => (
+    message.composer.isEditing
+      ? <EditMessageComposer />
+      : <ChatTurn state={message} chatBusy={props.chatBusy} stopping={props.taskCancelBusy} imageProposals={props.imageProposals} />
+  ), [props.chatBusy, props.taskCancelBusy, props.imageProposals]);
+
   return (
     <>
       <div className="chat-thread-surface">
@@ -30,9 +36,7 @@ export function ChatThread({ scrolling, modelFeedback, children, ...props }: Cha
             ) : null}
             {props.messages.length === 0 ? null : (
               <ThreadPrimitive.Messages>
-                {({ message }) => message.composer.isEditing
-                  ? <EditMessageComposer />
-                  : <ChatTurn state={message} chatBusy={props.chatBusy} stopping={props.taskCancelBusy} imageProposals={props.imageProposals} />}
+                {renderMessage}
               </ThreadPrimitive.Messages>
             )}
             {props.chatBusy && (!props.messages.length || props.messages.at(-1)?.role === "user")

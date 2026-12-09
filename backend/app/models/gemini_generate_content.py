@@ -50,6 +50,10 @@ class GeminiGenerateContentProvider:
             timeout=timeout_seconds,
         )
 
+    async def aclose(self) -> None:
+        """关闭底层 httpx 客户端并释放连接池。"""
+        await self._client.aclose()
+
     @staticmethod
     def _normalize_base_url(base_url: str | None) -> str:
         if not base_url:

@@ -13,7 +13,7 @@ type QuickPresentationOptions = Pick<ChatWorkspaceProps,
   onClearSubmittedAttachments: (conversationId: number, ids: string[]) => void;
 };
 
-type ComposerDraft = Pick<ReturnType<typeof useConversationComposer>, "composerText" | "getText" | "setText" | "clearDraft">;
+type ComposerDraft = Pick<ReturnType<typeof useConversationComposer>, "getText" | "setText" | "clearDraft">;
 
 /** 按会话和模型检查快捷 PPT 能力，并管理提交、重试和复用。 */
 export function useQuickPresentationComposer(props: QuickPresentationOptions, draft: ComposerDraft) {
@@ -36,9 +36,8 @@ export function useQuickPresentationComposer(props: QuickPresentationOptions, dr
   const quickMode = pptSelected && quickStatus?.composer !== false;
   const quickBusy = conversationId !== null && quickPending.has(conversationId);
   const validPptAttachments = props.pendingAttachments.every(item => item.kind === "document" && /\.(docx|pdf|txt|md)$/i.test(item.original_filename));
-  const pptProblem = !validPptAttachments ? "请移除图片或不支持的附件。PPT 可使用 Word、文字版 PDF、TXT 或 Markdown。"
-    : [...draft.composerText.trim()].length > 16_000 ? "主题或粘贴内容最多 16,000 字，请精简后发送。" : "";
-  const quickDisabled = !quickStatus?.available || quickBusy || Boolean(pptProblem) || !!props.draftFiles?.length || props.attachmentBusy || props.modelSelectionBusy || props.modelProfileUnavailable || (!draft.composerText.trim() && !props.pendingAttachments.length);
+  const pptAttachmentProblem = !validPptAttachments ? "请移除图片或不支持的附件。PPT 可使用 Word、文字版 PDF、TXT 或 Markdown。" : "";
+  const quickBaseDisabled = !quickStatus?.available || quickBusy || Boolean(pptAttachmentProblem) || !!props.draftFiles?.length || props.attachmentBusy || props.modelSelectionBusy || props.modelProfileUnavailable;
   useEffect(() => {
     if (!pptSelected || !conversationId || !presentationService) return;
     const controller = new AbortController();
@@ -55,9 +54,9 @@ export function useQuickPresentationComposer(props: QuickPresentationOptions, dr
   }, [conversationId, modelScope, pptSelected, presentationService, quickCheckAttempt]);
 
   async function submitQuickPpt() {
-    if (!conversationId || !presentationService || quickDisabled || quickSubmitting.current.has(conversationId)) return;
     const submittedText = draft.getText();
     const topic = submittedText.trim();
+    if (!conversationId || !presentationService || quickBaseDisabled || [...topic].length > 16_000 || (!topic && !props.pendingAttachments.length) || quickSubmitting.current.has(conversationId)) return;
     const ids = props.pendingAttachments.map(item => item.id);
     const fingerprint = JSON.stringify([topic, ids]);
     const previous = quickKeys.current.get(conversationId);
@@ -96,6 +95,6 @@ export function useQuickPresentationComposer(props: QuickPresentationOptions, dr
 
   return {
     presentationService, pptSelected, modelScope, submittedJob, reuseQuickPpt,
-    quickMode, quickStatus, quickBusy, quickDisabled, quickError, pptProblem, submitQuickPpt, retryQuickCheck,
+    quickMode, quickStatus, quickBusy, quickBaseDisabled, quickError, pptAttachmentProblem, submitQuickPpt, retryQuickCheck,
   };
 }

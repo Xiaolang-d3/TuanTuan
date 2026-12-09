@@ -1,6 +1,8 @@
 """Direct Sign in with ChatGPT subscription inference (public preview)."""
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -44,10 +46,58 @@ class ChatGPTSubscriptionProvider:
         self._model = model
         self._access_token = access_token
         self._timeout = timeout_seconds
+        self._http_client: httpx.AsyncClient | None = None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
 
     def _client(self) -> httpx.AsyncClient:
         # Never send an account token to a configurable host, proxy or redirect.
-        return httpx.AsyncClient(timeout=self._timeout, trust_env=False, follow_redirects=False)
+        loop = asyncio.get_running_loop()
+        if (
+            self._http_client is not None
+            and not self._http_client.is_closed
+            and self._client_loop is loop
+        ):
+            return self._http_client
+        old_client = self._http_client
+        old_loop = self._client_loop
+        if (
+            old_client is not None
+            and not old_client.is_closed
+            and old_loop is not None
+            and not old_loop.is_closed()
+            and old_loop.is_running()
+            and old_loop is not loop
+        ):
+            try:
+                asyncio.run_coroutine_threadsafe(old_client.aclose(), old_loop)
+            except Exception:
+                pass
+        client = httpx.AsyncClient(timeout=self._timeout, trust_env=False, follow_redirects=False)
+        self._http_client = client
+        self._client_loop = loop
+        return client
+
+    async def aclose(self) -> None:
+        """关闭并释放复用的 HTTP 客户端。"""
+        client = self._http_client
+        loop = self._client_loop
+        self._http_client = None
+        self._client_loop = None
+        if client is None or client.is_closed:
+            return
+        if loop is not None and loop.is_closed():
+            return
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+        if loop is not None and loop is not current_loop and loop.is_running():
+            try:
+                asyncio.run_coroutine_threadsafe(client.aclose(), loop)
+            except Exception:
+                pass
+            return
+        await client.aclose()
 
     async def _token(self) -> str:
         token = await self._access_token()  # The store owns refresh and bound-account checks.
@@ -58,11 +108,11 @@ class ChatGPTSubscriptionProvider:
     async def list_models(self) -> DiscoveredModels:
         try:
             token = await self._token()
-            async with self._client() as client:
-                response = await client.get(f"{_API_ROOT}/models", headers={"Authorization": f"Bearer {token}"})
-                if not response.is_success:
-                    raise _http_error(response)
-                models = _json_object(response.content).get("models")
+            client = self._client()
+            response = await client.get(f"{_API_ROOT}/models", headers={"Authorization": f"Bearer {token}"})
+            if not response.is_success:
+                raise _http_error(response)
+            models = _json_object(response.content).get("models")
         except httpx.RequestError as exc:
             raise _transport_error(exc) from None
         if not isinstance(models, list):
@@ -106,36 +156,36 @@ class ChatGPTSubscriptionProvider:
         final: ModelResponse | None = None
         try:
             token = await self._token()
-            async with self._client() as client:
-                async with client.stream(
-                    "POST", f"{_API_ROOT}/responses", json=body,
-                    headers={"Authorization": f"Bearer {token}", "Accept": "text/event-stream"},
-                ) as response:
-                    if not response.is_success:
-                        if not response.is_redirect:
-                            await response.aread()
-                        raise _http_error(response)
-                    if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "text/event-stream":
-                        raise _invalid_response()
-                    async for event in _sse_events(response):
-                        event_type = event.get("type")
-                        if event_type in ("response.output_text.delta", "response.refusal.delta"):
-                            delta = event.get("delta")
-                            if not isinstance(delta, str):
-                                raise _invalid_response()
-                            if delta:
-                                deltas.append(delta)
-                                yield ModelStreamEvent(type="text_delta", delta=delta)
-                        elif event_type == "response.completed":
-                            final = _completed_response(event.get("response"), deltas, active_tools, self._model)
-                            break
-                        elif event_type in ("response.failed", "error"):
-                            result = event.get("response")
-                            raise _admission_error(result if isinstance(result, dict) else event) or ModelProviderError(
-                                "provider_error", "ChatGPT 订阅模型生成失败。",
-                            )
-                        elif event_type == "response.incomplete":
-                            raise ModelProviderError("incomplete_provider_response", "ChatGPT 订阅模型没有完成本次生成。")
+            client = self._client()
+            async with client.stream(
+                "POST", f"{_API_ROOT}/responses", json=body,
+                headers={"Authorization": f"Bearer {token}", "Accept": "text/event-stream"},
+            ) as response:
+                if not response.is_success:
+                    if not response.is_redirect:
+                        await response.aread()
+                    raise _http_error(response)
+                if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "text/event-stream":
+                    raise _invalid_response()
+                async for event in _sse_events(response):
+                    event_type = event.get("type")
+                    if event_type in ("response.output_text.delta", "response.refusal.delta"):
+                        delta = event.get("delta")
+                        if not isinstance(delta, str):
+                            raise _invalid_response()
+                        if delta:
+                            deltas.append(delta)
+                            yield ModelStreamEvent(type="text_delta", delta=delta)
+                    elif event_type == "response.completed":
+                        final = _completed_response(event.get("response"), deltas, active_tools, self._model)
+                        break
+                    elif event_type in ("response.failed", "error"):
+                        result = event.get("response")
+                        raise _admission_error(result if isinstance(result, dict) else event) or ModelProviderError(
+                            "provider_error", "ChatGPT 订阅模型生成失败。",
+                        )
+                    elif event_type == "response.incomplete":
+                        raise ModelProviderError("incomplete_provider_response", "ChatGPT 订阅模型没有完成本次生成。")
         except httpx.RequestError as exc:
             raise _transport_error(exc) from None
         if final is None:

@@ -51,6 +51,10 @@ class AnthropicMessagesProvider:
             timeout=timeout_seconds,
         )
 
+    async def aclose(self) -> None:
+        """关闭底层 httpx 客户端并释放连接池。"""
+        await self._client.aclose()
+
     @property
     def messages_url(self) -> str:
         suffix = "/messages" if self._base_url.endswith("/v1") else "/v1/messages"

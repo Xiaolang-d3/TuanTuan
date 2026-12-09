@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentSubscriber, HttpAgent as HttpAgentType } from "@ag-ui/client";
 import { createApiClient, fetchWithTimeout } from "../../api/client";
 import { sessionHeaders } from "../../api/sessionHeaders";
@@ -9,6 +9,86 @@ import { webSearchOptionsFromMessage, webSearchConfigurationIssue } from "./webS
 import { chatAttachmentKind } from "./attachment-formats";
 import type { AgentCapabilities } from "../../types";
 import type { RefObject } from "react";
+
+function createStreamingAssistant(id: number): ChatMessage {
+  return {
+    id,
+    role: "assistant",
+    content: "",
+    created_at: new Date().toISOString(),
+    payload: {
+      agent: {
+        provider: "openai",
+        platform: "manual",
+        rounds: 0,
+        status: "done",
+        events: []
+      }
+    }
+  };
+}
+
+function mergeAgentEvent(
+  agent: AgentRunResult,
+  agentEvent: AgentRunResult["events"][number],
+): AgentRunResult {
+  const existing = agent.events.find((item) => item.tool_call_id === agentEvent.tool_call_id);
+  const incomingGeneric = !agentEvent.message.trim()
+    || /^(?:正在执行(?:\s+\S+)?)$/i.test(agentEvent.message.trim());
+  const keepExistingMessage = Boolean(
+    existing?.message
+    && incomingGeneric
+    && existing.message.trim() !== agentEvent.message.trim()
+  );
+  const merged = {
+    ...existing,
+    ...agentEvent,
+    message: keepExistingMessage ? existing!.message : agentEvent.message,
+    data: { ...existing?.data, ...agentEvent.data }
+  };
+  const events = existing
+    ? agent.events.map((item) => item.tool_call_id === agentEvent.tool_call_id ? merged : item)
+    : [...agent.events, merged];
+  return { ...agent, events };
+}
+
+function applyPendingDeltas(
+  messages: ChatMessage[],
+  assistantId: number,
+  textDelta: string,
+  reasoningEntries: Array<[string, { round: number; message: string }]>,
+): ChatMessage[] {
+  let found = false;
+  const applyToMessage = (message: ChatMessage): ChatMessage => {
+    let next = textDelta ? { ...message, content: message.content + textDelta } : message;
+    if (reasoningEntries.length) {
+      let agent: AgentRunResult = next.payload?.agent ?? {
+        provider: "openai",
+        platform: "manual",
+        rounds: 0,
+        status: "done",
+        events: []
+      };
+      for (const [toolCallId, entry] of reasoningEntries) {
+        agent = mergeAgentEvent(agent, {
+          round: entry.round,
+          tool_call_id: toolCallId,
+          tool_name: "agent_thinking",
+          status: "running",
+          message: entry.message
+        });
+      }
+      next = { ...next, payload: { ...next.payload, agent } };
+    }
+    return next;
+  };
+  const nextMessages = messages.map((message) => {
+    if (message.id !== assistantId) return message;
+    found = true;
+    return applyToMessage(message);
+  });
+  return found ? nextMessages : [...nextMessages, applyToMessage(createStreamingAssistant(assistantId))];
+}
 
 type Options = { apiBase: string; accessToken: string; fetchJson: ReturnType<typeof createApiClient>; currentConversationId: number | null; currentConversationIdRef: RefObject<number | null>; modelProfileId?: string | null; preserveSendErrorOnConversationChange?: boolean; setErrorMessage: (message: string) => void; setNoticeMessage: (message: string) => void; refreshConversations: () => Promise<unknown>; onLibraryChanged: () => Promise<void> };
 
@@ -28,17 +108,47 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
 
   const [chatAttachmentBusy, setChatAttachmentBusy] = useState(false);
   const sendingRef = useRef(false);
+  const setErrorMessageRef = useRef(setErrorMessage);
+  setErrorMessageRef.current = setErrorMessage;
+  const setNoticeMessageRef = useRef(setNoticeMessage);
+  setNoticeMessageRef.current = setNoticeMessage;
+  const refreshConversationsRef = useRef(refreshConversations);
+  refreshConversationsRef.current = refreshConversations;
+  const pendingTextDeltaRef = useRef("");
+  const pendingReasoningRef = useRef(new Map<string, { round: number; message: string }>());
+  const rafIdRef = useRef<number | null>(null);
+  const activeAssistantIdRef = useRef<number | null>(null);
+
+  function flushPendingDeltas(apply = false) {
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    const textDelta = pendingTextDeltaRef.current;
+    const reasoningEntries = pendingReasoningRef.current.size
+      ? [...pendingReasoningRef.current.entries()]
+      : [];
+    pendingTextDeltaRef.current = "";
+    pendingReasoningRef.current.clear();
+    const assistantId = activeAssistantIdRef.current;
+    if (!apply || assistantId === null || (!textDelta && !reasoningEntries.length)) return;
+    setChatMessages((current) => applyPendingDeltas(current, assistantId, textDelta, reasoningEntries));
+  }
+
   useEffect(() => {
+    flushPendingDeltas(false);
+    activeAssistantIdRef.current = null;
     if (!preserveSendErrorOnConversationChange) setSendError(null);
   }, [currentConversationId, preserveSendErrorOnConversationChange]);
 
-  async function refreshChat(conversationId = currentConversationId, shouldApply?: () => boolean) {
+  const refreshChat = useCallback(async (conversationId = currentConversationId, shouldApply?: () => boolean) => {
     if (!conversationId) return;
     const [messages, durableRunResponse] = await Promise.all([
       fetchJson<ChatMessage[]>(`/chat/messages?conversation_id=${conversationId}`),
       fetchJson<{ run: DurableAgentRunSummary | null }>(`/agent/runs/current?conversation_id=${conversationId}`)
     ]);
     if (shouldApply && !shouldApply()) return messages;
+    if (conversationId === currentConversationIdRef.current) flushPendingDeltas(false);
     setChatMessages(messages);
     const interruptedDraft = interruptedRunRetryDraft(durableRunResponse.run, messages);
     if (interruptedDraft) {
@@ -47,7 +157,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       setRetryChatDraft((current) => current?.reason === "interrupted" ? null : current);
     }
     return messages;
-  }
+  }, [currentConversationId, currentConversationIdRef, fetchJson]);
 
   async function uploadChatAttachment(file: File): Promise<ChatAttachment> {
     if (!currentConversationId) throw new Error("请先选择一个对话");
@@ -85,7 +195,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     setNoticeMessage("附件已移除");
   }
 
-  async function loadChatAttachment(attachment: ChatAttachment, signal?: AbortSignal): Promise<{ file: Blob; parsedText?: string }> {
+  const loadChatAttachment = useCallback(async (attachment: ChatAttachment, signal?: AbortSignal): Promise<{ file: Blob; parsedText?: string }> => {
     let parsedText = attachment.parsed_text;
     if (/\.docx$/i.test(attachment.original_filename) && parsedText === undefined) {
       const details = await fetchJson<ChatAttachment>(`/attachments/${encodeURIComponent(attachment.id)}`, { signal });
@@ -97,7 +207,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     });
     if (!response.ok) throw new Error(response.status === 404 ? "附件原文件不存在，可能已被移除" : "附件读取失败，请重试");
     return { file: await response.blob(), parsedText };
-  }
+  }, [apiBase, accessToken, fetchJson]);
 
   async function sendChatMessage(...args: Parameters<typeof executeChatMessage>) {
     if (sendingRef.current || chatBusy) return false;
@@ -156,6 +266,8 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     const { HttpAgent } = await import("@ag-ui/client");
     const conversationId = targetConversationId;
     const executionRunId = runIdOverride ?? createClientId();
+    flushPendingDeltas(false);
+    activeAssistantIdRef.current = null;
     chatAgentRef.current?.abortRun();
     const optimisticId = -Date.now();
     const optimisticAssistantId = optimisticId - 1;
@@ -189,25 +301,30 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       if (!acceptsStreamEvents()) return;
       setChatMessages((current) => current.some((message) => message.id === optimisticAssistantId)
         ? current
-        : [...current, {
-          id: optimisticAssistantId,
-          role: "assistant",
-          content: "",
-          created_at: new Date().toISOString(),
-          payload: {
-            agent: {
-              provider: "openai",
-              platform: "manual",
-              rounds: 0,
-              status: "done",
-              events: []
-            }
-          }
-        }]);
+        : [...current, createStreamingAssistant(optimisticAssistantId)]);
+    };
+
+    const scheduleDeltaFlush = () => {
+      if (rafIdRef.current !== null) return;
+      rafIdRef.current = window.requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        if (!acceptsStreamEvents()) {
+          pendingTextDeltaRef.current = "";
+          pendingReasoningRef.current.clear();
+          return;
+        }
+        flushPendingDeltas(true);
+      });
     };
 
     const updateAgentEvent = (agentEvent: AgentRunResult["events"][number]) => {
       if (!acceptsStreamEvents()) return;
+      // Clear any buffered reasoning delta for this tool_call_id so a pending rAF cannot overwrite a newer/terminal state.
+      pendingReasoningRef.current.delete(agentEvent.tool_call_id);
+      if (!pendingTextDeltaRef.current && pendingReasoningRef.current.size === 0 && rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
       ensureStreamingAssistant();
       setChatMessages((current) => current.map((message) => {
         if (message.id !== optimisticAssistantId) return message;
@@ -218,24 +335,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
           status: "done" as const,
           events: []
         };
-        const existing = agent.events.find((item) => item.tool_call_id === agentEvent.tool_call_id);
-        const incomingGeneric = !agentEvent.message.trim()
-          || /^(?:正在执行(?:\s+\S+)?)$/i.test(agentEvent.message.trim());
-        const keepExistingMessage = Boolean(
-          existing?.message
-          && incomingGeneric
-          && existing.message.trim() !== agentEvent.message.trim()
-        );
-        const merged = {
-          ...existing,
-          ...agentEvent,
-          message: keepExistingMessage ? existing!.message : agentEvent.message,
-          data: { ...existing?.data, ...agentEvent.data }
-        };
-        const events = existing
-          ? agent.events.map((item) => item.tool_call_id === agentEvent.tool_call_id ? merged : item)
-          : [...agent.events, merged];
-        return { ...message, payload: { ...message.payload, agent: { ...agent, events } } };
+        return { ...message, payload: { ...message.payload, agent: mergeAgentEvent(agent, agentEvent) } };
       }));
     };
 
@@ -249,6 +349,8 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       if (terminalReceived) return;
       terminalReceived = true;
       if (!isCurrentRun()) return;
+      flushPendingDeltas(false);
+      activeAssistantIdRef.current = null;
       const { userMessage, assistantMessage } = snapshot.tuantuan;
       if (currentConversationIdRef.current === conversationId) {
         setChatMessages((current) => [
@@ -293,6 +395,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       initialState: { conversationId }
     });
     chatAgentRef.current = agent;
+    activeAssistantIdRef.current = optimisticAssistantId;
 
     const subscriber: AgentSubscriber = {
       onCustomEvent: ({ event }) => {
@@ -350,6 +453,12 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       },
       onTextMessageStartEvent: () => {
         if (!acceptsStreamEvents()) return;
+        pendingTextDeltaRef.current = "";
+        if (pendingReasoningRef.current.size > 0) flushPendingDeltas(true);
+        else if (rafIdRef.current !== null) {
+          window.cancelAnimationFrame(rafIdRef.current);
+          rafIdRef.current = null;
+        }
         ensureStreamingAssistant();
         setChatMessages((current) => current.map((message) =>
           message.id === optimisticAssistantId ? { ...message, content: "" } : message
@@ -357,12 +466,8 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       },
       onTextMessageContentEvent: ({ event }) => {
         if (!acceptsStreamEvents()) return;
-        ensureStreamingAssistant();
-        setChatMessages((current) => current.map((message) =>
-          message.id === optimisticAssistantId
-            ? { ...message, content: message.content + event.delta }
-            : message
-        ));
+        pendingTextDeltaRef.current += event.delta;
+        scheduleDeltaFlush();
       },
       onReasoningMessageStartEvent: ({ event }) => {
         updateAgentEvent({
@@ -374,18 +479,19 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
         });
       },
       onReasoningMessageContentEvent: ({ event, reasoningMessageBuffer }) => {
-        updateAgentEvent({
+        if (!acceptsStreamEvents()) return;
+        pendingReasoningRef.current.set(event.messageId.replace(/^reasoning:/, ""), {
           round: 0,
-          tool_call_id: event.messageId.replace(/^reasoning:/, ""),
-          tool_name: "agent_thinking",
-          status: "running",
           message: reasoningMessageBuffer + event.delta
         });
+        scheduleDeltaFlush();
       },
       onReasoningMessageEndEvent: ({ event, reasoningMessageBuffer }) => {
+        const toolCallId = event.messageId.replace(/^reasoning:/, "");
+        pendingReasoningRef.current.delete(toolCallId);
         updateAgentEvent({
           round: 0,
-          tool_call_id: event.messageId.replace(/^reasoning:/, ""),
+          tool_call_id: toolCallId,
           tool_name: "agent_thinking",
           status: "done",
           message: reasoningMessageBuffer
@@ -417,7 +523,10 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
         handleTerminal(event.snapshot as Parameters<typeof handleTerminal>[0]);
       },
       onRunErrorEvent: ({ event }) => {
-        if (acceptsStreamEvents()) streamError = event.message || "流式执行失败";
+        if (acceptsStreamEvents()) {
+          flushPendingDeltas(false);
+          streamError = event.message || "流式执行失败";
+        }
       }
     };
 
@@ -443,6 +552,8 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       });
     } catch (error) {
       if (!isCurrentRun() || terminalReceived) return;
+      flushPendingDeltas(false);
+      activeAssistantIdRef.current = null;
       if (currentConversationIdRef.current === conversationId) {
         setChatMessages((current) => current.filter((message) => ![optimisticId, optimisticAssistantId].includes(message.id)));
       }
@@ -464,6 +575,8 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       });
     } finally {
       if (chatAgentRef.current === agent) {
+        flushPendingDeltas(false);
+        activeAssistantIdRef.current = null;
         chatAgentRef.current = null;
         setChatBusy(false);
       }
@@ -514,17 +627,17 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     ]);
   }
 
-  async function deleteChatTurn(userMessageId: number) {
+  const deleteChatTurn = useCallback(async (userMessageId: number) => {
     if (!currentConversationId) throw new Error("请先选择一个对话");
-    setErrorMessage("");
+    setErrorMessageRef.current("");
     try {
       await fetchJson(`/chat/messages/${userMessageId}/turn?conversation_id=${currentConversationId}`, { method: "DELETE" });
-      await Promise.all([refreshChat(currentConversationId), refreshConversations()]);
-      setNoticeMessage("已删除这轮问答");
+      await Promise.all([refreshChat(currentConversationId), refreshConversationsRef.current()]);
+      setNoticeMessageRef.current("已删除这轮问答");
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "删除这轮问答失败");
+      setErrorMessageRef.current(error instanceof Error ? error.message : "删除这轮问答失败");
     }
-  }
+  }, [currentConversationId, fetchJson, refreshChat]);
 
   async function replaceChatMessage(userMessageId: number, content?: string) {
     const sourceMessage = chatMessages.find((message) => message.id === userMessageId && message.role === "user");
@@ -556,6 +669,10 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       setTaskCancelBusy(false);
     }
   }
-  useEffect(() => () => chatAgentRef.current?.abortRun(), []);
+  useEffect(() => () => {
+    flushPendingDeltas(false);
+    activeAssistantIdRef.current = null;
+    chatAgentRef.current?.abortRun();
+  }, []);
   return { chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, setSendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, setTaskCancelBusy, chatAttachmentBusy, setChatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, stopChatGeneration, rewindChatToUserMessage, editChatMessage, regenerateChatMessage, deleteChatTurn, cancelCurrentTask };
 }

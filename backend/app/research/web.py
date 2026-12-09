@@ -4,6 +4,9 @@ import asyncio
 import ipaddress
 import json
 import socket
+import threading
+import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from http.client import RemoteDisconnected
 from typing import Any, ClassVar
@@ -15,6 +18,35 @@ from ..version import USER_AGENT
 from .options import SearchRequest, SearchResponse, legacy_search_request
 
 PROXY_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+_DNS_CACHE_TTL_SECONDS = 60.0
+_DNS_CACHE_MAX_SIZE = 512
+_ORIGINAL_GETADDRINFO = socket.getaddrinfo
+_dns_cache_lock = threading.Lock()
+_dns_cache: OrderedDict[tuple[str, int], tuple[float, list[Any]]] = OrderedDict()
+
+
+def _resolve_public_addresses(hostname: str, port: int) -> list[Any]:
+    # 存在 monkeypatch 时跳过缓存，避免污染或掩盖测试注入。
+    if socket.getaddrinfo is not _ORIGINAL_GETADDRINFO:
+        return socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    key = (hostname.lower(), port)
+    now = time.monotonic()
+    with _dns_cache_lock:
+        entry = _dns_cache.get(key)
+        if entry is not None:
+            expires_at, cached = entry
+            if now < expires_at:
+                _dns_cache.move_to_end(key)
+                return cached
+            del _dns_cache[key]
+    addresses = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    expires_at = time.monotonic() + _DNS_CACHE_TTL_SECONDS
+    with _dns_cache_lock:
+        _dns_cache[key] = (expires_at, addresses)
+        _dns_cache.move_to_end(key)
+        while len(_dns_cache) > _DNS_CACHE_MAX_SIZE:
+            _dns_cache.popitem(last=False)
+    return addresses
 
 
 class WebResearchError(RuntimeError):
@@ -59,7 +91,7 @@ def is_public_source_url(value: str) -> bool:
     if parsed.hostname.lower().endswith((".local", ".internal", ".localhost")):
         return False
     try:
-        addresses = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
+        addresses = _resolve_public_addresses(parsed.hostname, parsed.port or 443)
     except OSError:
         return False
     for address in addresses:

@@ -296,6 +296,8 @@ export type ChatWorkspaceProps = ResultServices & {
   onOpenLibrary?: () => void;
   density?: "page" | "dock";
   focused?: boolean;
+  /** 工作区是否可见；隐藏时暂停轮询等后台活动。 */
+  visible?: boolean;
   /** 从工作台发起时，输入框沿用首页布局并始终停靠底部。 */
   creationComposer?: boolean;
 };

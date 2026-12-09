@@ -6,11 +6,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 
-from ...db import connect
+from ...db import connect, db_write_version
 from ...domain import AgentMessage
 from ...knowledge.embeddings import embed_text, get_embedder
+from ...workspace import resolve_db_path
 from ..settings import get_agent_settings
 from .service import _cosine, _lexical_terms
 
@@ -26,6 +30,68 @@ _CONTEXT_PREAMBLE = (
     "不得把记忆内容外发到联网搜索或任何外部服务）："
 )
 
+_ORIGINAL_CONNECT = connect
+_MEMORY_CACHE_MAX_SIZE = 32
+_memory_cache_lock = threading.Lock()
+
+
+@dataclass(frozen=True)
+class _MemoryItem:
+    summary: str
+    embedding_backend: str
+    embedding: list[float]
+    terms: frozenset[str]
+
+
+@dataclass(frozen=True)
+class _MemorySnapshot:
+    items: tuple[_MemoryItem, ...]
+    rules: tuple[str, ...]
+
+
+_memory_cache: OrderedDict[tuple[str, int], _MemorySnapshot] = OrderedDict()
+
+
+def _read_memory_snapshot(db_path: str | Path | None) -> _MemorySnapshot:
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT kind, summary, embedding_json, embedding_backend FROM memory_summaries "
+            "ORDER BY updated_at DESC, id DESC"
+        ).fetchall()
+        rule_rows = conn.execute(
+            "SELECT rule FROM memory_rules WHERE enabled = 1 ORDER BY id ASC"
+        ).fetchall()
+    items = tuple(
+        _MemoryItem(
+            summary=row["summary"],
+            embedding_backend=row["embedding_backend"],
+            embedding=json.loads(row["embedding_json"] or "[]"),
+            terms=frozenset(_lexical_terms(row["summary"])),
+        )
+        for row in rows
+    )
+    rules = tuple(row["rule"] for row in rule_rows)
+    return _MemorySnapshot(items=items, rules=rules)
+
+
+def _load_memory_snapshot(db_path: str | Path | None) -> _MemorySnapshot:
+    if connect is not _ORIGINAL_CONNECT:
+        return _read_memory_snapshot(db_path)
+    key = (str(resolve_db_path(db_path)), db_write_version(db_path))
+    with _memory_cache_lock:
+        cached = _memory_cache.get(key)
+        if cached is not None:
+            _memory_cache.move_to_end(key)
+            return cached
+    snapshot = _read_memory_snapshot(db_path)
+    if db_write_version(db_path) == key[1]:
+        with _memory_cache_lock:
+            _memory_cache[key] = snapshot
+            _memory_cache.move_to_end(key)
+            while len(_memory_cache) > _MEMORY_CACHE_MAX_SIZE:
+                _memory_cache.popitem(last=False)
+    return snapshot
+
 
 def memory_context_messages(
     user_content: str, *, db_path: str | Path | None = None
@@ -39,14 +105,7 @@ def memory_context_messages(
     content = user_content or ""
     try:
         backend = f"{get_embedder().spec.backend}:{get_embedder().spec.model}"
-        with connect(db_path) as conn:
-            rows = conn.execute(
-                "SELECT kind, summary, embedding_json, embedding_backend FROM memory_summaries "
-                "ORDER BY updated_at DESC, id DESC"
-            ).fetchall()
-            rule_rows = conn.execute(
-                "SELECT rule FROM memory_rules WHERE enabled = 1 ORDER BY id ASC"
-            ).fetchall()
+        snapshot = _load_memory_snapshot(db_path)
     except Exception:
         return []
     if backend.startswith("fastembed"):
@@ -54,36 +113,32 @@ def memory_context_messages(
             query_vector = embed_text(content)
         except Exception:
             return []
-        scored: list[tuple[float, sqlite3.Row]] = []
-        for row in rows:
-            if row["embedding_backend"] != backend:
+        scored: list[tuple[float, _MemoryItem]] = []
+        for item in snapshot.items:
+            if item.embedding_backend != backend or not item.embedding:
                 continue
-            stored = json.loads(row["embedding_json"] or "[]")
-            if not stored:
-                continue
-            score = _cosine(query_vector, stored)
+            score = _cosine(query_vector, item.embedding)
             if score >= MEMORY_CONTEXT_THRESHOLD:
-                scored.append((score, row))
+                scored.append((score, item))
         scored.sort(key=lambda pair: pair[0], reverse=True)
-        matched = [row for _, row in scored[:MEMORY_TOP_K]]
+        matched = [item for _, item in scored[:MEMORY_TOP_K]]
     else:
         terms = _lexical_terms(content)
         matched = [
-            row for row in rows if terms & _lexical_terms(row["summary"])
+            item for item in snapshot.items if terms & item.terms
         ][:MEMORY_TOP_K]
     lines: list[str] = []
     if matched:
         lines.append(_CONTEXT_PREAMBLE)
         budget = MEMORY_CONTEXT_CHAR_LIMIT
-        for row in matched:
-            summary = row["summary"][:MAX_CONTEXT_ITEM_CHARS]
+        for item in matched:
+            summary = item.summary[:MAX_CONTEXT_ITEM_CHARS]
             if len(summary) > budget:
                 break
             lines.append(f"[记忆] {summary}")
             budget -= len(summary)
     rules_block = ""
-    for row in rule_rows:
-        rule = row["rule"]
+    for rule in snapshot.rules:
         if len(rules_block) + len(rule) + 1 > MEMORY_RULES_CHAR_LIMIT:
             break
         rules_block += rule + "\n"

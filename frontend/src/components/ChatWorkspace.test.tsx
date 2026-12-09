@@ -1,4 +1,4 @@
-import { createRef } from "react";
+import { createRef, type ComponentProps } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatWorkspace } from "./ChatWorkspace";
@@ -40,7 +40,40 @@ vi.mock("mermaid", () => ({
   default: mermaidMocks
 }));
 
+const perfStats = vi.hoisted(() => ({
+  resizeObserverConstructions: 0,
+  chatThreadRenders: 0,
+  markdownCalls: [] as string[]
+}));
+
+vi.mock("./chat-workspace/ChatThread", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./chat-workspace/ChatThread")>();
+  const ActualThread = actual.ChatThread;
+  return {
+    ...actual,
+    ChatThread: (props: ComponentProps<typeof ActualThread>) => {
+      perfStats.chatThreadRenders += 1;
+      return <ActualThread {...props} />;
+    }
+  };
+});
+
+vi.mock("../features/chat/ChatMarkdown", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../features/chat/ChatMarkdown")>();
+  const ActualMarkdown = actual.MarkdownContent;
+  return {
+    ...actual,
+    MarkdownContent: (props: ComponentProps<typeof ActualMarkdown>) => {
+      perfStats.markdownCalls.push(props.children);
+      return <ActualMarkdown {...props} />;
+    }
+  };
+});
+
 class ResizeObserverMock {
+  constructor() {
+    perfStats.resizeObserverConstructions += 1;
+  }
   observe() {}
   unobserve() {}
   disconnect() {}
@@ -90,6 +123,7 @@ function renderChat(messages: ChatMessage[] = [message], extras: {
   onLoadResults?: ChatWorkspaceProps["onLoadResults"];
   onSaveResult?: ChatWorkspaceProps["onSaveResult"];
   onLoadAttachment?: ChatWorkspaceProps["onLoadAttachment"];
+  onLoadAttachmentThumbnail?: ChatWorkspaceProps["onLoadAttachmentThumbnail"];
   density?: "page" | "dock";
   chatBusy?: boolean;
   latestAgent?: AgentRunResult;
@@ -122,6 +156,7 @@ function renderChat(messages: ChatMessage[] = [message], extras: {
     onLoadResults: extras.onLoadResults,
     onSaveResult: extras.onSaveResult,
     onLoadAttachment: extras.onLoadAttachment,
+    onLoadAttachmentThumbnail: extras.onLoadAttachmentThumbnail,
     libraryAttachments: extras.libraryAttachments,
     onLibraryAttachmentsConsumed: extras.onLibraryAttachmentsConsumed,
     composerDraft: extras.composerDraft,
@@ -2381,4 +2416,94 @@ describe("ChatWorkspace", () => {
    expect(welcome.closest(".chat-thread")).not.toBeNull();
    expect(welcome.closest(".chat-composer")).toBeNull();
    expect(screen.getByRole("textbox", { name: "输入消息" })).toBeInTheDocument();
+ });
+
+ it("does not re-render ChatThread, historical ChatTurn, or recreate ResizeObserver while typing in the composer", () => {
+   cleanup();
+   const { view } = renderChat([message, assistantMessage("历史回复内容")]);
+   const input = within(view.container).getByRole("textbox", { name: "输入消息" });
+   perfStats.resizeObserverConstructions = 0;
+   perfStats.chatThreadRenders = 0;
+   perfStats.markdownCalls = [];
+
+   fireEvent.change(input, { target: { value: "第" } });
+   fireEvent.change(input, { target: { value: "第一" } });
+   fireEvent.change(input, { target: { value: "第一个问题" } });
+
+   expect(input).toHaveValue("第一个问题");
+   expect(perfStats.chatThreadRenders).toBe(0);
+   expect(perfStats.markdownCalls).toEqual([]);
+   expect(perfStats.resizeObserverConstructions).toBe(0);
+ });
+
+ it("does not re-render completed historical ChatTurn when App-level action callbacks change identity during streaming", async () => {
+   cleanup();
+   const historical = assistantMessage("历史已定稿回答", 12);
+   const nextUser: ChatMessage = { ...message, id: 13, content: "下一轮问题" };
+   const streaming = assistantMessage("流式第一段", -14);
+   const { view, ...baseProps } = renderChat([message, historical, nextUser, streaming], {
+     chatBusy: true,
+     onLoadResults: vi.fn(),
+     onDeleteTurn: vi.fn(),
+     onLoadAttachment: vi.fn(),
+     onLoadAttachmentThumbnail: vi.fn(),
+   });
+   perfStats.markdownCalls = [];
+
+   const updatedDeleteTurn = vi.fn();
+   const updatedMessages = [message, historical, nextUser, assistantMessage("流式第一段+第二段", -14)];
+   view.rerender(
+     <ChatWorkspace
+       {...baseProps}
+       messages={updatedMessages}
+       chatBusy
+       onLoadResults={vi.fn()}
+       onDeleteTurn={updatedDeleteTurn}
+       onLoadAttachment={vi.fn()}
+       onLoadAttachmentThumbnail={vi.fn()}
+     />
+   );
+
+   await screen.findByText("流式第一段+第二段");
+   expect(perfStats.markdownCalls).toEqual(["流式第一段+第二段"]);
+
+   view.rerender(
+     <ChatWorkspace
+       {...baseProps}
+       messages={updatedMessages}
+       chatBusy={false}
+       onLoadResults={vi.fn()}
+       onDeleteTurn={updatedDeleteTurn}
+       onLoadAttachment={vi.fn()}
+       onLoadAttachmentThumbnail={vi.fn()}
+     />
+   );
+
+   const deleteTriggers = await within(view.container).findAllByRole("button", { name: "删除这轮问答" });
+   fireEvent.click(deleteTriggers[0]);
+   fireEvent.click(await screen.findByRole("button", { name: "确认删除这轮问答" }));
+   expect(updatedDeleteTurn).toHaveBeenCalledWith(11);
+ });
+
+ it("imports an incoming draft when chatBusy transitions from true to false", async () => {
+   cleanup();
+   const onComposerDraftConsumed = vi.fn();
+   const composerDraft: ChatComposerDraft = { id: "draft-1", conversationId: 1, content: "资讯分析草稿内容" };
+   const { view, ...baseProps } = renderChat([message], {
+     chatBusy: true,
+     composerDraft,
+     onComposerDraftConsumed,
+   });
+   const input = within(view.container).getByRole("textbox", { name: "输入消息" });
+   fireEvent.change(input, { target: { value: "用户已输入内容" } });
+
+   const replaceButton = within(view.container).getByRole("button", { name: "替换为资讯草稿" });
+   expect(replaceButton).toBeDisabled();
+
+   view.rerender(<ChatWorkspace {...baseProps} chatBusy={false} />);
+   expect(replaceButton).toBeEnabled();
+   fireEvent.click(replaceButton);
+
+   await waitFor(() => expect(input).toHaveValue("资讯分析草稿内容"));
+   expect(onComposerDraftConsumed).toHaveBeenCalledTimes(1);
  });

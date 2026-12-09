@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+import inspect
 from typing import Any
 
 from ..domain import ModelRequest, ModelResponse, ModelStreamEvent
@@ -47,6 +48,14 @@ class ConfiguredModelProvider:
 
     async def probe_vision(self) -> dict[str, str]:
         return await self._provider.probe_vision()
+
+    async def aclose(self) -> None:
+        """关闭包装的模型 Provider。"""
+        close = getattr(self._provider, "aclose", None)
+        if callable(close):
+            outcome = close()
+            if inspect.isawaitable(outcome):
+                await outcome
 
 
 def configure_model_provider(provider: Any, parameters: dict[str, float | int], reasoning_effort: str | None = None) -> Any:

@@ -2,7 +2,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, expect, it, vi } from "vitest";
 import { MarkdownContent } from "./ChatMarkdown";
 
-vi.mock("../../components/ChatWorkspaceMermaid", () => ({ ChatWorkspaceMermaid: ({ source }: { source: string }) => <div aria-label="Mermaid 图">{source}</div> }));
+const mermaidRenderCount = vi.hoisted(() => ({ count: 0 }));
+vi.mock("../../components/ChatWorkspaceMermaid", () => ({
+  ChatWorkspaceMermaid: ({ source }: { source: string }) => {
+    mermaidRenderCount.count += 1;
+    return <div aria-label="Mermaid 图">{source}</div>;
+  }
+}));
 vi.mock("../../components/ChatWorkspaceMindmap", () => ({ ChatWorkspaceMindmap: ({ source }: { source: string }) => <div aria-label="思维导图">{source}</div> }));
 
 const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
@@ -87,4 +93,20 @@ it("does not wrap Mermaid or mindmap blocks with code controls", () => {
   expect(screen.getByLabelText("Mermaid 图")).toHaveTextContent("A --> B");
   expect(screen.getByLabelText("思维导图")).toHaveTextContent("root((开始))");
   expect(container.querySelector(".chat-code-block")).toBeNull();
+});
+
+it("memoizes MarkdownContent across parent rerenders with unchanged props and omitted defaults", () => {
+  mermaidRenderCount.count = 0;
+  function Parent({ tick }: { tick: number }) {
+    return (
+      <div data-tick={tick}>
+        <MarkdownContent>{fenced("mermaid", ["graph TD", "A --> B"])}</MarkdownContent>
+      </div>
+    );
+  }
+  const view = render(<Parent tick={1} />);
+  expect(mermaidRenderCount.count).toBe(1);
+  view.rerender(<Parent tick={2} />);
+  view.rerender(<Parent tick={3} />);
+  expect(mermaidRenderCount.count).toBe(1);
 });

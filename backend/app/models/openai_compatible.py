@@ -111,6 +111,10 @@ class OpenAICompatibleProvider:
             **({"http_client": model_http_client(timeout=timeout_seconds)} if hosted_models() else {}),
         )
 
+    async def aclose(self) -> None:
+        """关闭底层 AsyncOpenAI 客户端并释放连接池。"""
+        await self._client.close()
+
     @staticmethod
     def _normalize_base_url(base_url: str | None) -> str | None:
         if not base_url:

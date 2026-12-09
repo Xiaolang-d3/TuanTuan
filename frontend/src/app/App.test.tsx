@@ -1,0 +1,219 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { defaultAgentSettings } from "../constants";
+import { ThemeProvider } from "../features/appearance/ThemeProvider";
+import type { ChatImageProposalServices, ChatSessionContext } from "../features/chat/types";
+import type { Conversation } from "../types";
+import { App } from "./App";
+
+const api = vi.hoisted(() => ({ fetchJson: vi.fn<(path: string, options?: RequestInit) => Promise<unknown>>() }));
+const state = vi.hoisted(() => ({
+  chatWorkspaceMounts: 0,
+  chatWorkspaceVisible: [] as Array<boolean | undefined>,
+  chatImageProposals: [] as Array<ChatImageProposalServices | undefined>,
+  chatSessionContexts: [] as Array<ChatSessionContext | undefined>,
+  documentDialogMounts: 0,
+  homeActiveProps: [] as Array<boolean | undefined>,
+}));
+const conversations = vi.hoisted(() => ({
+  conversations: [] as Conversation[],
+  currentConversationId: null as number | null,
+  conversationBusy: false,
+  conversationDialog: null,
+  setConversationDialog: vi.fn(),
+  renameConversation: vi.fn(),
+  removeConversation: vi.fn(),
+  setConversations: vi.fn(),
+  setCurrentConversationId: vi.fn(),
+  setConversationBusy: vi.fn(),
+  invalidateConversationReads: vi.fn(),
+  refreshConversations: vi.fn().mockResolvedValue([])
+}));
+const chat = vi.hoisted(() => ({
+  chatMessages: [] as Array<{ id: number; role: "user" | "assistant"; content: string; created_at: string }>,
+  chatBusy: false,
+  modelUnavailable: null,
+  chatAgentRef: { current: null },
+  setChatMessages: vi.fn(),
+  setChatBusy: vi.fn(),
+  setRetryChatDraft: vi.fn(),
+  setModelUnavailable: vi.fn(),
+  refreshChat: vi.fn().mockResolvedValue(undefined)
+}));
+const library = vi.hoisted(() => ({
+  libraryEditor: { name: "", privacyMode: "redacted" },
+  librarySources: [],
+  libraryFolders: [],
+  pendingKnowledge: [],
+  libraryLoaded: true,
+  refreshLibrary: vi.fn().mockResolvedValue(undefined),
+  setErrorMessage: (_message: string) => {},
+  setNoticeMessage: (_message: string) => {}
+}));
+
+vi.mock("../api/client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../api/client")>(),
+  createApiClient: () => api.fetchJson,
+  fetchWithTimeout: vi.fn()
+}));
+vi.mock("../page-prefetch", () => ({
+  createPagePrefetcher: () => ({ prefetch: vi.fn(), prefetchWhenIdle: vi.fn() })
+}));
+vi.mock("../hooks/useAsyncPolling", () => ({ useAsyncPolling: vi.fn() }));
+vi.mock("../features/chat/useConversations", () => ({ useConversations: () => conversations }));
+vi.mock("../features/chat/useChatRun", () => ({ useChatRun: () => chat }));
+vi.mock("../features/library/useLibrary", () => ({
+  useLibrary: (options: { setErrorMessage: (m: string) => void; setNoticeMessage: (m: string) => void }) => {
+    library.setErrorMessage = options.setErrorMessage;
+    library.setNoticeMessage = options.setNoticeMessage;
+    return {
+      ...library,
+      libraryBusy: false,
+      sourceImportBusy: false,
+      enhancedDocumentParse: false,
+      setLibraryEditor: vi.fn(),
+      setEnhancedDocumentParse: vi.fn(),
+      organizeLibrarySource: vi.fn(),
+      createLibraryFolder: vi.fn(),
+      loadLibraryOriginal: vi.fn(),
+      searchLibrarySources: vi.fn(),
+      saveLibraryMetadata: vi.fn(),
+      importLibraryFiles: vi.fn(),
+      createPastedSource: vi.fn(),
+      saveAttachmentToFiles: vi.fn(),
+      updateLibrarySource: vi.fn(),
+      downloadLibrarySource: vi.fn(),
+      deleteLibrarySource: vi.fn()
+    };
+  }
+}));
+vi.mock("../components/AssistantSurface", () => ({
+  AssistantSurface: ({ page, open, children }: { page: boolean; open: boolean; children: ReactNode }) => (
+    <section hidden={!page && !open}>{children}</section>
+  )
+}));
+vi.mock("../components/ChatWorkspace", () => ({
+  ChatWorkspace: ({
+    visible,
+    imageProposals,
+    sessionContext
+  }: {
+    visible?: boolean;
+    imageProposals?: ChatImageProposalServices;
+    sessionContext?: ChatSessionContext;
+  }) => {
+    const [mountedOnce] = useState(() => {
+      state.chatWorkspaceMounts += 1;
+      return true;
+    });
+    state.chatWorkspaceVisible.push(visible);
+    state.chatImageProposals.push(imageProposals);
+    state.chatSessionContexts.push(sessionContext);
+    return (
+      <div data-testid="mock-chat-workspace" data-mounted={String(mountedOnce)} data-visible={String(visible)}>
+        <input aria-label="工作区草稿状态" defaultValue="" />
+      </div>
+    );
+  }
+}));
+vi.mock("../features/home/HomePage", () => ({
+  HomePage: ({ active }: { active?: boolean }) => {
+    state.homeActiveProps.push(active);
+    return (
+      <section data-testid="mock-home-page" data-active={String(active)}>
+        <h2>测试首页</h2>
+      </section>
+    );
+  }
+}));
+vi.mock("../features/product/ProductPages", () => ({
+  VideoPage: () => <h1>视频</h1>,
+  WorksPage: () => <h1>我的作品</h1>
+}));
+
+function renderApp() {
+  return render(
+    <ThemeProvider>
+      <App
+        apiBase="/test-api"
+        accessToken="test-only-session"
+        onLogout={vi.fn()}
+        user={{ email: "developer@example.test", has_avatar: false }}
+        updateSession={vi.fn()}
+      />
+    </ThemeProvider>
+  );
+}
+
+beforeEach(() => {
+  state.chatWorkspaceMounts = 0;
+  state.chatWorkspaceVisible = [];
+  state.chatImageProposals = [];
+  state.chatSessionContexts = [];
+  state.documentDialogMounts = 0;
+  state.homeActiveProps = [];
+  conversations.conversations = [];
+  conversations.currentConversationId = null;
+  chat.chatMessages = [];
+  api.fetchJson.mockReset();
+  api.fetchJson.mockImplementation(async (path) => {
+    if (path === "/system/database-status") return { status: "ready" };
+    if (path === "/channels/weixin") return { connected: false, enabled: false, error: "" };
+    if (path === "/agent/settings") return { ...defaultAgentSettings, model_name: "test-model", api_key_configured: true };
+    if (path === "/agent/model-connections") return { connections: [], profiles: [], default_profile_id: null };
+    if (path === "/agent/capabilities" || path === "/attachments/config") return {};
+    if (path.startsWith("/creation-records")) return { items: [], has_more: false };
+    throw new Error(`Unexpected mocked request: ${path}`);
+  });
+  localStorage.clear();
+  window.history.replaceState(null, "", "#/home");
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+describe("App performance gates", () => {
+  it("defers ChatWorkspace mount until chat is opened, keeps it mounted across navigation, and memoizes props", async () => {
+    const view = renderApp();
+    expect(await screen.findByTestId("mock-home-page")).toHaveAttribute("data-active", "true");
+    expect(state.chatWorkspaceMounts).toBe(0);
+    expect(screen.queryByTestId("mock-chat-workspace")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole("link", { name: "对话" })[0]);
+    const workspace = await screen.findByTestId("mock-chat-workspace");
+    expect(state.chatWorkspaceMounts).toBe(1);
+    expect(workspace).toHaveAttribute("data-visible", "true");
+
+    const draftInput = screen.getByLabelText("工作区草稿状态");
+    fireEvent.change(draftInput, { target: { value: "保留的草稿" } });
+
+    // Streaming update in App should keep imageProposals and sessionContext references identical.
+    const prevProposals = state.chatImageProposals.at(-1);
+    const prevSessionContext = state.chatSessionContexts.at(-1);
+    chat.chatMessages = [{ id: 1, role: "assistant", content: "流式回复中", created_at: "2026-10-08T00:00:00Z" }];
+    view.rerender(
+      <ThemeProvider>
+        <App
+          apiBase="/test-api"
+          accessToken="test-only-session"
+          onLogout={vi.fn()}
+          user={{ email: "developer@example.test", has_avatar: false }}
+          updateSession={vi.fn()}
+        />
+      </ThemeProvider>
+    );
+    expect(state.chatImageProposals.at(-1)).toBe(prevProposals);
+    expect(state.chatSessionContexts.at(-1)).toBe(prevSessionContext);
+
+    fireEvent.click(screen.getAllByRole("link", { name: "我的作品" })[0]);
+    await screen.findByRole("heading", { name: "我的作品" });
+    expect(screen.getByTestId("mock-chat-workspace")).toBe(workspace);
+    expect(workspace).toHaveAttribute("data-visible", "false");
+    expect(state.chatWorkspaceMounts).toBe(1);
+    expect(draftInput).toHaveValue("保留的草稿");
+  });
+});

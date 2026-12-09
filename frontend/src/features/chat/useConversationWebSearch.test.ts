@@ -1,5 +1,5 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useConversationWebSearch } from "./useConversationWebSearch";
 
 const user = { id: 7, email: "test@example.test" };
@@ -47,4 +47,31 @@ it("sets a new conversation choice before selecting it without changing the curr
   expect(result.current.enabled).toBe(false);
   rerender({ id: 2 });
   expect(result.current.enabled).toBe(true);
+});
+
+it("caches localStorage reads per key across re-renders and clears cache on storage clear event", () => {
+  const getItemSpy = vi.spyOn(Storage.prototype, "getItem");
+  const { result, rerender } = renderHook(
+    ({ id }: { id: number }) => useConversationWebSearch(base, user, id),
+    { initialProps: { id: 1 } }
+  );
+  expect(result.current.enabled).toBe(false);
+  expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+  rerender({ id: 1 });
+  rerender({ id: 1 });
+  expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+  act(() => result.current.setEnabled(true));
+  expect(result.current.enabled).toBe(true);
+  rerender({ id: 1 });
+  expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+  act(() => {
+    localStorage.clear();
+    window.dispatchEvent(new StorageEvent("storage", { key: null, storageArea: localStorage }));
+  });
+  expect(result.current.enabled).toBe(false);
+  expect(getItemSpy).toHaveBeenCalledTimes(2);
+  getItemSpy.mockRestore();
 });

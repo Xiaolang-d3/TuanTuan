@@ -680,7 +680,11 @@ class AgentRuntime:
         ))
         from .memory.context import memory_context_messages
         try:
-            memory_messages = [] if review_web_evidence or attachment_scope is not None else memory_context_messages(user_content, db_path=self._document_db_path)
+            memory_messages = [] if review_web_evidence or attachment_scope is not None else await asyncio.to_thread(
+                memory_context_messages,
+                user_content,
+                db_path=self._document_db_path,
+            )
         except (TypeError, ValueError):
             memory_messages = []
         mode = "llm" if review_task else self._plan_mode(route, tool_specs)
@@ -2323,6 +2327,10 @@ class AgentRuntime:
             )
         )
         round_error: ToolError | None = None
+        if (fingerprints := self._can_parallelize_tool_batch(ctx, response, tool_specs)) is not None:
+            return await self._run_parallel_tool_batch(
+                ctx, response, round_number, tool_specs, fingerprints, invalid_argument_retries,
+            )
         for call_index, tool_call in enumerate(response.tool_calls):
             if self._cancel_requested(run_id):
                 return self._cancelled_run_result(
@@ -2396,108 +2404,272 @@ class AgentRuntime:
                 return self._cancelled_run_result(
                     selected_platform, round_number, events, ctx.plan
                 ), None, invalid_argument_retries
-            if result.status in {"failed", "blocked"}:
-                if ctx.plan and (ctx.plan.review_task_evidence or ctx.plan.review_web_evidence) and tool_call.name in (
-                    LOCAL_READ_TOOLS | {SEARCH_TOOL_NAME}
-                ):
-                    continue
-                if (
-                    result.status == "failed"
-                    and result.error is not None
-                    and result.error.code == "invalid_arguments"
-                    and invalid_argument_retries < MAX_INVALID_ARGUMENT_RETRIES
-                ):
-                    # Schema rejections are the model's own call to fix; give it
-                    # the field-level reason and a bounded chance to retry.
-                    invalid_argument_retries += 1
-                    messages.append(
-                        AgentMessage(
-                            role="system",
-                            content=(
-                                f"工具 {tool_call.name} 未执行：传入参数不合法（{result.error.message}）。"
-                                "请对照工具定义的参数模式，用修正后的参数重新调用同一个工具；"
-                                "不要换车道，不要编造数据，也不要重复原来的参数。"
-                            ),
-                        )
-                    )
-                    round_error = None
-                    continue
-                round_error = result.error or ToolError(
-                    code=f"tool_{result.status}", message=result.message
-                )
-                if (
-                    result.status == "failed"
-                    and (
-                        result.error is None
-                        or result.error.code not in {"tool_timeout", "tool_execution_failed"}
-                    )
-                    and (ctx.brief_delivery is None or tool_call.name != SEARCH_TOOL_NAME)
-                    and not ctx.replan_used
-                    and ctx.plan is not None
-                    and route.needs_plan
-                    and not ctx.budget.stop_reason()
-                ):
-                    replanned = await self._replan_same_lane(
-                        ctx,
-                        failed_tool=tool_call.name,
-                        error_message=result.message,
-                        round_number=round_number,
-                    )
-                    if replanned is not None:
-                        ctx.replan_used = True
-                        ctx.plan = replanned
-                        self._apply_tool_surface(ctx)
-                        round_error = None
-                        break
-                if ctx.brief_delivery and tool_call.name == SEARCH_TOOL_NAME and result.status == "failed":
-                    messages.append(AgentMessage(role="system", content=(
-                        "本次搜索未成功。请生成当前可交付的简报，或明确指出证据缺口，交付检查会决定是否补查。"
-                    )))
-                    continue
-                spec = tool_specs[tool_call.name]
-                if (route.kind == "content_creation" and result.status == "failed"
-                        and spec.risk in {"read_only", "derived_analysis", "external_read"}
-                        and result.error is not None and result.error.code in {
-                            "tool_timeout", "tool_execution_failed", "service_unavailable",
-                            "agent_search_http_error", "agent_search_timeout", "agent_search_unavailable",
-                            "tavily_http_error", "tavily_timeout", "web_sources_not_found", "web_evidence_not_found",
-                        }):
-                    ctx.degraded_tools[tool_call.name] = result.error
-                    ctx.route = _drop_tool_from_route(ctx.route, tool_call.name)
-                    route = ctx.route
-                    ctx.plan = _drop_tool_from_plan(ctx.plan, route)
-                    self._apply_tool_surface(ctx)
-                    messages.append(AgentMessage(role="system", content=(
-                        f"{spec.title}失败，已停止继续调用该工具。本次只能部分交付，不能声称失败步骤已完成。"
-                        "请使用用户已提供材料和已取得证据继续生成可用草稿，标明待核验部分，"
-                        "不依赖失败来源补写事实，不要求用户重新开始整个任务。"
-                    )))
-                    event = ToolEvent(round=round_number, tool_call_id=f"degraded-{tool_call.id}",
-                        tool_name="task_degradation", status="done", message=f"{spec.title}未完成，继续处理已有材料",
-                        data={"failed_tool": tool_call.name, "error_code": result.error.code})
-                    events.append(event)
-                    await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=event))
-                    continue
-                return AgentRunResult(
-                    content=(result.message if round_error and round_error.code == "tool_execution_uncertain"
-                             else f"{result.message}。本次执行已终止，请处理后重新提问。"),
-                    provider=self._model_provider,
-                    model_selection=self._current_model_selection(),
-                    platform=selected_platform,
-                    rounds=round_number,
-                    status="failed",
-                    error=round_error,
-                    events=events,
-                    plan=ctx.plan,
-                ), None, invalid_argument_retries
-            if result.status == "waiting_approval":
-                return self._waiting_result(
-                    ctx,
-                    content=result.message,
-                    round_number=round_number,
-                    error=result.error,
-                ), None, invalid_argument_retries
+            action, terminal, round_error, invalid_argument_retries = await self._evaluate_tool_outcome(
+                ctx, tool_call, result, round_number, tool_specs, round_error, invalid_argument_retries,
+            )
+            if action == "return":
+                return terminal, None, invalid_argument_retries
+            if action == "break":
+                break
         return None, round_error, invalid_argument_retries
+
+    def _can_parallelize_tool_batch(
+        self, ctx: RunContext, response: ModelResponse, tool_specs: dict[str, ToolSpec],
+    ) -> list[str] | None:
+        if len(response.tool_calls) <= 1:
+            return None
+        for call in response.tool_calls:
+            if call.name == "ask_user" or call.name == SEARCH_TOOL_NAME:
+                return None
+            if call.name not in ctx.executable_tools:
+                return None
+            spec = tool_specs.get(call.name)
+            if spec is None or spec.risk != "read_only" or spec.requires_confirmation:
+                return None
+        if ctx.budget.stop_reason():
+            return None
+        if ctx.budget.state.tool_calls + len(response.tool_calls) > ctx.budget.limits.max_tool_calls:
+            return None
+        fingerprints = [_tool_call_fingerprint(call.name, call.arguments) for call in response.tool_calls]
+        if len(set(fingerprints)) != len(response.tool_calls):
+            return None
+        if any(fp in ctx.completed_tool_calls for fp in fingerprints):
+            return None
+        return fingerprints
+
+    async def _run_parallel_tool_batch(
+        self,
+        ctx: RunContext,
+        response: ModelResponse,
+        round_number: int,
+        tool_specs: dict[str, ToolSpec],
+        fingerprints: list[str],
+        invalid_argument_retries: int,
+    ) -> tuple[AgentRunResult | None, ToolError | None, int]:
+        if self._cancel_requested(ctx.run_id):
+            return self._cancelled_run_result(
+                ctx.platform, round_number, ctx.events, ctx.plan
+            ), None, invalid_argument_retries
+
+        prepared: list[tuple[ToolCall, str, AgentPlanStep | None, dict[str, Any], ToolContext, str, float]] = []
+        for tool_call, fingerprint in zip(response.tool_calls, fingerprints):
+            plan_step, step_data = self._resolve_plan_step(ctx, tool_call)
+            if plan_step is not None:
+                plan_step.status = "running"
+            started_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+            started_clock = perf_counter()
+            ctx.budget.record_call(tool_call.name)
+            progress = ToolEvent(
+                round=round_number,
+                tool_call_id=tool_call.id,
+                tool_name=tool_call.name,
+                status="running",
+                message=tool_progress_message(tool_call.name, tool_call.arguments),
+                data={"arguments": tool_call.arguments, **step_data},
+                started_at=started_at,
+            )
+            await self._publish(ctx.event_callback, AgentStreamEvent(type="agent_event", event=progress))
+            prepared.append((
+                tool_call, fingerprint, plan_step, step_data,
+                self._build_tool_context(ctx, tool_call), started_at, started_clock,
+            ))
+
+        async def run_one(
+            tool_call: ToolCall,
+            fingerprint: str,
+            tool_context: ToolContext,
+            started_at: str,
+            started_clock: float,
+        ) -> tuple[ToolResult, list[ToolEvent], str, int]:
+            retry_events: list[ToolEvent] = []
+
+            async def buffer_retry(retry_number: int, error: ToolError) -> None:
+                retry_events.append(
+                    ToolEvent(
+                        round=round_number,
+                        tool_call_id=tool_call.id,
+                        tool_name=tool_call.name,
+                        status="running",
+                        message=f"{self._tools.spec(tool_call.name).title}暂时失败，正在安全重试",
+                        started_at=started_at,
+                        data={"retry_number": retry_number, "error_code": error.code},
+                    )
+                )
+
+            result = await self._tool_executor.execute_with_retry(
+                tool_call,
+                tool_context,
+                round_number=round_number,
+                conversation_id=ctx.conversation_id,
+                run_id=ctx.run_id,
+                fingerprint=fingerprint,
+                on_retry=buffer_retry,
+            )
+            result = self._normalize_resumed_result(ctx, tool_call, result)
+            completed_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+            duration_ms = max(0, round((perf_counter() - started_clock) * 1000))
+            return result, retry_events, completed_at, duration_ms
+
+        tasks = [
+            asyncio.create_task(run_one(tool_call, fingerprint, tool_context, started_at, started_clock))
+            for tool_call, fingerprint, _, _, tool_context, started_at, started_clock in prepared
+        ]
+        cancelled_run = False
+        completed_normally = False
+        try:
+            outcomes = await asyncio.gather(*tasks)
+            completed_normally = True
+        except RunCancellationRequested:
+            cancelled_run = True
+        finally:
+            if not completed_normally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+        if cancelled_run:
+            return self._cancelled_run_result(
+                ctx.platform, round_number, ctx.events, ctx.plan
+            ), None, invalid_argument_retries
+
+        # 先按原始调用顺序落盘全部结果与消息，再评估失败/重规划，避免未闭合的 tool_call_id。
+        for (tool_call, fingerprint, plan_step, step_data, _, started_at, _), (
+            result, retry_events, completed_at, duration_ms
+        ) in zip(prepared, outcomes):
+            await self._record_round_tool_result(
+                ctx,
+                tool_call,
+                fingerprint,
+                round_number,
+                result,
+                plan_step=plan_step,
+                step_data=step_data,
+                started_at=started_at,
+                completed_at=completed_at,
+                duration_ms=duration_ms,
+                retry_events=retry_events,
+            )
+
+        round_error: ToolError | None = None
+        for (tool_call, _, _, _, _, _, _), (result, _, _, _) in zip(prepared, outcomes):
+            action, terminal, round_error, invalid_argument_retries = await self._evaluate_tool_outcome(
+                ctx, tool_call, result, round_number, tool_specs, round_error, invalid_argument_retries,
+            )
+            if action == "return":
+                return terminal, None, invalid_argument_retries
+            if action == "break":
+                break
+        return None, round_error, invalid_argument_retries
+
+    async def _evaluate_tool_outcome(
+        self,
+        ctx: RunContext,
+        tool_call: ToolCall,
+        result: ToolResult,
+        round_number: int,
+        tool_specs: dict[str, ToolSpec],
+        round_error: ToolError | None,
+        invalid_argument_retries: int,
+    ) -> tuple[Literal["next", "break", "return"], AgentRunResult | None, ToolError | None, int]:
+        if result.status in {"failed", "blocked"}:
+            if ctx.plan and (ctx.plan.review_task_evidence or ctx.plan.review_web_evidence) and tool_call.name in (
+                LOCAL_READ_TOOLS | {SEARCH_TOOL_NAME}
+            ):
+                return "next", None, round_error, invalid_argument_retries
+            if (
+                result.status == "failed"
+                and result.error is not None
+                and result.error.code == "invalid_arguments"
+                and invalid_argument_retries < MAX_INVALID_ARGUMENT_RETRIES
+            ):
+                # Schema rejections are the model's own call to fix; give it
+                # the field-level reason and a bounded chance to retry.
+                invalid_argument_retries += 1
+                ctx.messages.append(
+                    AgentMessage(
+                        role="system",
+                        content=(
+                            f"工具 {tool_call.name} 未执行：传入参数不合法（{result.error.message}）。"
+                            "请对照工具定义的参数模式，用修正后的参数重新调用同一个工具；"
+                            "不要换车道，不要编造数据，也不要重复原来的参数。"
+                        ),
+                    )
+                )
+                return "next", None, None, invalid_argument_retries
+            round_error = result.error or ToolError(
+                code=f"tool_{result.status}", message=result.message
+            )
+            if (
+                result.status == "failed"
+                and (
+                    result.error is None
+                    or result.error.code not in {"tool_timeout", "tool_execution_failed"}
+                )
+                and (ctx.brief_delivery is None or tool_call.name != SEARCH_TOOL_NAME)
+                and not ctx.replan_used
+                and ctx.plan is not None
+                and ctx.route.needs_plan
+                and not ctx.budget.stop_reason()
+            ):
+                replanned = await self._replan_same_lane(
+                    ctx,
+                    failed_tool=tool_call.name,
+                    error_message=result.message,
+                    round_number=round_number,
+                )
+                if replanned is not None:
+                    ctx.replan_used = True
+                    ctx.plan = replanned
+                    self._apply_tool_surface(ctx)
+                    return "break", None, None, invalid_argument_retries
+            if ctx.brief_delivery and tool_call.name == SEARCH_TOOL_NAME and result.status == "failed":
+                ctx.messages.append(AgentMessage(role="system", content=(
+                    "本次搜索未成功。请生成当前可交付的简报，或明确指出证据缺口，交付检查会决定是否补查。"
+                )))
+                return "next", None, round_error, invalid_argument_retries
+            spec = tool_specs[tool_call.name]
+            if (ctx.route.kind == "content_creation" and result.status == "failed"
+                    and spec.risk in {"read_only", "derived_analysis", "external_read"}
+                    and result.error is not None and result.error.code in {
+                        "tool_timeout", "tool_execution_failed", "service_unavailable",
+                        "agent_search_http_error", "agent_search_timeout", "agent_search_unavailable",
+                        "tavily_http_error", "tavily_timeout", "web_sources_not_found", "web_evidence_not_found",
+                    }):
+                ctx.degraded_tools[tool_call.name] = result.error
+                ctx.route = _drop_tool_from_route(ctx.route, tool_call.name)
+                ctx.plan = _drop_tool_from_plan(ctx.plan, ctx.route)
+                self._apply_tool_surface(ctx)
+                ctx.messages.append(AgentMessage(role="system", content=(
+                    f"{spec.title}失败，已停止继续调用该工具。本次只能部分交付，不能声称失败步骤已完成。"
+                    "请使用用户已提供材料和已取得证据继续生成可用草稿，标明待核验部分，"
+                    "不依赖失败来源补写事实，不要求用户重新开始整个任务。"
+                )))
+                event = ToolEvent(round=round_number, tool_call_id=f"degraded-{tool_call.id}",
+                    tool_name="task_degradation", status="done", message=f"{spec.title}未完成，继续处理已有材料",
+                    data={"failed_tool": tool_call.name, "error_code": result.error.code})
+                ctx.events.append(event)
+                await self._publish(ctx.event_callback, AgentStreamEvent(type="agent_event", event=event))
+                return "next", None, round_error, invalid_argument_retries
+            return "return", AgentRunResult(
+                content=(result.message if round_error and round_error.code == "tool_execution_uncertain"
+                         else f"{result.message}。本次执行已终止，请处理后重新提问。"),
+                provider=self._model_provider,
+                model_selection=self._current_model_selection(),
+                platform=ctx.platform,
+                rounds=round_number,
+                status="failed",
+                error=round_error,
+                events=ctx.events,
+                plan=ctx.plan,
+            ), None, invalid_argument_retries
+        if result.status == "waiting_approval":
+            return "return", self._waiting_result(
+                ctx,
+                content=result.message,
+                round_number=round_number,
+                error=result.error,
+            ), None, invalid_argument_retries
+        return "next", None, round_error, invalid_argument_retries
 
     async def _check_tool_approval(
         self, ctx: RunContext, tool_call: ToolCall, spec: ToolSpec, round_number: int,
@@ -2603,32 +2775,17 @@ class AgentRuntime:
                 )
         return None
 
-    async def _execute_round_tool(
-        self, ctx: RunContext, tool_call: ToolCall, fingerprint: str, round_number: int,
-    ) -> ToolResult:
-        """执行已通过检查的调用，并按现有顺序更新事件、预算和模型上下文。"""
-        egress = self._egress_context.get()
+    def _resolve_plan_step(self, ctx: RunContext, tool_call: ToolCall) -> tuple[AgentPlanStep | None, dict[str, Any]]:
         review_task = ctx.plan is not None and (ctx.plan.review_task_evidence or ctx.plan.review_web_evidence)
         decision_step = next((event.data.get("step_id") for event in reversed(ctx.events)
                               if event.tool_name in REVIEW_EVENTS and (event.data.get("next_call") or {}).get("id") == tool_call.id), None)
         plan_step = next((step for step in ctx.plan.steps if step.tool_name == tool_call.name
                           and (not decision_step or step.id == decision_step)), None) if ctx.plan else None
         step_data = {"step_id": plan_step.id} if review_task and plan_step else {}
-        if plan_step is not None:
-            plan_step.status = "running"
-        tool_started_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-        tool_started_clock = perf_counter()
-        ctx.budget.record_call(tool_call.name)
-        progress = ToolEvent(
-            round=round_number,
-            tool_call_id=tool_call.id,
-            tool_name=tool_call.name,
-            status="running",
-            message=tool_progress_message(tool_call.name, tool_call.arguments),
-            data={"arguments": tool_call.arguments, **step_data},
-            started_at=tool_started_at,
-        )
-        await self._publish(ctx.event_callback, AgentStreamEvent(type="agent_event", event=progress))
+        return plan_step, step_data
+
+    def _build_tool_context(self, ctx: RunContext, tool_call: ToolCall) -> ToolContext:
+        egress = self._egress_context.get()
         document_attachment_ids = ()
         if tool_call.name == "create_presentation":
             # 技能说明位于当前任务之前，确认回复可以沿用该任务的附件，不能捎带历史任务的资料。
@@ -2639,38 +2796,51 @@ class AgentRuntime:
                 target["attachment_id"] for target in attachment_payload.get("document_targets", ())
                 if target.get("source_kind") == "attachment"
             ))
-        result = await self._execute_tool_with_retry(
-            tool_call,
-            ToolContext(
-                platform_name=ctx.platform,
-                agent_run_id=ctx.run_id,
-                conversation_id=ctx.conversation_id,
-                library_read_allowed=ctx.library_read_allowed,
-                task_id=ctx.task_id,
-                user_content=ctx.contract.request if tool_call.name == "create_presentation" and ctx.contract else ctx.user_content,
-                document_attachment_ids=document_attachment_ids,
-                attachment_scope=ctx.contract.attachment_scope if ctx.contract else None,
-                web_search_mode=ctx.web_search_mode,
-                web_search_options=self._search_context.get(),
-                require_external_query_approval=bool(egress and egress.mixed),
-                approved_external_queries=tuple(egress.approved) if egress else (),
-            ),
-            round_number=round_number,
+        return ToolContext(
+            platform_name=ctx.platform,
+            agent_run_id=ctx.run_id,
             conversation_id=ctx.conversation_id,
-            event_callback=ctx.event_callback,
-            events=ctx.events,
-            run_id=ctx.run_id,
-            fingerprint=fingerprint,
-            started_at=tool_started_at,
+            library_read_allowed=ctx.library_read_allowed,
+            task_id=ctx.task_id,
+            user_content=ctx.contract.request if tool_call.name == "create_presentation" and ctx.contract else ctx.user_content,
+            document_attachment_ids=document_attachment_ids,
+            attachment_scope=ctx.contract.attachment_scope if ctx.contract else None,
+            web_search_mode=ctx.web_search_mode,
+            web_search_options=self._search_context.get(),
+            require_external_query_approval=bool(egress and egress.mixed),
+            approved_external_queries=tuple(egress.approved) if egress else (),
         )
-        if ctx.resumed and tool_call.name in LOCAL_READ_TOOLS:
-            from ..library.document_context import bounded_document_messages
-            message, = bounded_document_messages([
-                AgentMessage(role="tool", content=result.message,
-                             payload={**result.data, "tool_name": tool_call.name, "status": result.status}),
-            ], ctx.conversation_id, library_read_allowed=ctx.library_read_allowed,
-                db_path=self._document_db_path, revalidate_history=True, max_characters=None)
-            result = result.model_copy(update={"data": message.payload, "message": message.content})
+
+    def _normalize_resumed_result(self, ctx: RunContext, tool_call: ToolCall, result: ToolResult) -> ToolResult:
+        if not (ctx.resumed and tool_call.name in LOCAL_READ_TOOLS):
+            return result
+        from ..library.document_context import bounded_document_messages
+        message, = bounded_document_messages([
+            AgentMessage(role="tool", content=result.message,
+                         payload={**result.data, "tool_name": tool_call.name, "status": result.status}),
+        ], ctx.conversation_id, library_read_allowed=ctx.library_read_allowed,
+            db_path=self._document_db_path, revalidate_history=True, max_characters=None)
+        return result.model_copy(update={"data": message.payload, "message": message.content})
+
+    async def _record_round_tool_result(
+        self,
+        ctx: RunContext,
+        tool_call: ToolCall,
+        fingerprint: str,
+        round_number: int,
+        result: ToolResult,
+        *,
+        plan_step: AgentPlanStep | None,
+        step_data: dict[str, Any],
+        started_at: str,
+        completed_at: str,
+        duration_ms: int,
+        retry_events: list[ToolEvent] | tuple[ToolEvent, ...] = (),
+    ) -> None:
+        for retry_event in retry_events:
+            ctx.events.append(retry_event)
+            await self._publish(ctx.event_callback, AgentStreamEvent(type="agent_event", event=retry_event))
+        review_task = ctx.plan is not None and (ctx.plan.review_task_evidence or ctx.plan.review_web_evidence)
         event = ToolEvent(
             round=round_number,
             tool_call_id=tool_call.id,
@@ -2682,9 +2852,9 @@ class AgentRuntime:
                 key: tool_call.arguments[key]
                 for key in ("query", "company_name") if key in tool_call.arguments
             }},
-            started_at=tool_started_at,
-            completed_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-            duration_ms=max(0, round((perf_counter() - tool_started_clock) * 1000)),
+            started_at=started_at,
+            completed_at=completed_at,
+            duration_ms=duration_ms,
         )
         ctx.events.append(event)
         if ctx.brief_delivery and ctx.brief_delivery.pending_search:
@@ -2729,6 +2899,51 @@ class AgentRuntime:
                     "仍无证据时说明具体缺口，只询问真正影响继续执行的信息，不要求重复上传无关资料。"
                 ),
             ))
+
+    async def _execute_round_tool(
+        self, ctx: RunContext, tool_call: ToolCall, fingerprint: str, round_number: int,
+    ) -> ToolResult:
+        """执行已通过检查的调用，并按现有顺序更新事件、预算和模型上下文。"""
+        plan_step, step_data = self._resolve_plan_step(ctx, tool_call)
+        if plan_step is not None:
+            plan_step.status = "running"
+        tool_started_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        tool_started_clock = perf_counter()
+        ctx.budget.record_call(tool_call.name)
+        progress = ToolEvent(
+            round=round_number,
+            tool_call_id=tool_call.id,
+            tool_name=tool_call.name,
+            status="running",
+            message=tool_progress_message(tool_call.name, tool_call.arguments),
+            data={"arguments": tool_call.arguments, **step_data},
+            started_at=tool_started_at,
+        )
+        await self._publish(ctx.event_callback, AgentStreamEvent(type="agent_event", event=progress))
+        result = await self._execute_tool_with_retry(
+            tool_call,
+            self._build_tool_context(ctx, tool_call),
+            round_number=round_number,
+            conversation_id=ctx.conversation_id,
+            event_callback=ctx.event_callback,
+            events=ctx.events,
+            run_id=ctx.run_id,
+            fingerprint=fingerprint,
+            started_at=tool_started_at,
+        )
+        result = self._normalize_resumed_result(ctx, tool_call, result)
+        await self._record_round_tool_result(
+            ctx,
+            tool_call,
+            fingerprint,
+            round_number,
+            result,
+            plan_step=plan_step,
+            step_data=step_data,
+            started_at=tool_started_at,
+            completed_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            duration_ms=max(0, round((perf_counter() - tool_started_clock) * 1000)),
+        )
         return result
 
     def _make_tool_executor(self, tools: ToolRegistry) -> ToolExecutor:

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 import hashlib
 import shutil
+import threading
 import uuid
 from dataclasses import dataclass
 from datetime import timedelta
@@ -26,6 +28,10 @@ ALLOWED_SUFFIXES: dict[AttachmentKind, set[str]] = {
     "image": {".png", ".jpg", ".jpeg", ".webp"},
     "document": {".pdf", ".docx", ".txt", ".md"},
 }
+_CLIENT_CACHE_MAX_SIZE = 16
+_CLIENT_CACHE_LOCK = threading.Lock()
+_MINIO_CLIENT_CACHE: OrderedDict[tuple[Any, ...], tuple[Any, Any]] = OrderedDict()
+_COS_STORAGE_CACHE: OrderedDict[tuple[Any, ...], tuple[Any, Any, Any]] = OrderedDict()
 
 
 @dataclass(frozen=True)
@@ -81,6 +87,8 @@ class AttachmentStore:
         self.storage = storage or (
             "local" if local_root is not None else self.settings.attachment_storage
         )
+        self._minio_clients: dict[tuple[Any, ...], Any] = {}
+        self._cos_storages: dict[tuple[Any, ...], Any] = {}
 
     def _bucket(self) -> str:
         bucket = self.settings.minio_bucket
@@ -183,9 +191,39 @@ class AttachmentStore:
         )
 
     def _cos_storage(self):
-        from .cos import CosAttachmentStorage
+        from . import cos
 
-        return CosAttachmentStorage(self.settings)
+        storage_cls = cos.CosAttachmentStorage
+        session_cls = cos.Session
+        key = (
+            id(storage_cls),
+            id(session_cls),
+            self.settings.cos_region,
+            self.settings.cos_bucket,
+            self.settings.cos_secret_id,
+            self.settings.cos_secret_key,
+        )
+        cached = self._cos_storages.get(key)
+        if cached is not None:
+            return cached
+        with _CLIENT_CACHE_LOCK:
+            entry = _COS_STORAGE_CACHE.get(key)
+            if entry is not None and entry[0] is storage_cls and entry[1] is session_cls:
+                _COS_STORAGE_CACHE.move_to_end(key)
+                self._cos_storages[key] = entry[2]
+                return entry[2]
+        storage = storage_cls(self.settings)
+        with _CLIENT_CACHE_LOCK:
+            entry = _COS_STORAGE_CACHE.get(key)
+            if entry is not None and entry[0] is storage_cls and entry[1] is session_cls:
+                _COS_STORAGE_CACHE.move_to_end(key)
+                storage = entry[2]
+            else:
+                while len(_COS_STORAGE_CACHE) >= _CLIENT_CACHE_MAX_SIZE:
+                    _COS_STORAGE_CACHE.popitem(last=False)
+                _COS_STORAGE_CACHE[key] = (storage_cls, session_cls, storage)
+        self._cos_storages[key] = storage
+        return storage
 
     def _minio_client(self, endpoint: str | None = None):
         target_endpoint = endpoint or self.settings.minio_endpoint
@@ -197,12 +235,40 @@ class AttachmentStore:
             raise RuntimeError("缺少 minio 依赖，请重新安装 backend/requirements.txt") from exc
         parsed = urlparse(target_endpoint if "://" in target_endpoint else f"http://{target_endpoint}")
         secure = parsed.scheme == "https" if endpoint else self.settings.minio_secure
-        return Minio(
-            parsed.netloc or parsed.path,
+        address = parsed.netloc or parsed.path
+        key = (
+            id(Minio),
+            address,
+            self.settings.minio_access_key,
+            self.settings.minio_secret_key,
+            secure,
+        )
+        cached = self._minio_clients.get(key)
+        if cached is not None:
+            return cached
+        with _CLIENT_CACHE_LOCK:
+            entry = _MINIO_CLIENT_CACHE.get(key)
+            if entry is not None and entry[0] is Minio:
+                _MINIO_CLIENT_CACHE.move_to_end(key)
+                self._minio_clients[key] = entry[1]
+                return entry[1]
+        client = Minio(
+            address,
             access_key=self.settings.minio_access_key,
             secret_key=self.settings.minio_secret_key,
             secure=secure,
         )
+        with _CLIENT_CACHE_LOCK:
+            entry = _MINIO_CLIENT_CACHE.get(key)
+            if entry is not None and entry[0] is Minio:
+                _MINIO_CLIENT_CACHE.move_to_end(key)
+                client = entry[1]
+            else:
+                while len(_MINIO_CLIENT_CACHE) >= _CLIENT_CACHE_MAX_SIZE:
+                    _MINIO_CLIENT_CACHE.popitem(last=False)
+                _MINIO_CLIENT_CACHE[key] = (Minio, client)
+        self._minio_clients[key] = client
+        return client
 
 
 def get_attachment_store() -> AttachmentStore:

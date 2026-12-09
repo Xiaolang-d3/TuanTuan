@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+from collections import OrderedDict
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+import functools
+import inspect
+import threading
 from typing import Any
 
 from .model_binding import internal_model_selection
@@ -18,7 +25,191 @@ from .run_store import AgentRunStore
 from ..workspace import current_user_id
 
 
-_components: dict[tuple[Any, ...], tuple[AgentRuntime, dict[str, Any]]] = {}
+MAX_CACHED_COMPONENTS = 64
+_components: OrderedDict[tuple[Any, ...], tuple[AgentRuntime, dict[str, Any]]] = OrderedDict()
+_components_lock = threading.RLock()
+_pending_close_tasks: set[asyncio.Task[Any]] = set()
+
+
+@dataclass
+class _RuntimeLifecycle:
+    providers: list[Any]
+    active_count: int = 0
+    retired: bool = False
+    closed: bool = False
+    owning_loop: asyncio.AbstractEventLoop | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+def _runtime_providers(runtime: Any) -> list[Any]:
+    providers: list[Any] = []
+    seen: set[int] = set()
+
+    def add(candidate: Any) -> None:
+        if candidate is not None and id(candidate) not in seen:
+            seen.add(id(candidate))
+            providers.append(candidate)
+
+    models = getattr(runtime, "_models", None)
+    if models is not None and callable(getattr(models, "names", None)) and callable(getattr(models, "get", None)):
+        for name in models.names():
+            add(models.get(name))
+    router = getattr(runtime, "_model_router", None)
+    if router is not None:
+        for provider in (getattr(router, "_providers", None) or {}).values():
+            add(provider)
+    return providers
+
+
+async def _aclose_providers(providers: list[Any]) -> None:
+    for provider in providers:
+        close = getattr(provider, "aclose", None)
+        if not callable(close):
+            continue
+        try:
+            outcome = close()
+            if inspect.isawaitable(outcome):
+                await outcome
+        except Exception:
+            pass
+
+
+def _resolve_target_loop(
+    providers: list[Any], owning_loop: asyncio.AbstractEventLoop | None,
+) -> asyncio.AbstractEventLoop | None:
+    if owning_loop is not None and not owning_loop.is_closed():
+        return owning_loop
+    for provider in providers:
+        loop = getattr(provider, "_client_loop", None)
+        if loop is not None and not loop.is_closed():
+            return loop
+    return None
+
+
+def _close_providers_safely(providers: list[Any], owning_loop: asyncio.AbstractEventLoop | None) -> None:
+    closable = [provider for provider in providers if callable(getattr(provider, "aclose", None))]
+    if not closable:
+        return
+    target_loop = _resolve_target_loop(closable, owning_loop)
+    try:
+        current_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        current_loop = None
+
+    if target_loop is not None and not target_loop.is_closed():
+        if current_loop is target_loop:
+            task = target_loop.create_task(_aclose_providers(closable))
+            _pending_close_tasks.add(task)
+            task.add_done_callback(_pending_close_tasks.discard)
+            return
+        if target_loop.is_running():
+            try:
+                asyncio.run_coroutine_threadsafe(_aclose_providers(closable), target_loop)
+            except Exception:
+                pass
+            return
+        return
+
+    if current_loop is not None:
+        task = current_loop.create_task(_aclose_providers(closable))
+        _pending_close_tasks.add(task)
+        task.add_done_callback(_pending_close_tasks.discard)
+        return
+    try:
+        asyncio.run(_aclose_providers(closable))
+    except Exception:
+        pass
+
+
+def _acquire_lifecycle(lifecycle: _RuntimeLifecycle) -> None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    with lifecycle.lock:
+        lifecycle.active_count += 1
+        if loop is not None and (lifecycle.owning_loop is None or lifecycle.owning_loop.is_closed()):
+            lifecycle.owning_loop = loop
+
+
+async def _release_lifecycle(lifecycle: _RuntimeLifecycle) -> None:
+    try:
+        current_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        current_loop = None
+    with lifecycle.lock:
+        lifecycle.active_count = max(0, lifecycle.active_count - 1)
+        should_close = lifecycle.retired and lifecycle.active_count == 0 and not lifecycle.closed
+        if should_close:
+            lifecycle.closed = True
+            owning_loop = lifecycle.owning_loop
+            providers = lifecycle.providers
+        else:
+            owning_loop = None
+            providers = []
+    if not should_close:
+        return
+    target_loop = _resolve_target_loop(providers, owning_loop)
+    if target_loop is not None and not target_loop.is_closed() and target_loop is not current_loop:
+        if target_loop.is_running():
+            try:
+                asyncio.run_coroutine_threadsafe(_aclose_providers(providers), target_loop)
+            except Exception:
+                pass
+        return
+    await _aclose_providers(providers)
+
+
+def _attach_runtime_lifecycle(runtime: AgentRuntime) -> AgentRuntime:
+    lifecycle = _RuntimeLifecycle(providers=_runtime_providers(runtime))
+    runtime._lifecycle = lifecycle  # type: ignore[attr-defined]
+    orig_run = runtime.run
+    orig_run_stream = runtime.run_stream
+
+    @functools.wraps(orig_run)
+    async def tracked_run(*args: Any, **kwargs: Any) -> Any:
+        _acquire_lifecycle(lifecycle)
+        try:
+            return await orig_run(*args, **kwargs)
+        finally:
+            await _release_lifecycle(lifecycle)
+
+    @functools.wraps(orig_run_stream)
+    async def tracked_run_stream(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        _acquire_lifecycle(lifecycle)
+        stream = orig_run_stream(*args, **kwargs)
+        try:
+            async for event in stream:
+                yield event
+        finally:
+            close = getattr(stream, "aclose", None)
+            if callable(close):
+                try:
+                    await close()
+                except Exception:
+                    pass
+            await _release_lifecycle(lifecycle)
+
+    runtime.run = tracked_run  # type: ignore[method-assign]
+    runtime.run_stream = tracked_run_stream  # type: ignore[method-assign]
+    return runtime
+
+
+def _retire_runtime(runtime: Any) -> None:
+    lifecycle = getattr(runtime, "_lifecycle", None)
+    if lifecycle is None:
+        providers = _runtime_providers(runtime)
+        if providers:
+            _close_providers_safely(providers, None)
+        return
+    with lifecycle.lock:
+        lifecycle.retired = True
+        if lifecycle.active_count > 0 or lifecycle.closed:
+            return
+        lifecycle.closed = True
+        owning_loop = lifecycle.owning_loop
+        providers = lifecycle.providers
+    _close_providers_safely(providers, owning_loop)
 
 SETUP_MESSAGE = "必须先在设置中配置模型服务 API Key 后才能使用对话 Agent"
 _SUBSCRIPTION_REAUTHORIZE = "ChatGPT 订阅授权不可用，请在模型设置中重新登录或切回该账号"
@@ -198,7 +389,7 @@ def _build_components(model_connection: dict[str, Any]) -> tuple[AgentRuntime, d
 
     tools = _build_tool_registry(settings)
 
-    runtime = AgentRuntime(
+    runtime = _attach_runtime_lifecycle(AgentRuntime(
         models=models,
         tools=tools,
         model_provider=model_alias,
@@ -210,7 +401,7 @@ def _build_components(model_connection: dict[str, Any]) -> tuple[AgentRuntime, d
         max_model_retries=settings.model_retry_attempts,
         max_tool_retries=settings.tool_retry_attempts,
         run_store=AgentRunStore(),
-    )
+    ))
     capabilities = _capabilities_payload(
         settings=settings,
         model_connection=model_connection,
@@ -249,11 +440,28 @@ def _with_fallbacks(model: Any, model_connection: dict[str, Any], timeout_second
 
 def _cached_components(model_connection: dict[str, Any]) -> tuple[AgentRuntime, dict[str, Any]]:
     key = _runtime_cache_key(model_connection)
-    cached = _components.get(key)
-    if cached is None:
-        cached = _build_components(model_connection)
-        _components[key] = cached
-    return cached
+    with _components_lock:
+        cached = _components.get(key)
+        if cached is not None:
+            _components.move_to_end(key)
+            return cached
+    built = _build_components(model_connection)
+    evicted: list[AgentRuntime] = []
+    with _components_lock:
+        cached = _components.get(key)
+        if cached is not None:
+            _components.move_to_end(key)
+            evicted.append(built[0])
+            result = cached
+        else:
+            while len(_components) >= MAX_CACHED_COMPONENTS:
+                _, (evicted_runtime, _) = _components.popitem(last=False)
+                evicted.append(evicted_runtime)
+            _components[key] = built
+            result = built
+    for runtime in evicted:
+        _retire_runtime(runtime)
+    return result
 
 
 def _subscription_chat_default_id(catalog: dict[str, Any]) -> str | None:
@@ -366,11 +574,17 @@ def get_agent_capabilities() -> dict[str, Any]:
 
 def reload_agent_components() -> None:
     user_id = current_user_id()
-    if user_id is None:
-        _components.clear()
-        return
-    for key in [item for item in _components if item[0] == user_id]:
-        del _components[key]
+    retired: list[AgentRuntime] = []
+    with _components_lock:
+        if user_id is None:
+            retired = [runtime for runtime, _ in _components.values()]
+            _components.clear()
+        else:
+            for key in [item for item in _components if item[0] == user_id]:
+                runtime, _ = _components.pop(key)
+                retired.append(runtime)
+    for runtime in retired:
+        _retire_runtime(runtime)
 
 
 get_agent_runtime.cache_clear = reload_agent_components

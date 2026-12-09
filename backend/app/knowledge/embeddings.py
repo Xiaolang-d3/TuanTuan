@@ -4,6 +4,9 @@ import hashlib
 import math
 import os
 import re
+import threading
+from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -83,7 +86,7 @@ class FastEmbedEmbedder:
         return result
 
     def embed(self, text: str) -> list[float]:
-        return self.embed_many([text])[0]
+        return _cached_embed(self, text, lambda value: self.embed_many([value])[0])
 
     def embed_many(self, texts: list[str]) -> list[list[float]]:
         if not texts:
@@ -104,6 +107,9 @@ class FastEmbedEmbedder:
 
 
 _current: Embedder | None = None
+_EMBED_CACHE_MAX_SIZE = 256
+_embed_cache_lock = threading.Lock()
+_embed_cache: OrderedDict[tuple[int, str, str, int, str], list[float]] = OrderedDict()
 
 
 def dimensions_for(model: str) -> int:
@@ -141,7 +147,9 @@ def get_embedder() -> Embedder:
 
 def set_embedder(embedder: Embedder | None) -> None:
     global _current
-    _current = embedder
+    with _embed_cache_lock:
+        _current = embedder
+        _embed_cache.clear()
 
 
 def reset_embedder() -> None:
@@ -164,7 +172,26 @@ def build_embedder() -> Embedder:
 
 
 def embed_text(text: str) -> list[float]:
-    return get_embedder().embed(text)
+    embedder = get_embedder()
+    if isinstance(embedder, FastEmbedEmbedder):
+        return embedder.embed(text)
+    return _cached_embed(embedder, text, embedder.embed)
+
+
+def _cached_embed(embedder: Embedder, text: str, compute: Callable[[str], list[float]]) -> list[float]:
+    key = (id(embedder), embedder.spec.backend, embedder.spec.model, embedder.spec.processing_version, text)
+    with _embed_cache_lock:
+        cached = _embed_cache.get(key)
+        if cached is not None:
+            _embed_cache.move_to_end(key)
+            return list(cached)
+    vector = list(compute(text))
+    with _embed_cache_lock:
+        _embed_cache[key] = vector
+        _embed_cache.move_to_end(key)
+        while len(_embed_cache) > _EMBED_CACHE_MAX_SIZE:
+            _embed_cache.popitem(last=False)
+    return list(vector)
 
 
 def _hash_embed(text: str, dimensions: int) -> list[float]:

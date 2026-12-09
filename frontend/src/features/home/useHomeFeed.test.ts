@@ -367,4 +367,69 @@ describe("useHomeFeed", () => {
     expect(fetchJson).toHaveBeenCalledTimes(3);
     expect(result.current.notice).toBe("已开始生成今日日报");
   });
+
+  it("pauses polling when enabled becomes false without wiping loaded feed and resumes when re-enabled", async () => {
+    const initial = snapshot({ refreshing: true });
+    const finished = snapshot({ refreshing: false, last_synced_at: "2026-10-08T10:00:00Z" });
+    const fetchJson = mockClient()
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(finished);
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) => useHomeFeed(fetchJson, enabled),
+      { initialProps: { enabled: true } }
+    );
+    await settle();
+    expect(result.current.feed).toEqual(initial);
+    expect(result.current.loading).toBe(false);
+    expect(vi.getTimerCount()).toBe(1);
+
+    rerender({ enabled: false });
+    expect(result.current.feed).toEqual(initial);
+    expect(result.current.loading).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(fetchJson).toHaveBeenCalledTimes(1);
+
+    rerender({ enabled: true });
+    expect(vi.getTimerCount()).toBe(1);
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(fetchJson).toHaveBeenCalledTimes(2);
+    expect(result.current.feed).toEqual(finished);
+    expect(result.current.refreshing).toBe(false);
+  });
+
+  it("pauses polling when document becomes hidden and resumes when visible again", async () => {
+    let hidden = false;
+    const originalHidden = Object.getOwnPropertyDescriptor(document, "hidden");
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+    try {
+      const initial = snapshot({ digest: digestBlock({ status: "generating", profile_id: "p1" }) });
+      const ready = snapshot({ digest: digestBlock({ status: "ready", profile_id: "p1", overview: "完成" }) });
+      const fetchJson = mockClient()
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValueOnce(ready);
+      const { result } = renderHook(() => useHomeFeed(fetchJson, true));
+      await settle();
+      expect(vi.getTimerCount()).toBe(1);
+
+      hidden = true;
+      act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+      expect(vi.getTimerCount()).toBe(0);
+
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(fetchJson).toHaveBeenCalledTimes(1);
+
+      hidden = false;
+      act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+      expect(vi.getTimerCount()).toBe(1);
+
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(fetchJson).toHaveBeenCalledTimes(2);
+      expect(result.current.feed?.digest.status).toBe("ready");
+    } finally {
+      if (originalHidden) Object.defineProperty(document, "hidden", originalHidden);
+      else delete (document as { hidden?: boolean }).hidden;
+    }
+  });
 });

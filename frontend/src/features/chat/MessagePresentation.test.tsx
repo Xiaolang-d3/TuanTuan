@@ -1,8 +1,40 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { AssistantRuntimeProvider, ThreadPrimitive, useExternalStoreRuntime, type ThreadMessageLike } from "@assistant-ui/react";
+import { useCallback, type ComponentProps } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { ChatContextChips, ResearchPanel } from "./MessagePresentation";
+import { ChatContextChips, ChatTurn, ResearchPanel, RunProcess } from "./MessagePresentation";
+import type { ChatImageProposalServices, ChatMessage } from "./types";
 
-afterEach(cleanup);
+const turnSpy = vi.hoisted(() => ({
+  markdownCalls: [] as string[],
+  proposalCalls: [] as string[]
+}));
+
+vi.mock("./ChatMarkdown", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ChatMarkdown")>();
+  const ActualMarkdown = actual.MarkdownContent;
+  return {
+    ...actual,
+    MarkdownContent: (props: ComponentProps<typeof ActualMarkdown>) => {
+      turnSpy.markdownCalls.push(props.children);
+      return <ActualMarkdown {...props} />;
+    }
+  };
+});
+
+vi.mock("./ImageProposal", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ImageProposal")>();
+  const ActualProposal = actual.ImageProposal;
+  return {
+    ...actual,
+    ImageProposal: (props: ComponentProps<typeof ActualProposal>) => {
+      turnSpy.proposalCalls.push(props.proposal.request_id);
+      return <ActualProposal {...props} />;
+    }
+  };
+});
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it("does not reserve composer space for saved materials alone", () => {
   const view = render(<ChatContextChips context={{ sourceLabel: "阅读笔记", analysisLabel: null }} />);
@@ -55,4 +87,140 @@ it("keeps selected sources compact when switching citations and reopening the pa
   view.rerender(<ResearchPanel {...props} selectedSource={0} />);
   expect(screen.getByRole("link", { name: "公开资料" })).toBeVisible();
   expect(screen.queryByRole("article")).not.toBeInTheDocument();
+});
+
+it("skips re-rendering historical ChatTurn during active streaming and wrapper-only imageProposals updates", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.defineProperty(HTMLElement.prototype, "scrollTo", { configurable: true, value: vi.fn() });
+  turnSpy.markdownCalls = [];
+  turnSpy.proposalCalls = [];
+
+  const apiA = { task: vi.fn(() => new Promise<never>(() => {})) };
+  const apiB = { task: vi.fn(() => new Promise<never>(() => {})) };
+
+  const historicalTurn: ChatMessage = {
+    id: 101,
+    role: "assistant",
+    content: "历史已定稿回答",
+    created_at: "2026-10-08T00:00:00Z",
+    payload: { image_proposal: { request_id: "req-1", prompt: "cat" } }
+  };
+  const secondTurn: ChatMessage = {
+    id: 102,
+    role: "user",
+    content: "继续",
+    created_at: "2026-10-08T00:00:01Z"
+  };
+  const streamingTurn: ChatMessage = {
+    id: -1,
+    role: "assistant",
+    content: "第一段",
+    created_at: "2026-10-08T00:00:02Z"
+  };
+
+  function ThreadHarness({ messages, chatBusy, imageProposals }: {
+    messages: ChatMessage[];
+    chatBusy: boolean;
+    imageProposals?: ChatImageProposalServices;
+  }) {
+    const convertMessage = useCallback((msg: ChatMessage): ThreadMessageLike => ({
+      id: String(msg.id),
+      role: msg.role,
+      content: [{ type: "text", text: msg.content }],
+      createdAt: new Date(msg.created_at),
+      metadata: { custom: { source: msg } }
+    }), []);
+    const runtime = useExternalStoreRuntime({ messages, convertMessage, isRunning: chatBusy, onNew: async () => {} });
+    return (
+      <AssistantRuntimeProvider runtime={runtime}>
+        <ThreadPrimitive.Root>
+          <ThreadPrimitive.Viewport autoScroll={false}>
+            <ThreadPrimitive.Messages>
+              {({ message }) => <ChatTurn state={message} chatBusy={chatBusy} imageProposals={imageProposals} />}
+            </ThreadPrimitive.Messages>
+          </ThreadPrimitive.Viewport>
+        </ThreadPrimitive.Root>
+      </AssistantRuntimeProvider>
+    );
+  }
+
+  const view = render(
+    <ThreadHarness
+      messages={[historicalTurn, secondTurn, streamingTurn]}
+      chatBusy
+      imageProposals={{ api: apiA, onOpenHistory: vi.fn() }}
+    />
+  );
+
+  expect(turnSpy.markdownCalls).toContain("历史已定稿回答");
+  expect(turnSpy.markdownCalls).toContain("第一段");
+  expect(turnSpy.proposalCalls).toContain("req-1");
+
+  turnSpy.markdownCalls = [];
+  turnSpy.proposalCalls = [];
+
+  view.rerender(
+    <ThreadHarness
+      messages={[historicalTurn, secondTurn, { ...streamingTurn, content: "第一段第二段" }]}
+      chatBusy
+      imageProposals={{ api: apiA, onOpenHistory: vi.fn() }}
+    />
+  );
+
+  await screen.findByText("第一段第二段");
+  expect(turnSpy.markdownCalls).toEqual(["第一段第二段"]);
+  expect(turnSpy.proposalCalls).toEqual([]);
+
+  view.rerender(
+    <ThreadHarness
+      messages={[historicalTurn, secondTurn, { ...streamingTurn, content: "第一段第二段" }]}
+      chatBusy
+      imageProposals={{ api: apiB, onOpenHistory: vi.fn() }}
+    />
+  );
+
+  await waitFor(() => expect(turnSpy.proposalCalls).toContain("req-1"));
+});
+
+it("updates RunProcess trace entries when an earlier event status changes", () => {
+  const view = render(
+    <RunProcess
+      streaming
+      agent={{
+        provider: "test",
+        platform: "local",
+        rounds: 1,
+        status: "done",
+        events: [
+          { round: 1, tool_call_id: "t1", tool_name: "search_library", status: "running", message: "正在检索资料" },
+          { round: 1, tool_call_id: "t2", tool_name: "search_public_web", status: "running", message: "正在联网检索" }
+        ]
+      }}
+    />
+  );
+
+  const toggle = screen.getByRole("button", { name: /思考与执行过程/ });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+  view.rerender(
+    <RunProcess
+      streaming
+      agent={{
+        provider: "test",
+        platform: "local",
+        rounds: 1,
+        status: "done",
+        events: [
+          { round: 1, tool_call_id: "t1", tool_name: "search_library", status: "failed", message: "资料检索失败" },
+          { round: 1, tool_call_id: "t2", tool_name: "search_public_web", status: "running", message: "正在联网检索" }
+        ]
+      }}
+    />
+  );
+
+  const list = screen.getByRole("list", { name: "任务过程" });
+  expect(within(list).getByText("资料检索失败")).toBeInTheDocument();
+  expect(within(list).getByText("正在联网检索")).toBeInTheDocument();
 });

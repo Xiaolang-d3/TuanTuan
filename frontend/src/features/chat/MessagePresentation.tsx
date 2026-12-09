@@ -3,8 +3,9 @@ import "./research-sources.css";
 import { MarkdownContent, SourceFavicon, sourceDomain, type WebSource } from "./ChatMarkdown";
 export type { WebSource } from "./ChatMarkdown";
 import type { AgentRunResult, ChatAttachment, ChatClarification, ChatImageProposalServices, ChatMessage, ChatSessionContext } from "./types";
+import type { LocalEvidence } from "./local-evidence";
 import { ImageProposal } from "./ImageProposal";
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "../../components/ui/Trace";
 import { searchMetadataFromAgent, type SearchMetadata } from "./searchMetadata";
 import { webSearchTopicLabels } from "./webSearchOptions";
@@ -15,7 +16,7 @@ import { GeneratedImage, GeneratedImageActions, ProposalGalleryContext } from ".
 import { ImageGenerationProgress } from "./ImageGenerationProgress";
 import { copyMessageText, MessageCopyInProgressError } from "./messageCopy";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
-import { ActionBarPrimitive, ComposerPrimitive, MessagePrimitive, type AppendMessage, type MessageState } from "@assistant-ui/react";
+import { ActionBarPrimitive, ComposerPrimitive, MessagePrimitive, type AppendMessage, type ThreadPrimitive } from "@assistant-ui/react";
 import { ArrowUp, BookOpen, Check, CheckCircle2, ChevronRight, Circle, CircleAlert, CircleHelp, Copy, FolderPlus, LoaderCircle, Minus, Pencil, RefreshCw, Search, Trash2, X } from "lucide-react";
 import "./approval-card.css";
 
@@ -469,7 +470,8 @@ export function ComposerClarification({
   onChoose: (text: string) => void;
   onCancel: () => void;
 }) {
-  return <ApprovalChoices key={JSON.stringify(clarification)} clarification={clarification} busy={busy} onChoose={onChoose} onCancel={onCancel} />;
+  const clarificationKey = `${clarification.question}\0${clarification.allowCustom ? "1" : "0"}\0${clarification.options.map((option) => `${option.id}:${option.label}:${option.send}`).join("\0")}`;
+  return <ApprovalChoices key={clarificationKey} clarification={clarification} busy={busy} onChoose={onChoose} onCancel={onCancel} />;
 }
 
 function ApprovalChoices({ clarification, busy, onChoose, onCancel }: Parameters<typeof ComposerClarification>[0]) {
@@ -681,9 +683,32 @@ function SearchMetadataContent({ metadata }: { metadata: SearchMetadata[] }) {
   </span>)}</>;
 }
 
-export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: {
-  state: MessageState; chatBusy: boolean; stopping?: boolean; imageProposals?: ChatImageProposalServices;
-}) {
+const EMPTY_LOCAL_EVIDENCE: LocalEvidence[] = [];
+
+type ThreadMessageState = Parameters<Exclude<ComponentProps<typeof ThreadPrimitive.Messages>["children"], undefined>>[0]["message"];
+
+type ChatTurnProps = {
+  state: ThreadMessageState;
+  chatBusy: boolean;
+  stopping?: boolean;
+  imageProposals?: ChatImageProposalServices;
+};
+
+function areChatTurnPropsEqual(prev: ChatTurnProps, next: ChatTurnProps): boolean {
+  const prevSource = prev.state.metadata.custom.source as ChatMessage | undefined;
+  const nextSource = next.state.metadata.custom.source as ChatMessage | undefined;
+  if (prevSource !== nextSource) return false;
+  if (prev.state.isLast !== next.state.isLast) return false;
+  if (prev.state.composer.isEditing !== next.state.composer.isEditing) return false;
+  const prevActive = Boolean((prev.chatBusy && prevSource && prevSource.id < 0) || prevSource?.payload?.image_edit_pending);
+  const nextActive = Boolean((next.chatBusy && nextSource && nextSource.id < 0) || nextSource?.payload?.image_edit_pending);
+  if (prevActive !== nextActive) return false;
+  if (nextActive && Boolean(prev.stopping) !== Boolean(next.stopping)) return false;
+  if (prev.imageProposals?.api !== next.imageProposals?.api) return false;
+  return true;
+}
+
+export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: ChatTurnProps) {
   const researchPanel = useContext(ResearchPanelActionsContext);
   const quoteSelection = useContext(QuoteSelectionContext);
   const deleteTurn = useContext(DeleteTurnContext);
@@ -696,6 +721,12 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
   const loadThumbnail = useContext(AttachmentThumbnailContext);
   const publishGallery = useContext(ProposalGalleryContext);
   useEffect(() => { setQuoted(""); }, [source?.id]);
+  const agent = source?.payload?.agent;
+  const webSources = useMemo(() => webSourcesFromAgent(agent), [agent?.events]);
+  const localEvidence = useMemo(() => agent?.evidence ?? EMPTY_LOCAL_EVIDENCE, [agent?.evidence]);
+  const openResearch = useCallback((selectedSource?: number) => {
+    researchPanel?.openDetails(agent, webSources, selectedSource);
+  }, [researchPanel, agent, webSources]);
   if (!source) return null;
   const attachments = source.payload?.attachments ?? [];
   const modelSelection = source.payload?.agent?.model_selection ?? source.payload?.model_selection;
@@ -706,7 +737,6 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
     (event) => event.tool_name === "agent_thinking"
   );
   const isActiveAssistant = (chatBusy && source.id < 0) || !!source.payload?.image_edit_pending;
-  const agent = source.payload?.agent;
   const proposal = source.payload?.image_proposal;
   const currentProposal = proposalResult?.requestId === proposal?.request_id ? proposalResult : undefined;
   const proposalAssets = currentProposal?.assets ?? [];
@@ -742,11 +772,6 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
     seenAssets.add(id);
     return <GeneratedImage key={id} asset={asset} prompt={agent?.image_generation_prompt} onPreviewReadyChange={updatePreviewReady} />;
   };
-  const webSources = webSourcesFromAgent(source.payload?.agent);
-  const localEvidence = source.payload?.agent?.evidence ?? [];
-  const openResearch = (selectedSource?: number) => {
-    researchPanel?.openDetails(source.payload?.agent, webSources, selectedSource);
-  };
 
   function captureSelection(event: MouseEvent<HTMLDivElement>) {
     const target = event.target instanceof Element ? event.target : null;
@@ -779,7 +804,7 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
             </>}
             {source.id > 0 && !isActiveAssistant && (!agent || agent.status === "done") && proposal && imageProposals ? (
               <ImageProposal
-                key={JSON.stringify([source.id, proposal.request_id])}
+                key={`${source.id}:${proposal.request_id}`}
                 proposal={proposal}
                 onAssets={(items, durationMs) => {
                   setProposalResult({ requestId: proposal.request_id, assets: items, durationMs });
@@ -835,4 +860,4 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
       </div>
     </MessagePrimitive.Root>
   );
-}
+}, areChatTurnPropsEqual);
