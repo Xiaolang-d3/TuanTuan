@@ -208,7 +208,7 @@ function ProjectView({ fetchJson, id, startChat = false, onSelect, onOpen, model
       <div><h1><FolderKanban size={22} aria-hidden="true"/>{id ? detail?.name || "项目详情" : "我的项目"}</h1>
         {detail && <><p>状态：{detail.status === "archived" ? "已归档" : "进行中"}</p>
           <p>默认对话模型：{savedModel?.label ?? (selectedModelId ? (modelLoading ? "正在读取…" : modelError ? "未能读取模型" : "原模型不可用，使用账户默认模型") : "使用账户默认模型")}</p></>}
-        <p>{id ? detail?.description || "把相关创作和资料放在一起，来源仍保留在原处。" : "把对话、图片、文档、PPT 和资料关联到同一个项目。"}</p></div>
+        <p>{id ? detail?.description || "把相关创作和资料放在一起，来源仍保留在原处。" : "把对话、图片、PPT 和资料关联到同一个项目。"}</p></div>
       {!id && !form && <ActionButton onClick={() => setForm({ name: "", description: "", modelId: "" })}><Plus size={16} aria-hidden="true"/>新建项目</ActionButton>}
       {detail && !form && !confirmDelete && <div className="projects-actions">
         {detail.status === "active" && !startingChat && <ActionButton disabled={busy || conversationBusy} onClick={() => { retrySources(); setStartingChat(true); }}><Plus size={16} aria-hidden="true"/>新建项目对话</ActionButton>}

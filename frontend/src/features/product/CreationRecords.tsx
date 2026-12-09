@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, FileText, History, Image, MessageCircle, Presentation, X } from "lucide-react";
+import { ArrowRight, History, Image, MessageCircle, Presentation, X } from "lucide-react";
 import { ActionButton } from "../../components/ui/ActionButton";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { creationKinds, readCreationRecords, type CreationKind, type CreationRecord, type FetchCreationJson } from "./creationRecordsApi";
@@ -7,7 +7,7 @@ import { createImageStudioApi, type ImageStudioApi } from "./imageStudioApi";
 import { StudioThumb } from "./StudioMedia";
 import "./CreationRecords.css";
 
-const icons = { chat: MessageCircle, image: Image, document: FileText, presentation: Presentation };
+const icons = { chat: MessageCircle, image: Image, presentation: Presentation };
 const statuses: Record<string, string> = {
   active: "进行中", archived: "已归档", queued: "排队中", running: "进行中", done: "已完成",
   succeeded: "已完成", completed: "已完成", failed: "失败", uncertain: "结果待确认",
@@ -91,7 +91,7 @@ function CreationRecords({ fetchJson, thumbnail, onOpen }: Props & { thumbnail: 
       const status = record.status ? statuses[record.status] : null;
       return <li key={`${record.kind}:${record.id}`}>
         <button type="button" className="creation-records-row" onClick={() => onOpen(record)}>
-          {record.kind === "image" || record.kind === "document" ? <span className="creation-records-media" aria-hidden="true">
+          {record.kind === "image" ? <span className="creation-records-media" aria-hidden="true">
             {record.thumbnail_asset_id ? <StudioThumb id={record.thumbnail_asset_id} load={thumbnail} showPlaceholderText={false} /> : <Icon size={20} />}
           </span> : <Icon size={17} aria-hidden="true" />}
           <span className="creation-records-copy"><strong title={record.title}>{record.title}</strong>

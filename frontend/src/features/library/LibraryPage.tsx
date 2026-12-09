@@ -50,7 +50,6 @@ import "./library-architecture.css";
 
 type Props = {
   documentReviewService?: DocumentReviewService;
-  onOpenDocuments?: () => void;
   initialSourceId?: number | null;
   onInitialSourceConsumed?: () => void;
   editor: LibraryEditor;
@@ -678,7 +677,6 @@ export function LibraryPage(props: Props) {
               onClick={(event) => { event.stopPropagation(); setMenu(menu === "workspace" ? null : "workspace"); }}><MoreHorizontal size={20} /></button>
             {menu === "workspace" && <div className="fl-menu">
               <button type="button" onClick={() => { setArea("files"); setToolsOpen(!toolsOpen); setMenu(null); }}><Search size={16} />{toolsOpen ? "收起搜索与筛选" : "搜索与筛选"}</button>
-                {props.onOpenDocuments ? <button type="button" onClick={() => { setMenu(null); props.onOpenDocuments?.(); }}><FileText size={16} />文档成果</button> : null}
                 <button type="button" onClick={() => show("preferences")}><Settings size={16} />文件库设置</button>
             </div>}
           </div>

@@ -7,7 +7,7 @@ import { AssetOriginalContext, LatestGeneratedImageContext, ProposalGalleryConte
 import { AttachmentThumbnailContext } from "../features/chat/HistoryAttachment";
 import { DeleteTurnContext, QuoteSelectionContext, ResearchPanel, ResearchPanelActionsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
 import { ResultDialog } from "../features/chat/ResultDialog";
-import { DocumentActionsContext, ResultActionsContext } from "../features/chat/result-types";
+import { ResultActionsContext } from "../features/chat/result-types";
 import type { AgentRunResult, ChatClarification, ChatClarificationOption, ChatMessage, ChatWorkspaceProps } from "../features/chat/types";
 import { PresentationChat } from "../features/extensions/PresentationChat";
 import { ChatComposer } from "./chat-workspace/ChatComposer";
@@ -102,7 +102,6 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       <AssetOriginalContext.Provider value={props.onLoadAttachment}>
       <AttachmentThumbnailContext.Provider value={props.onLoadAttachmentThumbnail}>
       <ResultActionsContext.Provider value={props.onLoadResults ? (messageId, selector, saving) => setResultSelection({ messageId, selector, saving }) : null}>
-      <DocumentActionsContext.Provider value={props.onEditDocument ?? (props.documentService && conversationId && props.onLoadResults ? messageId => setResultSelection({ messageId, selector: "answer", editing: true }) : null)}>
       <ThreadPrimitive.Root className="chat-main">
         <header className="chat-session-header" aria-label="对话操作栏">
           {projectContext && <details key={conversationId} className="chat-project-scope">
@@ -215,8 +214,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
         streaming={props.chatBusy && activeResearch.agent === props.latestAgent}
         onClose={() => closeResearchDetails()}
       />
-      {resultSelection ? <ResultDialog key={resultSelection.messageId} {...resultSelection} conversationId={conversationId ?? undefined} services={props} onClose={() => setResultSelection(null)} /> : null}
-      </DocumentActionsContext.Provider>
+      {resultSelection ? <ResultDialog key={resultSelection.messageId} {...resultSelection} services={props} onClose={() => setResultSelection(null)} /> : null}
       </ResultActionsContext.Provider>
       </AttachmentThumbnailContext.Provider>
       </AssetOriginalContext.Provider>

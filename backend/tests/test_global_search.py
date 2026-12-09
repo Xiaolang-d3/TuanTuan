@@ -56,11 +56,6 @@ def _seed_all(conn):
         "VALUES (?, 102, '', ?, ?, '2026-01-03 00:00:00.125')",
         [("image", "private-image-prompt needle", "running"), ("removed", "private-removed needle", "done")],
     )
-    conn.execute("INSERT INTO authored_documents (id, conversation_id, message_id, title) VALUES ('doc', 101, 901, 'needle 文档标题')")
-    conn.execute(
-        "INSERT INTO authored_document_versions (document_id, version, markdown, evidence_json, citations_json, created_at) "
-        "VALUES ('doc', 1, '# needle 文档标题' || char(10) || 'private-markdown', '[]', '[]', '2026-01-04 00:00:00')"
-    )
     conn.executemany(
         "INSERT INTO background_jobs (id, kind, idempotency_key, request_hash, request_json, snapshot_json, status, updated_at) "
         "VALUES (?, ?, ?, '', ?, '{}', 'succeeded', '2026-01-05 00:00:00')",
@@ -79,7 +74,7 @@ def _seed_all(conn):
     )
     conn.execute(
         "INSERT INTO final_works (id, kind, source_id, source_version, filename, media_type, size, payload, created_at) "
-        "VALUES ('final-work', 'document', 'doc', 1, 'needle 定稿.docx', 'text/plain', 1, x'41', '2026-01-08 00:00:00')"
+        "VALUES ('final-work', 'presentation', 'deck', 1, 'needle 定稿.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 1, x'41', '2026-01-08 00:00:00')"
     )
     _put_source(conn, 202, "项目资料", redacted="private-redacted-example needle", updated_at="2026-01-08 00:00:00")
 
@@ -105,17 +100,16 @@ def test_search_all_kinds_isolated_and_metadata_only(accounts):
     assert second["has_more"] is False
     items = first["items"] + second["items"]
     assert [(row["kind"], row["id"], row["title"], row["status"]) for row in items] == [
-        ("final_work", "final-work", "needle 定稿.docx", None),
+        ("final_work", "final-work", "needle 定稿.pptx", None),
         ("knowledge", "202", "项目资料", None),
         ("image_work", "image-work", "needle 归档图片", None),
         ("project", "project", "项目名称", "archived"),
         ("presentation", "deck", "演示文稿", "succeeded"),
-        ("document", "doc", "needle 文档标题", None),
         ("image", "image", "图片创作", "uncertain"),
         ("chat", "101", "方案对话", "active"),
     ]
     assert all(set(row) == {"kind", "id", "title", "updated_at", "conversation_id", "status"} for row in items)
-    assert [row["conversation_id"] for row in items] == [None, None, None, None, 101, 101, 102, 101]
+    assert [row["conversation_id"] for row in items] == [None, None, None, None, 101, 102, 101]
     assert items[-1]["updated_at"] == "2026-01-02T00:00:00.000Z"
     assert "private-" not in json.dumps(items)
     for row in items:
@@ -156,12 +150,9 @@ def test_search_hides_private_derived_titles_and_matches_literals(accounts):
         conn.execute("INSERT INTO conversations(id, title, summary) VALUES (101, 'private first message', 'private-summary-only')")
         conn.execute("INSERT INTO chat_messages(id, conversation_id, role, content) VALUES (901, 101, 'user', '  private first\nmessage ')")
         conn.execute("INSERT INTO chat_messages(conversation_id, role, content) VALUES (101, 'system', 'private-system-only')")
-        conn.execute("INSERT INTO authored_documents(id, conversation_id, message_id, title) VALUES ('doc', 101, 901, 'private paragraph')")
-        conn.execute("INSERT INTO authored_document_versions(document_id, version, markdown, evidence_json, citations_json) VALUES ('doc', 1, 'private paragraph', '[]', '[]')")
         conn.execute("INSERT INTO projects(id, name) VALUES ('label', 'Straße 100%_[草案] api_key=private000')")
 
     assert _search(owner, "private first", kind="chat")["items"][0]["title"] == "对话"
-    assert _search(owner, "private paragraph", kind="document")["items"][0]["title"] == "文档"
     assert not _search(owner, "private-system-only")["items"]
     assert not _search(owner, "private-summary-only")["items"]
     project = _search(owner, "STRASSE 100%_[草案]")["items"][0]
@@ -173,7 +164,7 @@ def test_search_hides_private_derived_titles_and_matches_literals(accounts):
 def test_search_validates_bounds_without_echoing_queries(accounts):
     owner, _, _ = accounts
     assert _search(owner, " \t\u3000 ") == {"items": [], "has_more": False}
-    for params in ({}, {"q": "secret" * 40}, {"q": "search", "kind": "private-invalid"},
+    for params in ({}, {"q": "secret" * 40}, {"q": "search", "kind": "private-invalid"}, {"q": "search", "kind": "document"},
                    {"q": "search", "limit": 0}, {"q": "search", "limit": 51},
                    {"q": "search", "offset": -1}, {"q": "search", "offset": 10_001}):
         response = owner.get("/search", params=params)

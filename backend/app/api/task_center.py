@@ -23,7 +23,6 @@ _TITLES = {
     "ppt.generate": "PPT 制作",
     "ppt.quick_generate": "快速生成 PPT",
     "document.review": "文档审阅",
-    "document.export": "文档导出",
     "library.source_backfill": "资料正文提取",
     "image.generate": "图片生成",
     "image.edit": "图片编辑",
@@ -64,14 +63,13 @@ WITH jobs AS (
            CAST(c.id AS TEXT) AS source_id,
            j.revision AS revision
     FROM background_jobs j
-    LEFT JOIN authored_documents d ON j.kind='document.export'
-         AND d.id=json_extract(j.request_json, '$.document_id')
     LEFT JOIN attachments a ON j.kind='library.source_backfill'
          AND json_extract(j.request_json, '$.source_kind')='attachment'
          AND a.id=json_extract(j.request_json, '$.source_key')
-    LEFT JOIN conversations c ON c.id=coalesce(d.conversation_id, a.conversation_id,
+    LEFT JOIN conversations c ON c.id=coalesce(a.conversation_id,
         CASE WHEN json_type(j.request_json, '$.conversation_id')='integer'
              THEN json_extract(j.request_json, '$.conversation_id') END)
+    WHERE j.kind <> 'document.export'
 ), studio AS (
     SELECT t.id, CASE WHEN t.source_asset_id IS NOT NULL OR EXISTS (
                     SELECT 1 FROM chat_image_proposals p JOIN chat_messages u ON u.id=p.user_message_id

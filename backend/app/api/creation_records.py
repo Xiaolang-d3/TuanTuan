@@ -8,7 +8,7 @@ from ..chat.studio_generate import current_task_id
 from ..db import connect
 
 router = APIRouter()
-CreationKind = Literal["chat", "image", "document", "presentation"]
+CreationKind = Literal["chat", "image", "presentation"]
 
 
 class CreationRecord(BaseModel):
@@ -60,13 +60,6 @@ _SOURCES = {
                (SELECT a.id FROM chat_image_assets a WHERE a.operation_id = t.id ORDER BY a.rowid LIMIT 1) AS thumbnail_asset_id
         FROM image_studio_tasks t
         WHERE t.status <> 'done' OR EXISTS (SELECT 1 FROM chat_image_assets a WHERE a.operation_id = t.id)
-    """,
-    "document": f"""
-        SELECT 'document' AS kind, d.id, COALESCE(NULLIF(d.title, ''), '文档') AS title,
-               strftime('{_UTC}', COALESCE(v.created_at, d.created_at)) AS updated_at,
-               d.conversation_id, NULL AS status, NULL AS thumbnail_asset_id
-        FROM authored_documents d
-        LEFT JOIN authored_document_versions v ON v.document_id = d.id AND v.version = d.latest_version
     """,
     "presentation": f"""
         SELECT 'presentation' AS kind, j.id,

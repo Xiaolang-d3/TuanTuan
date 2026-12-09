@@ -48,15 +48,14 @@ def test_task_center_jobs_are_private_prioritized_and_pageable(clients):
     assert anonymous.headers["cache-control"] == "no-store"
     with use_workspace(owner_id, ensure_workspace(owner_id)), db.connect() as conn:
         cid = _conversation(conn)
-        mid = conn.execute("INSERT INTO chat_messages(conversation_id,role,content) VALUES (?,'assistant',?)", (cid, PRIVATE)).lastrowid
-        conn.execute("INSERT INTO authored_documents(id,conversation_id,message_id,title) VALUES ('doc',?,?,?)", (cid, mid, PRIVATE))
         conn.execute(
             """INSERT INTO attachments (id,conversation_id,kind,object_key,original_filename,content_type,size_bytes,sha256)
                VALUES ('attachment',?,'file','test/file','private.txt','text/plain',1,'hash')""", (cid,),
         )
         _job(conn, "waiting", "ppt.generate", "waiting_user", {"conversation_id": cid}, updated_at="2024-01-01 00:00:00")
         _job(conn, "queued", "document.review", "queued", {"conversation_id": 9999})
-        _job(conn, "running", "document.export", "running", {"document_id": "doc"})
+        _job(conn, "running", "ppt.quick_generate", "running", {"conversation_id": cid})
+        _job(conn, "legacy-export", "document.export", "running", {"document_id": "doc"})
         _job(conn, "cancelled", "ppt.quick_generate", "cancelled", {"conversation_id": cid})
         _job(conn, "failed", "document.review", "failed")
         _job(conn, "interrupted", "library.source_backfill", "interrupted", {"source_kind": "attachment", "source_key": "attachment"})

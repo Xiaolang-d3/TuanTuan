@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Archive, ArrowRight, Download, FileText, Presentation } from "lucide-react";
+import { Archive, ArrowRight, Download, Presentation } from "lucide-react";
 import { ActionButton } from "../../components/ui/ActionButton";
 import { createImageStudioApi, type StudioWork } from "./imageStudioApi";
 import { readCreationRecords, type CreationRecord } from "./creationRecordsApi";
-import type { DocumentSummary } from "../chat/document-service";
 import type { ChatAttachment } from "../chat/types";
 import { createFinalWorksApi, type FinalWork } from "./finalWorksApi";
 import { downloadBlob } from "../chat/result-files";
@@ -14,18 +13,17 @@ import "./ImageWorkspace.css";
 import { layoutImageHistory } from "./imageHistoryLayout";
 import "./WorksPage.css";
 
-const filters = { image: "图片", document: "文档", presentation: "演示文稿" } as const;
+const filters = { image: "图片", presentation: "演示文稿" } as const;
 type WorkFilter = keyof typeof filters;
-/** 作品来源：archived 为手动存档的定稿，generated 为生成图片，record 为对话中产出的文档或演示文稿。 */
+/** 作品来源：archived 为手动存档的定稿，generated 为生成图片，record 为对话中产出的演示文稿。 */
 type GalleryWork = (FinalWork & { origin: "archived" })
   | { origin: "archived"; id: string; kind: "image"; filename: string; created_at: string; image: StudioWork }
   | { origin: "generated"; id: string; kind: "image"; filename: string; created_at: string; asset: ChatAttachment }
-  | { origin: "record"; id: string; kind: "document" | "presentation"; filename: string; created_at: string; conversation_id: number | null };
-type WorkSource = "images" | "files" | "generated" | "documents" | "presentations";
-const sources: WorkSource[] = ["images", "files", "generated", "documents", "presentations"];
+  | { origin: "record"; id: string; kind: "presentation"; filename: string; created_at: string; conversation_id: number | null };
+type WorkSource = "images" | "files" | "generated" | "presentations";
+const sources: WorkSource[] = ["images", "files", "generated", "presentations"];
 const sourcesByKind: Record<WorkFilter, WorkSource[]> = {
   image: ["images", "generated"],
-  document: ["documents", "files"],
   presentation: ["presentations", "files"],
 };
 const idle = () => Object.fromEntries(sources.map(key => [key, ""])) as Record<WorkSource, string>;
@@ -87,8 +85,8 @@ function FileDetail({ work, api, close }: { work: FinalWork; api: ReturnType<typ
 }
 
 /**
- * 我的作品：集中展示生成的图片、文档、演示文稿与手动存档的定稿。
- * onOpenRecord 打开对话中产出的文档或演示文稿的来源。
+ * 我的作品：集中展示生成的图片、演示文稿与手动存档的定稿。
+ * onOpenRecord 打开对话中产出的演示文稿来源。
  */
 export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = true, onOpenImages, onOpenRecord, linkedWork, onCloseLinkedWork }: StudioConnection & {
   onOpenImages: () => void; onOpenRecord?: (record: Pick<CreationRecord, "kind" | "id" | "conversation_id">) => void;
@@ -99,7 +97,7 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
   const [images, setImages] = useState<StudioWork[]>([]);
   const [files, setFiles] = useState<FinalWork[]>([]);
   const [generated, setGenerated] = useState<GalleryWork[]>([]);
-  const [records, setRecords] = useState<{ documents: GalleryWork[]; presentations: GalleryWork[] }>({ documents: [], presentations: [] });
+  const [presentations, setPresentations] = useState<GalleryWork[]>([]);
   const [loading, setLoading] = useState(busy);
   const [errors, setErrors] = useState(idle);
   const [selected, setSelected] = useState<GalleryWork | null>(null);
@@ -136,10 +134,8 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
     load("generated", () => api.history({ limit: 100, status: "done", signal: controller.signal }), result => setGenerated(result.items.flatMap(task => task.assets
       .filter(asset => asset.kind === "image")
       .map(asset => ({ origin: "generated" as const, id: asset.id, kind: "image" as const, filename: asset.original_filename, created_at: task.created_at, asset })))));
-    load("documents", () => fetchJson<{ documents?: DocumentSummary[] }>("/documents", { signal: controller.signal, cache: "no-store" }), result => setRecords(current => ({ ...current,
-      documents: (result.documents ?? []).map(item => ({ origin: "record" as const, id: item.document_id, kind: "document" as const, filename: item.title || "未命名文档", created_at: item.created_at, conversation_id: item.conversation_id })) })));
-    load("presentations", () => readCreationRecords(fetchJson, { kind: "presentation", limit: 50, signal: controller.signal }), result => setRecords(current => ({ ...current,
-      presentations: result.items.filter(item => item.status === "succeeded").map(item => ({ origin: "record" as const, id: item.id, kind: "presentation" as const, filename: item.title || "未命名演示文稿", created_at: item.updated_at, conversation_id: item.conversation_id })) })));
+    load("presentations", () => readCreationRecords(fetchJson, { kind: "presentation", limit: 50, signal: controller.signal }), result => setPresentations(
+      result.items.filter(item => item.status === "succeeded").map(item => ({ origin: "record" as const, id: item.id, kind: "presentation" as const, filename: item.title || "未命名演示文稿", created_at: item.updated_at, conversation_id: item.conversation_id }))));
     return () => controller.abort();
   }, [active, ready, api, finalApi, fetchJson, retry]);
 
@@ -149,8 +145,7 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
     ...images.map(image => ({ origin: "archived" as const, id: image.id, kind: "image" as const, filename: image.asset.original_filename, created_at: image.created_at, image })),
     ...files.map(file => ({ ...file, origin: "archived" as const })),
     ...generated.filter(work => !archivedAssets.has(work.id)),
-    ...records.documents,
-    ...records.presentations,
+    ...presentations,
   ];
   const linked = linkedWork && items.find(work => work.origin === "archived" && `${work.kind === "image" ? "image_work" : "final_work"}:${work.id}` === linkedWork);
   const opened = selected ?? (linked || null);
@@ -179,14 +174,14 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
   const settled = sources.every(key => !loading[key] && !errors[key]);
 
   return <section className="studio" aria-label="我的作品">
-    <header className="studio-head works-page-head"><div><p className="studio-kicker">创作空间</p><h1>我的作品</h1><p>生成的图片、文档和演示文稿都在这里；存档的定稿独立于来源保存。</p></div><button onClick={onOpenImages}>去图片创作<ArrowRight size={15}/></button></header>
+    <header className="studio-head works-page-head"><div><p className="studio-kicker">创作空间</p><h1>我的作品</h1><p>生成的图片和演示文稿都在这里；存档的定稿独立于来源保存。</p></div><button onClick={onOpenImages}>去图片创作<ArrowRight size={15}/></button></header>
     <div className="studio-scroll" aria-busy={pending}>
       <div className="final-work-filters" role="group" aria-label="作品类型">
         {(Object.keys(filters) as WorkFilter[]).map(value => <ActionButton key={value} variant="secondary" aria-pressed={filter === value} onClick={() => { setFilter(value); setCount(24); }}>{filters[value]}</ActionButton>)}
       </div>
       {linkedWork && !linked && settled && <p role="status">关联的作品已不存在。</p>}
       {failed && <p role="alert" className="studio-error">部分作品未能读取。 <button onClick={() => setRetry(value => value + 1)}>重新加载</button></p>}
-      {pending && !visible.length ? <p role="status">正在读取作品…</p> : !failed && !visible.length ? <div className="studio-empty"><Archive/><h2>还没有{filters[filter]}</h2><p>在工作台生成图片、文档或 PPT 后，会自动出现在这里。</p></div> : null}
+      {pending && !visible.length ? <p role="status">正在读取作品…</p> : !failed && !visible.length ? <div className="studio-empty"><Archive/><h2>还没有{filters[filter]}</h2><p>在工作台生成图片或 PPT 后，会自动出现在这里。</p></div> : null}
       <div ref={gallery} className={`studio-grid${filter === "image" ? " studio-image-gallery" : ""}${layout ? " studio-image-gallery-packed" : ""}`}
         style={layout ? { height: layout.height } : undefined}>
         {tiles.map(({ work, asset, tile }) => <article className="studio-card" key={`${work.origin}:${work.kind}:${work.id}`}
@@ -194,7 +189,7 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
           <button type="button" className="studio-gallery-open" onClick={() => openWork(work)} aria-label={`打开 ${work.filename}`}>
             <span className={`studio-card-cover${work.kind === "image" ? "" : " final-work-cover"}`}>
               {work.kind === "image" ? <StudioThumb id={work.id} load={work.origin === "generated" ? api.thumbnail : api.workThumbnail} width={asset?.width} height={asset?.height}/>
-                : <>{work.kind === "document" ? <FileText size={34} aria-hidden="true"/> : <Presentation size={34} aria-hidden="true"/>}<span>{work.origin === "record" ? filters[work.kind] : work.kind === "document" ? "Markdown" : "PPTX"}</span></>}
+                : <><Presentation size={34} aria-hidden="true"/><span>{work.origin === "record" ? filters[work.kind] : "PPTX"}</span></>}
             </span>
             {work.kind !== "image" && <span className="studio-card-body studio-gallery-title"><strong>{work.filename}</strong></span>}
           </button>
