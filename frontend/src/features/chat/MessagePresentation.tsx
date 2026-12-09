@@ -9,7 +9,7 @@ import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigg
 import { searchMetadataFromAgent, type SearchMetadata } from "./searchMetadata";
 import { webSearchTopicLabels } from "./webSearchOptions";
 import { AttachmentPreviewContext } from "./AttachmentPreviewDialog";
-import { ResultActionsContext, DocumentActionsContext } from "./result-types";
+import { ResultActionsContext } from "./result-types";
 import { AttachmentThumbnailContext, HistoryAttachment } from "./HistoryAttachment";
 import { GeneratedImage, GeneratedImageActions, ProposalGalleryContext } from "./GeneratedImage";
 import { ImageGenerationProgress } from "./ImageGenerationProgress";
@@ -689,7 +689,6 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
   const deleteTurn = useContext(DeleteTurnContext);
   const openAttachment = useContext(AttachmentPreviewContext);
   const openResult = useContext(ResultActionsContext);
-  const openDocument = useContext(DocumentActionsContext);
   const source = state.metadata.custom.source as ChatMessage | undefined;
   const [quoted, setQuoted] = useState("");
   const [proposalResult, setProposalResult] = useState<{ requestId: string; assets: ChatAttachment[]; durationMs: number | null }>();
@@ -796,7 +795,6 @@ export function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: 
                 <WebSourcesPanel sources={webSources} onOpen={() => openResearch()} />
                 <ActionBarPrimitive.Root className="message-actions" hideWhenRunning>
                   {!assets.length && !proposalAssets.length && resultContent.trim() ? <MessageCopyButton content={resultContent} label="复制回答" /> : null}
-                  {openDocument && source.id > 0 && !assets.length && resultContent.trim() ? <button type="button" className="message-icon-action" aria-label="编辑文档" title="将完整回答编辑为文档" onClick={() => openDocument(source.id)}><Pencil size={14} aria-hidden="true" /></button> : null}
                   {mayRegenerate && <ActionBarPrimitive.Reload className="message-icon-action" aria-label={failed ? "重试回答" : "重新生成回答"} title={failed ? "重试回答，将替换本轮及后续消息" : "重新生成，将替换本轮及后续消息"} aria-describedby={`regenerate-impact-${source.id}`}>
                     <RefreshCw size={14} aria-hidden="true" />
                   </ActionBarPrimitive.Reload>}

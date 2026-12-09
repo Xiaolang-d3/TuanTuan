@@ -37,11 +37,6 @@ def test_records_join_sources_with_stable_pages_and_safe_fields(accounts):
             "VALUES (?, 102, '', '图片提示词', ?, 'private-upstream-error', '2026-01-03 00:00:00.125')",
             [("orphan", "running"), ("removed-image", "done")],
         )
-        conn.execute("INSERT INTO authored_documents (id, conversation_id, message_id, title) VALUES ('doc', 101, 901, '文档标题')")
-        conn.execute(
-            "INSERT INTO authored_document_versions (document_id, version, markdown, evidence_json, citations_json, created_at) "
-            "VALUES ('doc', 1, 'private-markdown', '[]', '[]', '2026-01-04 00:00:00')"
-        )
         conn.executemany(
             "INSERT INTO background_jobs (id, kind, idempotency_key, request_hash, request_json, snapshot_json, status, updated_at) "
             "VALUES (?, ?, ?, '', ?, '{}', 'succeeded', '2026-01-05 00:00:00')",
@@ -56,14 +51,14 @@ def test_records_join_sources_with_stable_pages_and_safe_fields(accounts):
     assert "private-" not in first.text
     assert first.json()["has_more"] is True
     assert [(row["kind"], row["id"], row["title"]) for row in first.json()["items"]] == [
-        ("presentation", "deck", "PPT 主题"), ("document", "doc", "文档标题"),
+        ("presentation", "deck", "PPT 主题"), ("image", "orphan", "图片提示词"),
     ]
     second = owner.get("/creation-records", params={"limit": 2, "offset": 2}).json()
     assert second == {"items": [
-        {"kind": "image", "id": "orphan", "title": "图片提示词", "updated_at": "2026-01-03T00:00:00.125Z", "conversation_id": 102, "status": "uncertain", "thumbnail_asset_id": None},
         {"kind": "chat", "id": "101", "title": "有内容的对话", "updated_at": "2026-01-02T00:00:00.000Z", "conversation_id": 101, "status": "active", "thumbnail_asset_id": None},
     ], "has_more": False}
-    assert owner.get("/creation-records", params={"kind": "image"}).json()["items"] == second["items"][:1]
+    image_record = first.json()["items"][1]
+    assert owner.get("/creation-records", params={"kind": "image"}).json()["items"] == [image_record]
     with use_workspace(user_id), db.connect() as conn:
         conn.execute("INSERT INTO chat_image_operations (id, conversation_id) VALUES ('orphan', 102)")
         conn.executemany(
@@ -72,8 +67,8 @@ def test_records_join_sources_with_stable_pages_and_safe_fields(accounts):
             [("first-preview", "2"), ("second-preview", "1")],
         )
     result = owner.get("/creation-records", params={"kind": "image"})
-    assert result.json()["items"] == [{**second["items"][0], "status": "done", "thumbnail_asset_id": "first-preview"}]
+    assert result.json()["items"] == [{**image_record, "status": "done", "thumbnail_asset_id": "first-preview"}]
     assert "private-path" not in result.text
     assert other.get("/creation-records").json() == {"items": [], "has_more": False}
-    for params in ({"kind": "video"}, {"limit": 51}, {"offset": -1}):
+    for params in ({"kind": "video"}, {"kind": "document"}, {"limit": 51}, {"offset": -1}):
         assert owner.get("/creation-records", params=params).status_code == 422

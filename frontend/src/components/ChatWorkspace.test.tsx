@@ -4,23 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatWorkspace } from "./ChatWorkspace";
 import type { AgentRunResult, ChatMessage, ChatRetryDraft, ChatAttachment, ChatComposerDraft, ChatWorkspaceProps } from "../features/chat/types";
 import type { DocumentReviewService } from "../features/chat/document-review-service";
-import type { DocumentService, SavedDocument } from "../features/chat/document-service";
 import { ExtensionPreviewProvider } from "../features/extensions/ExtensionPreviewContext";
 import { ApiError, type createApiClient } from "../api/client";
 import { createImageStudioApi, type StudioPreview, type StudioTask } from "../features/product/imageStudioApi";
 
-it("edits a text answer as a document while retaining the composer draft", async () => {
-  const mixed = assistantMessage("整体回答");
-  const doc: SavedDocument = { document_id: "d".repeat(32), version: 1, latest_version: 1, parent_document_version: null, conversation_id: 1, message_id: 12, title: "图文", markdown: "开头\n\n![图](resources/image.png)\n\n结尾", evidence: [], resources: [], citations: [], incomplete: false, created_at: "2026-11-09" };
-  const documents = { create: vi.fn().mockResolvedValue(doc), latest: vi.fn().mockResolvedValue(doc), versions: vi.fn().mockResolvedValue({ versions: [{ version: 1, parent_document_version: null, created_at: doc.created_at }] }) } as unknown as DocumentService;
-  const p = renderChat([message, mixed], { documentService: documents, onLoadResults: vi.fn().mockResolvedValue({ message_id: 12, snapshot: "a".repeat(64), incomplete: false, artifacts: [{ selector: "answer", kind: "answer", filename: "回答.md", mime_type: "text/markdown", content: "开头和结尾", can_index: true }] }) });
-  const input = screen.getByRole("textbox", { name: "输入消息" });
-  fireEvent.change(input, { target: { value: "不能丢失的聊天草稿" } });
-  fireEvent.click(screen.getByRole("button", { name: "编辑文档" }));
-  expect(await screen.findByRole("textbox", { name: "文档正文" })).toHaveValue(doc.markdown);
-  expect(p.onSend).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "关闭成果" }));
-  expect(input).toHaveValue("不能丢失的聊天草稿");
+it("does not offer document editing on text answers", () => {
+  const reply = assistantMessage("整体回答");
+  renderChat([message, reply], { onLoadResults: vi.fn() });
+  expect(screen.getByRole("button", { name: "复制回答" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "编辑文档" })).not.toBeInTheDocument();
 });
 
 const voiceCaptureMocks = vi.hoisted(() => ({
@@ -93,8 +85,6 @@ function fencedMermaid(source: string): string {
 
 function renderChat(messages: ChatMessage[] = [message], extras: {
   creationComposer?: boolean;
-  documentService?: DocumentService;
-  onEditDocument?: ChatWorkspaceProps["onEditDocument"];
   documentReviewService?: DocumentReviewService;
   voiceInput?: ChatWorkspaceProps["voiceInput"];
   onLoadResults?: ChatWorkspaceProps["onLoadResults"];
@@ -126,8 +116,6 @@ function renderChat(messages: ChatMessage[] = [message], extras: {
 } = {}) {
   const props = {
     creationComposer: extras.creationComposer,
-    documentService: extras.documentService,
-    onEditDocument: extras.onEditDocument,
     documentReviewService: extras.documentReviewService,
     imageProposals: extras.imageProposals,
     voiceInput: extras.voiceInput,
@@ -501,7 +489,7 @@ describe("ChatWorkspace", () => {
   it("puts image save and download icons in the reply actions and keeps dimensions out of the thread", () => {
     const asset: ChatAttachment = { id: "generated", origin: "generated", kind: "image", original_filename: "生成图片.png", parse_status: "parsed", width: 1024, height: 1536 };
     const pure: ChatMessage = { ...assistantMessage(""), payload: { agent: { provider: "responses", platform: "local", rounds: 1, status: "done", events: [], assets: [asset], output_blocks: [{ type: "image", asset_id: asset.id }] } } };
-    renderChat([message, pure], { onLoadResults: vi.fn(), onLoadAttachment: vi.fn(), onEditDocument: vi.fn() });
+    renderChat([message, pure], { onLoadResults: vi.fn(), onLoadAttachment: vi.fn() });
     expect(screen.getAllByRole("button", { name: "预览 生成图片.png" })).toHaveLength(1);
     expect(screen.queryByText("1024 × 1536")).not.toBeInTheDocument();
     const actions = within(screen.getByRole("button", { name: "复制图片" }).parentElement!);
@@ -545,7 +533,7 @@ describe("ChatWorkspace", () => {
   it("renders ordered text and images once when a snapshot repeats an image reference", () => {
     const asset: ChatAttachment = { id: "generated", origin: "generated", kind: "image", original_filename: "生成图片.png", parse_status: "parsed" };
     const mixed: ChatMessage = { ...assistantMessage("前言\n后记"), payload: { agent: { provider: "responses", platform: "local", rounds: 1, status: "done", events: [], assets: [asset], output_blocks: [{ type: "text", text: "前言" }, { type: "image", asset_id: asset.id }, { type: "image", asset_id: asset.id }, { type: "text", text: "后记" }] } } };
-    const p = renderChat([message, mixed], { onEditDocument: vi.fn(), onLoadAttachment: vi.fn() });
+    const p = renderChat([message, mixed], { onLoadAttachment: vi.fn() });
     expect(screen.queryByRole("button", { name: "编辑文档" })).not.toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "复制图片" })).toHaveLength(1);
     expect(screen.queryByRole("button", { name: /复制文字|复制回答/ })).not.toBeInTheDocument();

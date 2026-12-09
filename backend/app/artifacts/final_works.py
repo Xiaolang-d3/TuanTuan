@@ -16,7 +16,6 @@ from .service import MAX_ARTIFACT_BYTES
 MAX_WORKS = 500
 MAX_TOTAL_BYTES = 512 * 1024 * 1024
 CHUNK_BYTES = 64 * 1024
-MARKDOWN = "text/markdown; charset=utf-8"
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 _PPT_JOBS = {"ppt.generate", "ppt.quick_generate"}
 _PUBLIC = "id,kind,filename,created_at,media_type,size"
@@ -32,19 +31,6 @@ class FinalWorkTooLarge(ValueError):
 
 class FinalWorksFull(ValueError):
     pass
-
-
-def _document(conn, document_id, version):
-    # Read the stored version, not an export, the latest draft, or a library copy.
-    row = conn.execute("""SELECT d.title,d.incomplete,v.markdown FROM authored_documents d
-        JOIN authored_document_versions v ON v.document_id=d.id WHERE d.id=? AND v.version=?""",
-        (document_id, version)).fetchone()
-    if row is None:
-        raise FileNotFoundError
-    if row["incomplete"]:
-        raise FinalWorkConflict("不能归档来自未完成回答的文档")
-    stem = re.sub(r"[^\w.()\- ]+", "_", row["title"]).strip(". ") or "文档"
-    return f"{stem}.md", row["markdown"].encode("utf-8")
 
 
 def _presentation(conn, artifact_id, version):
@@ -101,45 +87,31 @@ def _reserve(conn, size):
         raise FinalWorksFull("本账号的定稿归档已达到存储上限")
 
 
-def _archive(kind, source_id, version, context):
+def archive_presentation(artifact_id: str, version: int, context: ExtensionContext) -> dict:
     context.check_workspace()
     with connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        existing = conn.execute(f"SELECT {_PUBLIC} FROM final_works WHERE kind=? AND source_id=? AND source_version=?",
-                                (kind, source_id, version)).fetchone()
+        existing = conn.execute(f"SELECT {_PUBLIC} FROM final_works WHERE kind='presentation' AND source_id=? AND source_version=?",
+                                (artifact_id, version)).fetchone()
         if existing is not None:
             return dict(existing)
-        if kind == "document":
-            filename, payload = _document(conn, source_id, version)
-            media_type, size = MARKDOWN, len(payload)
-        else:
-            source = _presentation(conn, source_id, version)
-            filename, media_type, size = source["filename"], PPTX, source["size"]
-            payload = None
+        source = _presentation(conn, artifact_id, version)
+        filename, size = source["filename"], source["size"]
         _reserve(conn, size)
         work_id = uuid.uuid4().hex
         cursor = conn.execute("""INSERT INTO final_works(id,kind,source_id,source_version,filename,media_type,size,payload)
-            VALUES(?,?,?,?,?,?,?,COALESCE(?,zeroblob(?)))""",
-            (work_id, kind, source_id, version, filename, media_type, size, payload, size))
-        if kind == "presentation":
-            # The verified bytes and public metadata become visible together at commit.
-            _copy_presentation(conn, cursor.lastrowid, source)
+            VALUES(?,'presentation',?,?,?,?,?,zeroblob(?))""",
+            (work_id, artifact_id, version, filename, PPTX, size, size))
+        # The verified bytes and public metadata become visible together at commit.
+        _copy_presentation(conn, cursor.lastrowid, source)
         return dict(conn.execute(f"SELECT {_PUBLIC} FROM final_works WHERE id=?", (work_id,)).fetchone())
-
-
-def archive_document(document_id: str, version: int, context: ExtensionContext) -> dict:
-    return _archive("document", document_id, version, context)
-
-
-def archive_presentation(artifact_id: str, version: int, context: ExtensionContext) -> dict:
-    return _archive("presentation", artifact_id, version, context)
 
 
 def list_works(context: ExtensionContext) -> list[dict]:
     context.check_workspace()
     with connect() as conn:
         return [dict(row) for row in conn.execute(
-            f"SELECT {_PUBLIC} FROM final_works ORDER BY rowid DESC LIMIT ?", (MAX_WORKS,))]
+            f"SELECT {_PUBLIC} FROM final_works WHERE kind='presentation' ORDER BY rowid DESC LIMIT ?", (MAX_WORKS,))]
 
 
 def download_work(work_id: str, context: ExtensionContext) -> tuple[str, str, bytes]:

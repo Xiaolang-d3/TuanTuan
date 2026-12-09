@@ -10,8 +10,6 @@ from api_client import create_authenticated_client, register_authenticated_clien
 from app import db
 from app.artifacts import final_works
 from app.artifacts.service import ArtifactService
-from app.chat.artifacts import message_artifacts
-from app.chat.service import save_chat_message
 from app.extensions.contracts import ExtensionContext
 from app.jobs.repository import JobRepository
 from app.jobs.worker import JobWorkerManager
@@ -31,23 +29,13 @@ def api(tmp_path, monkeypatch):
         yield client, app
 
 
-def create_document(client, markdown, key="doc", *, status="done"):
-    with use_workspace(1):
-        message = save_chat_message("assistant", markdown, payload={"agent": {"status": status}}, conversation_id=1)
-        payload = {"message_id": message["id"], "snapshot": message_artifacts(message["id"])["snapshot"],
-                   "idempotency_key": key}
-    response = client.post("/conversations/1/documents", json=payload)
-    assert response.status_code == 201, response.text
-    return response.json()["document_id"]
-
-
-def publish_presentation(kind="ppt.generate", *, finish=True, content=None):
+def publish_presentation(kind="ppt.generate", *, finish=True, content=None, key=None):
     # Use real publication receipts and job completion without running any worker.
     content = content if content is not None else b"deck" * (final_works.CHUNK_BYTES // 2)
     with use_workspace(1):
         context = ExtensionContext.current()
         jobs = JobRepository(clock=lambda: 1000)
-        job = jobs.enqueue(kind, {}, {}, context, kind)
+        job = jobs.enqueue(kind, {}, {}, context, key or kind)
         claim = jobs.claim(context)
         assert claim["id"] == job["id"]
         source = current_workspace_root() / "jobs" / job["id"]
@@ -88,50 +76,19 @@ def assert_download(client, item, content):
     assert unquote(response.headers["content-disposition"]) == f"attachment; filename*=UTF-8''{item['filename']}"
 
 
-def test_exact_saved_markdown_is_independent_private_and_idempotent(api):
+def test_final_works_requires_auth_and_rejects_removed_document_routes(api):
     client, app = api
     anon = TestClient(app).get(BASE)
     assert anon.status_code == 401 and anon.headers["cache-control"] == "no-store"
     assert client.get(BASE).json() == {"items": []}
-    markdown = "# 标题\r\n\r\n中文与表情 🎈  \r\n"
-    document_id = create_document(client, markdown)
-    updated = client.post(f"/documents/{document_id}/versions", json={
-        "base_version": 1, "markdown": "# 新的草稿\n", "idempotency_key": "save-second"})
-    assert updated.status_code == 201, updated.text
-    url = archive_url("documents", document_id, 1)
-    archive = client.post(url)
-    assert archive.status_code == 200, archive.text
-    assert archive.headers["cache-control"] == "no-store"
-    item = archive.json()
-    assert item["kind"] == "document" and item["filename"] == "标题.md"
-    assert item["media_type"] == final_works.MARKDOWN
-    assert_download(client, item, markdown.encode("utf-8"))
-
-    listing = client.get(BASE)
-    assert listing.json() == {"items": [item]}
-    assert listing.headers["cache-control"] == "no-store"
-    assert client.post(archive_url("documents", document_id, 99)).status_code == 404
-    invalid = client.post(archive_url("documents", document_id, 2**63))
+    paths = {getattr(route, "path", "") for route in app.routes}
+    assert "/documents" not in paths
+    assert "/conversations/{conversation_id}/documents" not in paths
+    assert "/works/final/documents/{document_id}/versions/{version}" not in paths
+    assert client.post(archive_url("documents", "doc1", 1)).status_code in {404, 405}
+    assert client.post(archive_url("artifacts", "missing", 99)).status_code == 404
+    invalid = client.post(archive_url("artifacts", "missing", 2**63))
     assert invalid.status_code == 422 and invalid.headers["cache-control"] == "no-store"
-    other = register_authenticated_client(app, email="other-final-work@example.test")
-    assert other.get(BASE).json() == {"items": []}
-    assert other.get(f"{BASE}/{item['id']}/file").status_code == 404
-    assert other.post(url).status_code == 404
-    assert client.delete(f"/documents/{document_id}").status_code == 200
-    assert client.post(url).json() == item
-    assert_download(client, item, markdown.encode("utf-8"))
-    with use_workspace(1), db.connect() as conn:
-        for table in ("background_jobs", "library_sources"):
-            assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
-
-
-def test_document_from_incomplete_answer_cannot_be_finalized(api):
-    client, _ = api
-    document_id = create_document(client, "# 部分回答", status="failed")
-    assert client.get(f"/documents/{document_id}").json()["incomplete"] is True
-    response = client.post(archive_url("documents", document_id, 1))
-    assert response.status_code == 409 and response.headers["cache-control"] == "no-store"
-    assert client.get(BASE).json() == {"items": []}
 
 
 @pytest.mark.parametrize("kind", ["ppt.generate", "ppt.quick_generate"])
@@ -182,23 +139,23 @@ def test_size_and_integrity_failures_leave_no_archive(api, monkeypatch):
 
 def test_concurrent_retries_and_quota_share_one_transaction(api, monkeypatch):
     client, _ = api
-    document_id = create_document(client, "abcd")
-    another_id = create_document(client, "efgh", "second")
+    _, _, first_deck, _, _, _ = publish_presentation(content=b"abcd", key="first-deck")
+    _, _, second_deck, _, _, _ = publish_presentation(content=b"efgh", key="second-deck")
     monkeypatch.setattr(final_works, "MAX_TOTAL_BYTES", 4)
     ready = Barrier(2)
 
-    def archive(source_id):
+    def archive(deck):
         with use_workspace(1):
             ready.wait(timeout=5)
             try:
-                return final_works.archive_document(source_id, 1, ExtensionContext.current())
+                return final_works.archive_presentation(deck["id"], deck["version"], ExtensionContext.current())
             except final_works.FinalWorksFull:
                 return None
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        first, second = pool.map(archive, (document_id, document_id))
+        first, second = pool.map(archive, (first_deck, first_deck))
     assert first == second and first is not None
-    assert client.post(archive_url("documents", another_id, 1)).status_code == 507
+    assert client.post(artifact_url(second_deck)).status_code == 507
     assert client.get(BASE).json() == {"items": [first]}
 
     # With the remaining quota freed for this scenario, distinct requests
@@ -206,22 +163,20 @@ def test_concurrent_retries_and_quota_share_one_transaction(api, monkeypatch):
     with use_workspace(1), db.connect() as conn:
         conn.execute("DELETE FROM final_works")
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(archive, (document_id, another_id)))
+        results = list(pool.map(archive, (first_deck, second_deck)))
     assert results.count(None) == 1
     assert client.get(BASE).json() == {"items": [row for row in results if row is not None]}
 
 
 def test_list_is_bounded_and_count_limit_rejects_new_snapshots(api, monkeypatch):
     client, _ = api
-    document_id = create_document(client, "abc")
-    for version in (1, 2):
-        response = client.post(f"/documents/{document_id}/versions", json={
-            "base_version": version, "markdown": str(version + 1), "idempotency_key": f"save-{version}"})
-        assert response.status_code == 201
+    _, _, deck1, _, _, _ = publish_presentation(content=b"abc", key="deck-1")
+    _, _, deck2, _, _, _ = publish_presentation(content=b"2", key="deck-2")
+    _, _, deck3, _, _, _ = publish_presentation(content=b"3", key="deck-3")
     monkeypatch.setattr(final_works, "MAX_WORKS", 2)
-    first, second = (client.post(archive_url("documents", document_id, version)).json() for version in (1, 2))
+    first, second = (client.post(artifact_url(deck)).json() for deck in (deck1, deck2))
     assert first["id"] != second["id"]
-    assert client.post(archive_url("documents", document_id, 3)).status_code == 507
+    assert client.post(artifact_url(deck3)).status_code == 507
     assert client.get(BASE).json() == {"items": [second, first]}
     assert_download(client, first, b"abc")
     assert_download(client, second, b"2")

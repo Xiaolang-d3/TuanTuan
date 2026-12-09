@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { ArrowUp, Bot, FileText, Globe, Mic, Plus, Square, Video } from "lucide-react";
+import { ArrowUp, Bot, Globe, Mic, Plus, Square, Video } from "lucide-react";
 import { useVoiceAnswer } from "../../hooks/useVoiceAnswer";
 import { CHAT_ATTACHMENT_ACCEPT, chatAttachmentKind, MAX_CHAT_ATTACHMENTS } from "../chat/attachment-formats";
 import { VoiceDraftEditor } from "../chat/voiceDraft";
@@ -27,7 +27,6 @@ type CreationEntryProps = {
   modelPicker?: ReactNode;
   modelIssue?: string;
   onOpenVideo: () => void;
-  onOpenDocuments: () => void;
   onOpenSkills: () => void;
   voiceInput: VoiceInputService;
   ready: boolean;
@@ -39,7 +38,7 @@ type CreationEntryProps = {
  * @param props 草稿、附件、语音输入与发送回调。
  */
 export function CreationEntry({
-  draft, files, onFiles, onDraft, onOpen, onOpenVideo, onOpenDocuments, onOpenSkills, voiceInput, ready, busy,
+  draft, files, onFiles, onDraft, onOpen, onOpenVideo, onOpenSkills, voiceInput, ready, busy,
   webSearchEnabled, webSearchAvailable, onWebSearchChange,
   modelPicker, modelIssue,
 }: CreationEntryProps) {
@@ -159,7 +158,6 @@ export function CreationEntry({
       <div className="creation-entry-modes">
         <div className="creation-mode-shortcuts" role="group" aria-label="创作快捷入口">
           <button type="button" aria-label="查看视频工作区" onClick={onOpenVideo}><Video size={15} aria-hidden="true" />视频</button>
-          <button type="button" onClick={() => { cancelListening(); onOpenDocuments(); }} disabled={!ready}><FileText size={15} aria-hidden="true" />文档</button>
           <button type="button" onClick={onOpenSkills}><Bot size={15} aria-hidden="true" />智能体</button>
         </div>
       </div>

@@ -53,9 +53,6 @@ def seed_sources(conn):
         "VALUES (?, 101, '', '图片提示词', ?, 'private-image-error')",
         [("image-1", "running"), ("gone-image", "done")],
     )
-    conn.execute("INSERT INTO authored_documents (id, conversation_id, message_id, title) VALUES ('doc-1', 101, 902, '文档')")
-    conn.execute("INSERT INTO authored_document_versions (document_id, version, markdown, evidence_json, citations_json) "
-                 "VALUES ('doc-1', 1, 'private-document', '[]', '[]')")
     conn.executemany(
         "INSERT INTO background_jobs (id, kind, idempotency_key, request_hash, request_json, snapshot_json, status) "
         "VALUES (?, ?, ?, '', ?, '{}', 'succeeded')",
@@ -122,7 +119,6 @@ def test_link_projects_by_live_source_without_copying_or_owning_it(accounts):
     assert expect(owner.get(path), 200)["items"] == []
     other_id = create_project(other)["id"]
     link(owner, project_id, "library", "444", 404)
-    link(other, other_id, "document", "doc-1", 404)
     assert link(other, other_id, "library", "321")["title"] == "other-collision"
     assert link(other, other_id, "chat", "101")["title"] == "other-chat"
 
@@ -133,13 +129,12 @@ def test_link_projects_by_live_source_without_copying_or_owning_it(accounts):
     with workspace_db(owner) as conn:
         conn.execute("INSERT INTO image_studio_works(id, asset_id, source_id, asset_json) VALUES ('img-work', 'asset-work', 321, '{}')")
         conn.execute("INSERT INTO final_works(id, kind, source_id, source_version, filename, media_type, size, payload) "
-                     "VALUES ('doc-work', 'document', 'removed-original', 1, '定稿.md', 'text/markdown', 1, X'78')")
+                     "VALUES ('ppt-work', 'presentation', 'removed-original', 1, '定稿.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 1, X'78')")
     expected = {
         ("image_work", "img-work"): ("资料", None),
-        ("final_work", "doc-work"): ("定稿.md", None),
+        ("final_work", "ppt-work"): ("定稿.pptx", None),
         ("chat", "101"): ("活对话", 101),
         ("image", "image-1"): ("图片提示词", 101),
-        ("document", "doc-1"): ("文档", 101),
         ("presentation", "deck-1"): ("演示主题", 101),
         ("presentation", "deck-2"): ("独立演示", None),
         ("library", "321"): ("资料", None),
@@ -172,8 +167,8 @@ def test_link_projects_by_live_source_without_copying_or_owning_it(accounts):
     assert expect(owner.patch(path, json={"status": "active"}), 200)["status"] == "active"
     assert link(owner, project_id, "library", "321")["title"] == "改名后的资料"
 
-    source_tables = ("conversations", "chat_messages", "image_studio_tasks", "authored_documents",
-                     "authored_document_versions", "background_jobs", "library_sources", "image_studio_works", "final_works")
+    source_tables = ("conversations", "chat_messages", "image_studio_tasks",
+                     "background_jobs", "library_sources", "image_studio_works", "final_works")
     with workspace_db(owner) as conn:
         before = {table: conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in source_tables}
     expect(owner.delete(f"{path}/items/library/321"), 204)
@@ -220,8 +215,8 @@ def test_project_fields_and_lists_are_bounded(accounts):
     path = f"/projects/{project_id}"
     for payload in ({"name": None}, {"description": None}):
         expect(owner.patch(path, json=payload), 422)
-    for kind, source_id in [("video", "1"), ("library", 321), ("library", ""),
-                            ("chat", "x" * 129), ("document", "a/b")]:
+    for kind, source_id in [("video", "1"), ("document", "doc-1"), ("library", 321), ("library", ""),
+                            ("chat", "x" * 129), ("presentation", "a/b")]:
         link(owner, project_id, kind, source_id, 422)
     expect(owner.get(f"/projects/{'x' * 129}"), 422)
     expect(owner.delete(f"{path}/items/image/{'x' * 129}"), 422)
