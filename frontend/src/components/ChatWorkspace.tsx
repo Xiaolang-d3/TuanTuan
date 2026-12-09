@@ -1,14 +1,14 @@
 import { AssistantRuntimeProvider, ThreadPrimitive, type ThreadMessageLike, useExternalStoreRuntime } from "@assistant-ui/react";
 import { CheckCircle2, Download, History, Plus, TriangleAlert, X } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { AttachmentPreviewContext, AttachmentPreviewDialog } from "../features/chat/AttachmentPreviewDialog";
 import { DocumentReviewPanel } from "../features/chat/DocumentReviewPanel";
 import { AssetOriginalContext, LatestGeneratedImageContext, ProposalGalleryContext } from "../features/chat/GeneratedImage";
-import { AttachmentThumbnailContext } from "../features/chat/HistoryAttachment";
+import { AttachmentActionsContext, AttachmentThumbnailContext } from "../features/chat/HistoryAttachment";
 import { ActiveTaskStepsContext, DeleteTurnContext, QuoteSelectionContext, ResearchPanel, ResearchPanelActionsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
 import { ResultDialog } from "../features/chat/ResultDialog";
 import { DocumentActionsContext, ResultActionsContext } from "../features/chat/result-types";
-import type { AgentRunResult, ChatClarification, ChatClarificationOption, ChatMessage, ChatWorkspaceProps } from "../features/chat/types";
+import type { AgentRunResult, AttachmentTransferActions, ChatClarification, ChatClarificationOption, ChatMessage, ChatWorkspaceProps } from "../features/chat/types";
 import { PresentationChat } from "../features/extensions/PresentationChat";
 import { ChatComposer } from "./chat-workspace/ChatComposer";
 import { ChatComposerStatus } from "./chat-workspace/ChatComposerStatus";
@@ -84,6 +84,14 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
   } = useWorkspacePanels({ ...props, pendingAttachments });
   const projectContext = props.conversations.find(conversation => conversation.id === conversationId)?.project_context;
   const clarification = clarificationFromAgent(props.latestAgent);
+  const attachmentTransferActions = useMemo<AttachmentTransferActions | null>(() => {
+    if (!props.onSaveAttachmentToFiles) return null;
+    return {
+      onSaveToFiles: async (attachment) => {
+        await props.onSaveAttachmentToFiles?.(attachment);
+      }
+    };
+  }, [props.onSaveAttachmentToFiles]);
   const modelFeedback = props.modelSelectionFeedback ? (
     <div className={`composer-model-feedback ${props.modelSelectionFeedback.kind}`} role={props.modelSelectionFeedback.kind === "error" ? "alert" : "status"}>
       {props.modelSelectionFeedback.kind === "error" ? <TriangleAlert size={16} aria-hidden="true" /> : <CheckCircle2 size={16} aria-hidden="true" />}
@@ -102,6 +110,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       <ProposalGalleryContext.Provider value={registerProposalGallery}>
       <AssetOriginalContext.Provider value={props.onLoadAttachment}>
       <AttachmentThumbnailContext.Provider value={props.onLoadAttachmentThumbnail}>
+      <AttachmentActionsContext.Provider value={attachmentTransferActions}>
       <ResultActionsContext.Provider value={props.onLoadResults ? (messageId, selector, saving) => setResultSelection({ messageId, selector, saving }) : null}>
       <DocumentActionsContext.Provider value={props.onEditDocument ?? (props.documentService && conversationId && props.onLoadResults ? messageId => setResultSelection({ messageId, selector: "answer", editing: true }) : null)}>
       <ThreadPrimitive.Root className="chat-main">
@@ -182,7 +191,16 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           modelFeedback={hasConversationContent ? null : modelFeedback}
           notices={<><ChatComposerStatus {...props} clarification={clarification} webSearchActive={webSearchActive} /><div ref={setTaskStepsHost} className="composer-task-steps" /></>}
           attachmentPreview={expandedPreview ? (
-            <AttachmentPreviewDialog attachment={expandedPreview} localFile={localFiles[expandedPreview.id]} loadOriginal={props.onLoadAttachment} onEditGeneratedImage={props.onEditGeneratedImage} gallery={gallery} onNavigate={setExpandedPreview} onClose={() => setExpandedPreview(null)} />
+            <AttachmentPreviewDialog
+              attachment={expandedPreview}
+              localFile={localFiles[expandedPreview.id]}
+              loadOriginal={props.onLoadAttachment}
+              onEditGeneratedImage={props.onEditGeneratedImage}
+              gallery={gallery}
+              onNavigate={setExpandedPreview}
+              transferActions={expandedPreview.origin !== "generated" ? attachmentTransferActions ?? undefined : undefined}
+              onClose={() => setExpandedPreview(null)}
+            />
           ) : null}
         />
         <ConversationHistoryPanel
@@ -221,6 +239,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       {resultSelection ? <ResultDialog key={resultSelection.messageId} {...resultSelection} conversationId={conversationId ?? undefined} services={props} onClose={() => setResultSelection(null)} /> : null}
       </DocumentActionsContext.Provider>
       </ResultActionsContext.Provider>
+      </AttachmentActionsContext.Provider>
       </AttachmentThumbnailContext.Provider>
       </AssetOriginalContext.Provider>
       </ProposalGalleryContext.Provider>

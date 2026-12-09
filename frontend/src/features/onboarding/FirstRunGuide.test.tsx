@@ -35,7 +35,7 @@ describe("FirstRunGuide", () => {
     const props = setup();
     fireEvent.click(screen.getByRole("button", { name: /去配置模型/ }));
     expect(props.onOpenModelSettings).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole("button", { name: /打开文件库/ }));
+    fireEvent.click(screen.getByRole("button", { name: /打开我的文件/ }));
     expect(props.onOpenLibrary).toHaveBeenCalledOnce();
     expect(props.onDismiss).not.toHaveBeenCalled();
   });

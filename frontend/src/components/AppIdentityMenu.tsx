@@ -1,9 +1,9 @@
-import { ChevronDown, LogOut, Settings, ShieldCheck } from "lucide-react";
+import { ChevronDown, FolderOpen, LogOut, Settings, ShieldCheck } from "lucide-react";
 import type { ViewKey } from "../types";
 import type { SettingsPage } from "../routing";
 import { DropdownMenu, DropdownMenuContent } from "./ui/DropdownMenu";
 
-type PrefetchPage = "account" | "settings";
+type PrefetchPage = "account" | "settings" | "library";
 
 export type AppIdentityMenuProps = {
   userEmail?: string;
@@ -11,6 +11,7 @@ export type AppIdentityMenuProps = {
   avatarUrl?: string | null;
   activeView?: ViewKey;
   settingsPage?: SettingsPage;
+  onOpenFiles?: () => void;
   onOpenAccount?: () => void;
   onOpenSettings?: () => void;
   onLogout: () => void;
@@ -27,6 +28,7 @@ export function AppIdentityMenu({
   avatarUrl,
   activeView,
   settingsPage,
+  onOpenFiles,
   onOpenAccount,
   onOpenSettings,
   onLogout,
@@ -35,6 +37,7 @@ export function AppIdentityMenu({
   if (!userEmail) return null;
 
   const displayName = accountName?.trim() || userEmail.split("@")[0] || "本地账户";
+  const filesActive = activeView === "files";
   const accountActive = activeView === "settings" && settingsPage === "account";
   const settingsActive = activeView === "settings";
 
@@ -42,7 +45,7 @@ export function AppIdentityMenu({
     <div className="app-identity">
       <DropdownMenu.Root modal={false}>
         <DropdownMenu.Trigger
-          className={`sidebar-identity ${settingsActive ? "active" : ""}`}
+          className={`sidebar-identity ${settingsActive || filesActive ? "active" : ""}`}
           title={accountName?.trim() ? `${accountName.trim()} · ${userEmail}` : userEmail}
           aria-label="账号菜单"
         >
@@ -58,9 +61,20 @@ export function AppIdentityMenu({
             <strong title={displayName}>{displayName}</strong>
             <small title={userEmail}>{userEmail}</small>
           </div>
-          {(onOpenAccount || onOpenSettings) && (
+          {(onOpenFiles || onOpenAccount || onOpenSettings) && (
             <>
               <DropdownMenu.Group aria-label="账户与设置">
+                {onOpenFiles && (
+                  <DropdownMenu.Item
+                    aria-current={filesActive ? "page" : undefined}
+                    onClick={onOpenFiles}
+                    onMouseEnter={() => onPrefetchPage?.("library")}
+                    onFocus={() => onPrefetchPage?.("library")}
+                  >
+                    <FolderOpen size={16} aria-hidden="true" />
+                    我的文件
+                  </DropdownMenu.Item>
+                )}
                 {onOpenAccount && (
                   <DropdownMenu.Item
                     aria-current={accountActive ? "page" : undefined}

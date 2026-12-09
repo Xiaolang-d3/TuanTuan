@@ -10,7 +10,7 @@ import pytest
 
 from app.db import init_db
 from app.documents.parser import parse_document_result
-from app.library.sources import get_source_file, import_file_source
+from app.library.sources import get_source_file, import_file_source, list_sources
 from document_fixtures import pdf_bytes
 
 
@@ -210,7 +210,12 @@ def test_docx_expansion_is_rejected_and_original_is_preserved(tmp_path):
     assert len(data) < 100_000
     path = tmp_path / "resources.db"
     init_db(path)
-    source = import_file_source(filename="expanded.docx", content_bytes=data, enabled=True, db_path=path)
+    with pytest.raises(ValueError, match="该文件没有可检索文字，请先补充正文"):
+        import_file_source(filename="expanded.docx", content_bytes=data, enabled=True, db_path=path)
+    assert list_sources(path) == []
+    assert not any(p.is_file() and p.name == "expanded.docx" for p in tmp_path.rglob("*"))
+
+    source = import_file_source(filename="expanded.docx", content_bytes=data, enabled=False, db_path=path)
     assert source["parse_status"] == "failed" and not source["enabled"]
     assert any("展开" in warning for warning in source["metadata"]["warnings"]), source["metadata"]["warnings"]
     assert get_source_file(source["id"], path)[0].read_bytes() == data
@@ -227,7 +232,12 @@ def test_pdf_stream_expansion_reports_processing_limit_and_preserves_original(tm
     assert len(data) < 100_000
     path = tmp_path / "pdf-resources.db"
     init_db(path)
-    source = import_file_source(filename="expanded.pdf", content_bytes=data, enabled=True, db_path=path)
+    with pytest.raises(ValueError, match="该文件没有可检索文字，请先补充正文"):
+        import_file_source(filename="expanded.pdf", content_bytes=data, enabled=True, db_path=path)
+    assert list_sources(path) == []
+    assert not any(p.is_file() and p.name == "expanded.pdf" for p in tmp_path.rglob("*"))
+
+    source = import_file_source(filename="expanded.pdf", content_bytes=data, enabled=False, db_path=path)
     assert source["parse_status"] == "failed" and not source["enabled"]
     assert any("展开" in warning or "解压" in warning for warning in source["metadata"]["warnings"]), source["metadata"]["warnings"]
     assert get_source_file(source["id"], path)[0].read_bytes() == data

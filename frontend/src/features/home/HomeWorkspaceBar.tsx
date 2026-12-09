@@ -53,7 +53,7 @@ export function HomeWorkspaceBar({ workspace, loading, error, now, onRefresh, on
     </section>
     <section className="home-workspace-card" aria-labelledby="home-ws-library-title">
       <div className="home-workspace-head"><h2 className="home-workspace-title" id="home-ws-library-title"><span className="home-module-icon"><Library size={15} /></span>资料库最近</h2></div>
-      {workspace.library_recent.error ? <p className="home-workspace-block-error"><TriangleAlert size={14} />{workspace.library_recent.error}</p> : libraryItems.length === 0 ? <div className="home-workspace-empty"><p>资料库里还没有内容，收藏的资讯和笔记会出现在这里。</p><a className="home-btn" href="#/chat/library">打开资料库</a></div> : <ul className="home-workspace-list">{libraryItems.map((item) => <LibraryRow key={item.id} item={item} now={now} onOpen={onOpenLibrarySource} />)}</ul>}
+      {workspace.library_recent.error ? <p className="home-workspace-block-error"><TriangleAlert size={14} />{workspace.library_recent.error}</p> : libraryItems.length === 0 ? <div className="home-workspace-empty"><p>资料库里还没有内容，收藏的资讯和笔记会出现在这里。</p><a className="home-btn" href="#/files">打开资料库</a></div> : <ul className="home-workspace-list">{libraryItems.map((item) => <LibraryRow key={item.id} item={item} now={now} onOpen={onOpenLibrarySource} />)}</ul>}
     </section>
   </div>;
 }

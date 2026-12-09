@@ -67,7 +67,7 @@ const loadHomePage = () => import("../features/home/HomePage");
 
 const loadSettingsWorkspace = () => import("../features/settings/SettingsWorkspace");
 
-const loadLibraryPage = () => import("../features/library/LibraryPage");
+const loadMyFilesView = () => import("../features/library/MyFilesView");
 
 const loadAccountSettingsPage = () => import("../features/settings/AccountSettingsPage");
 
@@ -96,8 +96,8 @@ const SettingsOverview = lazy(() => loadSettingsWorkspace().then((module) => ({
 const ExtensionsPage = lazy(() => import("../features/extensions/ExtensionsPage").then((module) => ({ default: module.ExtensionsPage })));
 const SkillsCenterPage = lazy(() => import("../features/extensions/SkillsCenterPage").then((module) => ({ default: module.SkillsCenterPage })));
 
-const LibraryPage = lazy(() => loadLibraryPage().then((module) => ({
-  default: module.LibraryPage
+const MyFilesView = lazy(() => loadMyFilesView().then((module) => ({
+  default: module.MyFilesView
 })));
 
 const AccountSettingsPage = lazy(() => loadAccountSettingsPage().then((module) => ({
@@ -110,7 +110,7 @@ const MemorySettingsPage = lazy(() => loadMemorySettingsPage().then((module) => 
 
 const pagePrefetcher = createPagePrefetcher({
   chat: loadChatWorkspace,
-  library: () => Promise.all([loadSettingsWorkspace(), loadLibraryPage()]),
+  library: loadMyFilesView,
   account: () => Promise.all([loadSettingsWorkspace(), loadAccountSettingsPage()]),
   memory: () => Promise.all([loadSettingsWorkspace(), loadMemorySettingsPage()]),
   dashboard: loadHomePage,
@@ -164,7 +164,6 @@ export function App({
   const [visitedImageWorkspace, setVisitedImageWorkspace] = useState(appRoute.section === "images");
   useEffect(() => { if (appRoute.section === "images") setVisitedImageWorkspace(true); }, [appRoute.section]);
   const activeView = appRoute.section;
-  const workspaceLibraryOpen = appRoute.section === "chat" && appRoute.page === "library";
   const [visibleMessageCount, setVisibleMessageCount] = useState(12);
   const [errorMessage, setErrorMessage] = useState("");
   const [noticeMessage, setNoticeMessage] = useState("");
@@ -176,7 +175,14 @@ export function App({
     renameConversation, removeConversation, composerDrafts, persistComposerDrafts, pinnedConversationIds, togglePinnedConversation,
     conversationFolders, conversationFolderAssignments, createConversationFolder, renameConversationFolder, removeConversationFolder, assignConversationFolder
   } = workspaceConversations;
-  const { libraryEditor, librarySources, libraryFolders, libraryCollections, createLibraryCollection, renameLibraryCollection, deleteLibraryCollection, updateLibraryCollectionSources, organizeLibrarySource, createLibraryFolder, loadLibraryOriginal, searchLibrarySources, confirmedKnowledge, confirmedKnowledgeCount, pendingKnowledge, libraryBusy, sourceImportBusy, enhancedDocumentParse, setLibraryEditor, setEnhancedDocumentParse, refreshLibrary, reviewFact, saveLibraryMetadata, importLibraryFiles, createPastedSource, updateLibrarySource, downloadLibrarySource, deleteLibrarySource } = useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, setNoticeMessage });
+  const {
+    libraryEditor, librarySources, libraryFolders,
+    organizeLibrarySource, createLibraryFolder, loadLibraryOriginal, searchLibrarySources,
+    libraryBusy, sourceImportBusy, enhancedDocumentParse,
+    setLibraryEditor, setEnhancedDocumentParse, refreshLibrary,
+    saveLibraryMetadata, importLibraryFiles, createPastedSource,
+    saveAttachmentToFiles, updateLibrarySource, downloadLibrarySource, deleteLibrarySource
+  } = useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, setNoticeMessage });
   const [openLibraryResultId, setOpenLibraryResultId] = useState<number | null>(null);
   const [libraryAttachments, setLibraryAttachments] = useState<{ conversationId: number; attachments: ChatAttachment[] } | null>(null);
   const creationScope = JSON.stringify([apiBase, userEmail]);
@@ -201,18 +207,18 @@ export function App({
   const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [databaseReady, setDatabaseReady] = useState(false);
   useEffect(() => {
-    if (!databaseReady || activeView !== "chat" || workspaceLibraryOpen) return;
+    if (!databaseReady || activeView !== "chat") return;
     const controller = new AbortController();
     void createProjectsApi(fetchJson).list(controller.signal).then(({ items }) => {
       if (!controller.signal.aborted) setProjectCatalog({ scope: creationScope, items });
     }).catch(() => {});
     return () => controller.abort();
-  }, [activeView, creationScope, databaseReady, fetchJson, projectsRevision, workspaceLibraryOpen]);
+  }, [activeView, creationScope, databaseReady, fetchJson, projectsRevision]);
   const databaseInitializationRef = useRef<Promise<void> | null>(null);
   const routeDataCache = useMemo(() => createRouteDataCache<RouteDataKey>(30_000), [fetchJson, userEmail]);
   const agentPreferences = useAgentPreferences({
     fetchJson, userEmail, invalidateRouteData: routeDataCache.invalidate, setCapabilities, setModelUnavailable, setErrorMessage, setNoticeMessage,
-    modelCatalogEnabled: databaseReady && (appRoute.section === "dashboard" || (appRoute.section === "chat" && !workspaceLibraryOpen)
+    modelCatalogEnabled: databaseReady && (appRoute.section === "dashboard" || appRoute.section === "chat"
       || (appRoute.section === "settings" && appRoute.page === "model"))
   });
   const {
@@ -327,7 +333,7 @@ export function App({
   }
 
   function handleNextStep() {
-    navigateRoute({ section: "chat", page: "library" });
+    navigateRoute({ section: "files" });
   }
 
   function handleSuggestedAction() {
@@ -437,9 +443,9 @@ export function App({
 
   const weixinChannel = useWeixinStatus(fetchJson, databaseReady);
   const weixinBot = useWeixinBot({ fetchJson, enabled: databaseReady, channel: weixinChannel,
-    activeConversationId: appRoute.section === 'chat' && !workspaceLibraryOpen ? currentConversationId : null,
+    activeConversationId: appRoute.section === 'chat' ? currentConversationId : null,
     chatBusy, onMessages: setChatMessages });
-  const weixinActive = !!weixinBot?.conversation_id && appRoute.section === 'chat' && !workspaceLibraryOpen && currentConversationId === weixinBot.conversation_id;
+  const weixinActive = !!weixinBot?.conversation_id && appRoute.section === 'chat' && currentConversationId === weixinBot.conversation_id;
 
   async function openWeixinConversation() {
     if (weixinBot?.conversation_id) {
@@ -455,7 +461,7 @@ export function App({
     } else navigateRoute({ section: "settings", page: "channels" });
   }
 
-  const documentPageTitle = workspaceLibraryOpen ? "文件库｜AI 工作区" : appRoute.section === "chat"
+  const documentPageTitle = appRoute.section === "chat"
     ? currentConversation?.title || "新对话"
     : routePageMeta.title;
   const topbarTitle = appTopBarShowsTitle(appRoute) ? documentPageTitle : undefined;
@@ -469,7 +475,7 @@ export function App({
   const openTask = databaseReady ? (jobId: string) => setTaskCenter({ scope: creationScope, view: "tasks", focusId: jobId }) : () => undefined;
   const openLibrarySource = databaseReady ? (id: number) => {
     setOpenLibraryResultId(id);
-    navigateRoute({ section: "chat", page: "library" });
+    navigateRoute({ section: "files" });
   } : () => undefined;
   const openSearch = databaseReady ? () => setSearchScope(creationScope) : undefined;
   const workspaceActions = databaseReady ? (
@@ -486,6 +492,7 @@ export function App({
       avatarUrl={avatarUrl}
       activeView={activeView}
       settingsPage={appRoute.section === "settings" ? appRoute.page : undefined}
+      onOpenFiles={() => navigateRoute({ section: "files" })}
       onOpenAccount={() => navigateRoute({ section: "settings", page: "account" })}
       onLogout={onLogout}
       onPrefetchPage={(page) => void pagePrefetcher.prefetch(page)}
@@ -494,7 +501,6 @@ export function App({
 
   function selectProductNav(key: ProductNavKey) {
     if (key === "chat") return navigateRoute({ section: "chat", conversationId: currentConversationId ?? undefined });
-    if (key === "library") return navigateRoute({ section: "chat", page: "library" });
     if (key === "settings") return navigateRoute({ section: "settings", page: "overview" });
     navigateRoute({ section: key });
   }
@@ -512,7 +518,7 @@ export function App({
       navigateRoute({ section: "works", work: `${item.kind}:${item.source_id}` });
     } else if (item.kind === "library") {
       setOpenLibraryResultId(Number(item.source_id));
-      navigateRoute({ section: "chat", page: "library" });
+      navigateRoute({ section: "files" });
     } else {
       openCreationRecord({ kind: item.kind, id: item.source_id, conversation_id: item.conversation_id });
     }
@@ -563,7 +569,7 @@ export function App({
       const id = Number(hit.id);
       if (!Number.isSafeInteger(id) || id < 1) return;
       setOpenLibraryResultId(id);
-      navigateRoute({ section: "chat", page: "library" });
+      navigateRoute({ section: "files" });
     } else openCreationRecord({ kind: hit.kind, id: hit.id, conversation_id: hit.conversation_id });
   }
 
@@ -632,51 +638,11 @@ export function App({
     });
   }
 
-  const libraryModule = (
-    <Suspense fallback={<PageLoading label="正在加载文件库…" />}>
-      <LibraryPage
-        documentReviewService={documentReviewService}
-        onOpenDocuments={() => { setInitialDocumentId(null); setDocumentsOpen(true); }}
-        initialSourceId={openLibraryResultId}
-        onInitialSourceConsumed={() => setOpenLibraryResultId(null)}
-        editor={libraryEditor}
-        sources={librarySources}
-        folders={libraryFolders}
-        collections={libraryCollections}
-        onCreateCollection={createLibraryCollection}
-        onRenameCollection={renameLibraryCollection}
-        onDeleteCollection={deleteLibraryCollection}
-        onUpdateCollectionSources={updateLibraryCollectionSources}
-        onOrganizeSource={organizeLibrarySource}
-        onCreateFolder={createLibraryFolder}
-        onLoadOriginal={loadLibraryOriginal}
-        onLoadAsset={async (sourceId, assetId, signal) => {
-          const response = await fetchWithTimeout(`${apiBase}/library/sources/${sourceId}/assets/${encodeURIComponent(assetId)}/file`, { signal, headers: sessionHeaders(apiBase, accessToken) });
-          if (!response.ok) throw new Error("存档图片读取失败");
-          return response.blob();
-        }}
-        onSearchSources={searchLibrarySources}
-        onUseForChat={useLibraryForChat}
-        busy={libraryBusy}
-        sourceBusy={sourceImportBusy}
-        enhancedParse={enhancedDocumentParse}
-        pendingFacts={pendingKnowledge}
-        confirmedFacts={confirmedKnowledge}
-        onChange={(editor: LibraryEditor) => setLibraryEditor(editor)}
-        onEnhancedParseChange={setEnhancedDocumentParse}
-        onImportFiles={importLibraryFiles}
-        onCreateText={createPastedSource}
-        onLoadSource={(sourceId) => fetchJson<LibrarySourceDetail>(`/library/sources/${sourceId}`)}
-        onUpdateSource={updateLibrarySource}
-        onDownloadSource={downloadLibrarySource}
-        onDeleteSource={deleteLibrarySource}
-        onReviewFact={reviewFact}
-        onSave={async () => {
-          return saveLibraryMetadata();
-        }}
-      />
-    </Suspense>
-  );
+  async function loadLibraryAsset(sourceId: number, assetId: string, signal?: AbortSignal) {
+    const response = await fetchWithTimeout(`${apiBase}/library/sources/${sourceId}/assets/${encodeURIComponent(assetId)}/file`, { signal, headers: sessionHeaders(apiBase, accessToken) });
+    if (!response.ok) throw new Error("存档图片读取失败");
+    return response.blob();
+  }
 
   return (
     <ExtensionPreviewProvider key={JSON.stringify([apiBase, user.id ?? user.email])} apiBase={apiBase} accessToken={accessToken}>
@@ -689,7 +655,6 @@ export function App({
         onGoHome={() => navigateRoute({ section: "dashboard" })}
         onPrefetchPage={(page) => void pagePrefetcher.prefetch(page)}
         settingsPage={appRoute.section === "settings" ? appRoute.page : undefined}
-        libraryOpen={workspaceLibraryOpen}
         onSelectNav={selectProductNav}
         identity={identityMenu}
         weixinBot={weixinBot}
@@ -697,8 +662,8 @@ export function App({
         onOpenWeixin={openWeixinConversation}
       />
 
-      <section className={`content${activeView === "chat" ? " chat-content is-chat-focus" : ""}${activeView === "dashboard" ? " home-content" : ""}${appRoute.section === "images" || appRoute.section === "works" ? " image-studio-host" : ""}${appRoute.section === "works" ? " works-page-host" : ""}${topbarTitle ? "" : " is-titleless"}`}>
-        {activeView !== "chat" && <AppTopBar section={topbarSection} title={topbarTitle}>
+      <section className={`content${activeView === "chat" ? " chat-content is-chat-focus" : ""}${activeView === "dashboard" ? " home-content" : ""}${activeView === "files" ? " resources-host" : ""}${appRoute.section === "images" || appRoute.section === "works" ? " image-studio-host" : ""}${appRoute.section === "works" ? " works-page-host" : ""}${topbarTitle ? "" : " is-titleless"}`}>
+        {activeView !== "chat" && activeView !== "files" && activeView !== "works" && activeView !== "skills" && <AppTopBar section={topbarSection} title={topbarTitle}>
           {workspaceActions}
           {appRoute.section === "dashboard" && databaseReady && <CreationRecordsPopover
             key={`${creationScope}:${appRoute.page ?? "home"}`} defaultOpen={appRoute.page === "records"}
@@ -777,6 +742,7 @@ export function App({
         {appRoute.section === "skills" ? (databaseReady ? (
           <Suspense fallback={<PageLoading label="正在加载技能中心…" />}>
             <SkillsCenterPage key={creationScope} capabilities={capabilities} conversationBusy={conversationBusy || chatBusy}
+              workspaceActions={workspaceActions}
               onOpenExtensions={() => navigateRoute({ section: "settings", page: "extensions" })}
               onOpenAgentSettings={() => navigateRoute({ section: "settings", page: "agent" })}
               onOpenModelSettings={() => navigateRoute({ section: "settings", page: "model" })}
@@ -804,20 +770,53 @@ export function App({
         </div> : null}
         {appRoute.section === "video" ? <VideoPage
           onOpenChat={() => navigateRoute({ section: "chat", conversationId: currentConversationId ?? undefined })}
-          onOpenLibrary={() => selectProductNav("library")}
+          onOpenLibrary={() => navigateRoute({ section: "files" })}
           onOpenSettings={() => navigateRoute({ section: "settings", page: "model" })}
         /> : null}
         {appRoute.section === "works" ? <WorksPage
-          key={`${apiBase}:${userEmail}`}
           apiBase={apiBase}
           accessToken={accessToken}
           fetchJson={fetchJson}
           ready={databaseReady}
+          active={appRoute.section === "works"}
           linkedWork={appRoute.work}
           onCloseLinkedWork={() => navigateRoute({ section: "works" }, true)}
           onOpenImages={() => navigateRoute({ section: "images" })}
           onOpenRecord={openCreationRecord}
+          workspaceActions={workspaceActions}
         /> : null}
+        {appRoute.section === "files" ? (
+          <Suspense fallback={<PageLoading label="正在加载我的文件…" />}>
+            <MyFilesView
+              workspaceActions={workspaceActions}
+              documentReviewService={documentReviewService}
+              onOpenDocuments={() => { setInitialDocumentId(null); setDocumentsOpen(true); }}
+              initialSourceId={openLibraryResultId}
+              onInitialSourceConsumed={() => setOpenLibraryResultId(null)}
+              editor={libraryEditor}
+              sources={librarySources}
+              folders={libraryFolders}
+              busy={libraryBusy}
+              sourceBusy={sourceImportBusy}
+              enhancedParse={enhancedDocumentParse}
+              onChange={(editor: LibraryEditor) => setLibraryEditor(editor)}
+              onEnhancedParseChange={setEnhancedDocumentParse}
+              onImportFiles={importLibraryFiles}
+              onCreateText={createPastedSource}
+              onLoadSource={(sourceId) => fetchJson<LibrarySourceDetail>(`/library/sources/${sourceId}`)}
+              onLoadOriginal={loadLibraryOriginal}
+              onLoadAsset={loadLibraryAsset}
+              onUpdateSource={updateLibrarySource}
+              onOrganizeSource={organizeLibrarySource}
+              onCreateFolder={createLibraryFolder}
+              onSearchSources={searchLibrarySources}
+              onUseForChat={useLibraryForChat}
+              onDownloadSource={downloadLibrarySource}
+              onDeleteSource={deleteLibrarySource}
+              onSave={async () => saveLibraryMetadata()}
+            />
+          </Suspense>
+        ) : null}
 
         {appRoute.section === "settings" ? (
           <Suspense fallback={<PageLoading label="正在加载设置…" />}>
@@ -891,15 +890,14 @@ export function App({
           }}
           onOpenLibrary={() => {
             firstRun.complete();
-            navigateRoute({ section: "chat", page: "library" });
+            navigateRoute({ section: "files" });
           }}
         />
       ) : null}
 
       <AssistantSurface page={activeView === "chat"} open={assistantOpen} busy={chatBusy} onClose={() => setAssistantOpen(false)} onExpand={() => { setAssistantOpen(false); navigateRoute({ section: "chat", conversationId: currentConversationId ?? undefined }); }}>
 
-        <AIWorkspaceModules active={activeView === "chat"} libraryOpen={workspaceLibraryOpen}
-          library={libraryModule}>
+        <AIWorkspaceModules active={activeView === "chat"}>
         <Suspense fallback={<PageLoading label="正在加载对话…" />}>
           <ChatWorkspace
             documentReviewService={documentReviewService}
@@ -909,7 +907,7 @@ export function App({
             onDocumentArchived={() => { void refreshLibrary(); }}
             density={activeView === "chat" ? "page" : "dock"}
             workspaceActions={activeView === "chat" ? workspaceActions : null}
-            focused={activeView === "chat" && !workspaceLibraryOpen}
+            focused={activeView === "chat"}
             creationComposer={homeCreation.creationComposer}
             conversationTitle={currentConversation?.title}
             currentModelName={conversationModels.currentModelName}
@@ -989,7 +987,14 @@ export function App({
               void refreshLibrary();
               return result;
             }}
-            onOpenSavedResult={sourceId => { setOpenLibraryResultId(sourceId); navigateRoute({ section: "chat", page: "library" }); }}
+            onOpenSavedResult={sourceId => { setOpenLibraryResultId(sourceId); navigateRoute({ section: "files" }); }}
+            onSaveAttachmentToFiles={async (attachment) => {
+              try {
+                await saveAttachmentToFiles(attachment.id);
+              } catch (error) {
+                setErrorMessage(error instanceof Error ? error.message : "保存到我的文件失败");
+              }
+            }}
             onRemoveAttachment={removeChatAttachment}
             onAttachmentInvalid={setErrorMessage}
             onSuggestedAction={handleSuggestedAction}
@@ -1011,7 +1016,7 @@ export function App({
             onRemoveConversationFolder={removeConversationFolder}
             onAssignConversationFolder={assignConversationFolder}
             onPersistComposerDrafts={persistComposerDrafts}
-            onOpenLibrary={() => navigateRoute({ section: "chat", page: "library" })}
+            onOpenLibrary={() => navigateRoute({ section: "files" })}
           />
         </Suspense>
         </AIWorkspaceModules>

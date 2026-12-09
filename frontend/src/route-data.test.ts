@@ -3,7 +3,8 @@ import { createRouteDataCache, requiredDataForRoute } from "./route-data";
 
 describe("requiredDataForRoute", () => {
   it("loads only the data needed when a route is opened", () => {
-    expect(requiredDataForRoute({ section: "chat", page: "library" })).toEqual(["library"]);
+    expect(requiredDataForRoute({ section: "files" })).toEqual(["library"]);
+    expect(requiredDataForRoute({ section: "works" })).toEqual([]);
     expect(requiredDataForRoute({ section: "chat" })).toEqual([
       "conversations",
       "capabilities",
@@ -33,7 +34,6 @@ describe("requiredDataForRoute", () => {
     expect(requiredDataForRoute({ section: "dashboard" })).toEqual(["capabilities"]);
     expect(requiredDataForRoute({ section: "images" })).toEqual([]);
     expect(requiredDataForRoute({ section: "video" })).toEqual([]);
-    expect(requiredDataForRoute({ section: "works" })).toEqual([]);
     expect(requiredDataForRoute({ section: "skills" })).toEqual(["capabilities"]);
     expect(requiredDataForRoute({ section: "settings", page: "appearance" })).toEqual([]);
     expect(requiredDataForRoute({ section: "settings", page: "personalization" })).toEqual([]);

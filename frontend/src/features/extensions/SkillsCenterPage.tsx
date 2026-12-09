@@ -11,6 +11,7 @@ type Status = { label: string; reason?: string; available: boolean };
 type Props = {
   capabilities: AgentCapabilities | null;
   conversationBusy: boolean;
+  workspaceActions?: ReactNode;
   onOpenExtensions: () => void;
   onOpenAgentSettings: () => void;
   onOpenModelSettings: () => void;
@@ -70,7 +71,7 @@ function CapabilityCard({ name, icon, status, description, input, permission, ac
   </article>;
 }
 
-export function SkillsCenterPage({ capabilities, conversationBusy, onOpenExtensions, onOpenAgentSettings, onOpenModelSettings, onOpenSkill }: Props) {
+export function SkillsCenterPage({ capabilities, conversationBusy, workspaceActions, onOpenExtensions, onOpenAgentSettings, onOpenModelSettings, onOpenSkill }: Props) {
   const { isPreview, error, items, execution, loading, refresh } = useExtensionPreview();
   const [catalogRevision, setCatalogRevision] = useState(0);
   const [checked, setChecked] = useState<{ refresh: typeof refresh; revision: number }>();
@@ -102,9 +103,12 @@ export function SkillsCenterPage({ capabilities, conversationBusy, onOpenExtensi
   return <div className="extensions-page skills-center">
     <header className="extensions-heading">
       <div><h1>技能中心</h1><p>查看当前账号可使用的技能，在新对话中选好技能后再发送任务。</p></div>
-      <div className="skills-center-actions">
-        <button type="button" className="extension-button" onClick={onOpenAgentSettings}>智能体设置</button>
-        <button type="button" className="extension-button" onClick={onOpenExtensions}><Settings size={16} aria-hidden="true" />管理扩展</button>
+      <div className="skills-center-header-actions">
+        {workspaceActions}
+        <div className="skills-center-actions">
+          <button type="button" className="extension-button" onClick={onOpenAgentSettings}>智能体设置</button>
+          <button type="button" className="extension-button" onClick={onOpenExtensions}><Settings size={16} aria-hidden="true" />管理扩展</button>
+        </div>
       </div>
     </header>
     {isPreview && <p className="extension-muted">未连接执行服务，预览技能不会出现在这里。</p>}

@@ -2,7 +2,6 @@ import {
   BookOpen,
   GalleryThumbnails,
   MessageCircle,
-  LibraryBig,
   PanelLeft,
   LayoutDashboard,
   Settings
@@ -15,7 +14,8 @@ import { ThemeToggleButton } from "./ThemeToggleButton";
 import { WeixinBotEntry } from './WeixinBotEntry';
 import type { WeixinBotState } from '../features/chat/useWeixinBot';
 
-export type ProductNavKey = "dashboard" | "chat" | "works" | "library" | "skills" | "settings";
+/** 主导航项的键值定义，保持简洁的一级导航结构。 */
+export type ProductNavKey = "dashboard" | "chat" | "works" | "skills" | "settings";
 
 type PrefetchPage = "chat" | "library" | "dashboard" | "settings";
 
@@ -39,7 +39,6 @@ type AppSidebarProps = {
   onGoHome: () => void;
   onPrefetchPage: (page: PrefetchPage) => void;
   settingsPage?: SettingsPage;
-  libraryOpen?: boolean;
   onSelectNav: (key: ProductNavKey) => void;
   identity?: ReactNode;
   weixinBot?: WeixinBotState | null;
@@ -54,14 +53,13 @@ export function AppSidebar({
   onGoHome,
   onPrefetchPage,
   settingsPage,
-  libraryOpen,
   onSelectNav,
   identity,
   weixinBot,
   weixinActive = false,
   onOpenWeixin
 }: AppSidebarProps) {
-  const highlighted = sidebarHighlightForView(activeView, { settingsPage, libraryOpen });
+  const highlighted = sidebarHighlightForView(activeView, { settingsPage });
   const isActive = (key: SidebarHighlight) => highlighted === key;
   const mobileNavRef = useRef<HTMLElement | null>(null);
 
@@ -77,12 +75,11 @@ export function AppSidebar({
     { key: "dashboard", label: "工作台", mobileLabel: "工作台", icon: <LayoutDashboard size={18} />, href: appRouteHash({ section: "dashboard" }), active: isActive("dashboard"), current: isActive("dashboard") ? "page" : undefined, prefetch: "dashboard", onClick: () => onSelectNav("dashboard") },
     { key: "chat", label: "对话", icon: <MessageCircle size={18} />, href: appRouteHash({ section: "chat" }), active: inChat, current: inChat ? "page" : undefined, prefetch: "chat", onClick: () => onSelectNav("chat") },
     { key: "works", label: "我的作品", mobileLabel: "作品", icon: <GalleryThumbnails size={18} />, href: appRouteHash({ section: "works" }), active: isActive("works"), current: isActive("works") ? "page" : undefined, onClick: () => onSelectNav("works") },
-    { key: "library", label: "知识库", icon: <LibraryBig size={18} />, href: appRouteHash({ section: "chat", page: "library" }), active: isActive("library"), current: isActive("library") ? "page" : undefined, prefetch: "library", onClick: () => onSelectNav("library") },
     { key: "skills", label: "技能中心", mobileLabel: "技能", icon: <BookOpen size={18} />, href: appRouteHash({ section: "skills" }), active: isActive("skills"), current: isActive("skills") ? "page" : undefined, onClick: () => onSelectNav("skills") },
     { key: "settings", label: "设置", icon: <Settings size={18} />, href: appRouteHash({ section: "settings", page: "overview" }), active: isActive("settings"), current: isActive("settings") ? "page" : undefined, prefetch: "settings", onClick: () => onSelectNav("settings") }
   ];
-  const [create, chat, works, library, skills, settings] = primaryItems;
-  const desktopItems = [create, chat, works, skills, library];
+  const [dashboard, chat, works, skills, settings] = primaryItems;
+  const desktopItems = [dashboard, chat, works, skills];
 
   // Destinations are real links so they can be opened in a new tab or copied.
   // A plain click still routes inside the app; modified clicks are left to the browser.

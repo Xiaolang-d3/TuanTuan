@@ -56,7 +56,7 @@ for (const { width, theme } of [
     await mkdir(evidenceDir, { recursive: true });
     await mockLibrary(page, theme);
     await page.setViewportSize({ width, height: 900 });
-    await page.goto("/#/library");
+    await page.goto("/#/files");
     const list = page.getByRole("table", { name: "文件列表" });
     await expect(list.locator("tbody tr")).toHaveCount(3);
     await expect(page.getByRole("group", { name: "图片列表" }).getByRole("button", { name: "预览 产品参考.png" })).toBeVisible();
@@ -87,37 +87,35 @@ for (const { width, theme } of [
     await page.getByRole("checkbox", { name: "选择 会议纪要.md", exact: true }).check();
     const toolbar = page.getByRole("toolbar", { name: "批量文件操作" });
     await expect(toolbar).toContainText("已选 2 个文件");
-    await expect(toolbar.getByRole("button", { name: "加入主题集合" })).toBeVisible();
+    await expect(toolbar.getByRole("button", { name: "用于对话" })).toBeVisible();
     await expect(toolbar.getByRole("button", { name: "移动", exact: true })).toBeVisible();
     await assertNoOverflow();
     if (width === 375) {
       await page.screenshot({ path: resolve(evidenceDir, "selection-mobile.png"), fullPage: true });
-      const joinCollection = toolbar.getByRole("button", { name: "加入主题集合" });
-      await joinCollection.click();
-      const dialog = page.getByRole("dialog", { name: "加入主题集合" });
+      const moveFiles = toolbar.getByRole("button", { name: "移动", exact: true });
+      await moveFiles.click();
+      const dialog = page.getByRole("dialog", { name: "移动文件" });
       await expect(dialog).toBeInViewport({ ratio: 1 });
-      await expect(dialog.getByRole("combobox", { name: "目标主题集合" })).toHaveValue("10");
+      await expect(dialog.getByRole("combobox", { name: "目标文件夹" })).toHaveValue("");
       await expect(page.getByRole("table", { name: "文件列表" })).toHaveCount(0);
       await page.screenshot({ path: resolve(evidenceDir, "shadcn-library-dialog-mobile.png"), animations: "disabled" });
       await page.keyboard.press("Escape");
       await expect(dialog).toBeHidden();
-      await expect(joinCollection).toBeFocused();
+      await expect(moveFiles).toBeFocused();
       await expect(toolbar).toContainText("已选 2 个文件");
     }
 
     await toolbar.getByRole("button", { name: "取消选择" }).click();
-    await page.getByRole("button", { name: "文件库更多选项" }).click();
+    await page.getByRole("button", { name: "文件更多选项" }).click();
     await page.getByRole("button", { name: "搜索与筛选" }).click();
     const filterTrigger = page.getByRole("button", { name: "筛选", exact: true });
     const filters = page.getByRole("dialog", { name: "文件筛选" });
     const closeFilters = filters.getByRole("button", { name: "关闭筛选" });
     const origin = filters.getByRole("combobox", { name: "筛选来源" });
-    const knowledge = filters.getByRole("combobox", { name: "筛选 AI 使用" });
     await filterTrigger.press("Enter");
     await expect(filters).toBeInViewport({ ratio: 1 });
     await expect(closeFilters).toBeFocused();
-    await expect(filters.locator("select")).toHaveCount(2);
-    await expect(knowledge).toHaveValue("all");
+    await expect(filters.locator("select")).toHaveCount(1);
     await origin.selectOption("note");
     await origin.press("Escape");
     await expect(filters).toBeHidden();
@@ -127,7 +125,7 @@ for (const { width, theme } of [
     if (width === 320) {
       await filterTrigger.click();
       await expect(origin).toHaveValue("note");
-      await page.getByRole("heading", { name: "文件库", exact: true }).click();
+      await page.getByRole("heading", { name: "我的文件", exact: true }).click();
       await expect(filters).toBeHidden();
       await filterTrigger.click();
       await page.screenshot({ path: resolve(evidenceDir, "shared-library-filters-mobile.png"), animations: "disabled" });
@@ -140,7 +138,7 @@ for (const { width, theme } of [
     await page.getByLabel("筛选目录").selectOption("3");
     await expect(list.locator("tbody tr")).toHaveCount(2);
     await expect(page.getByRole("navigation", { name: "文件路径" })).toContainText("项目资料");
-    await page.getByRole("button", { name: "清除筛选", exact: true }).click();
+    await page.getByRole("navigation", { name: "文件路径" }).getByRole("button", { name: "所有目录", exact: true }).click();
     await page.getByRole("button", { name: "按时间从旧到新" }).click();
     await expect(list.locator("tbody tr").first()).toContainText("一份名称比较长");
     await page.getByRole("button", { name: "网格视图" }).click();

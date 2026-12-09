@@ -148,7 +148,7 @@ def test_archived_attachment_and_image_are_independent_of_chat(archive):
     source = save(path, mid, selector=selector, filename="示意图.png")["source"]
     assert source["text_parse_status"] == "not_required" and source["file_status"] == "ready"
     assert not source["enabled"]
-    with pytest.raises(ValueError, match="可检索文字"):
+    with pytest.raises(ValueError, match="请先提取图片文字或补充文字说明后再加入知识库"):
         update_source(source["id"], enabled=True, db_path=path)
     thumbnail = attachment_thumbnail(attachment["id"], db_path=path)
     with Image.open(BytesIO(thumbnail)) as image:

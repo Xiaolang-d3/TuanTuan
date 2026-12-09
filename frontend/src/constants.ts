@@ -26,6 +26,7 @@ export const pageMeta: Record<ViewKey, { title: string; description: string }> =
   projects: { title: "我的项目", description: "管理项目及其关联的创作和资料" },
   skills: { title: "技能中心", description: "查看当前账号可使用的技能和所需条件" },
   chat: { title: "对话", description: "基于你的资料进行问答、搜索、分析和内容生成" },
+  files: { title: "我的文件", description: "管理已保存的资料、笔记与上传文件" },
   images: { title: "图片", description: "生成与编辑图片" },
   video: { title: "视频", description: "视频创作" },
   works: { title: "我的作品", description: "查看创作成果" },
@@ -38,6 +39,7 @@ const sectionTitles: Record<ViewKey, string> = {
   projects: pageMeta.projects.title,
   skills: pageMeta.skills.title,
   chat: "对话",
+  files: pageMeta.files.title,
   images: "图片",
   video: "视频",
   works: "我的作品",
@@ -49,15 +51,17 @@ export function topbarSectionForPage(section: ViewKey, title: string): string | 
   return sectionTitles[section] === title ? undefined : sectionTitles[section];
 }
 
-export type SidebarHighlight = ViewKey | "library" | null;
+export type SidebarHighlight = ViewKey | null;
 
+/** 根据当前视图计算左侧边栏应当高亮的导航项。 */
 export function sidebarHighlightForView(
   view: ViewKey,
-  extras: { settingsPage?: SettingsPage; libraryOpen?: boolean } = {}
+  extras: { settingsPage?: SettingsPage } = {}
 ): SidebarHighlight {
   if (view === "dashboard" || view === "history" || view === "projects" || view === "skills") return view;
-  if (view === "chat") return extras.libraryOpen ? "library" : "chat";
+  if (view === "chat") return "chat";
   if (view === "images" || view === "video" || view === "works") return view;
+  if (view === "files") return null;
   if (view === "settings" && extras.settingsPage) return "settings";
   if (view === "settings") return "settings";
   return null;

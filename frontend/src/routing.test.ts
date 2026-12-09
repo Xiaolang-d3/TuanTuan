@@ -7,9 +7,14 @@ describe("primary route", () => {
     expect(initialAppRoute("#")).toEqual({ section: "dashboard" });
     expect(parseAppHash("#/home")).toEqual({ section: "dashboard" });
     expect(parseAppHash("#/dashboard")).toEqual({ section: "dashboard" });
-    expect(parseAppHash("#/library")).toEqual({ section: "chat", page: "library" });
+    expect(parseAppHash("#/files")).toEqual({ section: "files" });
+    expect(parseAppHash("#/resources")).toEqual({ section: "files" });
+    expect(parseAppHash("#/resources/files")).toEqual({ section: "files" });
+    expect(parseAppHash("#/library")).toEqual({ section: "files" });
     expect(appRouteHash({ section: "dashboard" })).toBe("#/home");
+    expect(appRouteHash({ section: "files" })).toBe("#/files");
     expect(routeForSection("dashboard")).toEqual({ section: "dashboard" });
+    expect(routeForSection("files")).toEqual({ section: "files" });
   });
 });
 
@@ -17,13 +22,23 @@ describe("product destination routes", () => {
   it.each([
     ["images", "#/images"],
     ["video", "#/video"],
-    ["works", "#/works"],
     ["skills", "#/skills"]
   ] as const)("keeps %s addressable after refresh", (section, hash) => {
     expect(parseAppHash(hash)).toEqual({ section });
     expect(initialAppRoute(hash)).toEqual({ section });
     expect(routeForSection(section)).toEqual({ section });
     expect(appRouteHash({ section })).toBe(hash);
+  });
+  it("routes works and legacy #/resources/works alias", () => {
+    const works = { section: "works" } as const;
+    const linked = { section: "works", work: "a/b & c" } as const;
+    expect(parseAppHash("#/works")).toEqual(works);
+    expect(parseAppHash("#/resources/works")).toEqual(works);
+    expect(routeForSection("works")).toEqual(works);
+    expect(appRouteHash(works)).toBe("#/works");
+    expect(parseAppHash("#/works?work=a%2Fb+%26+c")).toEqual(linked);
+    expect(parseAppHash("#/resources/works?work=a%2Fb+%26+c")).toEqual(linked);
+    expect(appRouteHash(linked)).toBe("#/works?work=a%2Fb+%26+c");
   });
   it("keeps old history and project links within their new sections", () => {
     const records = { section: "dashboard", page: "records" } as const;
@@ -65,10 +80,10 @@ describe("retired product routes", () => {
 });
 
 describe("conversation route", () => {
-  it("routes legacy settings library links to the workspace library", () => {
-    expect(parseAppHash("#/chat/library")).toEqual({ section: "chat", page: "library" });
-    expect(appRouteHash({ section: "chat", page: "library" })).toBe("#/chat/library");
-    expect(parseAppHash("#/settings/library")).toEqual({ section: "chat", page: "library" });
+  it("routes legacy settings library links to files", () => {
+    expect(parseAppHash("#/chat/library")).toEqual({ section: "files" });
+    expect(appRouteHash({ section: "files" })).toBe("#/files");
+    expect(parseAppHash("#/settings/library")).toEqual({ section: "files" });
   });
   it("keeps a specific conversation addressable", () => {
     expect(parseAppHash("#/chat/42")).toEqual({ section: "chat", conversationId: 42 });
@@ -80,7 +95,7 @@ describe("account settings route", () => {
   it("keeps account settings distinct from the library", () => {
     expect(parseAppHash("#/settings/account")).toEqual({ section: "settings", page: "account" });
     expect(appRouteHash({ section: "settings", page: "account" })).toBe("#/settings/account");
-    expect(parseAppHash("#/library?return=workbench")).toEqual({ section: "chat", page: "library" });
+    expect(parseAppHash("#/library?return=workbench")).toEqual({ section: "files" });
   });
 });
 

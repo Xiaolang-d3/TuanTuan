@@ -48,6 +48,9 @@ describe("product pages", () => {
     const onOpenRecord=vi.fn();
     render(<WorksPage apiBase="/api" accessToken="" ready fetchJson={fetchJson as ReturnType<typeof createApiClient>} onOpenImages={vi.fn()} onOpenRecord={onOpenRecord}/>);
     expect(await screen.findByText("海报.png")).toBeVisible();
+    expect(screen.getByRole("button", { name: "图片" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText("周报")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "全部" }));
     expect(await screen.findByText("周报")).toBeVisible();
     expect(await screen.findByText("路演")).toBeVisible();
     expect(screen.queryByText("草稿")).not.toBeInTheDocument();
@@ -72,6 +75,7 @@ describe("product pages", () => {
       { id: "slides-work", kind: "presentation", filename: "路演.pptx", created_at: "2026-11-21", size: 96 },
     ] : [] }));
     render(<WorksPage apiBase="/api" accessToken="session" ready fetchJson={fetchJson as ReturnType<typeof createApiClient>} onOpenImages={vi.fn()}/>);
+    fireEvent.click(screen.getByRole("button", { name: "全部" }));
     expect(await screen.findByText("路演.pptx")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "文档" }));
     expect(screen.queryByText("路演.pptx")).not.toBeInTheDocument();

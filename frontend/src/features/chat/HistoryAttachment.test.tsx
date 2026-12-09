@@ -1,6 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { AttachmentThumbnailContext, HistoryAttachment } from "./HistoryAttachment";
+import {
+  AttachmentActionsContext,
+  AttachmentThumbnailContext,
+  HistoryAttachment
+} from "./HistoryAttachment";
 import type { ChatAttachment } from "./types";
 
 const image: ChatAttachment = { id: "image", kind: "image", original_filename: "示意图.png", parse_status: "pending" };
@@ -26,4 +30,25 @@ it("keeps preview available when a thumbnail fails and retries without re-upload
   await waitFor(() => expect(view.container.querySelector("img")).toHaveAttribute("src", "blob:thumb"));
   expect(screen.getByRole("button", { name: "预览 示意图.png" })).toBeEnabled();
   expect(load).toHaveBeenCalledTimes(2);
+});
+
+it("exposes save-to-files action on regular attachments and hides it on generated images", async () => {
+  const onSaveToFiles = vi.fn().mockResolvedValue(undefined);
+
+  const view = render(
+    <AttachmentActionsContext.Provider value={{ onSaveToFiles }}>
+      <HistoryAttachment attachment={image} onPreview={vi.fn()} />
+    </AttachmentActionsContext.Provider>
+  );
+  expect(screen.queryByRole("button", { name: "加入知识库" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "沉淀为知识" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "保存到我的文件" }));
+  await waitFor(() => expect(onSaveToFiles).toHaveBeenCalledWith(image));
+
+  view.rerender(
+    <AttachmentActionsContext.Provider value={{ onSaveToFiles }}>
+      <HistoryAttachment attachment={image} variant="generated" onPreview={vi.fn()} />
+    </AttachmentActionsContext.Provider>
+  );
+  expect(screen.queryByRole("button", { name: "保存到我的文件" })).not.toBeInTheDocument();
 });

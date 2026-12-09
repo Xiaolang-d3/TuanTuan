@@ -126,7 +126,14 @@ export type ChatAttachment = {
   vision_status?: "not_requested" | "consented" | "failed";
   parsed_text?: string;
   redacted_text?: string;
+  evidence?: Array<{ excerpt?: string; locator?: string }>;
+  source_revision?: string | null;
   metadata?: { character_count?: number; privacy_findings?: Array<{ entity_type: string; preview: string }> };
+};
+
+/** 对话附件在预览弹窗和附件卡片上的保存动作回调集合。 */
+export type AttachmentTransferActions = {
+  onSaveToFiles: (attachment: ChatAttachment) => Promise<void>;
 };
 
 export type AttachmentConfig = {
@@ -261,6 +268,7 @@ export type ChatWorkspaceProps = ResultServices & {
   onEditGeneratedImage?: import("./ImageEditor").EditGeneratedImage;
   onLoadAttachment?: (attachment: ChatAttachment, signal?: AbortSignal) => Promise<{ file: Blob; parsedText?: string }>;
   onLoadAttachmentThumbnail?: (attachment: ChatAttachment, signal?: AbortSignal) => Promise<Blob>;
+  onSaveAttachmentToFiles?: (attachment: ChatAttachment) => Promise<void>;
   onRemoveAttachment: (attachmentId: string) => Promise<void>;
   onAttachmentInvalid: (message: string) => void;
   onSuggestedAction: () => void;

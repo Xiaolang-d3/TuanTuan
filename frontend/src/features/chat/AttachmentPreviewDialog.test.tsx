@@ -224,3 +224,51 @@ it("shows decoded dimensions for a generated image without saved dimensions", as
   fireEvent.load(image);
   expect(screen.getByText("1200 × 960")).toBeVisible();
 });
+
+it("renders transferActions for document and image attachments and hides them on generated images", async () => {
+  const onSaveToFiles = vi.fn().mockResolvedValue(undefined);
+  const transferActions = { onSaveToFiles };
+
+  const doc = attachment("notes.txt", { parse_status: "parsed", parsed_text: "可检索文本" });
+  const view = render(
+    <AttachmentPreviewDialog
+      attachment={doc}
+      loadOriginal={async () => ({ file: file("可检索文本") })}
+      onClose={vi.fn()}
+      transferActions={transferActions}
+      libraryFooter={<div>文件库页脚</div>}
+    />
+  );
+  await screen.findByText("可检索文本");
+  expect(screen.getByText("文件库页脚")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "加入知识库" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "沉淀为知识" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "保存到我的文件" }));
+  await waitFor(() => expect(onSaveToFiles).toHaveBeenCalledWith(doc));
+
+  const img = attachment("shot.png", { kind: "image", parse_status: "pending" });
+  view.rerender(
+    <AttachmentPreviewDialog
+      attachment={img}
+      loadOriginal={async () => ({ file: file("image", "image/png") })}
+      onClose={vi.fn()}
+      transferActions={transferActions}
+      libraryFooter={<div>图片页脚</div>}
+    />
+  );
+  await screen.findByRole("img", { name: "shot.png" });
+  expect(screen.getByRole("button", { name: "保存到我的文件" })).toBeEnabled();
+  expect(screen.getByText("图片页脚")).toBeInTheDocument();
+
+  view.rerender(
+    <AttachmentPreviewDialog
+      attachment={attachment("gen.png", { kind: "image", origin: "generated" })}
+      loadOriginal={async () => ({ file: file("image", "image/png") })}
+      onEditGeneratedImage={vi.fn()}
+      onClose={vi.fn()}
+      transferActions={transferActions}
+    />
+  );
+  await screen.findByRole("img", { name: "正在编辑的图片" });
+  expect(screen.queryByRole("button", { name: "保存到我的文件" })).not.toBeInTheDocument();
+});

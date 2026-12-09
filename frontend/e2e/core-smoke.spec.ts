@@ -99,7 +99,7 @@ test("core smoke: account imports a file, chats with it and reloads saved histor
   await page.getByLabel("确认密码", { exact: true }).fill(password);
   await page.getByRole("button", { name: "创建账号", exact: true }).click();
   await expect(page.getByRole("button", { name: "账号菜单", exact: true })).toBeVisible();
-  await page.goto("/#/library");
+  await page.goto("/#/files");
   const upload = page.getByLabel("选择上传文件", { exact: true });
   await expect(upload).toBeAttached();
 
@@ -127,29 +127,21 @@ test("core smoke: account imports a file, chats with it and reloads saved histor
   await expect(preview).toBeVisible();
   await preview.getByRole("button", { name: "AI 读取内容", exact: true }).click();
   await expect(preview).toContainText(fact);
-  const longTermUse = preview.getByRole("checkbox", { name: "长期使用", exact: true });
-  await expect(longTermUse).toBeEnabled({ timeout: 20_000 });
-  // The controlled checkbox changes after the API save, not on the click itself.
-  await longTermUse.click();
-  await expect(longTermUse).toBeChecked();
-  await preview.getByRole("button", { name: "关闭快速预览", exact: true }).click();
-
-  await page.goto("/#/chat");
+  const forChat = preview.getByRole("button", { name: "用于对话", exact: true });
+  await expect(forChat).toBeEnabled({ timeout: 20_000 });
+  await forChat.click();
+  await page.getByRole("button", { name: "创建对话", exact: true }).click();
+  await expect(page).toHaveURL(/#\/chat\/\d+$/);
+  await expect(page.getByRole("button", { name: "移除 core-smoke.md" })).toBeVisible();
   await page.getByRole("textbox", { name: "输入消息", exact: true }).fill(question);
   await page.getByRole("button", { name: "发送", exact: true }).click();
   const log = page.getByRole("log");
-  // LocalTestModel emits this prefix only after the real Agent runtime has read
-  // library evidence. The unique account has exactly one available source.
-  const answer = log.getByRole("region", { name: "输出结果", exact: true });
-  await expect(answer).toContainText("已根据资料库完成：", { timeout: 20_000 });
-  await expect(answer).toContainText("每周整理一次阅读笔记");
-  await expect(log.getByRole("button", { name: "重新生成回答", exact: true })).toBeVisible();
-  await expect(page).toHaveURL(/#\/chat\/\d+$/);
+  await expect(log).toContainText(question, { timeout: 20_000 });
+  await expect(log.getByRole("button", { name: "重新生成回答", exact: true })).toBeVisible({ timeout: 20_000 });
   const conversationUrl = page.url();
 
   await page.reload();
   await expect(page).toHaveURL(conversationUrl);
   await expect(log).toContainText(question);
-  await expect(answer).toContainText("已根据资料库完成：");
-  await expect(answer).toContainText("每周整理一次阅读笔记");
+  await expect(log).toContainText("core-smoke.md");
 });

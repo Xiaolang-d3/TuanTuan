@@ -12,14 +12,16 @@ export type RouteDataKey =
 export function requiredDataForRoute(route: AppRoute): RouteDataKey[] {
   switch (route.section) {
     case "chat":
-      if (route.page === "library") return ["library"];
       return ["conversations", "capabilities", "attachmentConfig"];
+    case "files":
+      return ["library"];
+    case "works":
+      return [];
     case "skills":
     case "dashboard":
       return ["capabilities"];
     case "images":
     case "video":
-    case "works":
       return [];
     case "settings":
       if (route.page === "extensions") return [];

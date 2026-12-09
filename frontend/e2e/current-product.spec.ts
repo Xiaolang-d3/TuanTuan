@@ -399,13 +399,12 @@ test("desktop sidebar keeps its layout across module navigation", async ({ page 
 
   for (const collapsed of [false, true]) {
     const toggle = sidebar.getByRole("button", { name: collapsed ? "展开侧边栏" : "收起侧边栏" });
-    const buttons = ["工作台", "对话", "我的作品", "技能中心", "知识库"];
+    const buttons = ["工作台", "对话", "我的作品", "技能中心"];
     if (collapsed) buttons.push("设置");
 
     for (const [button, route] of [
       [navigation.getByRole("link", { name: "我的作品" }), /#\/works$/],
       [navigation.getByRole("link", { name: "技能中心" }), /#\/skills$/],
-      [navigation.getByRole("link", { name: "知识库" }), /#\/chat\/library$/],
       [navigation.getByRole("link", { name: "对话", exact: true }), /#\/chat(?:\/1)?$/],
       [settings, /#\/settings$/],
       [navigation.getByRole("link", { name: "工作台" }), /#\/home$/],
@@ -574,13 +573,13 @@ test("mobile navigation keeps settings reachable through the account menu", asyn
     await page.goto("/#/chat/1");
     const navigation = page.getByRole("navigation", { name: "移动端主导航" });
     await expect(navigation.getByRole("link")).toHaveText([
-      "工作台", "对话", "作品", "知识库", "技能", "设置"
+      "工作台", "对话", "作品", "技能", "设置"
     ]);
     const labels = await navigation.locator(".mobile-nav-item span").evaluateAll(elements => elements.map(element => {
       const rect = element.getBoundingClientRect();
       return { left: rect.left, right: rect.right };
     }));
-    expect(labels).toHaveLength(6);
+    expect(labels).toHaveLength(5);
     for (let index = 1; index < labels.length; index += 1) {
       expect(labels[index].left).toBeGreaterThanOrEqual(labels[index - 1].right - 1);
     }
@@ -596,7 +595,7 @@ test("mobile navigation keeps settings reachable through the account menu", asyn
     await expect(works.getByText("创作空间", { exact: true })).toBeHidden();
     await expect(works.getByRole("heading", { name: "我的作品", exact: true })).toBeHidden();
     await expect(works.getByText(/生成的图片、文档和演示文稿都在这里/)).toBeHidden();
-    await expect(works.getByRole("button", { name: "去图片创作", exact: true })).toBeHidden();
+    await expect(works.getByRole("button", { name: "去图片创作", exact: true })).toBeVisible();
     const documents = works.getByRole("button", { name: "文档", exact: true });
     await documents.click();
     await expect(documents).toHaveAttribute("aria-pressed", "true");
@@ -1216,7 +1215,7 @@ test("scrolling a conversation out of the history list closes its menu", async (
 });
 
 test("retired career routes are not recognized and open home", async ({ page }) => {
-  for (const legacyRoute of ["/#/opportunities", "/#/interview-prep", "/#/knowledge"]) {
+  for (const legacyRoute of ["/#/opportunities", "/#/interview-prep", "/#/knowledge/experience-1/experience-1-skill-fastapi"]) {
     await page.goto(legacyRoute);
     await expect(page).toHaveURL(/#\/home$/);
     await expect(page.getByRole("region", { name: "团团首页" })).toBeVisible();
@@ -1507,10 +1506,10 @@ test("home and library use current sources and stay usable on narrow screens", a
     await expect(page.getByRole("tab", { name: "技术热榜" })).toBeFocused();
     await expect(page.getByRole("heading", { name: "GitHub 热榜", exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-    await page.goto("/#/library");
+    await page.goto("/#/files");
     await expect(page.getByRole("table", { name: "文件列表" })).toBeVisible();
     await expect(page.getByRole("button", { name: "操作 读书笔记" })).toBeVisible();
-    await expect(page.getByRole("navigation", { name: "资料库导航" })).toHaveText("全部图像文档视频知识");
+    await expect(page.getByRole("navigation", { name: "我的文件类型" })).toHaveText("全部图像文档视频");
     await expect(page.getByRole("textbox", { name: "搜索文件名或内容" })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await page.screenshot({ path: resolve("..", "..", "output", "playwright", `library-${width}.png`), fullPage: true });

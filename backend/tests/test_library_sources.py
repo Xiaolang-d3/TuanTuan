@@ -95,7 +95,7 @@ def test_editing_extracted_text_updates_privacy_and_index_without_changing_origi
     assert chunks and "[邮箱已隐藏]" in chunks[0]["content"]
     assert "木星" not in chunks[0]["content"]
 
-    with pytest.raises(ValueError, match="资料内容不能为空"):
+    with pytest.raises(ValueError, match="该文件没有可检索文字，请先补充正文"):
         update_source(source["id"], content="   ", db_path=db_path)
     assert get_source(source["id"], db_path=db_path)["content"] == edited["content"]
 

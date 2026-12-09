@@ -102,11 +102,11 @@ def test_omitted_permission_stays_archived_until_explicitly_enabled(library):
 
 def test_archive_imports_are_readable_but_not_indexed_until_enabled(library):
     from app.library.service import model_context
-    source = import_file_source(filename="notes.txt", content_bytes="仅存档资料".encode(), enabled=False, db_path=library)
+    source = import_file_source(filename="notes.txt", content_bytes="未入库资料".encode(), enabled=False, db_path=library)
     assert source["parse_status"] == "ready" and not source["enabled"]
     assert model_context(library)["document"] == ""
     update_source(source["id"], enabled=True, db_path=library)
-    assert "仅存档资料" in model_context(library)["document"]
+    assert "未入库资料" in model_context(library)["document"]
 
 
 def test_collection_api_is_account_local_and_archive_contract_is_explicit(tmp_path, monkeypatch):

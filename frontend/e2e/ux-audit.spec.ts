@@ -130,13 +130,13 @@ test("audit #3 library filter and preview hints reflect the active view", async 
     "/library": { ...library, folders: [{ id: 3, name: "项目资料" }], sources },
     "/library/sources": sources,
   });
-  await page.goto("/#/library");
-  const more = page.getByRole("button", { name: "文件库更多选项" });
+  await page.goto("/#/files");
+  const more = page.getByRole("button", { name: "文件更多选项" });
   await more.click();
   await page.getByRole("button", { name: "搜索与筛选", exact: true }).click();
   const directory = page.getByRole("combobox", { name: "筛选目录" });
   await directory.selectOption("3");
-  const types = page.getByRole("navigation", { name: before ? "文件类型" : "资料库导航" });
+  const types = page.getByRole("navigation", { name: before ? "文件类型" : "我的文件类型" });
   await types.getByRole("button", { name: "图像", exact: true }).click();
   const tile = page.getByRole("button", { name: `预览 ${image.title}` });
   await expect(tile.getByRole("img")).toBeVisible();
@@ -231,14 +231,16 @@ test("audit #7 tasks and notifications share one workspace entry", async ({ page
 test("audit #8 library has one navigation entry and old links resolve", async ({ page }) => {
   await mockAudit(page);
   await page.goto("/#/settings");
-  const knowledge = page.getByRole("link", { name: "知识库", exact: true });
-  await expect(knowledge).toBeVisible();
+  const works = page.getByRole("link", { name: "我的作品", exact: true });
+  await expect(works).toBeVisible();
+  await expect(page.getByRole("link", { name: "资源库", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "知识库", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /模型设置/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /文件库管理/ })).toHaveCount(before ? 1 : 0);
   await capture(page, "08-library-entry");
   await page.goto("/#/settings/library");
   await expect(page.getByRole("table", { name: "文件列表" }).getByText(source.title, { exact: true })).toBeVisible();
-  if (!before) await expect(page).toHaveURL(/#\/chat\/library$/);
+  if (!before) await expect(page).toHaveURL(/#\/files$/);
 });
 
 test("audit #9 saving a generated image only submits the selected image", async ({ page }) => {

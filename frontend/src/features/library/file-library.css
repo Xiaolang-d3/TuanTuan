@@ -74,7 +74,8 @@
   align-items: center;
   gap: 16px;
 }
-.fl-header h1 {
+.fl-header h1,
+.fl-header h2 {
   font-size: 16px;
   font-weight: 600;
   letter-spacing: -.03em;
@@ -1046,7 +1047,8 @@
     padding: 8px 14px;
     gap: 10px;
   }
-  .fl-header h1 {
+  .fl-header h1,
+  .fl-header h2 {
     font-size: 15px;
   }
   .fl-header-actions {

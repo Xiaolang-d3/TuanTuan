@@ -85,7 +85,7 @@ test("the mobile prompt bar opens real resource actions without losing a draft",
 
   await trigger.tap();
   await panel.getByRole("menuitem", { name: "打开文件库" }).tap();
-  await expect(page).toHaveURL(/#\/chat\/library$/);
+  await expect(page).toHaveURL(/#\/files$/);
   await page.goBack();
   await expect(draft).toHaveValue("保留这段草稿");
   await expect(panel).toBeHidden();

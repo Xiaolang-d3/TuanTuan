@@ -113,13 +113,15 @@ describe("AppSidebar", () => {
     expect(screen.getByRole("button", { name: "账号菜单" }).closest(".sidebar-identity-slot")).toBeTruthy();
   });
 
-  it("exposes the six product destinations", () => {
+  it("exposes the five product destinations", () => {
     renderSidebar();
     const desktopNav = screen.getByRole("navigation", { name: "主导航" });
     expect(within(desktopNav).getAllByRole("link").map((item) => item.getAttribute("aria-label"))).toEqual([
-      "工作台", "对话", "我的作品", "技能中心", "知识库"
+      "工作台", "对话", "我的作品", "技能中心"
     ]);
     expect(within(desktopNav.closest("aside")!.querySelector(".sidebar-identity-slot")!).getByRole("link", { name: "设置" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "资源库" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "知识库" })).not.toBeInTheDocument();
     expect(screen.queryByText("快速搜索…")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "机会中心" })).not.toBeInTheDocument();
   });
@@ -127,24 +129,22 @@ describe("AppSidebar", () => {
   it("opens each product destination from the sidebar", () => {
     const props = renderSidebar();
     const navigation = within(screen.getByRole("navigation", { name: "主导航" }));
-    for (const name of ["工作台", "对话", "我的作品", "知识库", "技能中心"]) {
+    for (const name of ["工作台", "对话", "我的作品", "技能中心"]) {
       fireEvent.click(navigation.getByRole("link", { name }));
     }
     fireEvent.click(within(document.querySelector(".sidebar-identity-slot")!).getByRole("link", { name: "设置" }));
-    for (const key of ["dashboard", "chat", "works", "library", "skills", "settings"]) {
+    for (const key of ["dashboard", "chat", "works", "skills", "settings"]) {
       expect(props.onSelectNav).toHaveBeenCalledWith(key);
     }
-    expect(props.onSelectNav).toHaveBeenCalledTimes(6);
+    expect(props.onSelectNav).toHaveBeenCalledTimes(5);
   });
 
-  it("prefetches chat, library and settings", () => {
+  it("prefetches chat and settings", () => {
     const props = renderSidebar();
     const navigation = within(screen.getByRole("navigation", { name: "主导航" }));
     fireEvent.mouseEnter(navigation.getByRole("link", { name: "对话" }));
-    fireEvent.mouseEnter(navigation.getByRole("link", { name: "知识库" }));
     fireEvent.mouseEnter(within(document.querySelector(".sidebar-identity-slot")!).getByRole("link", { name: "设置" }));
     expect(props.onPrefetchPage).toHaveBeenCalledWith("chat");
-    expect(props.onPrefetchPage).toHaveBeenCalledWith("library");
     expect(props.onPrefetchPage).toHaveBeenCalledWith("settings");
   });
 
@@ -152,7 +152,7 @@ describe("AppSidebar", () => {
     const props = renderSidebar();
     const mobile = screen.getByRole("navigation", { name: "移动端主导航" });
     expect(within(mobile).getAllByRole("link").map((item) => item.getAttribute("aria-label"))).toEqual([
-      "工作台", "对话", "我的作品", "知识库", "技能中心", "设置"
+      "工作台", "对话", "我的作品", "技能中心", "设置"
     ]);
     expect(within(mobile).getByRole("link", { name: "对话" })).toHaveAttribute("aria-current", "page");
     fireEvent.click(within(mobile).getByRole("link", { name: "技能中心" }));
@@ -168,12 +168,12 @@ describe("AppSidebar", () => {
     expect(link).toHaveAttribute("aria-current", "page");
   });
 
-  it("does not mislabel the existing file library as works", () => {
-    renderSidebar(undefined, false, "chat", { libraryOpen: true });
+  it("does not highlight any primary sidebar item on the files view", () => {
+    renderSidebar(undefined, false, "files");
     const navigation = within(screen.getByRole("navigation", { name: "主导航" }));
-    expect(navigation.getByRole("link", { name: "我的作品" })).not.toHaveAttribute("aria-current");
-    expect(navigation.getByRole("link", { name: "对话" })).not.toHaveAttribute("aria-current");
-    expect(navigation.getByRole("link", { name: "知识库" })).toHaveAttribute("aria-current", "page");
+    expect(navigation.queryByRole("link", { current: "page" })).not.toBeInTheDocument();
+    expect(navigation.queryByRole("link", { name: "知识库" })).not.toBeInTheDocument();
+    expect(navigation.queryByRole("link", { name: "资源库" })).not.toBeInTheDocument();
   });
 
   it("renders each destination as a real link to its own address", () => {
@@ -182,7 +182,6 @@ describe("AppSidebar", () => {
     expect(navigation.getByRole("link", { name: "工作台" })).toHaveAttribute("href", "#/home");
     expect(navigation.getByRole("link", { name: "对话" })).toHaveAttribute("href", "#/chat");
     expect(navigation.getByRole("link", { name: "我的作品" })).toHaveAttribute("href", "#/works");
-    expect(navigation.getByRole("link", { name: "知识库" })).toHaveAttribute("href", "#/chat/library");
     expect(screen.queryByText("我的项目", { exact: true })).not.toBeInTheDocument();
     expect(screen.queryByText("最近记录", { exact: true })).not.toBeInTheDocument();
     expect(navigation.getByRole("link", { name: "技能中心" })).toHaveAttribute("href", "#/skills");

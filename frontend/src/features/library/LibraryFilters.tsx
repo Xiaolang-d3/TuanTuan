@@ -3,7 +3,7 @@ import { ChevronDown, SlidersHorizontal, X } from "lucide-react";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { emptyFileFilters, type FileFilters, type KnowledgeUse, type SourceOrigin } from "./library-state";
 
-export function LibraryFilters({ filters, onChange, showKnowledge = true, container }: {
+export function LibraryFilters({ filters, onChange, showKnowledge = false, container }: {
   filters: FileFilters;
   showKnowledge?: boolean;
   onChange: (filters: FileFilters) => void;
@@ -12,7 +12,7 @@ export function LibraryFilters({ filters, onChange, showKnowledge = true, contai
   const active = filters.origin !== emptyFileFilters.origin || (showKnowledge && filters.knowledge !== emptyFileFilters.knowledge);
   const labels = [
     { all: "", upload: "导入文件", note: "文本笔记", chat: "对话成果" }[filters.origin],
-    showKnowledge ? { all: "", ready: "长期使用", archive: "仅存档", needs_text: "无可检索正文" }[filters.knowledge] : ""
+    showKnowledge ? { all: "", ready: "已入知识库", archive: "未入知识库", needs_text: "无可检索正文" }[filters.knowledge] : ""
   ].filter(Boolean);
   return (
     <Popover.Root>
@@ -24,7 +24,14 @@ export function LibraryFilters({ filters, onChange, showKnowledge = true, contai
         </Popover.Trigger>
         {active && <span>{labels.join(" · ")}</span>}
       </div>
-      <PopoverContent container={container} align="end" sideOffset={8} className="fl-filters" aria-label="文件筛选">
+      <PopoverContent
+        container={container}
+        collisionBoundary={container.current ?? undefined}
+        align="end"
+        sideOffset={8}
+        className="fl-filters"
+        aria-label="文件筛选"
+      >
         <header>
           <strong>筛选文件</strong>
           <Popover.Close type="button" className="fl-icon-button" aria-label="关闭筛选"><X size={16} /></Popover.Close>
@@ -38,12 +45,12 @@ export function LibraryFilters({ filters, onChange, showKnowledge = true, contai
             <option value="chat">对话成果</option>
           </select>
         </label>
-        {showKnowledge && <label>AI 使用
-          <select aria-label="筛选 AI 使用" value={filters.knowledge}
+        {showKnowledge && <label>知识库状态
+          <select aria-label="筛选知识库状态" value={filters.knowledge}
             onChange={(event) => onChange({ ...filters, knowledge: event.target.value as KnowledgeUse })}>
             <option value="all">全部状态</option>
-            <option value="ready">长期使用</option>
-            <option value="archive">仅存档</option>
+            <option value="ready">已入知识库</option>
+            <option value="archive">未入知识库</option>
             <option value="needs_text">无可检索正文</option>
           </select>
         </label>}
