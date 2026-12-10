@@ -9,7 +9,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from http.client import RemoteDisconnected
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Iterable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
 from urllib.request import ProxyHandler, Request, build_opener
@@ -76,24 +76,29 @@ def validate_backend_url(value: str) -> str:
     return value.rstrip("/")
 
 
-def is_public_source_url(value: str) -> bool:
-    parsed = urlparse(value)
+def _parse_public_source_target(value: str) -> tuple[bool, tuple[str, int] | None]:
+    try:
+        parsed = urlparse(value)
+        port = parsed.port
+    except ValueError:
+        return False, None
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        return False
+        return False, None
     if parsed.username or parsed.password or _is_loopback_host(parsed.hostname):
-        return False
+        return False, None
     try:
         literal_ip = ipaddress.ip_address(parsed.hostname)
     except ValueError:
         literal_ip = None
     if literal_ip is not None:
-        return literal_ip.is_global
-    if parsed.hostname.lower().endswith((".local", ".internal", ".localhost")):
-        return False
-    try:
-        addresses = _resolve_public_addresses(parsed.hostname, parsed.port or 443)
-    except OSError:
-        return False
+        return literal_ip.is_global, None
+    hostname = parsed.hostname.lower()
+    if hostname.endswith((".local", ".internal", ".localhost")):
+        return False, None
+    return True, (hostname, port or 443)
+
+
+def _addresses_are_public(addresses: list[Any]) -> bool:
     for address in addresses:
         try:
             ip = ipaddress.ip_address(address[4][0])
@@ -105,6 +110,75 @@ def is_public_source_url(value: str) -> bool:
         if not ip.is_global and ip not in PROXY_FAKE_IP_NETWORK:
             return False
     return True
+
+
+def is_public_source_url(value: str) -> bool:
+    """Validate synchronously that a URL targets a public HTTP(S) host."""
+    allowed, target = _parse_public_source_target(value)
+    if not allowed or target is None:
+        return allowed
+    try:
+        addresses = _resolve_public_addresses(target[0], target[1])
+    except OSError:
+        return False
+    return _addresses_are_public(addresses)
+
+
+_DEFAULT_SYNC_URL_CHECK = is_public_source_url
+
+
+async def filter_public_source_urls(urls: Iterable[str]) -> set[str]:
+    """Validate and deduplicate public source URLs concurrently off the event loop."""
+    unique_urls = list(dict.fromkeys(urls))
+    if not unique_urls:
+        return set()
+    if is_public_source_url is not _DEFAULT_SYNC_URL_CHECK:
+        results = await asyncio.gather(
+            *(asyncio.to_thread(is_public_source_url, url) for url in unique_urls),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+        return {
+            url
+            for url, result in zip(unique_urls, results)
+            if not isinstance(result, BaseException) and bool(result)
+        }
+    parsed_targets = {url: _parse_public_source_target(url) for url in unique_urls}
+    unique_targets = list(
+        dict.fromkeys(
+            target
+            for allowed, target in parsed_targets.values()
+            if allowed and target is not None
+        )
+    )
+    resolved: dict[tuple[str, int], bool] = {}
+    if unique_targets:
+        results = await asyncio.gather(
+            *(
+                asyncio.to_thread(_resolve_public_addresses, host, port)
+                for host, port in unique_targets
+            ),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+        resolved = {
+            target: (not isinstance(result, BaseException) and _addresses_are_public(result))
+            for target, result in zip(unique_targets, results)
+        }
+    return {
+        url
+        for url, (allowed, target) in parsed_targets.items()
+        if allowed and (target is None or resolved.get(target, False))
+    }
+
+
+async def is_public_source_url_async(value: str) -> bool:
+    """Validate asynchronously that a single URL targets a public HTTP(S) host."""
+    return value in await filter_public_source_urls((value,))
 
 
 def build_evidence_bundle(
@@ -203,6 +277,7 @@ class AgentSearchClient:
         *,
         mode: str = "general",
     ) -> SearchResponse | list[dict[str, Any]]:
+        """Execute a public search query via AgentSearch and validate source URLs concurrently."""
         legacy = isinstance(request, str)
         if legacy:
             request = legacy_search_request(request, count if count is not None else 8, mode)
@@ -220,7 +295,16 @@ class AgentSearchClient:
             "company" if legacy and mode == "company"
             else request.task_category if request.topic == "auto" else request.topic
         )
-        sources = await asyncio.to_thread(self._search_sync, request.query, request.count, selected_mode)
+        payload = await asyncio.to_thread(
+            self._request,
+            "/search",
+            {
+                "q": request.query,
+                "count": max(1, min(request.count, 10)),
+                "mode": selected_mode,
+            },
+        )
+        sources = await self._normalize_search_payload_async(payload)
         if legacy:
             return sources
         return SearchResponse(
@@ -235,33 +319,47 @@ class AgentSearchClient:
         *,
         concurrency: int = 1,
     ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+        """Fetch missing source contents concurrently for deduplicated URLs."""
+        missing_urls = list(
+            dict.fromkeys(
+                source["url"]
+                for source in sources
+                if not source.get("content") and isinstance(source.get("url"), str) and source["url"]
+            )
+        )
+        if not missing_urls:
+            return sources, []
         semaphore = asyncio.Semaphore(max(1, min(concurrency, 5)))
 
-        async def enrich(source: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str] | None]:
-            if source.get("content"):
-                return source, None
+        async def read_one(url: str) -> tuple[str, str, dict[str, str] | None]:
             async with semaphore:
                 try:
-                    content = await asyncio.to_thread(self._read_source_sync, source["url"])
+                    return url, await asyncio.to_thread(self._read_source_sync, url), None
                 except WebResearchError as exc:
-                    return source, {
-                        "url": source["url"],
+                    return url, "", {
+                        "url": url,
                         "code": exc.code,
                         "message": str(exc),
                     }
                 except Exception:
-                    return source, {
-                        "url": source["url"],
+                    return url, "", {
+                        "url": url,
                         "code": "source_extraction_failed",
                         "message": "该网页正文暂时无法抓取，已保留搜索摘要",
                     }
-            return ({**source, "content": content} if content else source), None
 
-        enriched = await asyncio.gather(*(enrich(source) for source in sources))
-        return (
-            [source for source, _ in enriched],
-            [warning for _, warning in enriched if warning is not None],
-        )
+        fetched = await asyncio.gather(*(read_one(url) for url in missing_urls))
+        content_by_url = {url: content for url, content, _ in fetched if content}
+        warnings = [warning for _, _, warning in fetched if warning is not None]
+        enriched = [
+            {**source, "content": content_by_url[source["url"]]}
+            if not source.get("content")
+            and isinstance(source.get("url"), str)
+            and source["url"] in content_by_url
+            else source
+            for source in sources
+        ]
+        return enriched, warnings
 
     def _search_sync(self, query: str, count: int, mode: str = "general") -> list[dict[str, Any]]:
         payload = self._request(
@@ -280,13 +378,51 @@ class AgentSearchClient:
             return ""
         return str(payload.get("content") or "").strip()[:5000]
 
-    def _normalize_search_payload(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+    async def _normalize_search_payload_async(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         raw_results = payload.get("results", []) if isinstance(payload, dict) else []
+        items = [item for item in raw_results if isinstance(item, dict)]
+        public_urls = await filter_public_source_urls(str(item.get("url") or "").strip() for item in items)
         return [
             normalized
-            for item in raw_results
-            if isinstance(item, dict) and (normalized := self._normalize_result(item)) is not None
+            for item in items
+            if str(item.get("url") or "").strip() in public_urls
+            and (normalized := self._normalize_result(item, check_url=False)) is not None
         ]
+
+    def _normalize_search_payload(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        raw_results = payload.get("results", []) if isinstance(payload, dict) else []
+        items = [item for item in raw_results if isinstance(item, dict)]
+        if is_public_source_url is not _DEFAULT_SYNC_URL_CHECK:
+            checked = {
+                url: is_public_source_url(url)
+                for url in dict.fromkeys(str(item.get("url") or "").strip() for item in items)
+            }
+            return [
+                normalized
+                for item in items
+                if checked.get(str(item.get("url") or "").strip(), False)
+                and (normalized := self._normalize_result(item, check_url=False)) is not None
+            ]
+        resolved_targets: dict[tuple[str, int], bool] = {}
+        sources: list[dict[str, Any]] = []
+        for item in items:
+            url = str(item.get("url") or "").strip()
+            allowed, target = _parse_public_source_target(url)
+            if not allowed:
+                continue
+            if target is not None:
+                if target not in resolved_targets:
+                    try:
+                        addresses = _resolve_public_addresses(target[0], target[1])
+                        resolved_targets[target] = _addresses_are_public(addresses)
+                    except OSError:
+                        resolved_targets[target] = False
+                if not resolved_targets[target]:
+                    continue
+            normalized = self._normalize_result(item, check_url=False)
+            if normalized is not None:
+                sources.append(normalized)
+        return sources
 
     def _request(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
         url = f"{self.base_url}{path}?{urlencode(params)}" if params else f"{self.base_url}{path}"
@@ -327,9 +463,9 @@ class AgentSearchClient:
             raise WebResearchError("invalid_response", "AgentSearch 返回了无效 JSON") from exc
 
     @staticmethod
-    def _normalize_result(item: dict[str, Any]) -> dict[str, Any] | None:
+    def _normalize_result(item: dict[str, Any], *, check_url: bool = True) -> dict[str, Any] | None:
         url = str(item.get("url") or "").strip()
-        if not is_public_source_url(url):
+        if check_url and not is_public_source_url(url):
             return None
         title = str(item.get("title") or url).strip()[:300]
         snippet = str(item.get("snippet") or item.get("description") or "").strip()[:1200]

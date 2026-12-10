@@ -296,15 +296,15 @@ def test_tavily_client_pooling_mock_isolation_cross_loop_and_to_thread(
 
         asyncio.run(second_loop_scenario())
 
-    # 3. search() 和 enrich_sources() 通过 asyncio.to_thread 卸载同步归一化/URL 检查。
+    # 3. search() 通过 web_mod.asyncio.to_thread 卸载并发 DNS 校验，enrich_sources() 跳过已校验 URL；独立 enrich_sources() 仍卸载校验。
     to_thread_funcs: list[str] = []
-    orig_to_thread = tavily_mod.asyncio.to_thread
+    orig_to_thread = web_mod.asyncio.to_thread
 
     async def tracked_to_thread(func, /, *args, **kwargs):
         to_thread_funcs.append(getattr(func, "__name__", repr(func)))
         return await orig_to_thread(func, *args, **kwargs)
 
-    monkeypatch.setattr(tavily_mod.asyncio, "to_thread", tracked_to_thread)
+    monkeypatch.setattr(web_mod.asyncio, "to_thread", tracked_to_thread)
 
     def extract_handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/search":
@@ -313,17 +313,26 @@ def test_tavily_client_pooling_mock_isolation_cross_loop_and_to_thread(
             ]})
         return httpx.Response(200, json={"results": [
             {"url": "https://example.com/2", "raw_content": "正文"},
+            {"url": "https://example.com/3", "raw_content": "独立正文"},
         ]})
 
     async def offload_scenario() -> None:
         client = TavilySearchClient("tvly-offload", transport=httpx.MockTransport(extract_handler))
         sources = await client.search("query", 1)
+        assert to_thread_funcs == ["_resolve_public_addresses"]
         enriched, warnings = await client.enrich_sources(sources)
         assert warnings == []
         assert enriched[0]["content"] == "正文"
+        assert to_thread_funcs == ["_resolve_public_addresses"]
+
+        standalone_enriched, standalone_warnings = await client.enrich_sources([
+            {"url": "https://example.com/3", "content": ""},
+        ])
+        assert standalone_warnings == []
+        assert standalone_enriched[0]["content"] == "独立正文"
 
     asyncio.run(offload_scenario())
-    assert to_thread_funcs == ["_normalize_results", "_missing_public_urls"]
+    assert to_thread_funcs == ["_resolve_public_addresses", "_resolve_public_addresses"]
 
 
 def test_search_library_tool_offload_cache_invalidation_and_lightweight_facts(

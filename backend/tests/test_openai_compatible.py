@@ -11,6 +11,8 @@ import httpx
 from app.domain import AgentMessage, ModelRequest, ToolDefinition
 from app.models.base import ModelProviderError
 from app.models.openai_compatible import SYSTEM_PROMPT, OpenAICompatibleProvider
+from app.models.openai_responses import OpenAIResponsesProvider
+from app.observability.model_context import model_call_scope
 
 
 def build_provider_with_upstream(
@@ -216,6 +218,47 @@ class OpenAICompatibleProviderTest(unittest.TestCase):
                 asyncio.run(collect())
 
         self.assertEqual(caught.exception.code, "invalid_provider_response")
+
+    def test_internal_stage_requests_omit_chat_system_prompt_and_persona(self) -> None:
+        openai_provider = OpenAICompatibleProvider(api_key="test-key", model="test-model")
+        responses_provider = OpenAIResponsesProvider(api_key="test-key", model="gpt-5")
+        user_request = ModelRequest(messages=[AgentMessage(role="user", content="请分类")])
+        explicit_flag_request = ModelRequest(
+            messages=[AgentMessage(role="user", content="请分类")],
+            include_chat_system_prompt=False,
+        )
+        with_stage_system = ModelRequest(
+            messages=[
+                AgentMessage(role="system", content="阶段提示词"),
+                AgentMessage(role="user", content="请规划"),
+            ]
+        )
+
+        # 正常聊天请求应保留完整 SYSTEM_PROMPT 与人设偏好。
+        with model_call_scope(None, stage="execute"):
+            chat_openai = openai_provider._request_arguments(user_request)
+            chat_responses = responses_provider._request_arguments(user_request)
+        self.assertEqual(chat_openai["messages"][0]["role"], "system")
+        self.assertIn(SYSTEM_PROMPT, chat_openai["messages"][0]["content"])
+        self.assertIn("用户可配置的人设偏好", chat_openai["messages"][0]["content"])
+        self.assertIn(SYSTEM_PROMPT, chat_responses["instructions"])
+        self.assertIn("用户可配置的人设偏好", chat_responses["instructions"])
+
+        # 显式标记 include_chat_system_prompt=False 时不拼入长聊天提示词。
+        flag_openai = openai_provider._request_arguments(explicit_flag_request)
+        flag_responses = responses_provider._request_arguments(explicit_flag_request)
+        self.assertEqual(flag_openai["messages"], [{"role": "user", "content": "请分类"}])
+        self.assertNotIn("instructions", flag_responses)
+
+        # classify / plan 调用作用域下同样省略长聊天提示词，仅保留显式请求中的 system 消息。
+        for stage in ("classify", "plan"):
+            with model_call_scope(None, stage=stage):
+                stage_openai = openai_provider._request_arguments(user_request)
+                stage_responses = responses_provider._request_arguments(user_request)
+                stage_responses_with_sys = responses_provider._request_arguments(with_stage_system)
+            self.assertEqual(stage_openai["messages"], [{"role": "user", "content": "请分类"}])
+            self.assertNotIn("instructions", stage_responses)
+            self.assertEqual(stage_responses_with_sys["instructions"], "阶段提示词")
 
 
 class ListModelsUpstreamTest(unittest.TestCase):

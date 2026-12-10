@@ -11,6 +11,8 @@ from app.domain import AgentMessage, ModelRequest, ToolCall, ToolDefinition
 from app.models.base import ModelProviderError
 from app.models.litellm_core import api_base_for, model_string
 from app.models.litellm_provider import LiteLLMProvider, _original_response_id, clear_litellm_option_cache
+from app.models.openai_compatible import SYSTEM_PROMPT
+from app.observability.model_context import model_call_scope
 from app.observability.model_monitor import get_model_monitor_snapshot
 from fake_llm_server import FakeLLMServer
 
@@ -409,3 +411,73 @@ def test_probe_vision_rejection_is_unsupported(server):
     provider = LiteLLMProvider("sk", "deepseek-chat", f"{server.url}/v1", 10, protocol="openai")
     result = run(provider.probe_vision())
     assert result["status"] == "unsupported"
+
+
+@pytest.mark.parametrize("protocol", ["openai", "anthropic", "responses"])
+@pytest.mark.parametrize("mode", ["include_flag", "stage_classify", "stage_plan"])
+def test_internal_stage_omits_chat_system_prompt_and_persona(server, protocol, mode):
+    base = f"{server.url}/v1" if protocol in {"openai", "responses"} else server.url
+    provider = LiteLLMProvider("sk-test", "gpt-5" if protocol == "responses" else "claude-sonnet-4-5", base, 10, protocol=protocol)
+    model_request = (
+        request(messages=[AgentMessage(role="user", content="分类输入")], tools=[], include_chat_system_prompt=False)
+        if mode == "include_flag"
+        else request(messages=[AgentMessage(role="user", content="分类输入")], tools=[])
+    )
+    if mode == "include_flag":
+        run(provider.generate(model_request))
+    if mode != "include_flag":
+        stage = "classify" if mode == "stage_classify" else "plan"
+        with model_call_scope(None, stage=stage):
+            run(provider.generate(model_request))
+    sent_body = server.last()["body"]
+    serialized = json.dumps(sent_body, ensure_ascii=False)
+    assert SYSTEM_PROMPT[:40] not in serialized
+    assert "用户可配置的人设偏好" not in serialized
+    if protocol == "openai":
+        assert sent_body["messages"] == [{"role": "user", "content": "分类输入"}]
+        return
+    if protocol == "anthropic":
+        assert not sent_body.get("system")
+        assert len(sent_body["messages"]) == 1
+        assert sent_body["messages"][0]["role"] == "user"
+        assert sent_body["messages"][0]["content"] == [{"type": "text", "text": "分类输入"}]
+        return
+    assert "instructions" not in sent_body
+
+
+def test_responses_internal_stage_keeps_explicit_system_instruction_without_chat_prompt(server):
+    provider = LiteLLMProvider("sk-test", "gpt-5", f"{server.url}/v1", 10, protocol="responses")
+    with model_call_scope(None, stage="plan"):
+        run(provider.generate(request(
+            messages=[
+                AgentMessage(role="system", content="仅输出 JSON 计划"),
+                AgentMessage(role="user", content="规划任务"),
+            ],
+            tools=[],
+        )))
+    sent_body = server.last()["body"]
+    assert sent_body.get("instructions") == "仅输出 JSON 计划"
+    assert SYSTEM_PROMPT[:40] not in sent_body["instructions"]
+
+
+@pytest.mark.parametrize("protocol", ["openai", "anthropic", "responses"])
+def test_normal_chat_retains_system_prompt_and_persona(server, protocol):
+    base = f"{server.url}/v1" if protocol in {"openai", "responses"} else server.url
+    provider = LiteLLMProvider("sk-test", "gpt-5" if protocol == "responses" else "claude-sonnet-4-5", base, 10, protocol=protocol)
+    with model_call_scope(None, stage="execute"):
+        run(provider.generate(request(messages=[AgentMessage(role="user", content="你好")], tools=[])))
+    sent_body = server.last()["body"]
+    if protocol == "openai":
+        assert sent_body["messages"][0]["role"] == "system"
+        system_text = sent_body["messages"][0]["content"]
+        assert SYSTEM_PROMPT in system_text
+        assert "用户可配置的人设偏好" in system_text
+        return
+    if protocol == "anthropic":
+        system_text = sent_body["system"][0]["text"]
+        assert SYSTEM_PROMPT in system_text
+        assert "用户可配置的人设偏好" in system_text
+        return
+    system_text = sent_body["instructions"]
+    assert SYSTEM_PROMPT in system_text
+    assert "用户可配置的人设偏好" in system_text

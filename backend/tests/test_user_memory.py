@@ -622,3 +622,33 @@ def test_v45_upgrade_preserves_legacy_watermark_per_conversation(tmp_path: Path)
         )] == [(first, 2, "2026-01-01 12:00:00"), (second, 4, "2026-01-01 12:00:00")]
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert service.list_memory_items(path)[0]["id"] == item["id"]
+
+
+def test_context_skips_fastembed_loading_when_memory_summaries_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "memory.db"
+        init_db(path)
+        monkeypatch.setenv("EMBEDDING_BACKEND", "fastembed")
+        reset_embedder()
+
+        def fail_if_called(*args, **kwargs):
+            raise AssertionError("memory_summaries 为空时不应调用 FastEmbed")
+
+        monkeypatch.setattr(context, "get_embedder", fail_if_called)
+        monkeypatch.setattr(context, "embed_text", fail_if_called)
+
+        # 空记忆且无规则时返回空列表，且不触发 get_embedder / embed_text。
+        assert context.memory_context_messages("今天做点什么", db_path=path) == []
+
+        # 空记忆但存在启用规则时，仍正常注入启用规则（忽略禁用规则）且不触发 FastEmbed。
+        service.add_memory_rule("回答保持要点化", db_path=path)
+        disabled = service.add_memory_rule("不应注入的禁用规则", db_path=path)
+        service.update_memory_rule(disabled["id"], enabled=False, db_path=path)
+
+        messages = context.memory_context_messages("今天做点什么", db_path=path)
+        assert len(messages) == 1
+        assert messages[0].role == "system"
+        assert "回答保持要点化" in messages[0].content
+        assert "不应注入的禁用规则" not in messages[0].content

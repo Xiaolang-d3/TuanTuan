@@ -33,7 +33,13 @@ from .gemini_generate_content import GeminiGenerateContentProvider
 from .litellm_core import api_base_for, estimate_cost_usd, get_litellm, model_string, hosted_http_handler
 from .litellm_errors import is_litellm_exception, litellm_error_detail, map_litellm_error
 from .ollama_chat import OllamaChatProvider
-from .openai_compatible import SYSTEM_PROMPT, _TINY_PNG_DATA_URL, OpenAICompatibleProvider, _looks_like_vision_rejection
+from .openai_compatible import (
+    SYSTEM_PROMPT,
+    _TINY_PNG_DATA_URL,
+    OpenAICompatibleProvider,
+    _looks_like_vision_rejection,
+    uses_chat_system_prompt,
+)
 from .openai_responses import (
     _ENCRYPTED_REASONING_INCLUDE,
     _REASONING_DELTA_EVENTS,
@@ -247,12 +253,15 @@ class LiteLLMProvider:
         return SYSTEM_PROMPT + persona_prompt(get_agent_settings())
 
     def chat_messages(self, request: ModelRequest, *, protocol: str | None = None) -> list[dict[str, Any]]:
+        """将 ModelRequest 转换为 LiteLLM 各协议所需的消息列表，内部阶段跳过长聊天系统提示词。"""
         protocol = protocol or self._protocol
-        system: Any = self._system_prompt()
-        if protocol == "anthropic" and request.prompt_cache:
-            # Static instructions are the cacheable prefix of every tool round.
-            system = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
-        messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
+        messages: list[dict[str, Any]] = []
+        if uses_chat_system_prompt(request):
+            system: Any = self._system_prompt()
+            if protocol == "anthropic" and request.prompt_cache:
+                # Static instructions are the cacheable prefix of every tool round.
+                system = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+            messages.append({"role": "system", "content": system})
         for message in request.messages:
             converted = OpenAICompatibleProvider._convert_message(message)
             if message.role == "assistant" and isinstance(message.payload, dict):
