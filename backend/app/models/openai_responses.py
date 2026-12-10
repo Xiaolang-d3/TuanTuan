@@ -70,6 +70,8 @@ def _rejected_option(arguments: dict[str, Any], exc: Exception) -> str | None:
         return "reasoning"
     if "include" in arguments and "reasoning" in text:
         return "include"
+    if "prompt_cache_key" in arguments and "prompt_cache_key" in text:
+        return "prompt_cache_key"
     return None
 
 
@@ -338,6 +340,8 @@ class OpenAIResponsesProvider(OpenAICompatibleProvider):
             arguments["include"] = [_ENCRYPTED_REASONING_INCLUDE]
         if request.reasoning_effort in _REASONING_EFFORTS and "reasoning" not in unsupported:
             arguments["reasoning"] = {"effort": request.reasoning_effort, "summary": "auto"}
+        if request.prompt_cache and request.prompt_cache_key and "prompt_cache_key" not in unsupported:
+            arguments["prompt_cache_key"] = request.prompt_cache_key
         return arguments
 
     @staticmethod

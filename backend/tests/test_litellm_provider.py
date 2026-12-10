@@ -481,3 +481,54 @@ def test_normal_chat_retains_system_prompt_and_persona(server, protocol):
     system_text = sent_body["instructions"]
     assert SYSTEM_PROMPT in system_text
     assert "用户可配置的人设偏好" in system_text
+
+
+def test_anthropic_prompt_cache_marks_tools_and_last_history_message(server):
+    provider = LiteLLMProvider("sk-ant", "claude-sonnet-4-5", server.url, 10, protocol="anthropic")
+    run(provider.generate(request(
+        messages=[
+            AgentMessage(role="user", content="第一轮"),
+            AgentMessage(role="assistant", content="", payload={
+                "tool_calls": [{"id": "toolu_1", "name": "search_library", "arguments": {"query": "团团"}}],
+            }),
+            AgentMessage(role="tool", content="{}", payload={"ok": True}, tool_call_id="toolu_1"),
+            AgentMessage(role="user", content="继续"),
+        ],
+    )))
+    sent_body = server.last()["body"]
+    assert sent_body["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert sent_body["tools"][-1]["cache_control"] == {"type": "ephemeral"}
+    assert sent_body["messages"][-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+    assert "cache_control" not in sent_body["messages"][0]["content"][-1]
+
+    run(provider.generate(request(
+        messages=[
+            AgentMessage(role="user", content="第一轮"),
+            AgentMessage(role="user", content="第二轮"),
+        ],
+        prompt_cache=False,
+    )))
+    no_cache_body = server.last()["body"]
+    assert "cache_control" not in no_cache_body["system"][0]
+    assert "cache_control" not in no_cache_body["tools"][-1]
+    assert "cache_control" not in no_cache_body["messages"][-1]["content"][-1]
+
+
+def test_prompt_cache_key_routing_and_400_fallback(server):
+    openai_official = LiteLLMProvider("sk-oai", "gpt-4o", None, 10, protocol="openai")
+    assert openai_official.chat_arguments(request(prompt_cache_key="tt:abc"))["prompt_cache_key"] == "tt:abc"
+
+    third_party = LiteLLMProvider("sk-ds", "deepseek-v3", f"{server.url}/v1", 10, protocol="openai")
+    assert "prompt_cache_key" not in third_party.chat_arguments(request(prompt_cache_key="tt:abc"))
+
+    responses_provider = LiteLLMProvider("sk-r", "gpt-5", f"{server.url}/v1", 10, protocol="responses")
+    run(responses_provider.generate(request(prompt_cache_key="tt:resp-1")))
+    assert server.last()["body"]["prompt_cache_key"] == "tt:resp-1"
+
+    server.errors["/v1/responses"] = (400, {"error": {"message": "Unknown parameter: 'prompt_cache_key'"}})
+    # 首次遇到 400 后自动剥离并记住不支持参数，第二次请求不再发送。
+    with pytest.raises(ModelProviderError):
+        run(responses_provider.generate(request(prompt_cache_key="tt:resp-2")))
+    server.errors.clear()
+    run(responses_provider.generate(request(prompt_cache_key="tt:resp-2")))
+    assert "prompt_cache_key" not in server.last()["body"]

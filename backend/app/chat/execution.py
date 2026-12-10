@@ -516,7 +516,19 @@ def _persist_run_result(
         return None
 
 
-def _publish_run_result(
+async def _persist_run_result_async(
+    context: _RunContext,
+    result: AgentRunResult,
+    *,
+    already_finished: bool = False,
+) -> dict[str, Any] | None:
+    """在工作线程执行落库与摘要刷新，避免阻塞事件循环。"""
+    return await asyncio.to_thread(
+        _persist_run_result, context, result, already_finished=already_finished,
+    )
+
+
+def _publish_run_result_sync(
     context: _RunContext,
     queue: asyncio.Queue[tuple[str, dict[str, Any]] | None],
     result: AgentRunResult,
@@ -537,6 +549,27 @@ def _publish_run_result(
     queue.put_nowait((event_name, completed))
 
 
+async def _publish_run_result(
+    context: _RunContext,
+    queue: asyncio.Queue[tuple[str, dict[str, Any]] | None],
+    result: AgentRunResult,
+    event_name: str = "completed",
+    *,
+    already_finished: bool = False,
+) -> None:
+    completed = await _persist_run_result_async(context, result, already_finished=already_finished)
+    if completed is None:
+        queue.put_nowait(("result_persist_failed", {}))
+        return
+    if context.image_skill_request is not None:
+        if progress := (await asyncio.to_thread(context.run_store.get_run, context.run_id) or {}).get('progress'):
+            queue.put_nowait(('progress', progress))
+    status = completed["assistant_message"]["payload"]["agent"]["status"]
+    if status != result.status:
+        event_name = "cancelled" if status == "cancelled" else "completed"
+    queue.put_nowait((event_name, completed))
+
+
 async def _publish_completed(
     context: _RunContext,
     queue: asyncio.Queue[tuple[str, dict[str, Any]] | None],
@@ -545,7 +578,7 @@ async def _publish_completed(
     already_finished: bool = False,
 ) -> None:
     """回复落库后，对话里的图片请求直接提交到图片服务，再通知前端读取。"""
-    completed = _persist_run_result(context, result, already_finished=already_finished)
+    completed = await _persist_run_result_async(context, result, already_finished=already_finished)
     if completed is None:
         await queue.put(("result_persist_failed", {}))
         return
@@ -592,7 +625,7 @@ async def _execute_run(
             if cached is not None:
                 completed = {"user_message": cached["user_message"], "assistant_message": cached["assistant_message"]}
             else:
-                completed = _persist_run_result(context, result)
+                completed = await _persist_run_result_async(context, result)
                 if completed is None:
                     await queue.put(("result_persist_failed", {}))
                     return
@@ -635,7 +668,7 @@ async def _execute_run(
             if progress:
                 queue.put_nowait(('progress', progress))
             await queue.put(('text_delta', {'delta': result.content}))
-            _publish_run_result(context, queue, result)
+            await _publish_run_result(context, queue, result)
             return
 
         kernel_runtime = context.kernel_runtime
@@ -707,7 +740,7 @@ async def _execute_run(
         if result.status == "done":
             await _publish_completed(context, queue, result, already_finished=runtime_finished)
             return
-        _publish_run_result(
+        await _publish_run_result(
             context,
             queue,
             result,
@@ -722,7 +755,8 @@ async def _execute_run(
                     and recorded.get("checkpoint") is None
                     and load_builtin_parent_snapshot(run_store, recorded, conversation_id) is None):
                 message = "连接在任务准备阶段断开，尚无可继续的检查点。请重新发送原请求。"
-                _publish_run_result(context, queue, AgentRunResult(
+                # 取消处理路径不让出事件循环，避免 Starlette cancel_scope 二次取消中断落库。
+                _publish_run_result_sync(context, queue, AgentRunResult(
                     content=message, provider=str(model_selection.get("profile_id") or "legacy"),
                     platform="manual", rounds=0, model_selection=model_selection, status="failed",
                     stop_reason="stream_disconnected_before_checkpoint",
@@ -772,7 +806,7 @@ async def _execute_run(
                     ToolError(code="user_cancelled", message="已停止等待图片；若已提交，服务端可能仍会完成，请先核对记录。"),
                     status="cancelled",
                 )
-        _publish_run_result(context, queue, cancelled_result, "cancelled")
+        _publish_run_result_sync(context, queue, cancelled_result, "cancelled")
     except RunClaimConflict as exc:
         queue.put_nowait(("run_claim_conflict", {"message": str(exc)}))
     except Exception as exc:
@@ -786,7 +820,7 @@ async def _execute_run(
             error=ToolError(code="stream_failed", message=str(exc), retryable=True),
             events=list(streamed_events.values()),
         )
-        _publish_run_result(context, queue, failed_result, "error")
+        await _publish_run_result(context, queue, failed_result, "error")
     finally:
         if _active_chat_runs.get(run_key) is current_task:
             _active_chat_runs.pop(run_key, None)
@@ -801,8 +835,11 @@ async def stream_chat_response(
     allow_chatgpt_subscription: bool = False,
 ) -> StreamingResponse:
     """准备并启动聊天运行，将结果事件封装为 AG-UI SSE 响应。"""
-    context = _prepare_run(payload, ag_ui_input.run_id, allow_chatgpt_subscription)
+    context = await asyncio.to_thread(_prepare_run, payload, ag_ui_input.run_id, allow_chatgpt_subscription)
     run_key = _chat_run_key(context.conversation_id)
+    active = _active_chat_runs.get(run_key)
+    if active is not None and not active.done():
+        raise HTTPException(status_code=409, detail="当前对话已有正在执行的任务")
     queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
     worker = asyncio.create_task(_execute_run(context, queue, run_key))
     _active_chat_runs[run_key] = worker
