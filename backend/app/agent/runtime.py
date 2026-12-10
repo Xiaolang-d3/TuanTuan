@@ -120,6 +120,18 @@ COMPANY_CONTEXT_PATTERNS = (
 _OperationResult = TypeVar("_OperationResult")
 
 
+def _clean_fallback_excerpt(text: str, title: str = "") -> str:
+    """清理抓取摘要中的标题前缀、Markdown 井号与冗余分隔，保留正文语义。"""
+    cleaned = " ".join(text.split())
+    if title and cleaned.startswith(f"Title: {title}"):
+        cleaned = cleaned[len(f"Title: {title}"):].lstrip(" .:：|-")
+    elif cleaned.startswith("Title: "):
+        cleaned = re.sub(r"^Title:\s*[^.#]+?(?:\s+\.\s+|\s+(?=#{1,6}\s))", "", cleaned)
+    cleaned = re.sub(r"(?:^|\s)#{1,6}\s+", " ", cleaned)
+    cleaned = re.sub(r"\s+\.\s+", " ", cleaned)
+    return cleaned.strip() or " ".join(text.split())
+
+
 def _canonical_citation_url(value: str) -> str:
     return canonical_url(value)
 
@@ -2086,6 +2098,14 @@ class AgentRuntime:
                        if message.role == "tool" and message.payload.get("task_observation")
                        and message.payload.get("tool_name") in LOCAL_READ_TOOLS
                        for card in message.payload.get("evidence", [])}
+        evidence_titles = {
+            card["citation_id"]: " ".join(str(card.get("title") or "").split())
+            for message in ctx.messages
+            if message.role == "tool" and message.payload.get("task_observation")
+            and message.payload.get("tool_name") in LOCAL_READ_TOOLS
+            for card in message.payload.get("evidence", [])
+            if card.get("title")
+        }
         source_ids = set(web_sources) | local_cards.keys()
         citations = (set(local_citation_ids(response.content)) | set(re.findall(r"\[\[web:(W\d+)\]\]", response.content)))
         support = check.data.get("support", {})
@@ -2094,8 +2114,11 @@ class AgentRuntime:
         evidence = dict(local_cards)
         for message in model_messages:
             if message.role == "tool" and message.payload.get("context_compacted"):
-                evidence.update({item["source_id"]: item["excerpt"] for item in message.payload["sources"]
-                                 if item["source_id"] in web_sources and item["url"] == web_sources[item["source_id"]]})
+                for item in message.payload["sources"]:
+                    if item["source_id"] in web_sources and item["url"] == web_sources[item["source_id"]]:
+                        evidence[item["source_id"]] = item["excerpt"]
+                        if item.get("title"):
+                            evidence_titles[item["source_id"]] = " ".join(str(item["title"]).split())
         gap = "整理后的回答未通过引用校验"
         if (not response.tool_calls and support and valid_ids and set(local_citation_ids(response.content)) <= local_cards.keys()
                 and (not web_sources or cited_urls(response.content) <= allowed_urls)
@@ -2137,12 +2160,35 @@ class AgentRuntime:
                 if verified:
                     return response, ""
         selected = list(dict.fromkeys(item for ids in support.values() for item in ids)) or list(evidence)
-        lines = []
+        records = []
         for item in selected[:6]:
             if evidence.get(item):
-                excerpt = escape(" ".join(evidence[item][:350].split())).replace("[", "&#91;").replace("]", "&#93;")
-                lines.append(f'- “{excerpt}” [[{"web" if item in web_sources else "cite"}:{item}]]')
-        content = "目前可核对的材料如下。\n\n" + "\n".join(lines) if lines else "本次未能交付带有效引用的结论。"
+                title = evidence_titles.get(item, "")
+                cleaned = _clean_fallback_excerpt(evidence[item], title)
+                tag = f'[{"web" if item in web_sources else "cite"}:{item}]'
+                records.append((title, cleaned, tag))
+        if len(records) >= 2 and all(title for title, _, _ in records):
+            cards_payload = {
+                "title": "已核对来源摘要",
+                "items": [
+                    {"title": title[:80], "badge": f"来源 {index}", "summary": " ".join(cleaned[:220].split())}
+                    for index, (title, cleaned, _) in enumerate(records, start=1)
+                ],
+            }
+            citations_line = "来源链接：" + " ".join(f"[{tag}]" for _, _, tag in records)
+            content = "目前可核对的材料如下。\n\n```cards\n" + json.dumps(cards_payload, ensure_ascii=False) + "\n```\n\n" + citations_line
+        elif records:
+            lines = []
+            for title, cleaned, tag in records:
+                excerpt = escape(" ".join(cleaned[:350].split())).replace("[", "&#91;").replace("]", "&#93;")
+                if title:
+                    safe_title = escape(title[:80]).replace("[", "&#91;").replace("]", "&#93;").replace("*", "&#42;")
+                    lines.append(f"- **{safe_title}**：{excerpt} [{tag}]")
+                else:
+                    lines.append(f"- “{excerpt}” [{tag}]")
+            content = "目前可核对的材料如下。\n\n" + "\n".join(lines)
+        else:
+            content = "本次未能交付带有效引用的结论。"
         return ModelResponse(content=content), gap
 
     async def _check_task_observations(
@@ -2287,8 +2333,9 @@ class AgentRuntime:
         if review.tool_calls:
             raise ValueError("验收不能调用工具")
         raw = review.content.strip()
-        if raw.startswith("```json") and raw.endswith("```"):
-            return raw[7:-3].strip()
+        fenced = re.fullmatch(r"```(?:json)?[ \t]*\n?([\s\S]*?)\n?```", raw, re.IGNORECASE)
+        if fenced:
+            return fenced.group(1).strip()
         return raw
 
     async def _review_draft(

@@ -74,6 +74,10 @@ def review_request(
     ], excerpts
 
 
+def _normalize_whitespace(text: str) -> str:
+    return " ".join(text.split())
+
+
 def parse_evidence_decision(raw: str, excerpts: dict[str, str], plan: AgentPlan, *, legacy_web: bool) -> EvidenceDecision:
     """Validate the review envelope and match each supporting quote to its source."""
     try:
@@ -94,8 +98,10 @@ def parse_evidence_decision(raw: str, excerpts: dict[str, str], plan: AgentPlan,
         criterion, source, quote = item.get("criterion"), item.get("source_id"), item.get("quote")
         if legacy_web and action == "answer" and criterion is None and len(conditions) == 1:
             criterion = 1
+        excerpt = excerpts.get(source, "")
         if (type(criterion) is not int or criterion not in conditions or not isinstance(source, str)
-                or not isinstance(quote, str) or len(quote.strip()) < 4 or quote.strip() not in excerpts.get(source, "")):
+                or not isinstance(quote, str) or len(quote.strip()) < 4
+                or (quote.strip() not in excerpt and _normalize_whitespace(quote) not in _normalize_whitespace(excerpt))):
             return EvidenceDecision(issue="invalid_review_citation")
         support.setdefault(criterion, []).append(source)
     if action == "deliver" or legacy_web and action == "answer":

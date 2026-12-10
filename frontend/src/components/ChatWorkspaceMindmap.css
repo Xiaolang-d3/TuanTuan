@@ -57,6 +57,36 @@
   background: #f4f1ff;
 }
 
+@media (hover: hover) and (pointer: fine) {
+  :is(.chat-workspace, .chat-result-body, .chat-attachment-markdown, .fl-text-page) .chat-mindmap-actions {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .15s ease;
+  }
+
+  :is(.chat-workspace, .chat-result-body, .chat-attachment-markdown, .fl-text-page) .chat-mindmap:is(:hover, :focus-within, .is-fullscreen, :fullscreen) .chat-mindmap-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  :is(.chat-workspace, .chat-result-body, .chat-attachment-markdown, .fl-text-page) .chat-mindmap-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  :is(.chat-workspace, .chat-result-body, .chat-attachment-markdown, .fl-text-page) .chat-mindmap-actions button {
+    min-height: 34px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.chat-workspace, .chat-result-body, .chat-attachment-markdown, .fl-text-page) .chat-mindmap-actions {
+    transition: none;
+  }
+}
+
 :is(.chat-workspace, .chat-result-body, .chat-attachment-markdown, .fl-text-page) .chat-mindmap-viewport {
   min-height: 220px;
   max-height: 420px;

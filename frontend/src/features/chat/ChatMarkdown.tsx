@@ -7,10 +7,16 @@ import { LocalCitation, LocalCitationContext } from "./LocalCitation";
 import type { LocalEvidence } from "./local-evidence";
 import { ChatWorkspaceMermaid } from "../../components/ChatWorkspaceMermaid";
 import { ChatWorkspaceMindmap } from "../../components/ChatWorkspaceMindmap";
+import { ChatWorkspaceChart } from "../../components/ChatWorkspaceChart";
+import { ChatWorkspaceCards } from "../../components/ChatWorkspaceCards";
+import { ChatWorkspaceChoices, QuickReplyContext } from "../../components/ChatWorkspaceChoices";
+import { ChatWorkspaceTimeline } from "../../components/ChatWorkspaceTimeline";
 import { isMermaidMindmap } from "../../components/mindmap-source";
 import { downloadText, codeFilename } from "./result-files";
 import "./markdown-reader.css";
 import "./chat-tables.css";
+
+export { QuickReplyContext };
 
 export type WebSource = {
   title: string;
@@ -144,6 +150,12 @@ function MarkdownSpanRenderer({ node, children, ...props }: ComponentPropsWithou
   return <span className="md-local-citation-unverified" title={evidence ? "当前页面暂不支持原文预览" : "没有与此标记对应的已核验证据"}>{evidence ? "本地来源" : streaming ? "核对来源中…" : "引用未核对"}</span>;
 }
 
+const RICH_CODE_LANGUAGES = new Set(["mermaid", "chart", "echarts", "tuantuan-chart", "cards", "choices", "options", "timeline"]);
+
+function codeLanguage(className?: string): string {
+  return className?.match(/language-([^\s]+)/)?.[1]?.toLowerCase() ?? "";
+}
+
 function MarkdownCodeRenderer({
   children,
   className,
@@ -151,11 +163,24 @@ function MarkdownCodeRenderer({
   ...props
 }: ComponentPropsWithoutRef<"code"> & ExtraProps) {
   const { streaming } = useContext(MarkdownRenderContext);
-  if (className?.split(/\s+/).includes("language-mermaid")) {
+  const lang = codeLanguage(className);
+  if (lang === "mermaid") {
     const source = childrenToText(children);
     return isMermaidMindmap(source)
       ? <ChatWorkspaceMindmap source={source} streaming={streaming} />
       : <ChatWorkspaceMermaid source={source} streaming={streaming} />;
+  }
+  if (lang === "chart" || lang === "echarts" || lang === "tuantuan-chart") {
+    return <ChatWorkspaceChart source={childrenToText(children)} streaming={streaming} />;
+  }
+  if (lang === "cards") {
+    return <ChatWorkspaceCards source={childrenToText(children)} streaming={streaming} />;
+  }
+  if (lang === "choices" || lang === "options") {
+    return <ChatWorkspaceChoices source={childrenToText(children)} streaming={streaming} />;
+  }
+  if (lang === "timeline") {
+    return <ChatWorkspaceTimeline source={childrenToText(children)} streaming={streaming} />;
   }
   return <code className={className} {...props}>{children}</code>;
 }
@@ -204,7 +229,7 @@ function MarkdownPreRenderer({
   const child = renderedChildren.length === 1 && isValidElement<{ className?: string; children?: ReactNode }>(renderedChildren[0])
     ? renderedChildren[0]
     : null;
-  const containsMermaid = child?.props.className?.split(/\s+/).includes("language-mermaid");
+  const richBlock = RICH_CODE_LANGUAGES.has(codeLanguage(child?.props.className));
   const source = childrenToText(child?.props.children ?? children);
   const language = child?.props.className?.match(/language-([^\s]+)/)?.[1] ?? "代码";
   const [expanded, setExpanded] = useState(false);
@@ -215,7 +240,7 @@ function MarkdownPreRenderer({
     return () => { copyRequest.current++; };
   }, [source]);
   const { streaming } = useContext(MarkdownRenderContext);
-  if (containsMermaid) return children;
+  if (richBlock) return children;
 
   async function copyCode() {
     const request = ++copyRequest.current;
@@ -235,7 +260,7 @@ function MarkdownPreRenderer({
         </div>
       </div>
       <pre {...props} tabIndex={0} aria-label="代码内容" className="chat-code-scroll">
-        <code className={child?.props.className}>{source}</code>
+        <code className={child?.props.className ? `${child.props.className} chat-code-streaming` : "chat-code-streaming"}>{source}</code>
       </pre>
       <span className="sr-only" role="status">{copyFeedback}</span>
     </div>;

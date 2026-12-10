@@ -1,0 +1,202 @@
+:is(.chat-workspace, .project-studio, .chat-result-body, .chat-attachment-markdown, .fl-text-page) .chat-choices {
+  width: 100%;
+  min-width: 0;
+  margin: 14px 0;
+  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface-subtle);
+  white-space: normal;
+}
+
+.chat-choices-pending {
+  display: flex;
+  min-height: 52px;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.chat-choices-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.chat-choices-header strong {
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.chat-choices-header small {
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.chat-choices-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.assistant-popup .chat-choices-list {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.chat-choice-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  color: var(--color-text);
+  background: var(--color-surface);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .16s ease, background-color .16s ease, transform .12s ease;
+}
+
+.chat-choice-item:hover:not(:disabled),
+.chat-choice-item:focus-visible {
+  border-color: var(--color-brand);
+  background: var(--color-brand-soft);
+}
+
+.chat-choice-item:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+}
+
+.chat-choice-item.is-selected {
+  border-color: var(--color-brand);
+  background: var(--color-brand-soft);
+}
+
+.chat-choice-item:disabled {
+  cursor: not-allowed;
+  opacity: .6;
+}
+
+.chat-choice-copy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.chat-choice-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chat-choice-title-row strong {
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 620;
+  line-height: 1.4;
+}
+
+.chat-choice-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--color-brand-strong);
+  background: var(--color-brand-soft);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.chat-choice-copy small {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.chat-choice-arrow {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  color: var(--color-text-muted);
+  background: var(--color-surface-subtle);
+  transition: color .16s ease, transform .16s ease;
+}
+
+.chat-choice-item:hover:not(:disabled) .chat-choice-arrow {
+  color: var(--color-brand-strong);
+  transform: translateX(2px);
+}
+
+.chat-choices-fallback {
+  display: grid;
+  gap: 8px;
+}
+
+.chat-choices-fallback-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.chat-choices-fallback-header > span {
+  display: grid;
+  gap: 2px;
+}
+
+.chat-choices-fallback-header strong {
+  color: var(--color-text);
+  font-size: 12px;
+}
+
+.chat-choices-fallback-header small {
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.chat-choices-fallback-header button {
+  padding: 4px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.chat-choices-fallback pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+@media (max-width: 600px) {
+  .chat-choices-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-choice-item,
+  .chat-choice-arrow {
+    transition: none;
+  }
+}

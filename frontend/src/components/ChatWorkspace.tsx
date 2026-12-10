@@ -6,6 +6,7 @@ import { DocumentReviewPanel } from "../features/chat/DocumentReviewPanel";
 import { AssetOriginalContext, LatestGeneratedImageContext, ProposalGalleryContext } from "../features/chat/GeneratedImage";
 import { AttachmentActionsContext, AttachmentThumbnailContext } from "../features/chat/HistoryAttachment";
 import { DeleteTurnContext, QuoteSelectionContext, ResearchPanel, ResearchPanelActionsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
+import { QuickReplyContext } from "../features/chat/ChatMarkdown";
 import { ResultDialog } from "../features/chat/ResultDialog";
 import { ResultActionsContext } from "../features/chat/result-types";
 import type { AgentRunResult, AttachmentTransferActions, ChatAttachment, ChatClarification, ChatClarificationOption, ChatMessage, ChatWorkspaceProps } from "../features/chat/types";
@@ -126,6 +127,17 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
   const onOpenModelSettingsRef = useRef(props.onOpenModelSettings);
   onOpenModelSettingsRef.current = props.onOpenModelSettings;
   const handleOpenModelSettings = useCallback(() => { onOpenModelSettingsRef.current?.(); }, []);
+  const onSendRef = useRef(props.onSend);
+  onSendRef.current = props.onSend;
+  const webSearchActiveRef = useRef(webSearchActive);
+  webSearchActiveRef.current = webSearchActive;
+  const handleQuickReply = useCallback((text: string) => {
+    void onSendRef.current(text, [], [], webSearchActiveRef.current);
+  }, []);
+  const quickReplyValue = useMemo(
+    () => ({ send: handleQuickReply, busy: props.chatBusy }),
+    [handleQuickReply, props.chatBusy]
+  );
   const closeConversationList = useCallback(() => { setConversationListOpen(false); }, []);
   const presentationRefreshSignal = useMemo(() => (
     props.messages.reduce(
@@ -171,6 +183,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       <AttachmentThumbnailContext.Provider value={attachmentThumbnailLoader}>
       <AttachmentActionsContext.Provider value={attachmentTransferActions}>
       <ResultActionsContext.Provider value={resultActions}>
+      <QuickReplyContext.Provider value={quickReplyValue}>
       <ThreadPrimitive.Root className="chat-main">
         <header className="chat-session-header" aria-label="对话操作栏">
           {projectContext && <details key={conversationId} className="chat-project-scope">
@@ -285,6 +298,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
         />
         {conversationListOpen ? <button className="conversation-history-backdrop" type="button" tabIndex={-1} aria-label="关闭对话记录" onClick={() => setConversationListOpen(false)} /> : null}
       </ThreadPrimitive.Root>
+      </QuickReplyContext.Provider>
       <ResearchPanel
         open={researchPanelOpen}
         agent={activeResearch.agent}

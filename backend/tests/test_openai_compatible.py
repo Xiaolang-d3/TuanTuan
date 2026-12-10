@@ -35,9 +35,12 @@ def build_provider_with_upstream(
 
 class OpenAICompatibleProviderTest(unittest.TestCase):
     def test_system_prompt_limits_mindmaps_to_explicit_requests(self) -> None:
-        self.assertIn("用户明确要求思维导图", SYSTEM_PROMPT)
         self.assertIn("Mermaid mindmap", SYSTEM_PROMPT)
         self.assertIn("普通回答不要默认生成图", SYSTEM_PROMPT)
+        self.assertIn("```cards", SYSTEM_PROMPT)
+        self.assertIn("```chart", SYSTEM_PROMPT)
+        self.assertIn("```timeline", SYSTEM_PROMPT)
+        self.assertIn("```choices", SYSTEM_PROMPT)
         self.assertIn("ask_user", SYSTEM_PROMPT)
         self.assertIn("不要猜测后继续", SYSTEM_PROMPT)
 
