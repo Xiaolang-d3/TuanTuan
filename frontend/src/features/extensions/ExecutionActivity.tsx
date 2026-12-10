@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CheckCircle2, ChevronRight, Download, LoaderCircle, RefreshCw, Server, Square, TriangleAlert } from "lucide-react";
 import type { ActivityService, BackgroundJob, ExecutionStatus, FileArtifact, JobEvent } from "./activity-service";
 
@@ -48,7 +48,7 @@ export function ExecutionActivity({ service, initialJobId }: { service: Activity
     return () => { controller.abort(); if (timer) clearTimeout(timer); };
   }, [selectedId, service, epoch]);
   const detailId = detail?.id;
-  useEffect(() => {
+  useLayoutEffect(() => {
     const panel = detailRef.current;
     if (!initialJobId || detailId !== initialJobId || focusedInitialJob.current || !panel) return;
     focusedInitialJob.current = true;
