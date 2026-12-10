@@ -171,8 +171,20 @@ export type UsageReport = {
   daily: DailyUsagePoint[];
   rows: UsageRow[];
 };
+export type AdminInviteCode = {
+  code_hash: string;
+  code_preview: string;
+  note: string;
+  max_uses: number;
+  used_count: number;
+  expires_at: number | null;
+  created_at?: string;
+  revoked_at: number | null;
+  code?: string;
+};
 export type PlatformPolicy = {
   registration_open: boolean;
+  registration_invite_only: boolean;
   allow_platform_models_for_users: boolean;
   global_daily_call_limit: number | null;
   global_daily_token_limit: number | null;

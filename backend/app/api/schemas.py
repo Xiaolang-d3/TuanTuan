@@ -11,6 +11,7 @@ class PrivacyScanIn(BaseModel):
 class LoginIn(BaseModel):
     email: str = Field(min_length=1, max_length=320)
     password: str = Field(min_length=1, max_length=500)
+    remember_me: bool = False
 
 class EmailOtpAddressIn(BaseModel):
     """请求登录验证码时提交的邮箱。"""
@@ -26,6 +27,9 @@ class EmailOtpCodeIn(BaseModel):
 
 class EmailOtpLoginIn(EmailOtpAddressIn, EmailOtpCodeIn):
     """用指定邮箱和验证码登录。"""
+
+    remember_me: bool = False
+    invite_code: str | None = Field(default=None, max_length=64)
 
 
 class EmailOtpEnableIn(BaseModel):
@@ -45,6 +49,9 @@ class EmailOtpEnableIn(BaseModel):
 class RegisterIn(BaseModel):
     email: str = Field(min_length=3, max_length=320)
     password: str
+    remember_me: bool = False
+    invite_code: str | None = Field(default=None, max_length=64)
+    turnstile_token: str | None = Field(default=None, max_length=4096)
 
 class AccountUpdateIn(BaseModel):
     display_name: str = Field(default="", max_length=40)
@@ -52,6 +59,37 @@ class AccountUpdateIn(BaseModel):
 class PasswordChangeIn(BaseModel):
     current_password: str = Field(min_length=1, max_length=500)
     new_password: str
+
+
+class PasswordResetConfirmIn(EmailOtpAddressIn, EmailOtpCodeIn):
+    """使用邮箱验证码重置登录密码。"""
+
+    new_password: str
+
+
+class PasswordResetTokenIn(BaseModel):
+    """使用管理员生成的一次性口令重置登录密码。"""
+
+    token: str = Field(min_length=1, max_length=256)
+    new_password: str
+
+
+class PasswordSetIn(BaseModel):
+    """为纯验证码或已绑定邮箱的账号首次设置登录密码。"""
+
+    new_password: str
+    verification_code: str | None = Field(default=None, pattern=r"^[0-9]{6}$")
+
+
+class EmailBindRequestIn(EmailOtpAddressIn):
+    """请求绑定或更换登录邮箱验证码。"""
+
+    current_password: str | None = Field(default=None, max_length=500)
+    verification_code: str | None = Field(default=None, pattern=r"^[0-9]{6}$")
+
+
+class EmailBindConfirmIn(EmailOtpAddressIn, EmailOtpCodeIn):
+    """确认绑定或更换登录邮箱。"""
 
 
 class ConversationIn(BaseModel):

@@ -17,6 +17,7 @@ type DesktopInvoke = <T>(command: string, args?: Record<string, unknown>) => Pro
 type DesktopListen = (event: string, handler: (event: { payload: DesktopStreamEvent }) => void) => Promise<() => void>;
 
 export const SESSION_EXPIRED_EVENT = "tuantuan:session-expired";
+export const SESSION_PERSISTENT_EVENT = "tuantuan:session-persistent";
 
 function notifySessionExpired(token?: string) {
   if (token) window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT, { detail: { token } }));
@@ -392,6 +393,9 @@ export function createApiClient(apiBase: string, accessToken?: string): ApiClien
       }
       const retryAfter = Number(response.headers.get("Retry-After"));
       throw new ApiError(message, response.status, Number.isFinite(retryAfter) && retryAfter > 0 ? Math.ceil(retryAfter) : 0, details);
+    }
+    if (response.headers?.get?.("X-Tuantuan-Session-Persistent") === "1") {
+      window.dispatchEvent(new CustomEvent(SESSION_PERSISTENT_EVENT));
     }
     if (response.status === 204) return undefined as T;
     return response.json() as Promise<T>;

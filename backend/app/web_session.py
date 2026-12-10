@@ -9,11 +9,21 @@ from fastapi import HTTPException, Request, Response
 
 from .auth import _decode, _token_hash
 from .branding import env
+from .config import get_settings
 
 WEB_SESSION_TTL = 24 * 60 * 60
 _SESSION_HEADER = "X-Tuantuan-Session"
 _COOKIE = "tuantuan_session"
 _SECURE_COOKIE = "__Host-tuantu-session"
+
+
+def resolve_web_session_ttl(remember_me: bool) -> tuple[int, int]:
+    """返回网页会话的本次有效期与滑动续期上限（秒）。"""
+    if not remember_me:
+        return WEB_SESSION_TTL, WEB_SESSION_TTL
+    settings = get_settings()
+    ttl = settings.web_session_remember_ttl_seconds
+    return ttl, max(ttl, settings.web_session_max_ttl_seconds)
 
 
 def _web_session_header(request: Request) -> str | None:

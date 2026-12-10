@@ -1,0 +1,64 @@
+.otp-code-field {
+  position: relative;
+  display: grid;
+  width: 100%;
+}
+
+.otp-code-boxes {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  pointer-events: none;
+}
+
+.otp-code-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--auth-control-height, 44px);
+  border: 1.5px solid var(--auth-field-edge, var(--color-border, #d8d8d8));
+  border-radius: 10px;
+  background: var(--auth-field-background, var(--color-surface, #fff));
+  color: var(--auth-field-text, var(--color-text, #222));
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.otp-code-slot.is-active {
+  border-color: var(--auth-accent, var(--color-brand, #2563eb));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--auth-accent, var(--color-brand, #2563eb)) 16%, transparent);
+}
+
+.otp-code-slot.is-invalid {
+  border-color: #b42318;
+}
+
+.otp-code-caret {
+  display: inline-block;
+  width: 2px;
+  height: 18px;
+  border-radius: 1px;
+  background: var(--auth-accent, var(--color-brand, #2563eb));
+}
+
+.otp-code-field .otp-code-native {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  opacity: 0;
+  cursor: text;
+  z-index: 2;
+}
+
+.otp-code-field .otp-code-native:disabled {
+  cursor: not-allowed;
+}

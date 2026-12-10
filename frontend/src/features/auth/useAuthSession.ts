@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, createApiClient, SESSION_EXPIRED_EVENT } from "../../api/client";
+import { ApiError, createApiClient, SESSION_EXPIRED_EVENT, SESSION_PERSISTENT_EVENT } from "../../api/client";
 import { COOKIE_SESSION_MARKER, isCookieSessionReference, SESSION_HEADER, supportsCookieSession } from "../../api/sessionHeaders";
 import {
   AuthSession, AuthUser, clearStoredToken, readStoredToken,
@@ -7,6 +7,33 @@ import {
 } from "./session";
 
 type VerifiedSession = AuthSession & { apiBase: string };
+const MAX_TIMEOUT_MS = 2_147_000_000;
+const AUTH_SYNC_CHANNEL = "tuantuan-auth-sync";
+
+function scheduleAt(targetMs: number, callback: () => void): () => void {
+  let timer: number | undefined;
+  let cancelled = false;
+  const arm = () => {
+    if (cancelled) return;
+    const remaining = targetMs - Date.now();
+    if (remaining <= 0) {
+      timer = window.setTimeout(() => {
+        if (!cancelled) callback();
+      }, 0);
+      return;
+    }
+    timer = window.setTimeout(() => {
+      if (cancelled) return;
+      if (Date.now() >= targetMs) callback();
+      else arm();
+    }, Math.min(remaining, MAX_TIMEOUT_MS));
+  };
+  arm();
+  return () => {
+    cancelled = true;
+    window.clearTimeout(timer);
+  };
+}
 
 /** 管理页面的会话验证、固定到期时间和退出状态。 */
 export function useAuthSession(apiBase: string, checkCookie: boolean) {
@@ -20,6 +47,9 @@ export function useAuthSession(apiBase: string, checkCookie: boolean) {
   const [logoutError, setLogoutError] = useState("");
   const logoutPending = useRef(false);
   const tokenRef = useRef(token);
+  const persistentSessionRef = useRef<string | null>(null);
+  const persistentFlagRef = useRef(false);
+  const lastRefreshAttemptRef = useRef(0);
   const authenticated = verified?.token === token && verified.apiBase === apiBase ? verified : null;
   const bearerToken = token && !isCookieSessionReference(token) ? token : undefined;
   // 优先验证旧标签页的 Bearer；公共页面首次打开时延后探测 Cookie。
@@ -28,6 +58,8 @@ export function useAuthSession(apiBase: string, checkCookie: boolean) {
 
   const reset = useCallback((message = "") => {
     clearStoredToken();
+    persistentSessionRef.current = null;
+    persistentFlagRef.current = false;
     tokenRef.current = null;
     setToken(null);
     setVerified(null);
@@ -52,6 +84,11 @@ export function useAuthSession(apiBase: string, checkCookie: boolean) {
         setToken(session.token);
         setCheckedCookieApiBase(apiBase);
         setNotice("");
+        const isPersistent = persistentFlagRef.current || (session.expiresAt !== null && session.expiresAt - Date.now() > 25 * 3600 * 1000);
+        persistentFlagRef.current = false;
+        if (isPersistent) {
+          persistentSessionRef.current = session.token;
+        }
       }
       setVerified({ ...session, apiBase });
       setRestoreError("");
@@ -97,10 +134,15 @@ export function useAuthSession(apiBase: string, checkCookie: boolean) {
       setRestoreNonce(0);
       setNotice(next ? "" : "账户已在其他窗口退出，请重新登录");
     };
+    const onPersistent = () => {
+      persistentFlagRef.current = true;
+    };
     window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    window.addEventListener(SESSION_PERSISTENT_EVENT, onPersistent);
     window.addEventListener("storage", onStorage);
     return () => {
       window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+      window.removeEventListener(SESSION_PERSISTENT_EVENT, onPersistent);
       window.removeEventListener("storage", onStorage);
     };
   }, [reset]);
@@ -109,17 +151,26 @@ export function useAuthSession(apiBase: string, checkCookie: boolean) {
   useEffect(() => {
     if (expiresAt == null || !token) return;
     const expire = () => { if (tokenRef.current === token) reset("登录已到期，请重新登录"); };
-    const timer = window.setTimeout(expire, Math.max(0, expiresAt - Date.now()));
+    const cancelTimer = scheduleAt(expiresAt, expire);
     const onFocus = () => { if (Date.now() >= expiresAt) expire(); };
     window.addEventListener("focus", onFocus);
-    return () => { window.clearTimeout(timer); window.removeEventListener("focus", onFocus); };
+    return () => { cancelTimer(); window.removeEventListener("focus", onFocus); };
   }, [expiresAt, token, reset]);
 
-  function acceptSession(session: AuthSession) {
+  const acceptSession = useCallback((session: AuthSession) => {
     if (isCookieSessionReference(session.token)) {
       clearStoredToken();
       setCheckedCookieApiBase(apiBase);
+      const isPersistent = persistentFlagRef.current || (session.expiresAt !== null && session.expiresAt - Date.now() > 25 * 3600 * 1000);
+      persistentFlagRef.current = false;
+      if (isPersistent) {
+        persistentSessionRef.current = session.token;
+      } else if (persistentSessionRef.current !== tokenRef.current) {
+        persistentSessionRef.current = null;
+      }
     } else {
+      persistentFlagRef.current = false;
+      persistentSessionRef.current = null;
       writeStoredToken(session.token);
     }
     tokenRef.current = session.token;
@@ -129,7 +180,56 @@ export function useAuthSession(apiBase: string, checkCookie: boolean) {
     setRestoreNonce(0);
     setNotice("");
     setLogoutError("");
-  }
+  }, [apiBase]);
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel(AUTH_SYNC_CHANNEL);
+    channel.onmessage = (event: MessageEvent<{ type?: string; apiBase?: string; payload?: unknown }>) => {
+      if (event.data?.type !== "session-refreshed" || event.data.apiBase !== apiBase || !event.data.payload) return;
+      try {
+        persistentFlagRef.current = true;
+        acceptSession(validateSession(event.data.payload, true));
+      } catch {
+        persistentFlagRef.current = false;
+      }
+    };
+    return () => channel.close();
+  }, [apiBase, acceptSession]);
+
+  useEffect(() => {
+    if (!authenticated || expiresAt == null || !token) return;
+    if (!isCookieSessionReference(token) || persistentSessionRef.current !== token) return;
+    const sevenDaysMs = 7 * 86_400_000;
+    const minIntervalMs = 10 * 60_000;
+    const tryRefresh = () => {
+      if (tokenRef.current !== token) return;
+      const remaining = expiresAt - Date.now();
+      if (remaining <= 0 || remaining > sevenDaysMs) return;
+      if (Date.now() - lastRefreshAttemptRef.current < minIntervalMs) return;
+      lastRefreshAttemptRef.current = Date.now();
+      void createApiClient(apiBase, token)("/auth/session/refresh", { method: "POST" })
+        .then((payload) => {
+          if (tokenRef.current !== token) return;
+          const next = validateSession(payload, true);
+          persistentFlagRef.current = true;
+          persistentSessionRef.current = next.token;
+          acceptSession(next);
+          if (typeof BroadcastChannel !== "undefined") {
+            const channel = new BroadcastChannel(AUTH_SYNC_CHANNEL);
+            channel.postMessage({ type: "session-refreshed", apiBase, payload });
+            channel.close();
+          }
+        })
+        .catch(() => {});
+    };
+    const cancelRefreshTimer = scheduleAt(expiresAt - sevenDaysMs, tryRefresh);
+    window.addEventListener("focus", tryRefresh);
+    return () => {
+      cancelRefreshTimer();
+      window.removeEventListener("focus", tryRefresh);
+    };
+  }, [apiBase, authenticated, expiresAt, token, acceptSession]);
 
   const updateSession: UpdateSession = (nextToken, user, nextExpiry) => {
     if (!authenticated || tokenRef.current !== authenticated.token) return;

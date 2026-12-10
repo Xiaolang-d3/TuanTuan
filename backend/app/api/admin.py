@@ -23,8 +23,12 @@ from ..auth import (
     _OTP_ONLY_PASSWORD_PREFIX,
     _email_hash,
     clear_user_login_lock,
+    create_admin_password_reset_token,
+    create_invite_code,
     current_user,
+    list_invite_codes,
     revoke_all_user_sessions,
+    revoke_invite_code,
 )
 from ..branding import env
 from ..database_lifecycle import database_status
@@ -604,6 +608,49 @@ def unlock_user_login(user_id: int, actor: dict[str, Any] = Depends(require_admi
     return {"id": user_id, "cleared": cleared}
 
 
+@router.post("/users/{user_id}/password-reset-token")
+def issue_user_password_reset_token(user_id: int, actor: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    with connect(auth_db_path()) as conn:
+        target = conn.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()
+    if target is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    issued = create_admin_password_reset_token(user_id, int(actor["id"]))
+    _record_audit(actor, "user.password_reset_token", "user", user_id, f"为 {target['email']} 生成一次性重置密码口令")
+    return {"id": user_id, **issued}
+
+
+class InviteCodeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    note: str = Field(default="", max_length=120)
+    max_uses: int = Field(default=1, ge=1, le=1000)
+    expires_in_hours: int | None = Field(default=None, ge=1, le=8760)
+
+
+@router.get("/invite-codes")
+def get_invite_codes() -> dict[str, Any]:
+    return {"items": list_invite_codes()}
+
+
+@router.post("/invite-codes")
+def post_invite_code(payload: InviteCodeIn, actor: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    item = create_invite_code(
+        note=payload.note,
+        max_uses=payload.max_uses,
+        expires_in_hours=payload.expires_in_hours,
+        actor_id=int(actor["id"]),
+    )
+    _record_audit(actor, "invite.create", "invite", item["code_preview"], f"创建邀请码 {item['code_preview']}（可用 {item['max_uses']} 次）")
+    return item
+
+
+@router.post("/invite-codes/{code_hash}/revoke")
+def post_revoke_invite_code(code_hash: str, actor: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    if not revoke_invite_code(code_hash):
+        raise HTTPException(status_code=404, detail="邀请码不存在或已作废")
+    _record_audit(actor, "invite.revoke", "invite", code_hash[:12], f"作废邀请码 {code_hash[:12]}")
+    return {"ok": True}
+
+
 def _audit_filter(action: str, q: str, start: str, end: str) -> tuple[str, list[Any]]:
     conditions: list[str] = []
     params: list[Any] = []
@@ -713,6 +760,7 @@ def platform_fallbacks_put(
 class PlatformPolicyIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     registration_open: bool | None = None
+    registration_invite_only: bool | None = None
     allow_platform_models_for_users: bool | None = None
     global_daily_call_limit: int | None = None
     global_daily_token_limit: int | None = None

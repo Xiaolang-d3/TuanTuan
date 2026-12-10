@@ -33,11 +33,18 @@ def _is_loopback(host: str) -> bool:
 
 class Settings(BaseModel):
     bind_host: str = "127.0.0.1"
+    deployment_mode: Literal["local", "hosted"] = "local"
+    trusted_proxy_ips: list[str] = Field(default_factory=list)
     allowed_origins: list[str] = Field(default_factory=list)
     api_docs_enabled: bool = True
     login_max_attempts: int = Field(default=5, ge=1, le=100)
     login_lockout_seconds: int = Field(default=300, ge=30, le=86_400)
+    register_rate_limit_per_hour: int = Field(default=20, ge=1, le=1000)
     auth_token_ttl_seconds: int = Field(default=28_800, ge=300, le=86_400)
+    web_session_remember_ttl_seconds: int = Field(default=14 * 86_400, ge=86_400, le=30 * 86_400)
+    web_session_max_ttl_seconds: int = Field(default=30 * 86_400, ge=86_400, le=90 * 86_400)
+    turnstile_site_key: str = ""
+    turnstile_secret_key: SecretStr = Field(default=SecretStr(""), repr=False, exclude=True)
     email_otp_enabled: bool = False
     email_otp_secret: SecretStr = Field(default=SecretStr(""), repr=False, exclude=True)
     email_otp_smtp_host: str = ""
@@ -172,8 +179,14 @@ def _resolve_allowed_origins(bind_host: str) -> list[str]:
 @lru_cache
 def get_settings() -> Settings:
     bind_host = os.getenv("BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    raw_mode = (env("TUANTUAN_DEPLOYMENT_MODE", "local") or "local").strip().lower()
+    deployment_mode: Literal["local", "hosted"] = "hosted" if raw_mode == "hosted" else "local"
+    raw_proxies = os.getenv("TUANTUAN_TRUSTED_PROXIES")
+    trusted_proxies = _split_list(raw_proxies) if raw_proxies is not None else (["127.0.0.1", "::1"] if deployment_mode == "hosted" else [])
     return Settings(
         bind_host=bind_host,
+        deployment_mode=deployment_mode,
+        trusted_proxy_ips=trusted_proxies,
         allowed_origins=_resolve_allowed_origins(bind_host),
         api_docs_enabled=os.getenv(
             "API_DOCS_ENABLED",
@@ -181,7 +194,12 @@ def get_settings() -> Settings:
         ).lower() == "true",
         login_max_attempts=_int_env("LOGIN_MAX_ATTEMPTS", 5),
         login_lockout_seconds=_int_env("LOGIN_LOCKOUT_SECONDS", 300),
+        register_rate_limit_per_hour=_int_env("REGISTER_RATE_LIMIT_PER_HOUR", 20),
         auth_token_ttl_seconds=os.getenv("AUTH_TOKEN_TTL_SECONDS", "28800"),
+        web_session_remember_ttl_seconds=_int_env("WEB_SESSION_REMEMBER_TTL_SECONDS", 14 * 86_400),
+        web_session_max_ttl_seconds=_int_env("WEB_SESSION_MAX_TTL_SECONDS", 30 * 86_400),
+        turnstile_site_key=os.getenv("TUANTUAN_TURNSTILE_SITE_KEY", "").strip(),
+        turnstile_secret_key=SecretStr(os.getenv("TUANTUAN_TURNSTILE_SECRET_KEY", "").strip()),
         email_otp_enabled=os.getenv("TUANTUAN_EMAIL_OTP_ENABLED", "false").strip().lower() == "true",
         email_otp_secret=SecretStr(os.getenv("TUANTUAN_EMAIL_OTP_SECRET", "")),
         email_otp_smtp_host=os.getenv("TUANTUAN_EMAIL_OTP_SMTP_HOST", "").strip(),

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render as renderComponent, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AuthGate } from "./AuthGate";
+import { AuthGate, type AuthUser } from "./AuthGate";
 import { createApiClient } from "../api/client";
 import { SESSION_HEADER } from "../api/sessionHeaders";
 import { tokenStorageKey } from "../features/auth/session";
@@ -15,7 +15,7 @@ function authConfig(setupRequired = false) {
   return new Response(JSON.stringify({ enabled: true, setup_required: setupRequired, registration_open: true }), { status: 200 });
 }
 
-function cookieSession(sessionId: string, user = { email: "owner@example.com" }, expiresAt = Math.floor(Date.now() / 1000) + 60) {
+function cookieSession(sessionId: string, user: AuthUser = { email: "owner@example.com" }, expiresAt = Math.floor(Date.now() / 1000) + 60) {
   return Response.json({ session_id: sessionId, user, expires_at: expiresAt });
 }
 
@@ -1134,4 +1134,253 @@ it("does not adopt a legacy persisted login written by another tab and purges it
     window.localStorage.clear();
     vi.unstubAllGlobals();
   }
+});
+
+describe("AuthGate upgrade flows", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+    window.sessionStorage.clear();
+    window.localStorage.clear();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("defaults to email OTP in hosted mode and supports 6-digit OTP login with remember_me", async () => {
+    const fetchMock = noCookieOnRestore(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/config") {
+        return Response.json({
+          enabled: true,
+          setup_required: false,
+          registration_open: true,
+          email_otp_available: true,
+          deployment_mode: "hosted",
+        });
+      }
+      if (path === "/auth/email-otp/login/request") return Response.json({ ok: true });
+      if (path === "/auth/email-otp/login/verify") {
+        expect(JSON.parse(String(init?.body))).toEqual({
+          email: "hosted@example.com",
+          code: "654321",
+          remember_me: true,
+        });
+        return cookieSession("hosted-session", { email: "hosted@example.com", display_name: "托管用户" });
+      }
+      throw new Error(`Unexpected ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AuthGate apiBase={window.location.origin}>{(token) => <div>{token}</div>}</AuthGate>);
+    expect(await screen.findByRole("button", { name: "获取验证码" })).toBeInTheDocument();
+    expect(screen.getByLabelText("保持登录")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("保持登录"));
+    fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "hosted@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "获取验证码" }));
+    const code = await screen.findByRole("textbox", { name: "邮箱验证码" });
+    fireEvent.change(code, { target: { value: "65 43 21" } });
+    fireEvent.click(screen.getByRole("button", { name: "登录" }));
+    expect(await screen.findByText("cookie:hosted-session")).toBeInTheDocument();
+  });
+
+  it("supports self-service email password reset and admin reset token flow", async () => {
+    const fetchMock = noCookieOnRestore(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/config") {
+        return Response.json({ enabled: true, setup_required: false, email_otp_available: true });
+      }
+      if (path === "/auth/password-reset/request") {
+        expect(JSON.parse(String(init?.body))).toEqual({ email: "owner@example.com" });
+        return Response.json({ ok: true });
+      }
+      if (path === "/auth/password-reset/confirm") {
+        expect(JSON.parse(String(init?.body))).toEqual({
+          email: "owner@example.com",
+          code: "112233",
+          new_password: "a-new-strong-password",
+        });
+        return Response.json({ ok: true });
+      }
+      if (path === "/auth/password-reset/token") {
+        expect(JSON.parse(String(init?.body))).toEqual({
+          token: "admin-reset-token-1",
+          new_password: "a-token-strong-password",
+        });
+        return Response.json({ ok: true });
+      }
+      throw new Error(`Unexpected ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
+
+    fireEvent.click(await screen.findByRole("button", { name: "忘记密码？" }));
+    expect(screen.getByRole("heading", { name: "重置登录密码" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "owner@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "获取重置验证码" }));
+    const resetCode = await screen.findByRole("textbox", { name: "重置验证码" });
+    fireEvent.change(resetCode, { target: { value: "112233" } });
+    fireEvent.change(screen.getByLabelText("新密码"), { target: { value: "a-new-strong-password" } });
+    fireEvent.change(screen.getByLabelText("确认新密码"), { target: { value: "a-new-strong-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认重置密码" }));
+    expect(await screen.findByText("密码已重置，请使用新密码登录。")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "忘记密码？" }));
+    fireEvent.click(screen.getByRole("button", { name: "使用管理员重置口令" }));
+    fireEvent.change(screen.getByLabelText("重置口令"), { target: { value: "admin-reset-token-1" } });
+    fireEvent.change(screen.getByLabelText("新密码"), { target: { value: "a-token-strong-password" } });
+    fireEvent.change(screen.getByLabelText("确认新密码"), { target: { value: "a-token-strong-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认重置密码" }));
+    expect(await screen.findByText("密码已重置，请使用新密码登录。")).toBeInTheDocument();
+  });
+
+  it("requires privacy policy consent and invite code in hosted invite-only registration, and shows onboarding", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/me" && (!init?.method || init.method === "GET")) {
+        return missingCookie();
+      }
+      if (path === "/auth/config") {
+        return Response.json({
+          enabled: true,
+          setup_required: false,
+          registration_open: true,
+          deployment_mode: "hosted",
+          invite_only: true,
+        });
+      }
+      if (path === "/auth/register") {
+        expect(JSON.parse(String(init?.body))).toEqual({
+          email: "newuser@example.com",
+          password: "a-very-strong-password",
+          invite_code: "TT-ABCDE-12345",
+        });
+        return cookieSession("reg-session", { email: "newuser@example.com" });
+      }
+      if (path === "/auth/me" && init?.method === "PATCH") {
+        return Response.json({ user: { email: "newuser@example.com", display_name: "新同学" } });
+      }
+      throw new Error(`Unexpected ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AuthGate apiBase={window.location.origin}>{(token, _out, user) => <div>{token}:{user.display_name || "none"}</div>}</AuthGate>);
+
+    fireEvent.click(await screen.findByRole("button", { name: "切换到注册" }));
+    fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "newuser@example.com" } });
+    fireEvent.change(screen.getByLabelText("密码"), { target: { value: "a-very-strong-password" } });
+    fireEvent.change(screen.getByLabelText("确认密码"), { target: { value: "a-very-strong-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "创建账号" }));
+    expect(await screen.findByText("请输入邀请码")).toBeInTheDocument();
+    expect(screen.getByText("请先阅读并同意隐私政策")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("邀请码"), { target: { value: "TT-ABCDE-12345" } });
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "创建账号" }));
+
+    expect(await screen.findByRole("heading", { name: "欢迎加入 TuanTuan" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("昵称"), { target: { value: "新同学" } });
+    fireEvent.click(screen.getByRole("button", { name: "完成并开始" }));
+    expect(await screen.findByText("cookie:reg-session:新同学")).toBeInTheDocument();
+  });
+
+  it("lets a password-signed-in user enable email OTP from the enrollment banner", async () => {
+    const fetchMock = noCookieOnRestore(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/config") return Response.json({ setup_required: false, email_otp_available: true });
+      if (path === "/auth/login") {
+        return Response.json({
+          session_id: "pw-session",
+          expires_at: Math.floor(Date.now() / 1000) + 60,
+          user: { email: "owner@example.com" },
+          email_otp_enrollment_ticket: "ticket-xyz",
+        });
+      }
+      if (path === "/auth/email-otp/enable/request") {
+        expect(JSON.parse(String(init?.body))).toEqual({ enrollment_ticket: "ticket-xyz" });
+        return Response.json({ ok: true });
+      }
+      if (path === "/auth/email-otp/enable/confirm") {
+        expect(JSON.parse(String(init?.body))).toEqual({ code: "123456" });
+        return Response.json({ enabled: true });
+      }
+      throw new Error(`Unexpected ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AuthGate apiBase={window.location.origin}>{(_t, _l, user) => <div>{user.email_verified ? "已验证" : "未验证"}</div>}</AuthGate>);
+
+    fireEvent.change(await screen.findByLabelText("邮箱"), { target: { value: "owner@example.com" } });
+    fireEvent.change(screen.getByLabelText("密码"), { target: { value: "a-long-test-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "登录" }));
+    expect(await screen.findByText("未验证")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "一键开通" }));
+    const codeInput = await screen.findByLabelText(/输入发往/);
+    fireEvent.change(codeInput, { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认开通" }));
+    expect(await screen.findByText("已验证")).toBeInTheDocument();
+  });
+
+  it("strips reset token from URL hash immediately on mount", async () => {
+    window.history.replaceState(null, "", "/#/reset-password?token=secret-tok-1");
+    vi.stubGlobal("fetch", noCookieOnRestore(() => authConfig()));
+    render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
+
+    const tokenInput = await screen.findByLabelText("重置口令");
+    expect(tokenInput).toHaveValue("secret-tok-1");
+    expect(window.location.hash).not.toContain("secret-tok-1");
+  });
+
+  it("hides QQ new-account creation when registration is closed", async () => {
+    window.history.replaceState(null, "", "/?qq_auth=login");
+    vi.stubGlobal("fetch", noCookieOnRestore(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/qq/finish") {
+        return Response.json({ confirmation: "qq-conf-1", nickname: "企鹅" });
+      }
+      if (path === "/auth/config") {
+        return Response.json({ enabled: true, setup_required: false, registration_open: false, qq_enabled: true });
+      }
+      throw new Error(`Unexpected ${path}`);
+    }));
+    render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
+
+    expect(await screen.findByText(/当前已关闭新用户注册/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "创建新账号" })).not.toBeInTheDocument();
+  });
+
+  it("chunks persistent 30-day session timers without 32-bit setTimeout overflow", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/me") {
+        return new Response(
+          JSON.stringify({
+            session_id: "sess-30d",
+            expires_at: Math.floor(Date.now() / 1000) + 30 * 86_400,
+            user: { email: "owner@example.com" },
+          }),
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Tuantuan-Session-Persistent": "1",
+            },
+          },
+        );
+      }
+      throw new Error(`Unexpected ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AuthGate apiBase={window.location.origin}>{() => <div>logged-in</div>}</AuthGate>);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(screen.getByText("logged-in")).toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(screen.getByText("logged-in")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

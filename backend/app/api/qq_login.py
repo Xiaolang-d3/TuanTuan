@@ -7,6 +7,8 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from .. import qq_auth
+from ..auth import current_user
+from ..client_ip import resolve_client_ip
 from ..config import get_settings
 from ..web_session import WEB_SESSION_TTL, request_authorization, set_web_session, wants_web_session, web_session_payload
 
@@ -20,6 +22,8 @@ _COOKIE_OPTIONS = {"httponly": True, "secure": True, "samesite": "lax", "path": 
 class QqDecision(BaseModel):
     action: Literal["create", "bind"]
     confirmation: str = Field(pattern=r"^[0-9a-f]{64}$")
+    invite_code: str | None = Field(default=None, max_length=64)
+    turnstile_token: str | None = Field(default=None, max_length=4096)
 
 
 def _origin(request: Request, *, require_origin: bool) -> str:
@@ -95,6 +99,10 @@ def finish(request: Request, response: Response, decision: QqDecision | None = N
         request_authorization(request),
         action=decision.action if decision else None, confirmation=decision.confirmation if decision else "",
         ttl_seconds=WEB_SESSION_TTL if web else None,
+        client=resolve_client_ip(request),
+        user_agent=request.headers.get("User-Agent"),
+        invite_code=decision.invite_code if decision else None,
+        turnstile_token=decision.turnstile_token if decision else None,
     )
     if "confirmation" not in result:
         response.delete_cookie(_BROWSER_COOKIE, **_COOKIE_OPTIONS)
@@ -103,3 +111,10 @@ def finish(request: Request, response: Response, decision: QqDecision | None = N
         set_web_session(request, response, result["access_token"])
         return web_session_payload(result["access_token"], result["user"])
     return result
+
+
+@router.delete("/auth/qq/bind")
+def unbind_qq_route(request: Request) -> dict:
+    """在至少保留其他可用登录方式的前提下解绑当前账号的 QQ。"""
+    user = getattr(request.state, "user", None) or current_user(request_authorization(request))
+    return {"user": qq_auth.unbind_qq(int(user["id"]))}
