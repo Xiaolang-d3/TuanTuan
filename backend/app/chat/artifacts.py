@@ -38,7 +38,7 @@ EXTENSIONS = {
     "ts": "ts", "tsx": "tsx", "jsx": "jsx", "json": "json", "html": "html", "css": "css",
     "sql": "sql", "bash": "sh", "sh": "sh", "shell": "sh", "yaml": "yaml", "yml": "yml",
     "go": "go", "rust": "rs", "java": "java", "c": "c", "cpp": "cpp", "markdown": "md",
-    "md": "md", "mermaid": "mmd", "xml": "xml", "toml": "toml", "text": "txt",
+    "md": "md", "mermaid": "mmd", "chart": "json", "echarts": "json", "tuantuan-chart": "json", "xml": "xml", "toml": "toml", "text": "txt",
 }
 
 
@@ -142,10 +142,16 @@ def _manifest(message: dict[str, Any], db_path: str | Path | None) -> dict[str, 
                           "mime_type": "text/markdown", "content": content, "can_index": bool(message["content"].strip()),
                           **({"assets": images, "output_blocks": agent.get("output_blocks", [])} if images else {})})
         for index, block in enumerate(fenced_blocks(message["content"]), 1):
-            ext = EXTENSIONS.get(block["language"], "txt")
-            artifacts.append({"selector": f"code:{block['offset']}", "kind": "diagram" if ext == "mmd" else "code",
-                              "filename": f"{'导图' if ext == 'mmd' else '代码'}-{index}.{ext}",
-                              "mime_type": "text/plain", "content": block["content"], "can_index": bool(block["content"].strip())})
+            language = block["language"]
+            if language in {"choices", "options", "cards", "timeline"}:
+                continue
+            ext = EXTENSIONS.get(language, "txt")
+            is_chart = language in {"chart", "echarts", "tuantuan-chart"}
+            is_diagram = ext == "mmd" or is_chart
+            artifacts.append({"selector": f"code:{block['offset']}", "kind": "diagram" if is_diagram else "code",
+                              "filename": f"{'图表' if is_chart else '导图' if ext == 'mmd' else '代码'}-{index}.{ext}",
+                              "mime_type": "application/json" if is_chart else "text/plain", "content": block["content"],
+                              "can_index": bool(block["content"].strip())})
         for asset in images:
             artifacts.append({"selector": f"asset:{asset['id']}", "kind": "image", "filename": asset["original_filename"],
                               "mime_type": asset["content_type"], "asset": asset, "can_index": False})

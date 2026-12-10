@@ -10,6 +10,27 @@ vi.mock("../../components/ChatWorkspaceMermaid", () => ({
   }
 }));
 vi.mock("../../components/ChatWorkspaceMindmap", () => ({ ChatWorkspaceMindmap: ({ source }: { source: string }) => <div aria-label="思维导图">{source}</div> }));
+vi.mock("../../components/ChatWorkspaceChart", () => ({
+  ChatWorkspaceChart: ({ source, streaming }: { source: string; streaming?: boolean }) => (
+    <div aria-label="数据图表" data-streaming={String(Boolean(streaming))}>{source}</div>
+  )
+}));
+vi.mock("../../components/ChatWorkspaceCards", () => ({
+  ChatWorkspaceCards: ({ source, streaming }: { source: string; streaming?: boolean }) => (
+    <div aria-label="要点卡片" data-streaming={String(Boolean(streaming))}>{source}</div>
+  )
+}));
+vi.mock("../../components/ChatWorkspaceChoices", () => ({
+  QuickReplyContext: { Provider: ({ children }: { children: unknown }) => children },
+  ChatWorkspaceChoices: ({ source, streaming }: { source: string; streaming?: boolean }) => (
+    <div aria-label="快捷选择" data-streaming={String(Boolean(streaming))}>{source}</div>
+  )
+}));
+vi.mock("../../components/ChatWorkspaceTimeline", () => ({
+  ChatWorkspaceTimeline: ({ source, streaming }: { source: string; streaming?: boolean }) => (
+    <div aria-label="时间轴" data-streaming={String(Boolean(streaming))}>{source}</div>
+  )
+}));
 
 const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 afterEach(() => {
@@ -127,4 +148,22 @@ it("keeps completed blocks memoized and skips per-line code spans while streamin
 
   codeView.rerender(<MarkdownContent>{code}</MarkdownContent>);
   expect(codeView.container.querySelectorAll(".chat-code-line")).toHaveLength(2);
+});
+
+it("renders chart, cards, and choices fences as rich blocks without code chrome", () => {
+  const { container } = render(
+    <MarkdownContent>
+      {[
+        fenced("chart", ["{\"type\":\"bar\",\"categories\":[\"A\"],\"series\":[{\"name\":\"S\",\"data\":[1]}]}"]),
+        fenced("cards", ["{\"items\":[{\"title\":\"项目\",\"summary\":\"推荐\"}]}"]),
+        fenced("choices", ["{\"items\":[{\"label\":\"看路线\",\"send\":\"安排路线\"}]}"]),
+        fenced("timeline", ["{\"items\":[{\"time\":\"07:30\",\"title\":\"入园\"}]}"])
+      ].join("\n\n")}
+    </MarkdownContent>
+  );
+  expect(screen.getByLabelText("数据图表")).toHaveTextContent("\"type\":\"bar\"");
+  expect(screen.getByLabelText("要点卡片")).toHaveTextContent("\"title\":\"项目\"");
+  expect(screen.getByLabelText("快捷选择")).toHaveTextContent("\"label\":\"看路线\"");
+  expect(screen.getByLabelText("时间轴")).toHaveTextContent("\"title\":\"入园\"");
+  expect(container.querySelector(".chat-code-block")).toBeNull();
 });

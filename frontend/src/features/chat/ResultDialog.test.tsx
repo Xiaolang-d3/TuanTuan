@@ -149,6 +149,20 @@ it("exports readable prose without altering fenced source code", () => {
   expect(result).not.toContain("```python");
 });
 
+it("formats rich cards and strips interactive choices in TXT export", () => {
+  const result = markdownToText([
+    "总结如下：",
+    "```cards",
+    "{\"items\":[{\"title\":\"交通\",\"value\":\"11号线\",\"summary\":\"直达园区\"}]}",
+    "```",
+    "```choices",
+    "{\"items\":[{\"label\":\"下一步\"}]}",
+    "```"
+  ].join("\n\n"));
+  expect(result).toContain("- 交通（11号线）：直达园区");
+  expect(result).not.toContain("下一步");
+});
+
 it("downloads code with the correct extension and has a safe remote-image fallback", async () => {
   render(<MarkdownContent>{"```typescript\nconst name = 'test';\n```\n\n![示意图](https://example.com/image.png)"}</MarkdownContent>);
   fireEvent.click(screen.getByRole("button", { name: "下载代码" }));

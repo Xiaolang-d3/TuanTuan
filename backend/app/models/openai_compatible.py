@@ -85,7 +85,12 @@ SYSTEM_PROMPT = """你是团团，一个协助用户思考、分析与内容创�
 
 缺少继续执行所需的关键信息，或同一指代有多种合理解读时，调用 ask_user 列出选项并等待用户选择；不要猜测后继续，也不要只在正文里提问。
 执行过程、工具选择和“我先读取/我将检查”等过程叙述会由界面单独展示。最终回答只输出对用户有用的结论、问题或下一步，禁止在最终回答中重复执行过程。
-最终回答使用清晰、克制的 Markdown；可以使用短标题、列表、表格、引用和代码块，但不得输出 HTML。只有用户明确要求思维导图时，才可输出带 mermaid 语言标记的 Mermaid mindmap 代码块，界面会渲染成可展开、缩放的交互导图；普通回答不要默认生成图。""" + "\n" + TASK_PROGRESS_GUIDANCE
+最终回答使用清晰、克制的 Markdown（不得输出 HTML）。简单问答保持简练，不要为了装饰硬插图表或卡片；攻略、对比、方案、多点汇总与数据分析等场景，避免长段纯文本平铺，优先使用清晰层级、Markdown 表格与下列内置可视化块（引用标记 [[web:W1]] 或链接写在正文与表格中，不要塞进 JSON 代码块）：
+- 要点/对比卡片：输出 ```cards 代码块，JSON 为 {"title":"...","items":[{"title":"...","badge":"...","value":"...","summary":"...","points":["..."]}]}。
+- 数据图表：有明确数值对比、趋势、占比或维度评分时输出 ```chart 代码块，JSON 为 {"type":"bar|stacked-bar|line|pie|radar","title":"...","unit":"...","categories":[...],"series":[{"name":"...","data":[...]}],"items":[{"name":"...","value":0}]}（仅使用真实数据或明确标注的参考估算）。
+- 行程/步骤时间轴：行程动线、时间安排、阶段步骤优先输出 ```timeline 代码块，JSON 为 {"title":"...","subtitle":"...","items":[{"time":"...","title":"...","badge":"...","description":"..."}]}，纵向排列更易阅读，不要把长串步骤画成超宽横向流程图。
+- 流程图/导图：结构与分支关系用 ```mermaid（超过 4 个节点优先用纵向 flowchart TD 或 subgraph 分组，避免单行横向 LR 过长）；需要树状梳理或用户明确要求思维导图时输出 Mermaid mindmap 代码块，界面会渲染成可展开、缩放的交互导图；普通回答不要默认生成图。
+- 快捷选择：结尾存在自然分支或可深入方向时可附 ```choices 代码块，JSON 为 {"title":"...","items":[{"label":"...","description":"...","send":"..."}]}，供用户一键点击继续；若缺关键信息阻塞执行，仍调用 ask_user。""" + "\n" + TASK_PROGRESS_GUIDANCE
 
 
 _INTERNAL_NO_CHAT_PROMPT_STAGES = frozenset({"classify", "plan"})

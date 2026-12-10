@@ -283,3 +283,114 @@ def test_planned_initial_search_resume_does_not_duplicate_first_query(monkeypatc
     assert search.queries == [FIRST_QUERY, FOLLOW_UP]
     assert len(resumed_model.requests) == 3
     assert [event.data["decision"] for event in result.events if event.tool_name == "web_evidence_check"] == ["search", "answer"]
+
+
+def test_evidence_decision_allows_whitespace_normalized_quote():
+    from app.agent.web_react import parse_evidence_decision
+    from app.domain import AgentPlan, AgentPlanStep
+
+    plan = AgentPlan(
+        goal="查询门票",
+        route="web_research",
+        expected_output="门票价格",
+        success_criteria=["确认门票价格"],
+        steps=[AgentPlanStep(id="step-1", tool_name="search_public_web", risk="external_read", title="搜索")],
+    )
+    raw = json.dumps({
+        "action": "deliver",
+        "support": [{"criterion": 1, "source_id": "W1", "quote": "常规日 门票 475 元起"}],
+    }, ensure_ascii=False)
+    decision = parse_evidence_decision(raw, {"W1": "常规日\n门票   475 元起，提前购票更省心。"}, plan, legacy_web=False)
+    assert decision.action == "deliver"
+    assert decision.support == {1: ["W1"]}
+
+
+def test_delivery_review_strips_plain_fence_and_cleans_fallback_excerpt():
+    class CrawledWebTool(CountingTool):
+        def __init__(self):
+            super().__init__("search_public_web")
+
+        async def execute(self, arguments, context):
+            return ToolResult(ok=True, status="done", message="找到公开资料", data={
+                "sources": [{
+                    "url": "https://example.com/guide",
+                    "title": "上海迪士尼攻略",
+                    "excerpt": "Title: 上海迪士尼攻略 . ### 01 景区概览 . 常规日门票约 475 元起。",
+                }],
+            })
+
+    plan = ModelResponse(content=json.dumps({
+        "expected_output": "攻略",
+        "success_criteria": ["核对门票价格"],
+        "steps": [{"tool_name": "search_public_web", "title": "查攻略"}],
+    }))
+    first = ModelResponse(tool_calls=[ToolCall(id="first", name="search_public_web", arguments={"query": "迪士尼攻略"})])
+    review = ModelResponse(content=json.dumps({
+        "action": "deliver",
+        "support": [{"criterion": 1, "source_id": "W1", "quote": "常规日门票约 475 元起"}],
+    }))
+    model = ScriptedModel([
+        plan,
+        first,
+        review,
+        ModelResponse(content="门票约 475 元起。[[web:W1]]"),
+        ModelResponse(content="```\n{\"verified\": false}\n```"),
+    ])
+    result = asyncio.run(runtime_for(model, CrawledWebTool()).run(
+        "帮我联网搜索迪士尼攻略", web_search_options=WebSearchOptions(enabled=True),
+    ))
+    assert result.status == "failed" and result.stop_reason == "partial_result"
+    assert "**上海迪士尼攻略**：01 景区概览 常规日门票约 475 元起。" in result.content
+    assert "Title:" not in result.content
+    assert "###" not in result.content
+
+
+def test_multi_source_fallback_renders_structured_cards_with_citations():
+    class MultiSourceWebTool(CountingTool):
+        def __init__(self):
+            super().__init__("search_public_web")
+
+        async def execute(self, arguments, context):
+            return ToolResult(ok=True, status="done", message="找到公开资料", data={
+                "sources": [
+                    {
+                        "url": "https://example.com/tickets",
+                        "title": "上海迪士尼门票攻略",
+                        "excerpt": "Title: 上海迪士尼门票攻略 . ### 01 票价 . 常规日门票约 475 元起。",
+                    },
+                    {
+                        "url": "https://example.com/zootopia",
+                        "title": "疯狂动物城热力追踪实测",
+                        "excerpt": "Title: 疯狂动物城热力追踪实测 . ### 02 项目 . 建议开园后第一时间前往。",
+                    },
+                ],
+            })
+
+    plan = ModelResponse(content=json.dumps({
+        "expected_output": "攻略",
+        "success_criteria": ["核对门票与热力追踪"],
+        "steps": [{"tool_name": "search_public_web", "title": "查攻略"}],
+    }))
+    first = ModelResponse(tool_calls=[ToolCall(id="first", name="search_public_web", arguments={"query": "迪士尼攻略"})])
+    review = ModelResponse(content=json.dumps({
+        "action": "deliver",
+        "support": [
+            {"criterion": 1, "source_id": "W1", "quote": "常规日门票约 475 元起"},
+            {"criterion": 1, "source_id": "W2", "quote": "建议开园后第一时间前往"},
+        ],
+    }))
+    model = ScriptedModel([
+        plan,
+        first,
+        review,
+        ModelResponse(content="综合门票与项目建议。[[web:W1]][[web:W2]]"),
+        ModelResponse(content='{"verified": false}'),
+    ])
+    result = asyncio.run(runtime_for(model, MultiSourceWebTool()).run(
+        "帮我联网搜索迪士尼攻略", web_search_options=WebSearchOptions(enabled=True),
+    ))
+    assert result.status == "failed" and result.stop_reason == "partial_result"
+    assert "```cards" in result.content
+    assert "已核对来源摘要" in result.content
+    assert "https://example.com/tickets" in result.content
+    assert "https://example.com/zootopia" in result.content

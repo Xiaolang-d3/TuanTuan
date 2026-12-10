@@ -138,7 +138,7 @@ export function ChatWorkspaceMindmap({
       >
       <div className="chat-mindmap-toolbar">
         <p>点击节点展开或收起，拖动画布移动；可全屏查看或复位视图。</p>
-        <div className="chat-mindmap-actions"><button type="button" onClick={() => downloadText(normalizedSource, "思维导图.mmd")}>下载源码</button>
+        <div className="chat-mindmap-actions"><button type="button" className="chat-mindmap-download" onClick={() => downloadText(normalizedSource, "思维导图.mmd")}>下载源码</button>
           <button type="button" onClick={() => setScaleClamped(scale - scaleStep)} aria-label="缩小">
             <Minus size={14} />
           </button>

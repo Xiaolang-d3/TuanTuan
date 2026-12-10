@@ -1,3 +1,5 @@
+import { formatRichBlocksForCopy } from "./rich-copy";
+
 export function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -22,7 +24,7 @@ export function codeFilename(language: string) {
 export function markdownToText(markdown: string): string {
   // Transform prose only; code fences are preserved byte-for-byte inside them.
   let fence = "";
-  return markdown.split("\n").map(line => {
+  return formatRichBlocksForCopy(markdown).split("\n").map(line => {
     const match = line.match(/^ {0,3}(`{3,}|~{3,})/);
     if (match && (!fence || (match[1][0] === fence[0] && match[1].length >= fence.length))) {
       fence = fence ? "" : match[1];

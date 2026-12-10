@@ -179,6 +179,23 @@ def test_fences_preserve_inner_fences_and_ignore_unclosed_output():
     assert blocks[1]["language"] == "mermaid"
 
 
+def test_chart_blocks_are_diagram_artifacts_and_cards_or_choices_are_omitted(archive):
+    path, _, message = archive
+    mid = message(
+        "```chart\n{\"type\":\"bar\",\"categories\":[\"A\"],\"series\":[{\"name\":\"S\",\"data\":[1]}]}\n```\n\n"
+        "```cards\n{\"items\":[{\"title\":\"重点\",\"summary\":\"说明\"}]}\n```\n\n"
+        "```choices\n{\"items\":[{\"label\":\"继续\"}]}\n```\n\n"
+        "```timeline\n{\"items\":[{\"time\":\"07:30\",\"title\":\"入园\"}]}\n```\n\n"
+        "```python\nprint(1)\n```"
+    )
+    artifacts = message_artifacts(mid, path)["artifacts"]
+    assert [(item["kind"], item["filename"], item["mime_type"]) for item in artifacts] == [
+        ("answer", "回答.md", "text/markdown"),
+        ("diagram", "图表-1.json", "application/json"),
+        ("code", "代码-5.py", "text/plain"),
+    ]
+
+
 def test_artifact_api_and_thumbnail_require_auth_and_isolate_accounts(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "api.db")
     init_db()

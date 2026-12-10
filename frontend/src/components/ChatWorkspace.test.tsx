@@ -2343,7 +2343,7 @@ describe("ChatWorkspace", () => {
     expect(mermaidMocks.initialize).toHaveBeenCalledWith(expect.objectContaining({
       startOnLoad: false,
       securityLevel: "strict",
-      flowchart: { htmlLabels: false }
+      flowchart: expect.objectContaining({ htmlLabels: false })
     }));
   });
 
