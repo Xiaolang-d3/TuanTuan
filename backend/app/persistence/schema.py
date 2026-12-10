@@ -541,7 +541,6 @@ CREATE TABLE IF NOT EXISTS auth_login_attempts (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_auth_login_attempts_window ON auth_login_attempts(window_expires_at);
-CREATE INDEX IF NOT EXISTS idx_auth_login_attempts_email_hash ON auth_login_attempts(email_hash);
 CREATE TABLE IF NOT EXISTS auth_sessions (
     token_hash TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id),

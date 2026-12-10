@@ -18,6 +18,34 @@ def isolated_auth_database(tmp_path, monkeypatch):
     get_settings.cache_clear()
 
 
+@pytest.mark.parametrize("legacy", [False, True], ids=["fresh", "legacy"])
+def test_auth_init_creates_email_hash_index_after_schema_upgrade(tmp_path, monkeypatch, legacy) -> None:
+    data_dir = tmp_path / "upgrade"
+    data_dir.mkdir()
+    monkeypatch.setattr(db, "DB_PATH", data_dir / "tuantuan.db")
+    auth_path = data_dir / "auth.db"
+    if legacy:
+        with db.connect(auth_path) as conn:
+            conn.execute("""
+                CREATE TABLE auth_login_attempts (
+                    throttle_key TEXT PRIMARY KEY,
+                    failure_count INTEGER NOT NULL DEFAULT 0,
+                    window_expires_at INTEGER NOT NULL DEFAULT 0,
+                    locked_until INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            conn.execute("INSERT INTO auth_login_attempts (throttle_key, failure_count) VALUES ('legacy', 3)")
+
+    auth.init_auth_db()
+    with db.connect(auth_path) as conn:
+        assert [row["name"] for row in conn.execute(
+            "PRAGMA index_info(idx_auth_login_attempts_email_hash)"
+        )] == ["email_hash"]
+        rows = conn.execute("SELECT throttle_key, failure_count, email_hash FROM auth_login_attempts").fetchall()
+        assert [tuple(row) for row in rows] == ([('legacy', 3, '')] if legacy else [])
+
+
 def test_authentication_issues_and_validates_signed_token() -> None:
     auth.create_initial_user("owner@example.com", "a-long-test-password")
 
