@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import threading
+from collections import OrderedDict
+from time import monotonic
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
@@ -16,6 +20,54 @@ from ..search_options import normalize_web_search_options
 from .base import ToolContext
 from .errors import invalid_arguments
 from .limits import MAX_RESULT_DATA_CHARS, MAX_RESULT_STRING_CHARS
+
+
+_WEB_SEARCH_CACHE_MAX_SIZE = 128
+_WEB_SEARCH_CACHE_TTL_SECONDS = 180.0
+_web_search_cache_lock = threading.Lock()
+_web_search_cache: OrderedDict[tuple[Any, ...], tuple[float, ToolResult]] = OrderedDict()
+
+
+def clear_web_search_cache() -> None:
+    """清空公开联网搜索短时内存缓存。"""
+    with _web_search_cache_lock:
+        _web_search_cache.clear()
+
+
+def _search_cache_scope(injected_client: PublicSearchClient | None, client: Any) -> tuple[str, Any]:
+    if injected_client is not None:
+        return ("injected", id(injected_client))
+    transport = getattr(client, "transport", None)
+    if transport is not None:
+        return ("transport", id(transport))
+    api_key = getattr(client, "api_key", "")
+    if isinstance(api_key, str) and api_key:
+        return ("tavily", hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:12])
+    return ("base_url", str(getattr(client, "base_url", "") or ""))
+
+
+def _get_cached_search_result(key: tuple[Any, ...]) -> ToolResult | None:
+    now = monotonic()
+    with _web_search_cache_lock:
+        entry = _web_search_cache.get(key)
+        if entry is None:
+            return None
+        expires_at, result = entry
+        if expires_at <= now:
+            _web_search_cache.pop(key, None)
+            return None
+        _web_search_cache.move_to_end(key)
+        return result.model_copy(deep=True)
+
+
+def _store_cached_search_result(key: tuple[Any, ...], result: ToolResult) -> None:
+    expires_at = monotonic() + _WEB_SEARCH_CACHE_TTL_SECONDS
+    cached = result.model_copy(deep=True)
+    with _web_search_cache_lock:
+        _web_search_cache[key] = (expires_at, cached)
+        _web_search_cache.move_to_end(key)
+        while len(_web_search_cache) > _WEB_SEARCH_CACHE_MAX_SIZE:
+            _web_search_cache.popitem(last=False)
 
 
 def compact_web_data(data: dict[str, Any]) -> dict[str, Any]:
@@ -143,6 +195,17 @@ class SearchPublicWebTool:
             source_preference=options.source_preference,
             task_category=payload.category,
         )
+        cache_key = (
+            provider,
+            _search_cache_scope(self._client, client),
+            normalize_query(payload.query),
+            request.topic,
+            request.source_preference,
+            request.task_category,
+            request.count,
+        )
+        if (cached := _get_cached_search_result(cache_key)) is not None:
+            return cached
         try:
             response = await client.search(request)
         except WebResearchError as exc:
@@ -218,7 +281,9 @@ class SearchPublicWebTool:
             message = "搜索结果缺少可完整保留网址的公开证据，请换一个更具体的搜索问题"
             return ToolResult(ok=False, status="failed", message=message,
                               error=ToolError(code="web_evidence_not_found", message=message))
-        return ToolResult(
+        result = ToolResult(
             ok=True, status="done", data=data,
             message=f"已找到 {data['source_count']} 条公开来源，可基于来源回答",
         )
+        _store_cached_search_result(cache_key, result)
+        return result

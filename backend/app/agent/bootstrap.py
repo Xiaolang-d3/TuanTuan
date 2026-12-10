@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 import functools
 import inspect
+import os
 import threading
 from typing import Any
 
@@ -13,6 +14,7 @@ from .model_binding import internal_model_selection
 from .model_router import ModelRouter, bind_model_stages, bind_text_model, bind_vision_model, get_routing_policy
 from ..observability.model_context import public_model_selection
 from ..config import get_settings
+from ..db import db_domain_version
 from ..models import ModelProviderRegistry, build_model_provider
 from ..models.selection import is_chatgpt_subscription
 from ..model_protocol import protocol_requires_api_key
@@ -22,11 +24,12 @@ from ..tools.library import GetLibraryContextTool, SearchLibraryTool, ProposeLib
 from ..tools.read_library_source import ReadLibrarySourceTool
 from .runtime import AgentRuntime
 from .run_store import AgentRunStore
-from ..workspace import current_user_id
+from ..workspace import current_user_id, resolve_db_path
 
 
 MAX_CACHED_COMPONENTS = 64
 _components: OrderedDict[tuple[Any, ...], tuple[AgentRuntime, dict[str, Any]]] = OrderedDict()
+_runtime_resolution_cache: OrderedDict[tuple[Any, ...], tuple[AgentRuntime, bool]] = OrderedDict()
 _components_lock = threading.RLock()
 _pending_close_tasks: set[asyncio.Task[Any]] = set()
 
@@ -219,6 +222,31 @@ def get_profile_connection(profile_id: str | None = None, *, selection: dict[str
     from .model_catalog import get_profile_connection as resolve_profile
 
     return resolve_profile(profile_id, selection=selection)
+
+
+_ORIGINAL_GET_PROFILE_CONNECTION = get_profile_connection
+_ORIGINAL_GET_ROUTING_POLICY = get_routing_policy
+
+
+def _env_model_signature() -> tuple[str, ...]:
+    return (
+        os.getenv("OPENAI_API_KEY", ""),
+        os.getenv("MODEL_NAME", ""),
+        os.getenv("MODEL_BASE_URL", ""),
+        os.getenv("MODEL_PROTOCOL", ""),
+        os.getenv("TUANTUAN_MODEL_BACKEND", ""),
+    )
+
+
+def _uses_platform_model(connection: dict[str, Any]) -> bool:
+    from ..platform_models import is_platform_id
+
+    if is_platform_id(connection.get("profile_id")):
+        return True
+    return any(
+        is_platform_id(stage.get("profile_id"))
+        for stage in (connection.get("stage_connections") or {}).values()
+    )
 
 
 def _routing_revision() -> tuple[int, int] | int:
@@ -468,6 +496,33 @@ def _cached_components(model_connection: dict[str, Any]) -> tuple[AgentRuntime, 
     return result
 
 
+_ORIGINAL_CACHED_COMPONENTS = _cached_components
+
+
+def _resolution_cache_key(
+    profile_id: str | None,
+    *,
+    user_content: str | None,
+    has_image_input: bool,
+    allow_chatgpt_subscription: bool,
+) -> tuple[Any, ...]:
+    from ..platform_models import platform_db_path
+
+    return (
+        current_user_id(),
+        str(resolve_db_path()),
+        db_domain_version("settings"),
+        db_domain_version("extensions"),
+        db_domain_version("settings", platform_db_path()),
+        profile_id,
+        user_content is not None,
+        has_image_input,
+        allow_chatgpt_subscription,
+        _env_model_signature(),
+        id(get_settings()),
+    )
+
+
 def _subscription_chat_default_id(catalog: dict[str, Any]) -> str | None:
     profile_id = catalog.get("purpose_defaults", {}).get("chat")
     profile = next((item for item in catalog.get("profiles", []) if item["id"] == profile_id), None)
@@ -479,6 +534,35 @@ def _subscription_chat_default_id(catalog: dict[str, Any]) -> str | None:
 def get_agent_runtime(profile_id: str | None = None, *, selection: dict[str, Any] | None = None,
                       user_content: str | None = None, has_image_input: bool = False,
                       allow_chatgpt_subscription: bool = False) -> AgentRuntime:
+    can_use_fast_path = (
+        selection is None
+        and get_profile_connection is _ORIGINAL_GET_PROFILE_CONNECTION
+        and get_routing_policy is _ORIGINAL_GET_ROUTING_POLICY
+        and _cached_components is _ORIGINAL_CACHED_COMPONENTS
+    )
+    res_key = (
+        _resolution_cache_key(
+            profile_id,
+            user_content=user_content,
+            has_image_input=has_image_input,
+            allow_chatgpt_subscription=allow_chatgpt_subscription,
+        )
+        if can_use_fast_path
+        else None
+    )
+    if res_key is not None:
+        with _components_lock:
+            hit = _runtime_resolution_cache.get(res_key)
+            if hit is not None:
+                _runtime_resolution_cache.move_to_end(res_key)
+        if hit is not None:
+            cached_runtime, uses_platform = hit
+            if uses_platform:
+                from .. import platform_ops
+
+                platform_ops.check_platform_quota(current_user_id())
+            return cached_runtime
+
     # Resolve exactly once, before caching; restoring never consults a mutable default.
     from .settings import _settings_lock
     from .model_purposes import selection_catalog
@@ -515,14 +599,29 @@ def get_agent_runtime(profile_id: str | None = None, *, selection: dict[str, Any
                 chosen = bind_text_model(connection, catalog=get_model_catalog(), resolve=get_profile_connection)
             connection = chosen
         # 文本或看图路由可更换执行模型，构建供应商前检查最终执行模型及全部阶段绑定。
-        if is_chatgpt_subscription(connection) or any(
+        has_subscription = is_chatgpt_subscription(connection) or any(
             is_chatgpt_subscription(stage) for stage in connection.get("stage_connections", {}).values()
-        ):
+        )
+        if has_subscription:
             if not allow_chatgpt_subscription:
                 raise ValueError("ChatGPT 订阅仅支持团团内的交互式文本聊天，不支持外部消息渠道")
             if selection is None and has_image_input:
                 raise ValueError("ChatGPT 订阅仅支持交互式文本聊天，请为图片请求选择兼容模型")
     runtime, _ = _cached_components(connection)
+    if res_key is not None and not has_subscription:
+        post_key = _resolution_cache_key(
+            profile_id,
+            user_content=user_content,
+            has_image_input=has_image_input,
+            allow_chatgpt_subscription=allow_chatgpt_subscription,
+        )
+        if post_key == res_key:
+            uses_platform = _uses_platform_model(connection)
+            with _components_lock:
+                _runtime_resolution_cache[res_key] = (runtime, uses_platform)
+                _runtime_resolution_cache.move_to_end(res_key)
+                while len(_runtime_resolution_cache) > MAX_CACHED_COMPONENTS:
+                    _runtime_resolution_cache.popitem(last=False)
     return runtime
 
 
@@ -596,10 +695,13 @@ def reload_agent_components() -> None:
         if user_id is None:
             retired = [runtime for runtime, _ in _components.values()]
             _components.clear()
+            _runtime_resolution_cache.clear()
         else:
             for key in [item for item in _components if item[0] == user_id]:
                 runtime, _ = _components.pop(key)
                 retired.append(runtime)
+            for key in [item for item in _runtime_resolution_cache if item[0] == user_id]:
+                _runtime_resolution_cache.pop(key, None)
     for runtime in retired:
         _retire_runtime(runtime)
 

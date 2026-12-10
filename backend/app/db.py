@@ -24,7 +24,7 @@ DB_SCHEMA_VERSION = 52
 _db_state_lock = threading.Lock()
 _configured_dbs: dict[str, tuple[int, int]] = {}
 _db_write_versions: dict[str, int] = {}
-_ALL_DOMAINS = ("memory", "settings", "library")
+_ALL_DOMAINS = ("memory", "settings", "library", "extensions")
 _DDL_ACTIONS = frozenset({
     sqlite3.SQLITE_DROP_TABLE,
     sqlite3.SQLITE_ALTER_TABLE,
@@ -42,6 +42,8 @@ _TABLE_DOMAINS: dict[str, str] = {
     "model_connections": "settings",
     "model_profiles": "settings",
     "model_routing_policy": "settings",
+    "model_fallback_policy": "settings",
+    "extension_catalog": "extensions",
     "library_sources": "library",
     "library_collections": "library",
     "library_collection_sources": "library",

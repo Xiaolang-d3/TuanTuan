@@ -56,7 +56,7 @@ class ToolExecutor:
         retry_error: ToolError | None = None
         for retry_number in range(self._max_retries + 1):
             if store is not None and run_id is not None and fingerprint is not None:
-                decision = store.prepare_tool_call(run_id, fingerprint, tool_call, spec)
+                decision = await asyncio.to_thread(store.prepare_tool_call, run_id, fingerprint, tool_call, spec)
                 if decision.action != "execute":
                     if decision.result is None:
                         raise RuntimeError("持久化工具决策缺少结果")
@@ -91,7 +91,7 @@ class ToolExecutor:
                 )
 
             if store is not None and run_id is not None and fingerprint is not None:
-                if not store.record_tool_result(run_id, fingerprint, result, attempt=attempt):
+                if not await asyncio.to_thread(store.record_tool_result, run_id, fingerprint, result, attempt=attempt):
                     raise RunClaimConflict("工具回执所属的执行尝试已失效")
             if (
                 result.status != "failed"
@@ -147,7 +147,8 @@ class ToolExecutor:
 
         result = govern_tool_result(result)
 
-        self._record(
+        await asyncio.to_thread(
+            self._record,
             conversation_id=conversation_id,
             round_number=round_number,
             tool_call=tool_call,

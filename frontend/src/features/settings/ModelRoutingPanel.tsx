@@ -10,7 +10,7 @@ const stages: [Stage, string, string][] = [
   ["plan", "任务规划", "安排步骤与失败后的重规划（推荐轻快模型）"],
   ["execute", "执行回答", "调用工具并生成最终回答"]
 ];
-const FAST_MODEL_PATTERN = /(?:^|[-_/.:])(mini|flash|lite|nano|haiku|fast|turbo|quick|small|instant)(?:$|[-_/.:\d])/i;
+const FAST_MODEL_PATTERN = /(?:^|[-_/.:])(mini|flash|lite|nano|haiku|fast|turbo|quick|small|instant|air|speed)(?:$|[-_/.:\d])/i;
 const REASONING_MODEL_PATTERN = /(?:^|[-_/.:])(r1|reasoner|thinking)(?:$|[-_/.:\d])/i;
 
 /**

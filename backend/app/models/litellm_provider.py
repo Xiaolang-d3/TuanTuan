@@ -21,6 +21,7 @@ import logging
 from collections.abc import AsyncIterator
 from time import perf_counter
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..redaction import remember_secret
 from ..model_network import hosted_models
@@ -252,6 +253,38 @@ class LiteLLMProvider:
     def _system_prompt(self) -> str:
         return SYSTEM_PROMPT + persona_prompt(get_agent_settings())
 
+    @staticmethod
+    def _supports_prompt_cache_key(protocol: str, base_url: str) -> bool:
+        if protocol == "responses":
+            return True
+        if protocol != "openai":
+            return False
+        if not base_url:
+            return True
+        return urlsplit(base_url).hostname == "api.openai.com"
+
+    @staticmethod
+    def _mark_anthropic_message_cache_breakpoint(messages: list[dict[str, Any]], *, has_tools: bool) -> None:
+        non_system = [message for message in messages if message.get("role") != "system"]
+        if len(non_system) < 2 and not has_tools:
+            return
+        for message in reversed(non_system):
+            role = message.get("role")
+            if role == "tool":
+                message["cache_control"] = {"type": "ephemeral"}
+                return
+            if role not in {"user", "assistant"}:
+                continue
+            content = message.get("content")
+            if isinstance(content, str) and content:
+                message["content"] = [{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}]
+                return
+            if isinstance(content, list) and content:
+                last_block = content[-1]
+                if isinstance(last_block, dict):
+                    content[-1] = {**last_block, "cache_control": {"type": "ephemeral"}}
+                    return
+
     def chat_messages(self, request: ModelRequest, *, protocol: str | None = None) -> list[dict[str, Any]]:
         """将 ModelRequest 转换为 LiteLLM 各协议所需的消息列表，内部阶段跳过长聊天系统提示词。"""
         protocol = protocol or self._protocol
@@ -270,6 +303,11 @@ class LiteLLMProvider:
                 if protocol == "responses" and message.payload.get("responses_reasoning_items"):
                     converted["reasoning_items"] = list(message.payload["responses_reasoning_items"])
             messages.append(converted)
+        if protocol == "anthropic" and request.prompt_cache:
+            self._mark_anthropic_message_cache_breakpoint(
+                messages,
+                has_tools=bool(request.tools and request.tool_choice != "none"),
+            )
         if protocol == "ollama" and request.tools and request.tool_choice == "required":
             messages.append({"role": "system", "content": "本轮必须调用一个已提供的工具，不要直接返回最终回答。"})
         return messages
@@ -278,10 +316,13 @@ class LiteLLMProvider:
         protocol = protocol or self._protocol
         arguments: dict[str, Any] = {"messages": self.chat_messages(request, protocol=protocol)}
         if request.tools and not (protocol == "anthropic" and request.tool_choice == "none"):
-            arguments["tools"] = [
+            tools_payload = [
                 {"type": "function", "function": {"name": tool.name, "description": tool.description, "parameters": tool.input_schema}}
                 for tool in request.tools
             ]
+            if protocol == "anthropic" and request.prompt_cache and tools_payload:
+                tools_payload[-1]["cache_control"] = {"type": "ephemeral"}
+            arguments["tools"] = tools_payload
             if protocol != "ollama":
                 arguments["tool_choice"] = request.tool_choice
         parameters = dict(request.parameters or {})
@@ -296,6 +337,13 @@ class LiteLLMProvider:
             arguments["max_tokens"] = int(parameters["max_output_tokens"])
         if request.response_format and (not request.allow_option_fallback or "response_format" not in unsupported):
             arguments["response_format"] = request.response_format
+        if (
+            request.prompt_cache
+            and request.prompt_cache_key
+            and self._supports_prompt_cache_key(protocol, self._base_url)
+            and "prompt_cache_key" not in unsupported
+        ):
+            arguments["prompt_cache_key"] = request.prompt_cache_key
         if protocol == "responses":
             # Stateless Responses calls must ask for encrypted reasoning to replay it.
             arguments["extra_body"] = {"store": False, "include": [_ENCRYPTED_REASONING_INCLUDE]}
@@ -344,6 +392,8 @@ class LiteLLMProvider:
             return "reasoning_effort"
         if "response_format" in options and any(word in text for word in ("response_format", "json_schema", "response format")):
             return "response_format"
+        if "prompt_cache_key" in options and "prompt_cache_key" in text:
+            return "prompt_cache_key"
         return None
 
     async def _aresponses(self, arguments: dict[str, Any], *, allow_option_fallback: bool = True) -> Any:

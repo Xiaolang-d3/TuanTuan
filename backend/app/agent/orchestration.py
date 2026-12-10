@@ -92,18 +92,31 @@ _DIRECT_TEXT_CODE = re.compile(
     r".*(?:代码|函数|脚本|正则|sql|json|yaml|typescript|javascript|python|golang|go语言|rust|java|css|html)",
     re.IGNORECASE | re.DOTALL,
 )
+_DIRECT_TEXT_PLANNING = re.compile(
+    r"^(?:请\s*)?(?:帮我|给我)?(?:规划|制定|安排|做)(?:一份|一个|一下)?.*"
+    r"(?:攻略|行程|路线|时间表|时间轴|学习计划|健身计划|食谱|菜单)",
+    re.DOTALL,
+)
+_DIRECT_TEXT_POLISH = re.compile(
+    r"^(?:请\s*)?(?:帮我|给我)?(?:润色|纠错|精简|扩写|缩写|提炼要点|检查错别字)(?:下面|以下|这段|这句|一下)?"
+)
 _DIRECT_TEXT_ARITHMETIC = re.compile(r"^[0-9\s+\-*/().,^%=?？]+$")
 
 
 def _is_unambiguous_direct_text(content: str) -> bool:
-    """识别无需调用模型分类的明确纯文本请求（代码操作、显式翻译、纯算式）。"""
+    """识别无需调用模型分类的明确纯文本请求（代码操作、显式翻译、规划攻略、纯文本润色、纯算式）。"""
     text = (content or "").strip()
     if not text or requests_private_library(text) or requests_public_web(text) or forbids_public_web(text):
         return False
     lowered = text.casefold()
     if any(word in lowered for word in _DIRECT_TEXT_EXCLUDE_WORDS):
         return False
-    if _DIRECT_TEXT_TRANSLATION.match(text) or _DIRECT_TEXT_CODE.match(text):
+    if (
+        _DIRECT_TEXT_TRANSLATION.match(text)
+        or _DIRECT_TEXT_CODE.match(text)
+        or _DIRECT_TEXT_PLANNING.match(text)
+        or _DIRECT_TEXT_POLISH.match(text)
+    ):
         return True
     return bool(
         _DIRECT_TEXT_ARITHMETIC.match(text)
@@ -192,7 +205,7 @@ def classifier_prompt(content: str) -> str:
     lanes = "\n".join(f"- {kind}: {label}" for kind, label in ROUTE_LABELS.items())
     today = datetime.now(timezone.utc).date().isoformat()
     return f"""分析用户当前要完成的任务及所需的信息来源。当前 UTC 日期：{today}。
-只返回 JSON：{{"kind":"车道名","goal":"结合上下文还原的当前完整目标","sources":["private_library","public_web"],"needs_planning":false,"expects_draft":false,"image_request":"none"}}
+只返回 JSON：{{"kind":"车道名","goal":"结合上下文还原的当前完整目标","sources":["private_library","public_web"],"needs_planning":false,"search_query":"","expects_draft":false,"image_request":"none"}}
 允许的车道：
 {lanes}
 规则：kind 描述任务类型，sources 独立描述必要的信息来源，可以为空数组。
@@ -205,6 +218,7 @@ library_search 仅用于检索私人资料。不要因为历史中出现简历�
 只选一个车道；不确定则 kind 为 conversation；不要输出工具名；不要解释。来源需求不等于联网授权，程序会另行检查许可。
 image_request 描述用户当前是否要求实际生成或修改图片，须结合最近请求理解“再来一张”“按上面的描述出图”等指代：要求实际出图为 generate，沿用此前描述重新出图为 regenerate，要求修改已有图片为 edit；讨论、提问、只要提示词或文字、要求先不执行、对图片做文字分析均为 none。
 研究、比较、综合行情与多来源讨论需要 needs_planning=true；单个事实查询、一般问答和简单改写为 false。
+当 needs_planning=false 且只需单步公开搜索（public_web）或知识库检索（private_library）时，在 search_query 中填写可直接检索的简洁查询词；需要多步规划、存在歧义或无需检索时留空。
 用户要求实际起草、修改、提炼成简历条目、文案、文章等成果时，expects_draft=true；仅询问写法、提供材料的方式、一般知识或调研时为 false。已有写作目标后补充材料仍为 true，除非用户明确改了目标。
 用户消息：
 {content}"""
@@ -216,6 +230,7 @@ class TaskUnderstanding(BaseModel):
     # None supports kind-only output from older configured classifiers.
     sources: list[Literal["private_library", "public_web"]] | None = Field(default=None, max_length=2)
     needs_planning: bool = Field(default=False, strict=True)
+    search_query: str = Field(default="", max_length=500)
     expects_draft: bool | None = Field(default=None, strict=True)
     # 缺省表示旧分类器未输出该字段。
     image_request: Literal["none", "generate", "edit", "regenerate"] | None = None

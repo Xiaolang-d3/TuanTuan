@@ -53,6 +53,7 @@ class FastEmbedEmbedder:
         self.cache_dir = Path(cache_dir) if cache_dir else default_cache_dir()
         self._model = None
         self._window_tokenizer = None
+        self._load_lock = threading.Lock()
 
     def split_for_embedding(self, text: str) -> list[tuple[int, int]]:
         if self._window_tokenizer is None:
@@ -95,14 +96,17 @@ class FastEmbedEmbedder:
         return [_normalize([float(value) for value in vector]) for vector in model.embed(texts)]
 
     def _load(self):
-        if self._model is None:
-            from fastembed import TextEmbedding
+        if self._model is not None:
+            return self._model
+        with self._load_lock:
+            if self._model is None:
+                from fastembed import TextEmbedding
 
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
-            self._model = TextEmbedding(
-                model_name=self.spec.model,
-                cache_dir=str(self.cache_dir),
-            )
+                self.cache_dir.mkdir(parents=True, exist_ok=True)
+                self._model = TextEmbedding(
+                    model_name=self.spec.model,
+                    cache_dir=str(self.cache_dir),
+                )
         return self._model
 
 
@@ -154,6 +158,24 @@ def set_embedder(embedder: Embedder | None) -> None:
 
 def reset_embedder() -> None:
     set_embedder(None)
+
+
+def warmup_embedder() -> bool:
+    """在本地已有缓存或显式启用 FastEmbed 时提前加载向量模型，避免首轮检索冷启动卡顿。"""
+    flag = (os.getenv("EMBEDDING_WARMUP") or "1").strip().lower()
+    if flag in {"0", "false", "off", "no"}:
+        return False
+    embedder = get_embedder()
+    if not isinstance(embedder, FastEmbedEmbedder):
+        return False
+    if requested_backend() == "auto":
+        try:
+            if not embedder.cache_dir.is_dir() or not any(embedder.cache_dir.iterdir()):
+                return False
+        except OSError:
+            return False
+    embedder._load()
+    return True
 
 
 def build_embedder() -> Embedder:
