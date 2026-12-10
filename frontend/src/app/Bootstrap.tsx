@@ -1,6 +1,7 @@
 import { TriangleAlert } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
-import { resolveApiBase, type DesktopRuntimeConfig } from "./runtime";
+import { resolveApiBase, resolveApiBaseSync, type DesktopRuntimeConfig } from "./runtime";
+import { supportsCookieSession } from "../api/sessionHeaders";
 import { isPrivacyPolicyHash, isPublicEntryHash } from "../routing";
 import { readStorageItem } from "../storage";
 import { PageLoading } from "../components/PageLoading";
@@ -13,7 +14,7 @@ const App = lazy(() => loadApp().then((module) => ({ default: module.App })));
 const AuthGate = lazy(() => loadAuthGate().then((module) => ({ default: module.AuthGate })));
 
 export function Bootstrap() {
-  const [runtime, setRuntime] = useState<DesktopRuntimeConfig | null>(null);
+  const [runtime, setRuntime] = useState<DesktopRuntimeConfig | null>(() => resolveApiBaseSync());
   const [entryHash, setEntryHash] = useState(() => window.location.hash);
   const [returnHash, setReturnHash] = useState(() => isPublicEntryHash(window.location.hash) ? "#/home" : window.location.hash || "#/home");
   const showPublicPage = isPublicEntryHash(entryHash);
@@ -30,14 +31,14 @@ export function Bootstrap() {
 
   useEffect(() => {
     if (showPublicPage) return;
-    if (readStorageItem("tuantuan-auth-token")) {
-      void loadApp();
-      return;
-    }
     void loadAuthGate();
-  }, [showPublicPage]);
+    if (readStorageItem("tuantuan-auth-token") || (runtime?.apiBase && supportsCookieSession(runtime.apiBase))) {
+      void loadApp();
+    }
+  }, [showPublicPage, runtime?.apiBase]);
 
   useEffect(() => {
+    if (runtime) return;
     let cancelled = false;
     void resolveApiBase()
       .then((next) => { if (!cancelled) setRuntime(next); })
@@ -45,7 +46,7 @@ export function Bootstrap() {
         if (!cancelled) setRuntime({ startupError: error instanceof Error ? error.message : "无法读取桌面运行配置" });
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [runtime]);
 
   const publicPage = (signedIn = false) => isPrivacyPolicyHash(entryHash)
     ? <PrivacyPolicyPage returnHash={returnHash} signedIn={signedIn} />
@@ -53,9 +54,9 @@ export function Bootstrap() {
   // Public pages remain available even if the local service cannot start.
   if (!runtime || runtime.startupError || !runtime.apiBase) {
     if (showPublicPage) return publicPage();
-    if (!runtime) return <PageLoading label="正在启动 团团…" />;
+    if (!runtime) return <PageLoading label="正在启动 团团…" fullScreen />;
     return (
-      <main className="page-loading" role="alert">
+      <main className="page-loading is-fullscreen" role="alert">
         <div className="page-loading-copy">
           <TriangleAlert size={20} />
           <span>{runtime.startupError || "本地服务地址不可用，请重新启动 团团。"}</span>
@@ -64,10 +65,10 @@ export function Bootstrap() {
     );
   }
   return (
-    <Suspense fallback={showPublicPage ? publicPage() : <PageLoading label="正在启动 团团…" />}>
+    <Suspense fallback={showPublicPage ? publicPage() : <PageLoading label="正在启动 团团…" fullScreen />}>
       <AuthGate apiBase={runtime.apiBase} publicPage={showPublicPage ? publicPage : undefined}>
         {(accessToken, onLogout, user, updateSession) => (
-          <Suspense fallback={<PageLoading label="正在加载工作台…" />}>
+          <Suspense fallback={<PageLoading label="正在加载工作台…" fullScreen />}>
             <App apiBase={runtime.apiBase!} accessToken={accessToken} onLogout={onLogout} user={user} updateSession={updateSession} />
           </Suspense>
         )}

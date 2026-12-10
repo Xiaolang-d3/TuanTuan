@@ -1,5 +1,6 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
+import "./styles/foundations.css";
 import { ThemeProvider } from "./features/appearance/ThemeProvider";
 import { Bootstrap } from "./app/Bootstrap";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";

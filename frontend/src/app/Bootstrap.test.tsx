@@ -2,14 +2,14 @@ import { act, cleanup, fireEvent, render as renderComponent, screen, within } fr
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Bootstrap } from "./Bootstrap";
-import { resolveApiBase } from "./runtime";
+import { resolveApiBase, resolveApiBaseSync } from "./runtime";
 import { ThemeProvider } from "../features/appearance/ThemeProvider";
 
 function render(element: ReactElement) {
   return renderComponent(element, { wrapper: ThemeProvider });
 }
 
-vi.mock("./runtime", () => ({ resolveApiBase: vi.fn() }));
+vi.mock("./runtime", () => ({ resolveApiBase: vi.fn(), resolveApiBaseSync: vi.fn(() => null) }));
 vi.mock("./App", () => ({ App: ({ user }: { user: { email: string } }) => <div>当前账户：{user.email}</div> }));
 
 function navigate(hash: string) {
@@ -44,6 +44,8 @@ describe("public product entry", () => {
     window.sessionStorage.clear();
     window.history.replaceState(null, "", "/");
     vi.mocked(resolveApiBase).mockReset();
+    vi.mocked(resolveApiBaseSync).mockReset();
+    vi.mocked(resolveApiBaseSync).mockReturnValue(null);
   });
 
   it("opens product information directly without authentication requests", async () => {
@@ -159,5 +161,43 @@ describe("public product entry", () => {
     expect(await screen.findByLabelText("密码")).toHaveValue("");
     expect(screen.queryByText("当前账户：owner@example.test")).not.toBeInTheDocument();
     expect(window.localStorage.getItem("tuantuan-auth-token")).toBeNull();
+  });
+});
+
+describe("bootstrap runtime initialization and fullscreen loading", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    window.history.replaceState(null, "", "/");
+    vi.mocked(resolveApiBase).mockReset();
+    vi.mocked(resolveApiBaseSync).mockReset();
+    vi.mocked(resolveApiBaseSync).mockReturnValue(null);
+  });
+
+  it("uses sync runtime on web without triggering async resolveApiBase", async () => {
+    vi.mocked(resolveApiBaseSync).mockReturnValue({ apiBase: "https://app.example.com" });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ enabled: true, setup_required: false }))));
+    render(<Bootstrap />);
+
+    expect(resolveApiBase).not.toHaveBeenCalled();
+    expect(await screen.findByLabelText("邮箱")).toBeInTheDocument();
+  });
+
+  it("renders fullscreen centered loading and error containers while waiting on desktop runtime", async () => {
+    let settleRuntime!: (value: { apiBase?: string; startupError?: string }) => void;
+    vi.mocked(resolveApiBase).mockImplementation(() => new Promise((resolve) => { settleRuntime = resolve; }));
+
+    render(<Bootstrap />);
+    const loading = screen.getByRole("status");
+    expect(loading).toHaveClass("page-loading", "is-fullscreen");
+    expect(loading).toHaveTextContent("正在启动 团团…");
+
+    await act(async () => {
+      settleRuntime({ startupError: "本地服务启动超时" });
+    });
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveClass("page-loading", "is-fullscreen");
+    expect(alert).toHaveTextContent("本地服务启动超时");
   });
 });
