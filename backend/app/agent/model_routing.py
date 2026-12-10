@@ -70,7 +70,7 @@ def _decode_policy(row: Any) -> dict[str, Any]:
 def get_fallback_policy(db_path: str | Path | None = None) -> dict[str, Any]:
     with connect(db_path) as conn:
         row = conn.execute("SELECT * FROM model_fallback_policy WHERE id = 1").fetchone()
-        known = {item[0] for item in conn.execute("SELECT id FROM model_profiles")}
+        known = {item[0] for item in conn.execute("SELECT id FROM model_profiles WHERE deleted_at IS NULL")}
     policy = _decode_policy(row)
     # Profiles deleted after being chosen as fallbacks simply drop out.
     for key in ("fallback_profile_ids", "context_window_profile_ids", "content_policy_profile_ids"):
@@ -110,7 +110,7 @@ def save_fallback_policy(values: dict[str, Any], db_path: str | Path | None = No
         expected = values.get("expected_revision")
         if expected is not None and int(expected) != current["revision"]:
             raise settings.AgentSettingsConflict("备用模型设置已在其他页面更新，请重新读取后保存")
-        known = {item[0] for item in conn.execute("SELECT id FROM model_profiles")}
+        known = {item[0] for item in conn.execute("SELECT id FROM model_profiles WHERE deleted_at IS NULL")}
         merged = {**current, **{key: value for key, value in values.items() if key in DEFAULT_FALLBACK_POLICY and key != "revision"}}
         retry_raw = merged.get("retry_policy") or {}
         if not isinstance(retry_raw, dict) or set(retry_raw) - set(RETRY_KINDS):

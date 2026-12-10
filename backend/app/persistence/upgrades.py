@@ -130,6 +130,8 @@ def initialize_workspace(db_path: str | Path | None = None) -> None:
             profile_columns = {row[1] for row in conn.execute("PRAGMA table_info(model_profiles)")}
             if "reasoning_effort" not in profile_columns:
                 conn.execute("ALTER TABLE model_profiles ADD COLUMN reasoning_effort TEXT")
+            if "deleted_at" not in profile_columns:
+                conn.execute("ALTER TABLE model_profiles ADD COLUMN deleted_at TEXT")
             conversation_columns = {row[1] for row in conn.execute("PRAGMA table_info(conversations)")}
             if "model_profile_id" not in conversation_columns:
                 conn.execute("ALTER TABLE conversations ADD COLUMN model_profile_id TEXT")

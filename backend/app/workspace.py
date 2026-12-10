@@ -142,6 +142,12 @@ def init_auth_db() -> None:
                 conn.execute("ALTER TABLE users ADD COLUMN avatar_relpath TEXT NOT NULL DEFAULT ''")
             if "role" not in columns:
                 conn.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+            if "status" not in columns:
+                conn.execute("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+            attempt_columns = {row["name"] for row in conn.execute("PRAGMA table_info(auth_login_attempts)")}
+            if "email_hash" not in attempt_columns:
+                conn.execute("ALTER TABLE auth_login_attempts ADD COLUMN email_hash TEXT NOT NULL DEFAULT ''")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_auth_login_attempts_email_hash ON auth_login_attempts(email_hash)")
             # 升级前没有角色：最早创建的账户视为管理员，保证旧部署仍有人能进管理端。
             conn.execute("UPDATE users SET role = 'admin' WHERE id = (SELECT MIN(id) FROM users) AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')")
         new_ident = _file_identity(path)

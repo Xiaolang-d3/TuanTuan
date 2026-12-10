@@ -56,6 +56,11 @@ def merge_platform_catalog(catalog: dict[str, Any]) -> dict[str, Any]:
     path = platform_db_path()
     if not path.exists():
         return catalog
+    from . import platform_ops
+    from .workspace import current_user_id
+
+    if not platform_ops.can_user_access_platform_models(current_user_id()):
+        return catalog
     from .agent.model_catalog import get_model_catalog
     platform = get_model_catalog(path)
     published_connections, published_profiles = published_platform_records(platform)
@@ -102,9 +107,29 @@ def platform_default_profile_id() -> str | None:
 def resolve_platform_profile(profile_id: str, selection: dict[str, Any] | None, resolve_credentials: bool) -> dict[str, Any]:
     """在平台库解析带前缀的档案，结果 id 回写成带前缀形式。"""
     from .agent.model_catalog import get_profile_connection
+    if resolve_credentials:
+        from . import platform_ops
+        from .workspace import current_user_id
+        platform_ops.check_platform_quota(current_user_id())
     bare = {key: value.removeprefix(PREFIX) if key in ("profile_id", "connection_id") and isinstance(value, str) else value for key, value in (selection or {}).items()}
     resolved = get_profile_connection(profile_id.removeprefix(PREFIX), platform_db_path(), bare if selection is not None else None, resolve_credentials=resolve_credentials)
     return resolved | {"profile_id": PREFIX + resolved["profile_id"], "connection_id": PREFIX + resolved["connection_id"], "scope": "platform"}
+
+
+def get_platform_fallback_policy() -> dict[str, Any]:
+    """读取平台备用路由策略（仅返回已发布档案，并带 platform: 前缀）。"""
+    from .agent.model_catalog import get_model_catalog
+    from .agent.model_routing import DEFAULT_FALLBACK_POLICY, get_fallback_policy
+
+    path = platform_db_path()
+    if not path.exists():
+        return {**DEFAULT_FALLBACK_POLICY}
+    policy = get_fallback_policy(path)
+    _, published_profiles = published_platform_records(get_model_catalog(path))
+    live = {item["id"] for item in published_profiles}
+    for key in ("fallback_profile_ids", "context_window_profile_ids", "content_policy_profile_ids"):
+        policy[key] = [PREFIX + item for item in policy[key] if item in live]
+    return policy
 
 
 def resolve_platform_service(connection_id: str) -> dict[str, Any]:

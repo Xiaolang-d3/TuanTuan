@@ -64,6 +64,10 @@
 .feedback-banner button:hover { background: rgba(0,0,0,.05); }
 .error-banner { border: 1px solid #efc9bd; color: #95462e; background: #fff5f1; }
 .notice-banner { border: 1px solid #c9e3d6; color: #216b50; background: #f0faf5; }
+.announcement-info { border: 1px solid #bfdbfe; color: #1e40af; background: #eff6ff; }
+.announcement-warning { border: 1px solid #fde68a; color: #92400e; background: #fffbeb; }
+.announcement-danger { border: 1px solid #fecaca; color: #991b1b; background: #fef2f2; }
+.announcement-badge { font-weight: 700; font-size: 11px; padding: 2px 6px; border-radius: 999px; background: rgba(0, 0, 0, .06); }
 .load-history-button { justify-self: center; min-height: 30px; padding: 0 12px; border: 1px solid #e5e5e5; border-radius: 999px; color: #707070; background: #fafafa; font-size: 13px; font-weight: 700; cursor: pointer; }
 .load-history-button:hover { color: #595959; border-color: #d1d1d1; background: #f6f6f6; }
 .avatar { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; color: #626262; background: #f1f1f1; }

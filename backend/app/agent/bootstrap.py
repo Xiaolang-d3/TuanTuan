@@ -221,14 +221,15 @@ def get_profile_connection(profile_id: str | None = None, *, selection: dict[str
     return resolve_profile(profile_id, selection=selection)
 
 
-def _routing_revision() -> int:
+def _routing_revision() -> tuple[int, int] | int:
     from ..models.factory import model_backend
+    from ..platform_models import get_platform_fallback_policy
     from .model_routing import get_fallback_policy
 
     if model_backend() != "litellm":
         return -1
     try:
-        return int(get_fallback_policy()["revision"])
+        return (int(get_fallback_policy()["revision"]), int(get_platform_fallback_policy()["revision"]))
     except Exception:
         return 0
 
@@ -416,12 +417,15 @@ def _build_components(model_connection: dict[str, Any]) -> tuple[AgentRuntime, d
 def _with_fallbacks(model: Any, model_connection: dict[str, Any], timeout_seconds: float) -> Any:
     """Route through litellm.Router when the user configured fallback models."""
     from ..models.factory import model_backend
+    from ..platform_models import get_platform_fallback_policy, is_platform_id
     from .model_routing import get_fallback_policy, policy_has_fallbacks
 
     # An image input is bound to its selected vision profile for the whole turn.
     if model_connection.get("vision_status") == "supported" or model_backend() != "litellm" or not model_connection.get("profile_id"):
         return model
     policy = get_fallback_policy()
+    if not policy_has_fallbacks(policy) and is_platform_id(model_connection.get("profile_id")):
+        policy = get_platform_fallback_policy()
     if not policy_has_fallbacks(policy):
         return model
     from ..models.litellm_router import build_routed_provider
@@ -560,11 +564,24 @@ def get_agent_capabilities() -> dict[str, Any]:
         payload["credential_status"] = connection["credential_status"]
         return payload
 
-    with _settings_lock(None):
-        model_connection = get_profile_connection()
-        model_connection = bind_model_stages(
-            model_connection, explicit_profile=False, selection=None,
-            resolve=get_profile_connection, policy=get_routing_policy(),
+    from ..platform_ops import PlatformQuotaExceeded
+    try:
+        with _settings_lock(None):
+            model_connection = get_profile_connection()
+            model_connection = bind_model_stages(
+                model_connection, explicit_profile=False, selection=None,
+                resolve=get_profile_connection, policy=get_routing_policy(),
+            )
+    except PlatformQuotaExceeded as exc:
+        settings = get_settings()
+        return _capabilities_payload(
+            settings=settings,
+            model_connection={"model_name": "", "model_base_url": "", "model_protocol": "auto", "api_key": ""},
+            tools=_build_tool_registry(settings),
+            model_providers=[],
+            active_model_provider="",
+            configured=False,
+            setup_message=str(exc),
         )
     if not _model_is_configured(model_connection):
         return _build_unconfigured_capabilities(model_connection)

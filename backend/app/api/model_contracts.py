@@ -55,6 +55,8 @@ class ProfileUpdateIn(BaseModel):
     parameters: dict[str, float | int] | None = None
     context_limit: int | None = Field(default=None, ge=1)
     capabilities: dict[Literal["vision", "tools", "streaming", "chat", "image_generation", "video_generation"], Literal["supported", "unsupported", "unknown"]] | None = None
+    price_per_million_input: float | None = Field(default=None, ge=0)
+    price_per_million_output: float | None = Field(default=None, ge=0)
     reasoning_effort: ReasoningEffort | None = None
 
 

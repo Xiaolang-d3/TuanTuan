@@ -249,7 +249,7 @@ def get_model_catalog(db_path: str | Path | None = None) -> dict[str, Any]:
     def _load():
         with connect(db_path) as conn:
             connections = [_decode_connection(row) for row in conn.execute("SELECT * FROM model_connections WHERE deleted_at IS NULL ORDER BY created_at, id")]
-            profiles = [_decode_profile(row) for row in conn.execute("SELECT p.* FROM model_profiles p JOIN model_connections c ON c.id=p.connection_id WHERE c.deleted_at IS NULL ORDER BY p.created_at, p.id")]
+            profiles = [_decode_profile(row) for row in conn.execute("SELECT p.* FROM model_profiles p JOIN model_connections c ON c.id=p.connection_id WHERE c.deleted_at IS NULL AND p.deleted_at IS NULL ORDER BY p.created_at, p.id")]
             row = conn.execute("SELECT default_model_profile_id, config_revision FROM agent_settings WHERE id = 1").fetchone()
             policy = conn.execute("SELECT payload_json FROM model_routing_policy WHERE id=1").fetchone()
             execution_profile = (json.loads(policy[0]) if policy else {}).get("roles", {}).get("execute") or row["default_model_profile_id"]
@@ -578,7 +578,7 @@ def _updated_connection(conn, connection_id, values, db_path, candidates, model_
     if key or updated["effective_base_url"] != current["effective_base_url"] or updated["protocol"] != current["protocol"]:
         # Image availability is specific to a service/account. Replacement
         # credentials or gateways must not inherit an old service's denial.
-        for row in conn.execute("SELECT * FROM model_profiles WHERE connection_id=?", (connection_id,)).fetchall():
+        for row in conn.execute("SELECT * FROM model_profiles WHERE connection_id=? AND deleted_at IS NULL", (connection_id,)).fetchall():
             profile = _decode_profile(row)
             if profile["capabilities"]["image_generation"] != "unknown":
                 profile["capabilities"]["image_generation"] = "unknown"
@@ -665,7 +665,7 @@ def ensure_service_model_profile(connection_id: str, values: dict[str, Any], db_
             raise ValueError("连接已停用")
         model_name = _validated_profile(values)["model_name"]
         matches = [_decode_profile(row) for row in conn.execute(
-            "SELECT * FROM model_profiles WHERE connection_id = ? AND model_name = ? ORDER BY created_at, id",
+            "SELECT * FROM model_profiles WHERE connection_id = ? AND model_name = ? AND deleted_at IS NULL ORDER BY created_at, id",
             (connection_id, model_name),
         )]
         existing = next((profile for profile in matches if profile["enabled"]), None)
@@ -684,6 +684,8 @@ def ensure_service_model_profile(connection_id: str, values: dict[str, Any], db_
 def update_model_profile(profile_id: str, values: dict[str, Any], db_path: str | Path | None = None) -> dict[str, Any]:
     def operation(conn, _candidates):
         current = _profile(conn, profile_id)
+        if current.get("deleted_at"):
+            raise ValueError("模型档案已删除")
         _check_revision(current, values)
         if "connection_id" in values and values["connection_id"] != current["connection_id"]:
             raise ValueError("模型档案不能改绑其他连接，请新建档案")
@@ -715,7 +717,7 @@ def set_default_model_profile(profile_id: str, values: dict[str, Any] | None = N
     def operation(conn, _candidates):
         profile = _profile(conn, profile_id)
         connection = _connection(conn, profile["connection_id"])
-        if not profile["enabled"] or not connection["enabled"]:
+        if profile.get("deleted_at") or not profile["enabled"] or not connection["enabled"]:
             raise ValueError("所选模型或连接已停用")
         if connection.get("auth_kind") == subscription.AUTH_KIND:
             raise ValueError("请在使用规则中将 ChatGPT 订阅设为聊天模型。")
@@ -767,6 +769,27 @@ def remove_model_connection(connection_id: str, values: dict[str, Any], db_path:
             payload.pop("service_connection_id")
         conn.execute("UPDATE model_routing_policy SET version=version+1, payload_json=? WHERE id=1", (_json(payload),))
     _mutate(f"remove_connection:{connection_id}", values, db_path, operation)
+    return get_model_catalog(db_path)
+
+
+def remove_model_profile(profile_id: str, values: dict[str, Any], db_path: str | Path | None = None) -> dict[str, Any]:
+    """软删除单个模型档案，保留历史调用绑定并防止误删默认模型。"""
+    def operation(conn, _candidates):
+        current = _profile(conn, profile_id)
+        if current.get("deleted_at"):
+            raise ValueError("模型档案已删除")
+        _check_revision(current, values)
+        default_id = conn.execute("SELECT default_model_profile_id FROM agent_settings WHERE id=1").fetchone()[0]
+        if default_id == profile_id:
+            raise ValueError("请先切换默认模型，再删除此模型")
+        from .model_purposes import protect_purpose_defaults
+        protect_purpose_defaults(conn, profile_id=profile_id)
+        conn.execute(
+            "UPDATE model_profiles SET enabled=0, deleted_at=CURRENT_TIMESTAMP, revision=revision+1, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (profile_id,),
+        )
+        _version(conn, "profile", _profile(conn, profile_id))
+    _mutate(f"remove_profile:{profile_id}", values, db_path, operation)
     return get_model_catalog(db_path)
 
 

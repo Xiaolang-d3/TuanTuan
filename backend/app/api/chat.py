@@ -405,7 +405,8 @@ async def generated_image_edit(asset_id: str, payload: ImageEditIn):
     except ImageSelectionConflict as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
     except ModelProviderError as exc:
-        raise HTTPException(status_code=409 if exc.code in {"image_operation_conflict", "image_generation_uncertain"} else 502, detail=str(exc)) from exc
+        code = 429 if exc.code == "rate_limited" else 409 if exc.code in {"image_operation_conflict", "image_generation_uncertain"} else 502
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
     except SecretStoreUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:

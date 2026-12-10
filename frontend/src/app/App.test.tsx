@@ -166,6 +166,7 @@ beforeEach(() => {
   api.fetchJson.mockReset();
   api.fetchJson.mockImplementation(async (path) => {
     if (path === "/system/database-status") return { status: "ready" };
+    if (path === "/system/announcement") return { enabled: false, title: "", body: "", level: "info" };
     if (path === "/channels/weixin") return { connected: false, enabled: false, error: "" };
     if (path === "/agent/settings") return { ...defaultAgentSettings, model_name: "test-model", api_key_configured: true };
     if (path === "/agent/model-connections") return { connections: [], profiles: [], default_profile_id: null };
@@ -253,5 +254,22 @@ describe("App performance gates", () => {
       expect(chat.sendChatMessage).toHaveBeenCalledWith("直接发送首页问题", [], [], expect.any(Boolean), undefined, undefined, 99);
     });
     expect(chat.refreshChat).not.toHaveBeenCalled();
+  });
+
+  it("renders enabled public announcement banner and lets the user dismiss it", async () => {
+    const defaultImpl = api.fetchJson.getMockImplementation();
+    api.fetchJson.mockImplementation(async (path, options) => {
+      if (path === "/system/announcement") {
+        return { enabled: true, title: "维护通知", body: "今晚升级", level: "warning" };
+      }
+      return defaultImpl!(path, options);
+    });
+
+    renderApp();
+    expect(await screen.findByText("维护通知")).toBeInTheDocument();
+    expect(screen.getByText("今晚升级")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭公告" }));
+    expect(screen.queryByText("维护通知")).not.toBeInTheDocument();
   });
 });
