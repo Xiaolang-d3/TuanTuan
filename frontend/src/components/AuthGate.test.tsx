@@ -482,6 +482,25 @@ describe("AuthGate", () => {
     expect(window.localStorage.getItem("tuantuan-auth-token")).toBeNull();
   });
 
+  it("renders unified fullscreen loading instead of auth shell while restoring session", async () => {
+    window.sessionStorage.setItem("tuantuan-auth-token", "saved-token");
+    let rejectRestore!: (reason: unknown) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((_resolve, reject) => { rejectRestore = reject; })));
+
+    const view = render(<AuthGate apiBase="https://app.example.com">{() => <div>应用已就绪</div>}</AuthGate>);
+
+    const loading = screen.getByRole("status");
+    expect(loading).toHaveClass("page-loading", "is-fullscreen");
+    expect(loading).toHaveTextContent("正在启动 团团…");
+    expect(view.container.querySelector(".auth-gate-status")).toBeNull();
+
+    await act(async () => {
+      rejectRestore(new TypeError("Failed to fetch"));
+    });
+    expect(await screen.findByRole("button", { name: "重新连接" })).toBeInTheDocument();
+    expect(view.container.querySelector(".auth-gate-status")).not.toBeNull();
+  });
+
   it("only signs out when the saved token is rejected", async () => {
     window.sessionStorage.setItem("tuantuan-auth-token", "expired-token");
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {

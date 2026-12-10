@@ -34,8 +34,11 @@ export function Bootstrap() {
     void loadAuthGate();
     if (readStorageItem("tuantuan-auth-token") || (runtime?.apiBase && supportsCookieSession(runtime.apiBase))) {
       void loadApp();
+      void (entryHash.startsWith("#/chat")
+        ? import("../components/ChatWorkspace")
+        : import("../features/home/HomePage"));
     }
-  }, [showPublicPage, runtime?.apiBase]);
+  }, [showPublicPage, runtime?.apiBase, entryHash]);
 
   useEffect(() => {
     if (runtime) return;
@@ -68,7 +71,7 @@ export function Bootstrap() {
     <Suspense fallback={showPublicPage ? publicPage() : <PageLoading label="正在启动 团团…" fullScreen />}>
       <AuthGate apiBase={runtime.apiBase} publicPage={showPublicPage ? publicPage : undefined}>
         {(accessToken, onLogout, user, updateSession) => (
-          <Suspense fallback={<PageLoading label="正在加载工作台…" fullScreen />}>
+          <Suspense fallback={<PageLoading label="正在启动 团团…" fullScreen />}>
             <App apiBase={runtime.apiBase!} accessToken={accessToken} onLogout={onLogout} user={user} updateSession={updateSession} />
           </Suspense>
         )}

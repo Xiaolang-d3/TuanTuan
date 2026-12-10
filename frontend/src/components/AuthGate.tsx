@@ -9,6 +9,7 @@ import { beginQq, canUseQq, clearQqReturn, finishQq, readQqReturn } from "../fea
 import { privacyPolicyHash, publicFeedbackUrl } from "../routing";
 import { AuthEmailInput } from "./AuthEmailInput";
 import { AuthFlowScene } from "./AuthFlowScene";
+import { PageLoading } from "./PageLoading";
 import { readStorageItem, removeStorageItem, writeStorageItem } from "../storage";
 import { PublicSiteFooter, PublicSiteLinks } from "./PublicSiteFooter";
 import { QqGroupEntry } from "./QqGroupEntry";
@@ -438,11 +439,12 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   if (publicPage) return publicPage(Boolean(authenticated));
   if (logoutBusy) return <AuthStatus message="正在退出登录…" />;
   if (restoring) {
+    if (!restoreError) return <PageLoading label="正在启动 团团…" fullScreen />;
     return (
       <AuthStatus
-        message={restoreError || "正在验证登录状态…"}
-        alert={Boolean(restoreError)}
-        onRetry={restoreError ? retryRestore : undefined}
+        message={restoreError}
+        alert
+        onRetry={retryRestore}
       />
     );
   }
