@@ -3,6 +3,7 @@ from __future__ import annotations
 from .branding import env
 from contextlib import asynccontextmanager, suppress
 import asyncio
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -68,16 +69,29 @@ async def lifespan(_: FastAPI):
             reap_idle_dsh_sessions()
 
     dsh_maintenance = asyncio.create_task(maintain_dsh_runtime())
+
+    async def _warmup_embedder() -> None:
+        from .knowledge.embeddings import warmup_embedder
+
+        try:
+            await asyncio.to_thread(warmup_embedder)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("向量模型后台预热失败: %s", exc)
+
+    embedder_warmup = asyncio.create_task(_warmup_embedder())
     try:
         yield
     finally:
         from .api.presentations import confirmation_sessions, confirmation_servers
         confirmation_maintenance.cancel()
         dsh_maintenance.cancel()
+        embedder_warmup.cancel()
         with suppress(asyncio.CancelledError):
             await confirmation_maintenance
         with suppress(asyncio.CancelledError):
             await dsh_maintenance
+        with suppress(asyncio.CancelledError, TimeoutError):
+            await asyncio.wait_for(embedder_warmup, timeout=1.0)
         from .chat.studio_generate import shutdown_generations
         for recovery in image_recoveries:
             recovery.cancel()

@@ -178,4 +178,19 @@ describe("ModelRoutingPanel", () => {
     expect(screen.getByText(/当前尚未为“意图识别 \/ 复核”和“任务规划”指定独立模型/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "填入推荐快模型" })).not.toBeInTheDocument();
   });
+
+  it("recognizes air and speed model variants as fast models", async () => {
+    const vendorCatalog: ModelCatalog = {
+      ...catalog,
+      profiles: [
+        { id: "main", connection_id: "c", model_name: "glm-4-plus", enabled: true, revision: 1 },
+        { id: "air", connection_id: "c", model_name: "glm-4-air", enabled: true, revision: 1 }
+      ],
+      default_profile_id: "main"
+    };
+    const fetchJson = vi.fn().mockResolvedValue(initial);
+    render(<ModelRoutingPanel fetchJson={fetchJson as unknown as Client} catalog={vendorCatalog} onApplied={vi.fn()} />);
+    await open();
+    expect(screen.getByText(/推荐：测试服务 \/ glm-4-air/)).toBeInTheDocument();
+  });
 });

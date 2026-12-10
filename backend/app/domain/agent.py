@@ -65,6 +65,8 @@ class ModelRequest(BaseModel):
     # Mark the static system prompt cacheable where the protocol needs an
     # explicit marker (Anthropic); other providers cache automatically.
     prompt_cache: bool = True
+    # 稳定会话/运行缓存键，用于支持 OpenAI 协议的前缀缓存路由，不含敏感内容。
+    prompt_cache_key: str | None = Field(default=None, exclude_if=lambda value: value is None)
     # Budgeted workflows reserve each network attempt before dispatch.
     allow_option_fallback: bool = True
     # 内部阶段（如 classify/plan）可跳过长聊天系统提示词以降低首字延迟。

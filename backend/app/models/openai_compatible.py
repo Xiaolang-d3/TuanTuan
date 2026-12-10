@@ -5,6 +5,7 @@ import json
 from collections.abc import AsyncIterator
 from time import perf_counter
 from typing import Any
+from urllib.parse import urlsplit
 
 from openai import (
     APIConnectionError,
@@ -523,6 +524,12 @@ class OpenAICompatibleProvider:
         if tools:
             arguments["tools"] = tools
             arguments["tool_choice"] = request.tool_choice
+        if (
+            request.prompt_cache
+            and request.prompt_cache_key
+            and (not self._base_url or urlsplit(self._base_url).hostname == "api.openai.com")
+        ):
+            arguments["prompt_cache_key"] = request.prompt_cache_key
         return arguments
 
     def _response_from_completion(self, response: Any) -> ModelResponse:
