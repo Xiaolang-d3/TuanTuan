@@ -114,6 +114,9 @@ a:focus-visible {
 
 button:disabled { cursor: not-allowed; }
 
+.spinning { animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     scroll-behavior: auto !important;

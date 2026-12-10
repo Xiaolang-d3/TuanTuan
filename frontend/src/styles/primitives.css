@@ -162,35 +162,6 @@
 .ui-empty-state strong { color: var(--color-text-secondary); font-size: 14px; }
 .ui-empty-state > span:last-child { max-width: 220px; font-size: 12px; line-height: 1.55; }
 
-.page-loading {
-  display: grid;
-  align-content: center;
-  justify-items: center;
-  gap: var(--space-4);
-  width: 100%;
-  min-height: 280px;
-  color: var(--color-text-muted);
-  font-size: 13px;
-}
-
-.page-loading-copy { display: inline-flex; align-items: center; gap: var(--space-2); }
-.page-loading-skeleton { display: grid; gap: 10px; width: min(100%, 620px); }
-.page-loading-skeleton i {
-  display: block;
-  height: 12px;
-  border-radius: var(--radius-pill);
-  background: var(--color-surface);
-  background-size: 200% 100%;
-  animation: page-loading-shimmer 1.4s ease-in-out infinite;
-}
-.page-loading-skeleton i:nth-child(2) { width: 82%; animation-delay: .12s; }
-.page-loading-skeleton i:nth-child(3) { width: 64%; animation-delay: .24s; }
-
-@keyframes page-loading-shimmer {
-  from { background-position: 100% 0; }
-  to { background-position: -100% 0; }
-}
-
 .topbar.ui-section-header { align-items: center; padding-inline: 2px; }
 .topbar .ui-section-copy { gap: 5px; }
 .topbar .ui-section-copy p { max-width: 720px; }

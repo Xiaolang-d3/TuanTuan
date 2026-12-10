@@ -47,7 +47,6 @@ import { useAppRoute } from "./useAppRoute";
 import { useHomeCreation } from "./useHomeCreation";
 import { useWorkspaceConversations } from "./useWorkspaceConversations";
 import { CheckCircle2, ListTodo, Search, TriangleAlert, X } from "lucide-react";
-import "../styles/foundations.css";
 import "../AppStyles";
 
 const loadChatWorkspace = () => import("../components/ChatWorkspace");
