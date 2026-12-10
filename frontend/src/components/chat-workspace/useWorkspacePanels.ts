@@ -28,6 +28,10 @@ export function useWorkspacePanels(props: WorkspacePanelOptions) {
   const [researchPanelOpen, setResearchPanelOpen] = useState(false);
   const scrolling = useConversationScroll(props.currentConversationId, props.messages, researchPanelOpen);
   const researchReturn = useRef<{ top: number; element: HTMLElement | null } | null>(null);
+  const restoreFrameRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (restoreFrameRef.current !== null) window.cancelAnimationFrame(restoreFrameRef.current);
+  }, []);
   const [researchSelection, setResearchSelection] = useState<{
     agent?: AgentRunResult;
     sources: WebSource[];
@@ -55,7 +59,9 @@ export function useWorkspacePanels(props: WorkspacePanelOptions) {
   function closeResearchDetails(restoreFocus = true) {
     setResearchPanelOpen(false);
     const saved = researchReturn.current;
-    window.requestAnimationFrame(() => {
+    if (restoreFrameRef.current !== null) window.cancelAnimationFrame(restoreFrameRef.current);
+    restoreFrameRef.current = window.requestAnimationFrame(() => {
+      restoreFrameRef.current = null;
       // 会话切换或重新打开详情后，不恢复旧面板的滚动位置与焦点。
       if (researchReturn.current !== saved) return;
       if (saved) scrolling.restorePosition(saved.top);

@@ -8,6 +8,8 @@ import { ExtensionPreviewProvider } from "../features/extensions/ExtensionPrevie
 import { ApiError, type createApiClient } from "../api/client";
 import { createImageStudioApi, type StudioPreview, type StudioTask } from "../features/product/imageStudioApi";
 
+afterEach(cleanup);
+
 it("does not offer document editing on text answers", () => {
   const reply = assistantMessage("整体回答");
   renderChat([message, reply], { onLoadResults: vi.fn() });
@@ -2419,7 +2421,6 @@ describe("ChatWorkspace", () => {
  });
 
  it("does not re-render ChatThread, historical ChatTurn, or recreate ResizeObserver while typing in the composer", () => {
-   cleanup();
    const { view } = renderChat([message, assistantMessage("历史回复内容")]);
    const input = within(view.container).getByRole("textbox", { name: "输入消息" });
    perfStats.resizeObserverConstructions = 0;
@@ -2437,7 +2438,6 @@ describe("ChatWorkspace", () => {
  });
 
  it("does not re-render completed historical ChatTurn when App-level action callbacks change identity during streaming", async () => {
-   cleanup();
    const historical = assistantMessage("历史已定稿回答", 12);
    const nextUser: ChatMessage = { ...message, id: 13, content: "下一轮问题" };
    const streaming = assistantMessage("流式第一段", -14);
@@ -2486,7 +2486,6 @@ describe("ChatWorkspace", () => {
  });
 
  it("imports an incoming draft when chatBusy transitions from true to false", async () => {
-   cleanup();
    const onComposerDraftConsumed = vi.fn();
    const composerDraft: ChatComposerDraft = { id: "draft-1", conversationId: 1, content: "资讯分析草稿内容" };
    const { view, ...baseProps } = renderChat([message], {
