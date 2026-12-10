@@ -121,6 +121,7 @@ def ensure_workspace_db(db_path: Path) -> None:
 
 
 def init_auth_db() -> None:
+    """初始化或升级本机认证库，数据库错误由调用方处理。"""
     path = auth_db_path()
     key = str(path.resolve())
     ident = _file_identity(path)
@@ -135,6 +136,8 @@ def init_auth_db() -> None:
         with db_module.connect(path) as conn:
             from .persistence.schema import AUTH_SCHEMA
             conn.executescript(AUTH_SCHEMA)
+            # 将列检查和迁移串行化，避免多个进程同时升级同一个旧库。
+            conn.execute("BEGIN IMMEDIATE")
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
             if "display_name" not in columns:
                 conn.execute("ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
