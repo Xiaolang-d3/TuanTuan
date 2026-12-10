@@ -101,6 +101,17 @@ export function useConversationComposer(props: ComposerOptions) {
   }, [aui, drafts, props.currentConversationId, props.onPersistComposerDrafts]);
 
   const appliedDraftId = useRef<string | null>(null);
+  const focusFrameRef = useRef<number | null>(null);
+  const scheduleFocusFrame = useCallback((task: () => void) => {
+    if (focusFrameRef.current !== null) window.cancelAnimationFrame(focusFrameRef.current);
+    focusFrameRef.current = window.requestAnimationFrame(() => {
+      focusFrameRef.current = null;
+      task();
+    });
+  }, []);
+  useEffect(() => () => {
+    if (focusFrameRef.current !== null) window.cancelAnimationFrame(focusFrameRef.current);
+  }, []);
   const incomingDraft = props.composerDraft?.conversationId === props.currentConversationId
     ? props.composerDraft
     : null;
@@ -109,7 +120,7 @@ export function useConversationComposer(props: ComposerOptions) {
     if (!incomingDraft || props.chatBusy) return;
     const draft = incomingDraft.content;
     auiRef.current.composer().setText(draft);
-    window.requestAnimationFrame(() => {
+    scheduleFocusFrame(() => {
       const input = props.chatInputRef.current;
       input?.focus();
       const cursor = draft.length;
@@ -117,7 +128,7 @@ export function useConversationComposer(props: ComposerOptions) {
     });
     appliedDraftId.current = incomingDraft.id;
     props.onComposerDraftConsumed?.();
-  }, [incomingDraft, props.chatBusy, props.chatInputRef, props.onComposerDraftConsumed]);
+  }, [incomingDraft, props.chatBusy, props.chatInputRef, props.onComposerDraftConsumed, scheduleFocusFrame]);
 
   useEffect(() => {
     if (!incomingDraft || props.chatBusy || appliedDraftId.current === incomingDraft.id) return;
@@ -126,8 +137,8 @@ export function useConversationComposer(props: ComposerOptions) {
     aui.composer().setText(incomingDraft.content);
     appliedDraftId.current = incomingDraft.id;
     props.onComposerDraftConsumed?.();
-    window.requestAnimationFrame(() => props.chatInputRef.current?.focus());
-  }, [aui, incomingDraft, props.chatBusy, props.chatInputRef, props.onComposerDraftConsumed]);
+    scheduleFocusFrame(() => props.chatInputRef.current?.focus());
+  }, [aui, incomingDraft, props.chatBusy, props.chatInputRef, props.onComposerDraftConsumed, scheduleFocusFrame]);
 
   useEffect(() => {
     if (props.messages.length > 0 || props.chatBusy || !props.currentConversationId) return;
@@ -146,8 +157,8 @@ export function useConversationComposer(props: ComposerOptions) {
       else draftsRef.current.delete(id);
     }
     persistDraftsRef.current?.();
-    window.requestAnimationFrame(() => props.chatInputRef.current?.focus());
-  }, [props.chatInputRef]);
+    scheduleFocusFrame(() => props.chatInputRef.current?.focus());
+  }, [props.chatInputRef, scheduleFocusFrame]);
 
   const getText = useCallback(() => {
     return auiRef.current.composer().getState().text;
