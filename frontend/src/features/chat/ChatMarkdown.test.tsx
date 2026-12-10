@@ -167,3 +167,92 @@ it("renders chart, cards, and choices fences as rich blocks without code chrome"
   expect(screen.getByLabelText("时间轴")).toHaveTextContent("\"title\":\"入园\"");
   expect(container.querySelector(".chat-code-block")).toBeNull();
 });
+
+it("applies lazy syntax highlighting after streaming finishes without altering code text", async () => {
+  const code = fenced("python", ["def hello():", '    return "world"']);
+  const { container, rerender } = render(<MarkdownContent streaming>{code}</MarkdownContent>);
+  expect(container.querySelector(".hljs-keyword")).toBeNull();
+
+  rerender(<MarkdownContent>{code}</MarkdownContent>);
+  await waitFor(() => expect(container.querySelector(".hljs-keyword")).toBeInTheDocument());
+  expect(container.querySelector(".hljs-string")).toHaveTextContent('"world"');
+  expect(container.querySelector("pre code")?.textContent).toBe('def hello():\n    return "world"\n');
+});
+
+it("toggles code block word-wrapping", () => {
+  const { container } = render(<MarkdownContent>{fenced("bash", ["curl -X POST https://example.com/very/long/endpoint"])}</MarkdownContent>);
+  const wrapBtn = screen.getByRole("button", { name: "自动换行" });
+  expect(wrapBtn).toHaveAttribute("aria-pressed", "false");
+  expect(container.querySelector("pre.chat-code-scroll")).not.toHaveClass("is-wrapped");
+
+  fireEvent.click(wrapBtn);
+  expect(screen.getByRole("button", { name: "取消换行" })).toHaveAttribute("aria-pressed", "true");
+  expect(container.querySelector("pre.chat-code-scroll")).toHaveClass("is-wrapped");
+});
+
+it("shows citation hover popover with excerpt and published date, then opens source panel", () => {
+  const onOpenSource = vi.fn();
+  const url = "https://example.com/guide";
+  render(
+    <MarkdownContent
+      onOpenSource={onOpenSource}
+      sources={[{
+        url,
+        title: "迪士尼入园攻略",
+        domain: "example.com",
+        snippet: "早享卡可提前一小时入园，建议优先体验热门项目。",
+        published_at: "2026-12-01T08:00:00Z"
+      }]}
+    >
+      {"详见[攻略](https://example.com/guide)。"}
+    </MarkdownContent>
+  );
+
+  const link = screen.getByRole("link", { name: "来源 1：迪士尼入园攻略" });
+  fireEvent.mouseEnter(link);
+  const tooltip = screen.getByRole("tooltip");
+  expect(tooltip).toHaveTextContent("早享卡可提前一小时入园");
+  expect(tooltip).toHaveTextContent("2026-12-01");
+
+  fireEvent.click(screen.getByRole("button", { name: "查看完整来源" }));
+  expect(onOpenSource).toHaveBeenCalledWith(0);
+});
+
+it("opens Markdown image in an in-app lightbox with zoom and Escape close", () => {
+  render(<MarkdownContent>{"![路线图](https://example.com/map.png)"}</MarkdownContent>);
+  fireEvent.click(screen.getByRole("button", { name: "路线图" }));
+  const dialog = screen.getByRole("dialog", { name: "路线图" });
+  expect(dialog).toBeInTheDocument();
+
+  const zoomBtn = screen.getByRole("button", { name: "放大图片" });
+  fireEvent.click(zoomBtn);
+  expect(screen.getByRole("button", { name: "还原大小" })).toHaveAttribute("aria-pressed", "true");
+
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("toggles sandboxed live preview for html and svg blocks without allow-same-origin", () => {
+  const { container } = render(
+    <MarkdownContent>
+      {[
+        fenced("html", ["<div><h1>原型卡片</h1></div>"]),
+        fenced("svg", ['<svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/></svg>']),
+        fenced("python", ["print('no preview')"])
+      ].join("\n\n")}
+    </MarkdownContent>
+  );
+
+  const previewBtns = screen.getAllByRole("button", { name: "实时预览" });
+  expect(previewBtns).toHaveLength(2);
+
+  fireEvent.click(previewBtns[0]);
+  const frame = container.querySelector("iframe.chat-code-preview-frame");
+  expect(frame).toBeInTheDocument();
+  expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+  expect(frame?.getAttribute("sandbox")).not.toContain("allow-same-origin");
+  expect(frame?.getAttribute("srcdoc")).toContain("原型卡片");
+
+  fireEvent.click(screen.getByRole("button", { name: "查看源码" }));
+  expect(container.querySelector("iframe.chat-code-preview-frame")).toBeNull();
+});

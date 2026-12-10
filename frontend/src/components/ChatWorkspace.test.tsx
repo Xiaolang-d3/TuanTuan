@@ -837,8 +837,9 @@ describe("ChatWorkspace", () => {
     selection?.removeAllRanges();
     selection?.addRange(range);
     fireEvent.mouseUp(passage);
-    const quote = screen.getByRole("button", { name: "针对这段提问" });
-    expect(quote.closest(".message-footer")).toBeInTheDocument();
+    const toolbar = screen.getByRole("toolbar", { name: "选中文本操作" });
+    const quote = within(toolbar).getByRole("button", { name: "追问这段" });
+    expect(quote.closest(".message-footer")).toBeNull();
     fireEvent.click(quote);
     expect(screen.getByRole("textbox", { name: "输入消息" })).toHaveValue("> 可以核对的句子\n\n针对这段：");
     fireEvent.click(screen.getByRole("button", { name: "导出对话" }));
@@ -1628,6 +1629,22 @@ describe("ChatWorkspace", () => {
     expect(screen.queryByRole("button", { name: "查找公开信息" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "起草一份内容" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "说说你想做什么，或描述想要的画面…");
+
+    fireEvent.click(screen.getByRole("button", { name: /出行攻略规划/ }));
+    expect(screen.getByRole("textbox", { name: "输入消息" })).toHaveValue("帮我规划一份上海迪士尼亲子一日高效游玩攻略，优先用时间轴和对比卡片整理。");
+  });
+
+  it("opens slash format commands on '/' and inserts template with Enter without sending", () => {
+    const props = renderChat([]);
+    const input = screen.getByRole("textbox", { name: "输入消息" });
+    fireEvent.change(input, { target: { value: "/" } });
+    const menu = screen.getByRole("listbox", { name: "可视化格式快捷指令" });
+    expect(within(menu).getAllByRole("option")).toHaveLength(5);
+
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input).toHaveValue("请整理数据并用图表可视化：");
+    expect(props.onSend).not.toHaveBeenCalled();
   });
 
   it("keeps the opening hint visible and separates supporting tools from model and send actions", () => {
@@ -2506,3 +2523,32 @@ describe("ChatWorkspace", () => {
    await waitFor(() => expect(input).toHaveValue("资讯分析草稿内容"));
    expect(onComposerDraftConsumed).toHaveBeenCalledTimes(1);
  });
+
+it("supports global shortcuts, thread search bar, and shortcut cheatsheet modal", () => {
+  const { view, ...props } = renderChat([message, assistantMessage("包含可查找的关键词片段")]);
+
+  fireEvent.keyDown(window, { key: "O", ctrlKey: true, shiftKey: true });
+  expect(props.onCreateConversation).toHaveBeenCalledTimes(1);
+
+  fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+  const searchInput = screen.getByRole("searchbox", { name: "在当前对话中查找" });
+  fireEvent.change(searchInput, { target: { value: "关键词" } });
+  expect(screen.getByText("1 / 1")).toBeVisible();
+  fireEvent.keyDown(searchInput, { key: "Escape" });
+  expect(screen.queryByRole("searchbox", { name: "在当前对话中查找" })).not.toBeInTheDocument();
+
+  const chatInput = screen.getByRole("textbox", { name: "输入消息" });
+  (document.activeElement as HTMLElement | null)?.blur?.();
+  fireEvent.keyDown(document.body, { key: "/" });
+  expect(chatInput).toHaveFocus();
+  chatInput.blur();
+
+  fireEvent.click(screen.getByRole("button", { name: "键盘快捷键" }));
+  expect(screen.getByRole("dialog", { name: "键盘快捷键" })).toBeVisible();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "键盘快捷键" })).not.toBeInTheDocument();
+
+  view.rerender(<ChatWorkspace {...props} chatBusy />);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(props.onStop).toHaveBeenCalledTimes(1);
+});

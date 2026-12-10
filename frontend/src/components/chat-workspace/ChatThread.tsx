@@ -4,12 +4,16 @@ import { useCallback, type ComponentProps, type ReactNode } from "react";
 import { ChatTurn, EditMessageComposer, RunProcess } from "../../features/chat/MessagePresentation";
 import type { ChatWorkspaceProps } from "../../features/chat/types";
 import type { useConversationScroll } from "../../features/chat/useConversationScroll";
+import { ChatOutlineNav } from "./ChatOutlineNav";
+import { ChatThreadSearchBar } from "./ChatThreadSearchBar";
 
 type ChatThreadProps = Pick<ChatWorkspaceProps,
   "chatBusy" | "chatEndRef" | "density" | "hiddenMessageCount" | "imageProposals" | "messages" | "onLoadMore" | "taskCancelBusy"
 > & {
   scrolling: ReturnType<typeof useConversationScroll>;
   modelFeedback: ReactNode;
+  searchOpen: boolean;
+  onCloseSearch: () => void;
   children: ReactNode;
 };
 
@@ -47,6 +51,19 @@ export function ChatThread({ scrolling, modelFeedback, children, ...props }: Cha
             <div ref={props.chatEndRef} />
           </div>
         </ThreadPrimitive.Viewport>
+        <ChatOutlineNav
+          viewportRef={scrolling.viewportRef}
+          contentRef={scrolling.contentRef}
+          messageCount={props.messages.length}
+          busy={props.chatBusy}
+          hidden={props.density === "dock" || props.searchOpen}
+        />
+        <ChatThreadSearchBar
+          open={props.searchOpen}
+          contentRef={scrolling.contentRef}
+          messageCount={props.messages.length}
+          onClose={props.onCloseSearch}
+        />
       </div>
       {scrolling.away || modelFeedback ? (
         <div className="chat-thread-overlay">

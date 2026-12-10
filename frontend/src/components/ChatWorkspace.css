@@ -307,22 +307,84 @@
   outline-offset: 2px;
 }
 
-.chat-workspace .message-quote-action {
-  position: absolute;
-  inset-inline-end: 0;
-  inset-block-end: calc(100% + 4px);
-  z-index: 1;
+@keyframes message-selection-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.message-selection-toolbar {
+  position: fixed;
+  z-index: 60;
   display: inline-flex;
   align-items: center;
-  min-height: 28px;
-  padding: 0 10px;
-  border: 1px solid color-mix(in srgb, var(--color-brand) 28%, transparent);
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--color-border-strong);
   border-radius: 999px;
-  color: var(--color-brand-strong);
-  background: var(--color-brand-soft);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md);
+  animation: message-selection-in .14s ease-out;
+}
+
+.message-selection-toolbar[data-placement="above"] {
+  transform: translate(-50%, -100%);
+}
+
+.message-selection-toolbar[data-placement="below"] {
+  transform: translate(-50%, 0);
+}
+
+.message-selection-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  color: var(--color-text);
+  background: transparent;
+  font: inherit;
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
+  transition: color .15s ease, background-color .15s ease;
+}
+
+.message-selection-action.is-primary {
+  color: var(--color-brand-strong);
+  background: var(--color-brand-soft);
+}
+
+.message-selection-action:hover,
+.message-selection-action:focus-visible {
+  color: var(--color-brand-strong);
+  background: var(--color-brand-soft);
+}
+
+.message-selection-action:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 1px;
+}
+
+.message-selection-divider {
+  width: 1px;
+  height: 14px;
+  background: var(--color-border);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-selection-toolbar {
+    animation: none;
+  }
+  .message-selection-action {
+    transition: none;
+  }
 }
 
 .message-turn-delete-popover {
@@ -1783,3 +1845,101 @@
 .composer-model-feedback button { flex: none; margin-left: auto; color: inherit; border: 0; background: transparent; cursor: pointer; padding: 3px; }
 .chat-thread-overlay .composer-model-feedback { margin: 0; }
 .composer-model-feedback span { overflow-wrap: anywhere; }
+
+.chat-shortcut-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(12, 14, 18, .48);
+  backdrop-filter: blur(3px);
+}
+
+.chat-shortcut-dialog {
+  width: min(440px, 100%);
+  padding: 16px 18px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 14px;
+  color: var(--color-text);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md);
+}
+
+.chat-shortcut-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.chat-shortcut-header > div {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.chat-shortcut-header button {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--color-text-secondary);
+  background: transparent;
+  cursor: pointer;
+}
+
+.chat-shortcut-header button:hover,
+.chat-shortcut-header button:focus-visible {
+  color: var(--color-brand-strong);
+  background: var(--color-brand-soft);
+}
+
+.chat-shortcut-list {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0 0;
+}
+
+.chat-shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.chat-shortcut-row dt {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.chat-shortcut-row dd {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+}
+
+.chat-shortcut-row kbd {
+  padding: 2px 7px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 6px;
+  color: var(--color-text);
+  background: var(--color-surface-subtle);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.chat-shortcut-plus {
+  margin-inline: 2px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+}

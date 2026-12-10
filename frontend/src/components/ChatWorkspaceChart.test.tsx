@@ -121,12 +121,14 @@ it("shows streaming placeholder without initializing ECharts, then renders SVG a
     categories: ["9:00", "12:00"],
     series: [{ name: "排队分钟", data: [35, 95] }]
   });
-  const { rerender } = render(<ChatWorkspaceChart source={source} streaming />);
+  const { container, rerender } = render(<ChatWorkspaceChart source={source} streaming />);
   expect(screen.getByRole("status")).toHaveTextContent("图表生成中");
+  expect(container.querySelector('[data-skeleton="chart"]')).toBeInTheDocument();
   expect(mocks.init).not.toHaveBeenCalled();
 
   rerender(<ChatWorkspaceChart source={source} />);
   await waitFor(() => expect(mocks.setOption).toHaveBeenCalledTimes(1));
+  expect(container.querySelector(".chat-chart.is-ready")).toBeInTheDocument();
   expect(mocks.setOption.mock.calls[0][0].grid).toMatchObject({ containLabel: true });
   const svgBtn = screen.getByRole("button", { name: "下载 SVG" });
   expect(svgBtn).toBeEnabled();
@@ -137,4 +139,46 @@ it("shows streaming placeholder without initializing ECharts, then renders SVG a
 it("shows fallback alert when chart JSON is invalid", () => {
   render(<ChatWorkspaceChart source="{broken" />);
   expect(screen.getByRole("alert")).toHaveTextContent("暂时无法显示这张图表");
+});
+
+it("switches compatible chart kinds and sorts table columns with CSV export", async () => {
+  const source = JSON.stringify({
+    type: "bar",
+    title: "排队时长",
+    unit: "分钟",
+    categories: ["飞跃地平线", "热力追踪", "小矮人矿山车"],
+    series: [{ name: "工作日", data: [55, 75, 40] }]
+  });
+  render(<ChatWorkspaceChart source={source} />);
+  await waitFor(() => expect(mocks.setOption).toHaveBeenCalledTimes(1));
+
+  fireEvent.click(screen.getByRole("button", { name: "折线" }));
+  await waitFor(() => expect(mocks.setOption).toHaveBeenCalledTimes(2));
+  expect(mocks.setOption.mock.calls[1][0].series[0].type).toBe("line");
+
+  fireEvent.click(screen.getByRole("button", { name: "横向" }));
+  await waitFor(() => expect(mocks.setOption).toHaveBeenCalledTimes(3));
+  expect(mocks.setOption.mock.calls[2][0].yAxis.type).toBe("category");
+
+  fireEvent.click(screen.getByRole("button", { name: "表格" }));
+  const colBtn = screen.getByRole("button", { name: "工作日（分钟）" });
+  fireEvent.click(colBtn);
+  const rowsDesc = screen.getAllByRole("row").slice(1).map((row) => row.textContent);
+  expect(rowsDesc).toEqual(["热力追踪75", "飞跃地平线55", "小矮人矿山车40"]);
+
+  fireEvent.click(colBtn);
+  const rowsAsc = screen.getAllByRole("row").slice(1).map((row) => row.textContent);
+  expect(rowsAsc).toEqual(["小矮人矿山车40", "飞跃地平线55", "热力追踪75"]);
+
+  fireEvent.click(screen.getByRole("button", { name: "导出 CSV" }));
+  expect(mocks.downloadText).toHaveBeenCalledWith(
+    "\uFEFF类目,工作日（分钟）\r\n小矮人矿山车,40\r\n飞跃地平线,55\r\n热力追踪,75",
+    "排队时长.csv",
+    "text/csv;charset=utf-8"
+  );
+});
+
+it("does not show chart-kind switcher for pie charts", () => {
+  render(<ChatWorkspaceChart source={JSON.stringify({ type: "pie", items: [{ name: "A", value: 1 }] })} />);
+  expect(screen.queryByRole("group", { name: "切换图表形态" })).not.toBeInTheDocument();
 });

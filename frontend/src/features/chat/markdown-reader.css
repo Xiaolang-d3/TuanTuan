@@ -14,8 +14,10 @@
 .chat-code-actions { display: flex; flex-wrap: wrap; gap: 2px; }
 @media (hover: hover) and (pointer: fine) {
   .message-markdown .chat-code-actions { opacity: 0; pointer-events: none; transition: opacity .15s ease; }
-  .message-markdown .chat-code-block:is(:hover, :focus-within) .chat-code-actions { opacity: 1; pointer-events: auto; }
+  .message-markdown .chat-code-block:is(:hover, :focus-within, .is-previewing) .chat-code-actions { opacity: 1; pointer-events: auto; }
 }
+.message-markdown .chat-code-preview-wrap { background: #ffffff; }
+.message-markdown .chat-code-preview-frame { display: block; width: 100%; height: 340px; border: 0; background: #ffffff; }
 @media (prefers-reduced-motion: reduce) {
   .message-markdown .chat-code-actions { transition: none; }
 }
@@ -27,6 +29,9 @@
 .message-markdown .chat-code-block pre.chat-code-scroll { margin: 0; padding: 8px 0; border: 0; border-radius: 0; max-width: 100%; background: var(--color-surface); overflow: auto; tab-size: 4; line-height: 1.65; }
 .message-markdown .chat-code-block pre.is-collapsed { max-height: 320px; overflow-y: hidden; }
 .message-markdown .chat-code-block pre.chat-code-scroll code { display: grid; min-width: 100%; width: max-content; margin: 0; padding: 0; color: var(--color-text); background: transparent; white-space: pre; overflow-wrap: normal; word-break: normal; font-size: .875rem; }
+.message-markdown .chat-code-block pre.chat-code-scroll.is-wrapped { overflow-x: hidden; }
+.message-markdown .chat-code-block pre.chat-code-scroll.is-wrapped code { width: 100%; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.message-markdown .chat-code-block pre.chat-code-scroll.is-wrapped .chat-code-line { grid-template-columns: 4.75ch minmax(0, 1fr); }
 .message-markdown .chat-code-block pre.chat-code-scroll code.chat-code-streaming { display: block; padding-inline: 1.5ch 2ch; }
 .chat-code-line { display: grid; grid-template-columns: 4.75ch auto; min-height: 1lh; }
 .chat-code-line-number { position: sticky; inset-inline-start: 0; padding-inline-end: .75ch; border-inline-end: 1px solid var(--color-border); background: var(--code-line-bg, var(--color-surface)); color: var(--color-text-muted); text-align: end; font-variant-numeric: tabular-nums; user-select: none; }
@@ -39,5 +44,80 @@
 .message-markdown .chat-code-block .chat-code-expand { width: 100%; min-height: 36px; border-top: 1px solid var(--color-border); border-radius: 0; }
 @media (pointer: coarse) { .message-markdown .chat-code-block button { min-height: 44px; } }
 :is(.chat-result-body,.chat-attachment-markdown,.fl-text-page,.document-review-result) .chat-table-scroll { max-width: 100%; overflow: auto; }
-.message-markdown .chat-markdown-image { display: inline-block; max-width: 100%; }
+.message-markdown .chat-markdown-image { display: inline-block; max-width: 100%; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
 .message-markdown .chat-markdown-image img { display: block; max-width: 100%; max-height: 320px; object-fit: contain; border-radius: 10px; }
+
+.md-citation-popover {
+  position: fixed;
+  z-index: 65;
+  display: grid;
+  gap: 6px;
+  width: min(320px, calc(100vw - 24px));
+  padding: 12px 14px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 12px;
+  color: var(--color-text);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md);
+  white-space: normal;
+}
+.md-citation-popover[data-placement="above"] { transform: translate(-50%, -100%); }
+.md-citation-popover[data-placement="below"] { transform: translate(-50%, 0); }
+.md-citation-popover-meta { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--color-text-muted); }
+.md-citation-popover-domain { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.md-citation-popover-date { margin-left: auto; flex: none; font-variant-numeric: tabular-nums; }
+.md-citation-popover-title { color: var(--color-text); font-size: 13px; font-weight: 620; line-height: 1.4; }
+.md-citation-popover-excerpt { margin: 0; color: var(--color-text-secondary); font-size: 12px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.md-citation-popover-actions { display: flex; justify-content: flex-end; margin-top: 2px; }
+.md-citation-popover-actions button,
+.md-citation-popover-actions a { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 0; border-radius: 6px; color: var(--color-brand-strong); background: var(--color-brand-soft); font: inherit; font-size: 11.5px; font-weight: 600; text-decoration: none; cursor: pointer; }
+
+.md-image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  background: rgba(12, 14, 18, .86);
+  backdrop-filter: blur(4px);
+}
+.md-image-lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  color: #f8fafc;
+}
+.md-image-lightbox-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.md-image-lightbox-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.md-image-lightbox-actions button,
+.md-image-lightbox-actions a { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; padding: 0 10px; border: 1px solid rgba(255, 255, 255, .2); border-radius: 8px; color: #f8fafc; background: rgba(255, 255, 255, .1); font: inherit; font-size: 12px; text-decoration: none; cursor: pointer; }
+.md-image-lightbox-actions button:hover,
+.md-image-lightbox-actions a:hover { background: rgba(255, 255, 255, .2); }
+.md-image-lightbox-stage {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 24px 28px;
+}
+.md-image-lightbox-stage img {
+  max-width: 92vw;
+  max-height: 82dvh;
+  object-fit: contain;
+  border-radius: 10px;
+  cursor: zoom-in;
+  transition: transform .18s ease;
+}
+.md-image-lightbox-stage img.is-zoomed {
+  max-width: none;
+  max-height: none;
+  transform: scale(1.65);
+  transform-origin: center center;
+  cursor: zoom-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .md-image-lightbox-stage img { transition: none; }
+}

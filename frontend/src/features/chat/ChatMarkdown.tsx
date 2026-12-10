@@ -1,10 +1,15 @@
 import { Children, createContext, isValidElement, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
-import { Check, ChevronDown, ChevronUp, Code2, Copy, Download, GitCompareArrows } from "lucide-react";
+import { createPortal } from "react-dom";
+import { Check, ChevronDown, ChevronUp, Code2, Copy, Download, ExternalLink, Eye, GitCompareArrows, WrapText } from "lucide-react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { remarkLocalCitations } from "./remark-local-citations";
+import { remarkMathExpressions } from "./remark-math-expressions";
 import { LocalCitation, LocalCitationContext } from "./LocalCitation";
 import type { LocalEvidence } from "./local-evidence";
+import { MathExpression } from "./MathExpression";
+import { MarkdownTable } from "./MarkdownTable";
+import { MarkdownImageLightbox } from "./MarkdownImageLightbox";
 import { ChatWorkspaceMermaid } from "../../components/ChatWorkspaceMermaid";
 import { ChatWorkspaceMindmap } from "../../components/ChatWorkspaceMindmap";
 import { ChatWorkspaceChart } from "../../components/ChatWorkspaceChart";
@@ -13,8 +18,11 @@ import { ChatWorkspaceChoices, QuickReplyContext } from "../../components/ChatWo
 import { ChatWorkspaceTimeline } from "../../components/ChatWorkspaceTimeline";
 import { isMermaidMindmap } from "../../components/mindmap-source";
 import { downloadText, codeFilename } from "./result-files";
+import { highlightCodeLines, normalizeHighlightLanguage } from "./code-highlight";
 import "./markdown-reader.css";
 import "./chat-tables.css";
+import "./code-highlight.css";
+import "./math-render.css";
 
 export { QuickReplyContext };
 
@@ -79,6 +87,13 @@ function canonicalCitationUrl(value: string): string {
   }
 }
 
+function formatPublishedDate(raw?: string): string {
+  const value = raw?.trim();
+  if (!value) return "";
+  const iso = /^\d{4}-\d{2}-\d{2}/.exec(value);
+  return iso ? iso[0] : value.slice(0, 20);
+}
+
 function CitationLink({
   href,
   sources,
@@ -90,6 +105,30 @@ function CitationLink({
   children?: ReactNode;
   onOpenSource?: (index: number) => void;
 }) {
+  const anchorRef = useRef<HTMLAnchorElement>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [popoverRect, setPopoverRect] = useState<{ left: number; top: number; bottom: number; width: number } | null>(null);
+
+  useEffect(() => () => {
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!popoverRect) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setPopoverRect(null);
+    }
+    function onScroll() {
+      setPopoverRect(null);
+    }
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [popoverRect]);
+
   const label = childrenToText(children);
   if (!href || !/^https?:\/\//i.test(href)) {
     return <a href={href} target="_blank" rel="noreferrer">{children}</a>;
@@ -103,28 +142,99 @@ function CitationLink({
   const domain = sourceDomain(source ?? { title, url: href });
   const letter = (domain || title).slice(0, 1).toUpperCase();
   const citationNo = index >= 0 ? index + 1 : null;
+  const rawExcerpt = (source?.snippet || source?.content || "").replace(/\s+/g, " ").trim();
+  const excerpt = rawExcerpt.length > 220 ? `${rawExcerpt.slice(0, 220)}…` : rawExcerpt;
+  const published = formatPublishedDate(source?.published_at);
+
+  function cancelClose() {
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }
+
+  function scheduleClose() {
+    cancelClose();
+    closeTimerRef.current = setTimeout(() => setPopoverRect(null), 120);
+  }
+
+  function openPreview(checkPointer: boolean) {
+    if (checkPointer && window.matchMedia?.("(pointer: coarse)")?.matches) return;
+    cancelClose();
+    const el = anchorRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setPopoverRect({ left: rect.left, top: rect.top, bottom: rect.bottom, width: rect.width });
+  }
+
+  const popoverHalf = 160;
+  const clampedLeft = popoverRect
+    ? Math.min(Math.max(popoverRect.left + popoverRect.width / 2, popoverHalf + 12), Math.max(popoverHalf + 12, window.innerWidth - popoverHalf - 12))
+    : 0;
+  const placement = popoverRect && popoverRect.top < 156 ? "below" : "above";
+  const popoverTop = popoverRect ? (placement === "above" ? popoverRect.top - 8 : popoverRect.bottom + 8) : 0;
+
   return (
-    <a
-      className="md-citation"
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-      aria-label={citationNo ? `来源 ${citationNo}：${title}` : `来源：${title}`}
-      onClick={citationNo && onOpenSource ? (event) => {
-        event.preventDefault();
-        event.currentTarget.focus({ preventScroll: true });
-        onOpenSource(index);
-      } : undefined}
-    >
-      <span className="md-citation-badge">{citationNo ?? letter}</span>
-      <span className="md-citation-card" aria-hidden="true">
-        <SourceFavicon domain={domain} title={title} />
-        <span className="md-citation-card-copy">
-          <strong>{title}</strong>
-          <small>{domain}</small>
-        </span>
-      </span>
-    </a>
+    <>
+      <a
+        ref={anchorRef}
+        className="md-citation"
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        aria-label={citationNo ? `来源 ${citationNo}：${title}` : `来源：${title}`}
+        onMouseEnter={() => openPreview(true)}
+        onMouseLeave={scheduleClose}
+        onFocus={() => openPreview(false)}
+        onBlur={scheduleClose}
+        onClick={citationNo && onOpenSource ? (event) => {
+          event.preventDefault();
+          setPopoverRect(null);
+          event.currentTarget.focus({ preventScroll: true });
+          onOpenSource(index);
+        } : undefined}
+      >
+        <span className="md-citation-badge">{citationNo ?? letter}</span>
+        <span className="sr-only">{title} {domain}</span>
+      </a>
+      {popoverRect ? createPortal(
+        <div
+          className="md-citation-popover"
+          role="tooltip"
+          data-placement={placement}
+          style={{ left: `${clampedLeft}px`, top: `${popoverTop}px` }}
+          onMouseEnter={cancelClose}
+          onMouseLeave={scheduleClose}
+        >
+          <div className="md-citation-popover-meta">
+            <SourceFavicon domain={domain} title={title} />
+            <span className="md-citation-popover-domain">{domain.replace(/^www\./i, "")}</span>
+            {published ? <span className="md-citation-popover-date">{published}</span> : null}
+          </div>
+          <strong className="md-citation-popover-title">{title}</strong>
+          {excerpt ? <p className="md-citation-popover-excerpt">{excerpt}</p> : null}
+          <div className="md-citation-popover-actions">
+            {citationNo && onOpenSource ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setPopoverRect(null);
+                  onOpenSource(index);
+                }}
+              >
+                查看完整来源
+              </button>
+            ) : (
+              <a href={href} target="_blank" rel="noreferrer">
+                <span>打开原文</span>
+                <ExternalLink size={12} aria-hidden="true" />
+              </a>
+            )}
+          </div>
+        </div>,
+        document.body
+      ) : null}
+    </>
   );
 }
 
@@ -143,6 +253,11 @@ function MarkdownLinkRenderer({ children, href }: { children?: ReactNode; href?:
 function MarkdownSpanRenderer({ node, children, ...props }: ComponentPropsWithoutRef<"span"> & ExtraProps) {
   const { localEvidence, streaming } = useContext(MarkdownRenderContext);
   const citationLoaders = useContext(LocalCitationContext);
+  const mathExpr = node?.properties?.["data-math-expr"];
+  if (typeof mathExpr === "string") {
+    const mathDisplay = node?.properties?.["data-math-display"] === "block" ? "block" : "inline";
+    return <MathExpression expr={mathExpr} display={mathDisplay} streaming={streaming} />;
+  }
   const citationId = node?.properties?.["data-local-citation"];
   if (typeof citationId !== "string") return <span {...props}>{children}</span>;
   const evidence = localEvidence.find(item => item.citation_id === citationId);
@@ -220,6 +335,14 @@ function diffLineKinds(lines: string[], language: string): (DiffLineKind | undef
   });
 }
 
+function buildSandboxSrcDoc(source: string, lang: string): string {
+  if (lang === "svg") {
+    return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:12px;min-height:100%;box-sizing:border-box;display:grid;place-items:center;background:#fff;}svg{max-width:100%;height:auto;}</style></head><body>${source}</body></html>`;
+  }
+  if (/<!doctype\s+html|<html[\s>]/i.test(source)) return source;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:12px;font-family:system-ui,-apple-system,sans-serif;}</style></head><body>${source}</body></html>`;
+}
+
 function MarkdownPreRenderer({
   children,
   node: _node,
@@ -233,13 +356,31 @@ function MarkdownPreRenderer({
   const source = childrenToText(child?.props.children ?? children);
   const language = child?.props.className?.match(/language-([^\s]+)/)?.[1] ?? "代码";
   const [expanded, setExpanded] = useState(false);
+  const [wrapped, setWrapped] = useState(false);
+  const [previewMode, setPreviewMode] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState("");
   const copyRequest = useRef(0);
   useEffect(() => {
     setCopyFeedback("");
+    setPreviewMode(false);
     return () => { copyRequest.current++; };
   }, [source]);
   const { streaming } = useContext(MarkdownRenderContext);
+  const trimmedSource = source.replace(/\n$/, "");
+  const lines = source ? trimmedSource.split("\n") : [];
+  const kinds = diffLineKinds(lines, language);
+  const canHighlight = !streaming && kinds.length === 0 && lines.length > 0 && lines.length <= 1000 && normalizeHighlightLanguage(language) !== null;
+  const highlightKey = `${language}\0${trimmedSource}`;
+  const [highlighted, setHighlighted] = useState<{ key: string; lines: string[] } | null>(null);
+  useEffect(() => {
+    if (!canHighlight) return;
+    let cancelled = false;
+    void highlightCodeLines(trimmedSource, language).then((result) => {
+      if (!cancelled && result) setHighlighted({ key: highlightKey, lines: result });
+    });
+    return () => { cancelled = true; };
+  }, [canHighlight, highlightKey, trimmedSource, language]);
+
   if (richBlock) return children;
 
   async function copyCode() {
@@ -266,24 +407,78 @@ function MarkdownPreRenderer({
     </div>;
   }
 
-  // Markdown adds a final LF to nonempty blocks. Remove only that separator for display numbering.
-  const lines = source ? source.replace(/\n$/, "").split("\n") : [];
-  const kinds = diffLineKinds(lines, language);
+  const activeHighlightedLines = highlighted && highlighted.key === highlightKey && highlighted.lines.length === lines.length
+    ? highlighted.lines
+    : null;
+  const previewLang = language.toLowerCase();
+  const isPreviewable = !streaming && kinds.length === 0 && (previewLang === "html" || previewLang === "htm" || previewLang === "svg");
+  const showPreview = isPreviewable && previewMode;
   const long = lines.length > 24;
-  return <div className="chat-code-block">
+  return <div className={`chat-code-block${showPreview ? " is-previewing" : ""}`}>
     <div className="chat-code-toolbar">
       <span className="chat-code-language">{kinds.length ? <GitCompareArrows size={15} aria-hidden="true" /> : <Code2 size={15} aria-hidden="true" />}{language === "代码" && kinds.length ? "diff" : language}</span>
       <div className="chat-code-actions">
+        {isPreviewable ? (
+          <button type="button" aria-pressed={previewMode} onClick={() => setPreviewMode((v) => !v)}>
+            {previewMode ? <Code2 size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
+            <span>{previewMode ? "查看源码" : "实时预览"}</span>
+          </button>
+        ) : null}
+        {!showPreview ? (
+          <button type="button" aria-pressed={wrapped} onClick={() => setWrapped((v) => !v)}>
+            <WrapText size={14} aria-hidden="true" />
+            <span>{wrapped ? "取消换行" : "自动换行"}</span>
+          </button>
+        ) : null}
         <button type="button" disabled={streaming} onClick={() => downloadText(source, codeFilename(language), "text/plain")}><Download size={14} aria-hidden="true" />下载代码</button>
         <button type="button" onClick={() => void copyCode()}>{copyFeedback === "已复制" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}{copyFeedback || "复制"}</button>
       </div>
     </div>
-    <pre {...props} tabIndex={0} aria-label="代码内容" className={long && !expanded && !streaming ? "chat-code-scroll is-collapsed" : "chat-code-scroll"}>
-      <code className={child?.props.className}>{lines.map((line, index) => <span key={index} className="chat-code-line" data-diff-kind={kinds[index]}><span className="chat-code-line-number" data-line-number={index + 1} aria-hidden="true" /><span className="chat-code-line-content">{line}{index < lines.length - 1 || source.endsWith("\n") ? "\n" : ""}</span></span>)}</code>
-    </pre>
-    {long && !streaming ? <button className="chat-code-expand" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}{expanded ? "收起代码" : `展开完整代码（${lines.length} 行）`}</button> : null}
+    {showPreview ? (
+      <div className="chat-code-preview-wrap">
+        <iframe
+          className="chat-code-preview-frame"
+          title={`${previewLang.toUpperCase()} 沙箱预览`}
+          sandbox="allow-scripts"
+          referrerPolicy="no-referrer"
+          srcDoc={buildSandboxSrcDoc(source, previewLang)}
+        />
+      </div>
+    ) : (
+      <>
+        <pre
+          {...props}
+          tabIndex={0}
+          aria-label="代码内容"
+          className={`chat-code-scroll${long && !expanded && !streaming ? " is-collapsed" : ""}${wrapped ? " is-wrapped" : ""}`}
+        >
+          <code className={child?.props.className}>{lines.map((line, index) => {
+            const trailing = index < lines.length - 1 || source.endsWith("\n") ? "\n" : "";
+            return (
+              <span key={index} className="chat-code-line" data-diff-kind={kinds[index]}>
+                <span className="chat-code-line-number" data-line-number={index + 1} aria-hidden="true" />
+                {activeHighlightedLines ? (
+                  <span
+                    className="chat-code-line-content"
+                    dangerouslySetInnerHTML={{ __html: `${activeHighlightedLines[index]}${trailing}` }}
+                  />
+                ) : (
+                  <span className="chat-code-line-content">{line}{trailing}</span>
+                )}
+              </span>
+            );
+          })}</code>
+        </pre>
+        {long && !streaming ? <button className="chat-code-expand" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}{expanded ? "收起代码" : `展开完整代码（${lines.length} 行）`}</button> : null}
+      </>
+    )}
     <span className="sr-only" role="status">{copyFeedback}</span>
   </div>;
+}
+
+function MarkdownTableRenderer({ node: _node, ...props }: ComponentPropsWithoutRef<"table"> & ExtraProps) {
+  const { streaming } = useContext(MarkdownRenderContext);
+  return <MarkdownTable streaming={streaming} {...props} />;
 }
 
 const MARKDOWN_COMPONENTS: Components = {
@@ -298,15 +493,19 @@ const MARKDOWN_COMPONENTS: Components = {
   code: MarkdownCodeRenderer,
   pre: MarkdownPreRenderer,
   img: MarkdownImage,
-  table: ({ node: _node, ...props }) => <div className="chat-table-scroll" role="region" aria-label="表格，支持横向滚动" tabIndex={0}><table {...props} /></div>,
+  table: MarkdownTableRenderer,
 };
 
 function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   const [failed, setFailed] = useState(false);
   const [localUrl, setLocalUrl] = useState("");
+  const [lightboxOpen, setLightboxOpen] = useState(false);
   const { imageLoader, allowRemoteImages = true } = useContext(MarkdownRenderContext);
   const local = Boolean(src && /^(?:assets|resources)\/[a-f0-9]{32}\.(png|jpg|webp)$/.test(src));
-  useEffect(() => setFailed(false), [src]);
+  useEffect(() => {
+    setFailed(false);
+    setLightboxOpen(false);
+  }, [src]);
   useEffect(() => {
     setLocalUrl("");
     if (!local || !src || !imageLoader) return;
@@ -318,17 +517,40 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
     }).catch(() => { if (!abort.signal.aborted) setFailed(true); });
     return () => { abort.abort(); if (url) URL.revokeObjectURL(url); };
   }, [src, local, imageLoader]);
-  if (local) return failed ? <span role="alert">图片读取失败</span> : localUrl ? <a className="chat-markdown-image" href={localUrl} target="_blank" rel="noopener noreferrer" title="查看原图"><img src={localUrl} alt={alt || "生成图片"} /></a> : <span role="status">正在读取图片…</span>;
+  if (local) {
+    if (failed) return <span role="alert">图片读取失败</span>;
+    if (!localUrl) return <span role="status">正在读取图片…</span>;
+    return (
+      <>
+        <button type="button" className="chat-markdown-image" title="点击放大预览" onClick={() => setLightboxOpen(true)}>
+          <img src={localUrl} alt={alt || "生成图片"} />
+        </button>
+        {lightboxOpen ? <MarkdownImageLightbox src={localUrl} alt={alt || "生成图片"} onClose={() => setLightboxOpen(false)} /> : null}
+      </>
+    );
+  }
   if (!allowRemoteImages) return <span role="alert">图片不属于文档资源清单</span>;
   if (!src || !/^https?:\/\//i.test(src)) return <span>{alt || "图片地址不可用"}</span>;
-  return <a className="chat-markdown-image" href={src} target="_blank" rel="noopener noreferrer" title="打开原图">
-    {failed ? <span>图片加载失败，打开原图{alt ? `：${alt}` : ""}</span> : <img src={src} alt={alt || "图片"} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />}
-  </a>;
+  if (failed) {
+    return (
+      <a className="chat-markdown-image" href={src} target="_blank" rel="noopener noreferrer" title="打开原图">
+        <span>图片加载失败，打开原图{alt ? `：${alt}` : ""}</span>
+      </a>
+    );
+  }
+  return (
+    <>
+      <button type="button" className="chat-markdown-image" title="点击放大预览" onClick={() => setLightboxOpen(true)}>
+        <img src={src} alt={alt || "图片"} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+      </button>
+      {lightboxOpen ? <MarkdownImageLightbox src={src} alt={alt || "图片"} onClose={() => setLightboxOpen(false)} /> : null}
+    </>
+  );
 }
 
 const EMPTY_SOURCES: WebSource[] = [];
 const EMPTY_EVIDENCE: LocalEvidence[] = [];
-const REMARK_PLUGINS = [remarkGfm, remarkLocalCitations];
+const REMARK_PLUGINS = [remarkGfm, remarkLocalCitations, remarkMathExpressions];
 const REFERENCE_LINK_PATTERN = /^ {0,3}\[[^\]]+\]:/m;
 const FENCE_OPEN_PATTERN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE_PATTERN = /^ {0,3}(`{3,}|~{3,})\s*$/;

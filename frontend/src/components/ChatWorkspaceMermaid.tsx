@@ -11,6 +11,7 @@ import {
 } from "react";
 import { ArrowDownUp, Code2, Download, Maximize2, Minimize2, Minus, Plus, RotateCcw } from "lucide-react";
 import "./ChatWorkspaceMermaid.css";
+import "./chat-rich-skeleton.css";
 
 const MIN_SCALE = 0.6;
 const MAX_SCALE = 2.0;
@@ -461,12 +462,28 @@ export function ChatWorkspaceMermaid({
       ) : null}
       <div
         ref={rootRef}
-        className={`chat-mermaid is-${status}${touchControlsOpen ? " is-controls-open" : ""}${fullscreen ? " is-fullscreen" : ""}`}
+        className={`chat-mermaid is-${streaming ? "pending" : status}${touchControlsOpen ? " is-controls-open" : ""}${fullscreen ? " is-fullscreen" : ""}`}
         style={fitCardStyle}
         data-testid="mermaid-diagram"
       >
         {streaming ? (
-          <div className="chat-mermaid-pending" role="status">图表生成中，完成后显示…</div>
+          <div className="chat-skeleton" data-skeleton="mermaid">
+            <div className="chat-skeleton-toolbar" aria-hidden="true">
+              <span className="chat-skeleton-shimmer chat-skeleton-pill" style={{ width: "64px" }} />
+              <span className="chat-skeleton-shimmer chat-skeleton-pill" style={{ width: "110px" }} />
+            </div>
+            <div className="chat-skeleton-mermaid-body" aria-hidden="true">
+              <span className="chat-skeleton-shimmer chat-skeleton-mermaid-node" />
+              <span className="chat-skeleton-mermaid-link" />
+              <div className="chat-skeleton-mermaid-branches">
+                <span className="chat-skeleton-shimmer chat-skeleton-mermaid-node" style={{ width: "92px" }} />
+                <span className="chat-skeleton-shimmer chat-skeleton-mermaid-node" style={{ width: "92px" }} />
+              </div>
+              <span className="chat-skeleton-mermaid-link" />
+              <span className="chat-skeleton-shimmer chat-skeleton-mermaid-node" />
+            </div>
+            <div className="chat-skeleton-status" role="status">图表生成中，完成后显示…</div>
+          </div>
         ) : (
           <>
             <div className="chat-mermaid-downloads">

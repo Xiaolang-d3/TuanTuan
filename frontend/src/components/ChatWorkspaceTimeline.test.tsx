@@ -24,10 +24,12 @@ it("renders streaming placeholder, vertical timeline, and invalid fallback", () 
     title: "推荐动线",
     items: [{ time: "08:00", title: "热力追踪", badge: "必玩", description: "建议早间体验" }]
   });
-  const { rerender } = render(<ChatWorkspaceTimeline source={source} streaming />);
+  const { container, rerender } = render(<ChatWorkspaceTimeline source={source} streaming />);
   expect(screen.getByRole("status")).toHaveTextContent("行程/步骤整理中");
+  expect(container.querySelector('[data-skeleton="timeline"]')).toBeInTheDocument();
 
   rerender(<ChatWorkspaceTimeline source={source} />);
+  expect(container.querySelector(".chat-timeline.is-ready")).toBeInTheDocument();
   expect(screen.getByText("推荐动线")).toBeVisible();
   expect(screen.getByText("08:00")).toBeVisible();
   expect(screen.getByText("热力追踪")).toBeVisible();

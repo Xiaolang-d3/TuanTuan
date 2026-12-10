@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { ChevronsDownUp, ChevronsUpDown, Maximize2, Minimize2, Minus, Plus, RotateCcw } from "lucide-react";
 import { collectExpandableIds, parseMermaidMindmap, type MindmapNode } from "./mindmap-source";
 import "./ChatWorkspaceMindmap.css";
+import "./chat-rich-skeleton.css";
 
 const minScale = 0.6;
 const maxScale = 1.8;
@@ -44,7 +45,21 @@ export function ChatWorkspaceMindmap({
   if (streaming) {
     return (
       <div className="chat-mindmap is-pending" data-testid="interactive-mindmap">
-        <div className="chat-mindmap-pending" role="status">思维导图生成中，完成后可展开查看…</div>
+        <div className="chat-skeleton" data-skeleton="mindmap">
+          <div className="chat-skeleton-toolbar" aria-hidden="true">
+            <span className="chat-skeleton-shimmer chat-skeleton-line" style={{ width: "160px" }} />
+            <span className="chat-skeleton-shimmer chat-skeleton-pill" style={{ width: "100px" }} />
+          </div>
+          <div className="chat-skeleton-mindmap-body" aria-hidden="true">
+            <span className="chat-skeleton-shimmer chat-skeleton-mermaid-node" style={{ width: "104px" }} />
+            <div className="chat-skeleton-mindmap-branches">
+              <span className="chat-skeleton-shimmer chat-skeleton-pill" style={{ width: "120px" }} />
+              <span className="chat-skeleton-shimmer chat-skeleton-pill" style={{ width: "148px" }} />
+              <span className="chat-skeleton-shimmer chat-skeleton-pill" style={{ width: "110px" }} />
+            </div>
+          </div>
+          <div className="chat-skeleton-status" role="status">思维导图生成中，完成后可展开查看…</div>
+        </div>
       </div>
     );
   }

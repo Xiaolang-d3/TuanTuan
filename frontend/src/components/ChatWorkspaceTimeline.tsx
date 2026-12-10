@@ -1,5 +1,6 @@
 import { useState } from "react";
 import "./ChatWorkspaceTimeline.css";
+import "./chat-rich-skeleton.css";
 
 export type TimelineItem = {
   time?: string;
@@ -99,7 +100,21 @@ export function ChatWorkspaceTimeline({
   if (streaming) {
     return (
       <div className="chat-timeline is-pending" data-testid="chat-timeline">
-        <div className="chat-timeline-pending" role="status">行程/步骤整理中…</div>
+        <div className="chat-skeleton-timeline" data-skeleton="timeline">
+          <span className="chat-skeleton-shimmer chat-skeleton-line" style={{ width: "148px" }} aria-hidden="true" />
+          <div className="chat-skeleton-timeline-rows" aria-hidden="true">
+            {[0, 1, 2].map((index) => (
+              <div className="chat-skeleton-timeline-row" key={index}>
+                <span className="chat-skeleton-shimmer chat-skeleton-timeline-dot" />
+                <div className="chat-skeleton-timeline-card">
+                  <span className="chat-skeleton-shimmer chat-skeleton-line" style={{ width: "42%" }} />
+                  <span className="chat-skeleton-shimmer chat-skeleton-line" style={{ width: "78%" }} />
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="chat-skeleton-status" role="status">行程/步骤整理中…</div>
+        </div>
       </div>
     );
   }
