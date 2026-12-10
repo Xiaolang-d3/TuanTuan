@@ -123,6 +123,26 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
   );
   const projectContext = props.conversations.find(conversation => conversation.id === conversationId)?.project_context;
   const clarification = clarificationFromAgent(props.latestAgent);
+  const onOpenModelSettingsRef = useRef(props.onOpenModelSettings);
+  onOpenModelSettingsRef.current = props.onOpenModelSettings;
+  const handleOpenModelSettings = useCallback(() => { onOpenModelSettingsRef.current?.(); }, []);
+  const closeConversationList = useCallback(() => { setConversationListOpen(false); }, []);
+  const presentationRefreshSignal = useMemo(() => (
+    props.messages.reduce(
+      (count, message) => count + (message.payload?.agent?.events?.filter(
+        event => event.tool_name === "create_presentation" && event.status === "done"
+      ).length ?? 0),
+      0,
+    )
+  ), [props.messages]);
+  const prevReviewAttachmentsRef = useRef<ChatAttachment[]>([]);
+  const reviewAttachments = useMemo(() => {
+    const next = [...props.messages.flatMap(message => message.payload?.attachments ?? []), ...pendingAttachments];
+    const prev = prevReviewAttachmentsRef.current;
+    if (next.length === prev.length && next.every((item, index) => item === prev[index])) return prev;
+    prevReviewAttachmentsRef.current = next;
+    return next;
+  }, [props.messages, pendingAttachments]);
   const attachmentTransferActions = useMemo<AttachmentTransferActions | null>(() => {
     if (!props.onSaveAttachmentToFiles) return null;
     return {
@@ -208,8 +228,8 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           modelFeedback={hasConversationContent ? modelFeedback : null}
           imageProposals={props.imageProposals}
         >
-          {presentationService && conversationId ? <PresentationChat service={presentationService} conversationId={conversationId} request={pptSelected && !quickMode ? 1 : 0} visible={props.visible ?? true} hideStoredForm={quickMode} modelScope={modelScope} disabled={Boolean(props.modelSelectionBusy)} submittedJob={submittedJob} onReuseQuick={reuseQuickPpt} onContentChange={handlePresentationContentChange} onOpenModelSettings={() => props.onOpenModelSettings?.()} /> : null}
-          {props.documentReviewService && conversationId ? <DocumentReviewPanel service={props.documentReviewService} conversationId={conversationId} attachments={[...props.messages.flatMap(message => message.payload?.attachments ?? []), ...pendingAttachments]} onContentChange={handleReviewContentChange} /> : null}
+          {presentationService && conversationId ? <PresentationChat service={presentationService} conversationId={conversationId} request={pptSelected && !quickMode ? 1 : 0} refreshSignal={presentationRefreshSignal} visible={props.visible ?? true} hideStoredForm={quickMode} modelScope={modelScope} disabled={Boolean(props.modelSelectionBusy)} submittedJob={submittedJob} onReuseQuick={reuseQuickPpt} onContentChange={handlePresentationContentChange} onOpenModelSettings={handleOpenModelSettings} /> : null}
+          {props.documentReviewService && conversationId ? <DocumentReviewPanel service={props.documentReviewService} conversationId={conversationId} attachments={reviewAttachments} onContentChange={handleReviewContentChange} /> : null}
         </ChatThread>
         <ChatComposer
           {...props}
@@ -245,7 +265,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           currentConversationId={conversationId}
           busy={props.conversationBusy}
           open={conversationListOpen}
-          onClose={() => setConversationListOpen(false)}
+          onClose={closeConversationList}
           onSelect={props.onSelectConversation}
           onCreate={props.onCreateConversation}
           onRename={props.onRenameConversation}

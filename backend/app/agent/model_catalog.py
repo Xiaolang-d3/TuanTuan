@@ -14,7 +14,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from .. import chatgpt_subscription as subscription
-from ..db import db_write_version
+from ..db import db_domain_version
 from ..workspace import resolve_db_path
 from ..model_connection import normalize_api_root, resolve_model_connection
 from ..model_protocol import model_protocol_candidates, model_protocol_for_profile, PROTOCOL_LABELS, connection_protocol_label, normalize_detected_protocol, normalize_model_protocol, resolve_model_protocol
@@ -172,7 +172,7 @@ def _ensure_catalog(db_path) -> None:
     key = str(resolved.resolve())
     with settings._settings_lock(db_path):
         ident = _catalog_file_identity(resolved)
-        write_ver = db_write_version(resolved)
+        write_ver = db_domain_version("settings", resolved)
         if ident is not None and _ENSURED_CATALOGS.get(key) == (*ident, write_ver):
             return
         with connect(db_path) as conn:
@@ -190,12 +190,12 @@ def _ensure_catalog(db_path) -> None:
                     settings._credential(row, db_path)
                 new_ident = _catalog_file_identity(resolved)
                 if new_ident is not None:
-                    _ENSURED_CATALOGS[key] = (*new_ident, db_write_version(resolved))
+                    _ENSURED_CATALOGS[key] = (*new_ident, db_domain_version("settings", resolved))
                 return
             if not str(row.get("model_name") or "").strip():
                 new_ident = _catalog_file_identity(resolved)
                 if new_ident is not None:
-                    _ENSURED_CATALOGS[key] = (*new_ident, db_write_version(resolved))
+                    _ENSURED_CATALOGS[key] = (*new_ident, db_domain_version("settings", resolved))
                 return
         row = settings._initialize_connection(db_path)
         if not has_policy:
@@ -208,12 +208,12 @@ def _ensure_catalog(db_path) -> None:
                     settings._credential(row, db_path)
                 new_ident = _catalog_file_identity(resolved)
                 if new_ident is not None:
-                    _ENSURED_CATALOGS[key] = (*new_ident, db_write_version(resolved))
+                    _ENSURED_CATALOGS[key] = (*new_ident, db_domain_version("settings", resolved))
                 return
         if not str(row.get("model_name") or "").strip():
             new_ident = _catalog_file_identity(resolved)
             if new_ident is not None:
-                _ENSURED_CATALOGS[key] = (*new_ident, db_write_version(resolved))
+                _ENSURED_CATALOGS[key] = (*new_ident, db_domain_version("settings", resolved))
             return
         key_secret, _, _ = settings._credential(row, db_path)
         row = settings._row(db_path)
@@ -238,7 +238,7 @@ def _ensure_catalog(db_path) -> None:
             conn.execute("INSERT OR IGNORE INTO model_routing_policy (id, version, payload_json) VALUES (1, 1, '{}')")
         new_ident = _catalog_file_identity(resolved)
         if new_ident is not None:
-            _ENSURED_CATALOGS[key] = (*new_ident, db_write_version(resolved))
+            _ENSURED_CATALOGS[key] = (*new_ident, db_domain_version("settings", resolved))
 
 
 def get_model_catalog(db_path: str | Path | None = None) -> dict[str, Any]:
@@ -879,7 +879,7 @@ def public_default_agent_settings(db_path: str | Path | None = None) -> dict[str
     env_sig = (secret_backend_name(), secret_storage_writable(), env("TUANTUAN_DEPLOYMENT_MODE", "local"), protocol_cache_version())
     with settings._settings_lock(db_path):
         ident = _catalog_file_identity(resolved)
-        write_ver = db_write_version(resolved)
+        write_ver = db_domain_version("settings", resolved)
         cached = _PUBLIC_SETTINGS_CACHE.get(key)
         # Tier 1：文件身份、库写版本号与环境签名均未变且非动态凭据时直接命中内存。
         if (
@@ -952,7 +952,7 @@ def public_default_agent_settings(db_path: str | Path | None = None) -> dict[str
             if static_secret and new_ident is not None:
                 _store_public_settings_cache(key, {
                     "ident": new_ident,
-                    "write_ver": db_write_version(resolved),
+                    "write_ver": db_domain_version("settings", resolved),
                     "env_sig": env_sig,
                     "row_sig": None,
                     "static_secret": True,
@@ -968,7 +968,7 @@ def public_default_agent_settings(db_path: str | Path | None = None) -> dict[str
         static_secret = secret_ref not in {settings._ENVIRONMENT_REF, subscription.AUTH_KIND, ""} and not secret_ref.startswith(("memory:", "legacy:"))
         row_sig = _settings_row_signature(row, joined, env_sig)
         new_ident = _catalog_file_identity(resolved)
-        current_write_ver = db_write_version(resolved)
+        current_write_ver = db_domain_version("settings", resolved)
         if static_secret and cached is not None and cached["static_secret"] and cached.get("row_sig") == row_sig:
             cached["ident"] = new_ident
             cached["write_ver"] = current_write_ver

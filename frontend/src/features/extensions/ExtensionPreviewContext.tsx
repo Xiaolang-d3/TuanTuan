@@ -30,7 +30,7 @@ function useExtensionState(apiBase?: string, accessToken?: string) {
     catch (caught) { setError(caught instanceof Error ? caught.message : "扩展操作失败"); throw caught; }
     finally { setBusy(false); }
   }
-  return {
+  return useMemo(() => ({
     items, connections, loading, busy, error, execution, executionReason: execution?.reason ?? "", isPreview: !service,
     activityService: service?.activity,
     presentationService: service?.presentations,
@@ -67,7 +67,7 @@ function useExtensionState(apiBase?: string, accessToken?: string) {
       if (service) { await mutate(() => service.removeConnection(id)); return; }
       setConnections((current) => current.filter((item) => item.id !== id));
     }
-  };
+  }), [items, connections, loading, busy, error, execution, service, store, refresh]);
 }
 const PreviewContext = createContext<ReturnType<typeof useExtensionState> | null>(null);
 export function ExtensionPreviewProvider({ children, apiBase, accessToken }: { children: ReactNode; apiBase?: string; accessToken?: string }) {

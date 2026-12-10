@@ -140,6 +140,16 @@ it("polls restored active tasks promptly instead of waiting for the idle interva
   expect(service.list).toHaveBeenCalledTimes(2);
 });
 
+it("stops polling once a conversation has no active presentation jobs", async () => {
+  vi.useFakeTimers();
+  const service = fixture([]);
+  render(view(service));
+  await act(async () => { await Promise.resolve(); });
+  expect(service.list).toHaveBeenCalledTimes(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(service.list).toHaveBeenCalledTimes(1);
+});
+
 it.each([3, 4])("discards a delayed status read at revision %i after a newer poll", async revision => {
   const early = { ...waiting, status: "running" as const, confirmation_required: false, stage: "page_1_ready", revision: 3 };
   const latest = { ...early, stage: "page_3_ready", revision: 4 };
@@ -384,4 +394,24 @@ it("pauses polling when hidden or document is hidden, aborts in-flight poll, and
     if (originalVisibilityState) Object.defineProperty(document, "visibilityState", originalVisibilityState);
     else Reflect.deleteProperty(document, "visibilityState");
   }
+});
+
+it("stops idle polling when empty and wakes up immediately when refreshSignal increments", async () => {
+  vi.useFakeTimers();
+  const service = fixture([]);
+  const viewProps = (refreshSignal?: number) => (
+    <PresentationChat service={service as unknown as PresentationService} conversationId={1} request={0} refreshSignal={refreshSignal} onOpenModelSettings={vi.fn()} />
+  );
+  const rendered = render(viewProps(0));
+  await act(async () => { await Promise.resolve(); });
+  expect(service.list).toHaveBeenCalledTimes(1);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+  expect(service.list).toHaveBeenCalledTimes(1);
+
+  service.list.mockResolvedValueOnce({ jobs: [{ ...waiting, status: "queued", confirmation_required: false }], next_cursor: null });
+  rendered.rerender(viewProps(1));
+  await act(async () => { await Promise.resolve(); });
+  expect(service.list).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("heading", { name: "季度复盘" })).toBeVisible();
 });

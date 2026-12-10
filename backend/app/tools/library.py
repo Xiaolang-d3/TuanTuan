@@ -21,7 +21,7 @@ from ..library.sources import SOURCE_TYPE, get_source
 from ..library.evidence import bounded_evidence_data, evidence_for_target
 from ..agent.citations import LOCAL_CITATION_GUIDANCE
 from ..documents.blocks import DocumentTarget
-from ..db import connect, db_write_version
+from ..db import connect, db_domain_version
 from ..workspace import resolve_db_path
 from .base import ToolContext
 from .errors import tool_error_boundary
@@ -54,7 +54,7 @@ def _cached_search_knowledge(
             allow_unversioned=allow_unversioned,
         )
     resolved_path = str(resolve_db_path(db_path))
-    version = db_write_version(db_path)
+    version = db_domain_version("library", db_path)
     key = (
         resolved_path,
         version,
@@ -79,9 +79,8 @@ def _cached_search_knowledge(
         relevant_only=relevant_only,
         allow_unversioned=allow_unversioned,
     )
-    post_version = db_write_version(db_path)
-    # search_knowledge 在有 source_filters 时会写入临时表，使本次 connect 自身推进一次写版本号。
-    if post_version == version or (bool(source_filters) and post_version == version + 1):
+    post_version = db_domain_version("library", db_path)
+    if post_version == version:
         store_key = (key[0], post_version, *key[2:])
         with _search_cache_lock:
             _search_cache[store_key] = copy.deepcopy(results)
@@ -221,19 +220,25 @@ class SearchLibraryTool:
             for item in matches
         ]
         evidence, legacy = [], []
+        resolve_cache: dict[tuple[Any, ...], Any] = {}
+        source_cache: dict[int, dict[str, Any]] = {}
         for item in matches:
             meta = item.get("metadata") or {}
             try:
                 if item.get("source_type") == ATTACHMENT_SOURCE_TYPE:
-                    card = evidence_for_target(DocumentTarget(source_kind="attachment", attachment_id=str(item["source_id"]), source_revision=meta["source_revision"]),
-                                               meta["block_id"], self._db_path, conversation_id=context.conversation_id)
+                    card = evidence_for_target(
+                        DocumentTarget(source_kind="attachment", attachment_id=str(item["source_id"]), source_revision=meta["source_revision"]),
+                        meta["block_id"], self._db_path, conversation_id=context.conversation_id, resolve_cache=resolve_cache,
+                    )
                     if card["excerpt"] == item["content"]:
                         evidence.append(card)
                     continue
                 source_id = int(item["source_id"])
                 if project_sources is not None and source_id not in project_sources:
                     continue
-                source = get_source(source_id, self._db_path)
+                if source_id not in source_cache:
+                    source_cache[source_id] = get_source(source_id, self._db_path)
+                source = source_cache[source_id]
                 if not source["enabled"] or source["trashed_at"]:
                     continue
                 if not meta.get("source_revision") or not meta.get("block_id"):
@@ -241,7 +246,10 @@ class SearchLibraryTool:
                     if item["content"] and item["content"] in view:
                         legacy.append({"id": item["id"], "source_id": item["source_id"], "title": source["title"][:200], "content": item["content"], "precise": False})
                     continue
-                card = evidence_for_target(DocumentTarget(source_kind="library", source_id=source_id, source_revision=meta["source_revision"]), meta["block_id"], self._db_path, conversation_id=context.conversation_id)
+                card = evidence_for_target(
+                    DocumentTarget(source_kind="library", source_id=source_id, source_revision=meta["source_revision"]),
+                    meta["block_id"], self._db_path, conversation_id=context.conversation_id, resolve_cache=resolve_cache,
+                )
                 if source["source_revision"] == meta["source_revision"] and card["excerpt"] == item["content"]:
                     evidence.append(card)
             except (ValueError, KeyError):

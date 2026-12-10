@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { FileSliders, X } from "lucide-react";
 import { isPresentationActive, PresentationJobCard } from "./PresentationJobCard";
 import type { PresentationCapabilities, PresentationJob, PresentationService } from "./presentation-service";
@@ -12,15 +12,15 @@ const briefExamples = [
   { label: "知识分享", template: "面向初学者介绍【请填写分享主题】，重点解释【请填写核心概念】，再给出应用场景与练习建议。", previous: "面向初学者制作一份知识分享，先解释核心概念，再给出应用场景与练习建议。" }
 ];
 
-type Props = { service: PresentationService; conversationId: number; request: number; visible?: boolean; modelScope?: string; disabled?: boolean; hideStoredForm?: boolean; submittedJob?: PresentationJob; onReuseQuick?: (job: PresentationJob) => void; onOpenModelSettings: () => void; onContentChange?: (conversationId: number, hasContent: boolean) => void };
+type Props = { service: PresentationService; conversationId: number; request: number; refreshSignal?: number; visible?: boolean; modelScope?: string; disabled?: boolean; hideStoredForm?: boolean; submittedJob?: PresentationJob; onReuseQuick?: (job: PresentationJob) => void; onOpenModelSettings: () => void; onContentChange?: (conversationId: number, hasContent: boolean) => void };
 function isDocumentVisible() {
   return typeof document === "undefined" || (!document.hidden && document.visibilityState !== "hidden");
 }
 // The keyed inner component drops all draft, preview and request state on scope changes.
-export function PresentationChat(props: Props) {
+export const PresentationChat = memo(function PresentationChat(props: Props) {
   return <ConversationPresentations key={props.conversationId} {...props} />;
-}
-function ConversationPresentations({ service, conversationId, request, visible = true, modelScope, disabled, hideStoredForm, submittedJob, onReuseQuick, onOpenModelSettings, onContentChange }: Props) {
+});
+function ConversationPresentations({ service, conversationId, request, refreshSignal = 0, visible = true, modelScope, disabled, hideStoredForm, submittedJob, onReuseQuick, onOpenModelSettings, onContentChange }: Props) {
   const drafts = presentationDrafts(service);
   const initialDraft = useRef(drafts.get(conversationId));
   const [jobs, setJobs] = useState<PresentationJob[]>([]);
@@ -67,14 +67,16 @@ function ConversationPresentations({ service, conversationId, request, visible =
   }, [retryJob, retryTarget]);
   useEffect(() => { onContentChange?.(conversationId, formVisible || jobs.length > 0 || Boolean(readError)); }, [conversationId, formVisible, jobs.length, readError, onContentChange]);
   const merge = useCallback((incoming: PresentationJob[]) => {
-    if (!mounted.current) return;
+    if (!mounted.current || incoming.length === 0) return;
     setJobs(previous => {
+      let changed = false;
       const values = new Map(previous.map(job => [job.id, job]));
       for (const next of incoming) {
         if (next.conversation_id !== conversationId) continue;
         const old = values.get(next.id);
-        if (!old || next.revision > old.revision) values.set(next.id, next);
+        if (!old || next.revision > old.revision) { values.set(next.id, next); changed = true; }
       }
+      if (!changed) return previous;
       return [...values.values()].sort((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? "") || a.id.localeCompare(b.id));
     });
   }, [conversationId]);
@@ -108,11 +110,13 @@ function ConversationPresentations({ service, conversationId, request, visible =
       } catch (caught) {
         if (!controller.signal.aborted) setReadError(caught instanceof Error ? caught.message : "PPT 任务读取失败，请重试。");
       }
-      if (!controller.signal.aborted) timer = setTimeout(() => void poll(), receivedActive || jobsRef.current.some(isPresentationActive) ? 2000 : 10000);
+      if (!controller.signal.aborted && (receivedActive || jobsRef.current.some(isPresentationActive))) {
+        timer = setTimeout(() => void poll(), 2000);
+      }
     }
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [service, conversationId, merge, refresh, pollingActive]);
+  }, [service, conversationId, merge, refresh, refreshSignal, pollingActive]);
   useEffect(() => {
     if (!formVisible) return;
     const controller = new AbortController();

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApiClient } from "../../api/client";
 import { appRouteHash, parseAppHash } from "../../routing";
@@ -77,7 +77,7 @@ describe("TaskCenter", () => {
     </ExtensionPreviewProvider>);
     const approve = await screen.findByRole("button", { name: "确认继续" });
     const detail = screen.getByRole("group", { name: "任务详情" });
-    expect(detail).toHaveFocus();
+    await waitFor(() => expect(detail).toHaveFocus());
     expect(within(detail).getByText(job.prompt)).toBeVisible();
     expect(screen.getByRole("button", { name: /目标任务/, pressed: true })).toBeVisible();
     expect(screen.getByRole("button", { name: /另一份演示文稿/, pressed: false })).toBeVisible();

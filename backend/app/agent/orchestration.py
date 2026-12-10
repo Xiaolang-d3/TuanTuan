@@ -62,8 +62,54 @@ SIMPLE_CONVERSATION_MESSAGES = frozenset(
         "感谢",
         "测试",
         "test",
+        "早安",
+        "午安",
+        "你好呀",
+        "您好呀",
+        "哈喽",
+        "hello there",
+        "hi there",
+        "thanks",
+        "thank you",
+        "thx",
+        "不客气",
+        "辛苦了",
+        "没事了",
     }
 )
+
+_DIRECT_TEXT_EXCLUDE_WORDS = (
+    "图", "画", "海报", "照片", "壁纸", "插画", "封面", "logo", "视频",
+    "简报", "报告", "简历", "资料", "笔记", "知识库", "文档", "文件",
+    "附件", "邮件", "讨论", "社区", "链接", "http", "对比", "比较", "价格",
+    "行情", "今天", "今年", "最新", "近期", "新闻", "联网", "网上",
+)
+_DIRECT_TEXT_TRANSLATION = re.compile(
+    r"^(?:请\s*)?(?:帮我|给我)?(?:把(?:下面|以下|这段|这句)?)?(?:翻译|译成|译为|中译英|英译中)"
+)
+_DIRECT_TEXT_CODE = re.compile(
+    r"^(?:请\s*)?(?:帮我|给我)?(?:用\s*[A-Za-z0-9+#.-]+\s*)?(?:写一个|写一段|实现一个|修复这段|优化这段|重构这段|格式化这段|转成\s*JSON|解析这段)"
+    r".*(?:代码|函数|脚本|正则|sql|json|yaml|typescript|javascript|python|golang|go语言|rust|java|css|html)",
+    re.IGNORECASE | re.DOTALL,
+)
+_DIRECT_TEXT_ARITHMETIC = re.compile(r"^[0-9\s+\-*/().,^%=?？]+$")
+
+
+def _is_unambiguous_direct_text(content: str) -> bool:
+    """识别无需调用模型分类的明确纯文本请求（代码操作、显式翻译、纯算式）。"""
+    text = (content or "").strip()
+    if not text or requests_private_library(text) or requests_public_web(text) or forbids_public_web(text):
+        return False
+    lowered = text.casefold()
+    if any(word in lowered for word in _DIRECT_TEXT_EXCLUDE_WORDS):
+        return False
+    if _DIRECT_TEXT_TRANSLATION.match(text) or _DIRECT_TEXT_CODE.match(text):
+        return True
+    return bool(
+        _DIRECT_TEXT_ARITHMETIC.match(text)
+        and any(ch.isdigit() for ch in text)
+        and any(op in text for op in "+-*/^%")
+    )
 
 
 def detect_kind(content: str) -> str:
@@ -122,7 +168,7 @@ def route_task(
     )
 
 
-def should_classify_kind(route: TaskRoute, content: str) -> bool:
+def should_classify_kind(route: TaskRoute, content: str, *, has_context: bool = False) -> bool:
     """Understand open tasks and creation requests with unspecified sources."""
     if requests_writing_output(content) and route.kind in {"web_search", "library_search", "library_update"}:
         # 内容来源和知识操作可能只是交付物的一部分。
@@ -135,6 +181,8 @@ def should_classify_kind(route: TaskRoute, content: str) -> bool:
         return False
     normalized = (content or "").strip().lower().rstrip("!！?？。,. ")
     if not normalized or normalized in SIMPLE_CONVERSATION_MESSAGES:
+        return False
+    if not has_context and route.kind == "conversation" and _is_unambiguous_direct_text(content):
         return False
     return True
 
@@ -344,12 +392,12 @@ def planner_prompt(
 {tool_lines}
 
 返回且只返回 JSON：
-{{"goal":"一句话目标","expected_output":"要交付的具体结果","success_criteria":["可检查的完成条件"],"steps":[{{"id":"step-1","tool_name":"工具名","title":"要取得什么证据及用途","expected_result":"足以核对的结果","depends_on":[]}}]}}
+{{"goal":"一句话目标","expected_output":"要交付的具体结果","success_criteria":["可检查的完成条件"],"steps":[{{"id":"step-1","tool_name":"工具名","title":"要取得什么证据及用途","search_query":"公开搜索或知识库检索时的直接检索词（可选）","expected_result":"足以核对的结果","depends_on":[]}}]}}
 规则：先明确范围、信息来源与交付物；按依赖顺序排列，depends_on 只能引用在前面的步骤 ID；不必使用所有工具；不得添加未列出的工具；不要输出思维过程。用户此次的明确要求优先于记忆中的默认偏好。
 公开研究应区分事实数据与社区个体讨论，核对来源；涉及用户要求的时效性时核对时间；私人资料仅在用户要求时使用。
 交付物和完成条件不得超出用户原始目标。普通推荐先筛选少量相关候选，不自行要求覆盖所有分类、逐项核实更新时间或星标数量；缺失的次要信息可标注未核实。
 每次补查应对应一个会影响结论的具体证据缺口；已有证据足以回答时立即汇总，不为增加来源数量持续搜索。
-为每个必要的公开搜索步骤提供 search_query，填写可直接检索且彼此不同的查询词。仅在额外条件成立时才需要的搜索步骤省略 search_query，由证据复核决定是否执行。
+为每个必要的公开搜索或知识库检索步骤提供 search_query，填写可直接检索且彼此不同的查询词；若存在关键歧义须先向用户澄清，或仅在额外条件成立时才需要该步骤，则省略 search_query，由后续核对或工具执行阶段决定。
 检索无结果或不相关时应调整查询或使用其他已授权来源，不能把工具调用成功当作目标已完成。"""
 
 
@@ -400,7 +448,7 @@ def parse_plan(
                 expected_result=str(item.get("expected_result") or "")[:240] if review_task else "",
                 depends_on=item.get("depends_on", []) if review_task else [],
                 search_query=item["search_query"].strip()[:500]
-                if review_task and tool_name == "search_public_web" and isinstance(item.get("search_query"), str) else "",
+                if review_task and tool_name in {"search_public_web", "search_library"} and isinstance(item.get("search_query"), str) else "",
                 title=str(item.get("title") or policy.title)[:100],
                 tool_name=tool_name,
                 risk=policy.risk,

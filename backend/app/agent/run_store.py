@@ -244,13 +244,26 @@ class AgentRunStore:
         run_id: str,
         snapshot: AgentRunSnapshot,
     ) -> None:
-        existing = self.get_run(run_id)
-        original_options = existing.get("web_search_options") if existing is not None else None
-        snapshot = snapshot.model_copy(update={
-            "model_selection": internal_model_selection(snapshot.model_selection),
-            "web_search_options": original_options or snapshot.web_search_options,
-        })
         with connect(self._db_path) as conn:
+            row = conn.execute(
+                "SELECT CASE WHEN json_valid(checkpoint_json) THEN json_extract(checkpoint_json, '$.web_search_options') END, "
+                "CASE WHEN json_valid(result_json) THEN json_extract(result_json, '$.snapshot.web_search_options') END "
+                "FROM agent_execution_runs WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            raw_options = row[0] if row and row[0] is not None else (row[1] if row and row[1] is not None else None)
+            original_options = None
+            if raw_options is not None:
+                try:
+                    parsed = json.loads(raw_options) if isinstance(raw_options, str) else raw_options
+                except (TypeError, ValueError):
+                    parsed = None
+                if parsed is not None:
+                    original_options = web_search_options_from_payload({"web_search_options": parsed})
+            snapshot = snapshot.model_copy(update={
+                "model_selection": internal_model_selection(snapshot.model_selection),
+                "web_search_options": original_options or snapshot.web_search_options,
+            })
             updated = conn.execute(
                 """
                 UPDATE agent_execution_runs

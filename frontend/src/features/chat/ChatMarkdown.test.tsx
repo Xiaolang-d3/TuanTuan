@@ -110,3 +110,21 @@ it("memoizes MarkdownContent across parent rerenders with unchanged props and om
   view.rerender(<Parent tick={3} />);
   expect(mermaidRenderCount.count).toBe(1);
 });
+
+it("keeps completed blocks memoized and skips per-line code spans while streaming", () => {
+  mermaidRenderCount.count = 0;
+  const diagram = fenced("mermaid", ["graph TD", "A --> B"]);
+  const view = render(<MarkdownContent streaming>{`${diagram}\n\n第一段`}</MarkdownContent>);
+  expect(mermaidRenderCount.count).toBe(1);
+
+  view.rerender(<MarkdownContent streaming>{`${diagram}\n\n第一段继续补充`}</MarkdownContent>);
+  expect(mermaidRenderCount.count).toBe(1);
+
+  const code = fenced("ts", ["const a = 1;", "const b = 2;"]);
+  const codeView = render(<MarkdownContent streaming>{code}</MarkdownContent>);
+  expect(codeView.container.querySelectorAll(".chat-code-line")).toHaveLength(0);
+  expect(codeView.container.querySelector("pre code")?.textContent).toBe("const a = 1;\nconst b = 2;\n");
+
+  codeView.rerender(<MarkdownContent>{code}</MarkdownContent>);
+  expect(codeView.container.querySelectorAll(".chat-code-line")).toHaveLength(2);
+});

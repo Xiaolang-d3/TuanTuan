@@ -597,7 +597,10 @@ class AgentRuntime:
         from .memory.context import memory_context_messages
 
         presentation_workflow = (self._skill_context.get() or {}).get("id") == "ppt-master"
-        needs_classify = not presentation_workflow and (task_context is not None or should_classify_kind(route, routing_text))
+        needs_classify = not presentation_workflow and (
+            task_context is not None
+            or should_classify_kind(route, routing_text, has_context=bool(recent_user_context or document_targets))
+        )
         memory_task: asyncio.Task[list[AgentMessage]] | None = None
         memory_messages: list[AgentMessage] = []
         try:
@@ -975,6 +978,23 @@ class AgentRuntime:
             library_read_allowed=library_read_allowed,
         )
         self._apply_tool_surface(ctx)
+        if plan is not None and (plan.review_web_evidence or plan.review_task_evidence) and plan.steps:
+            first_step = plan.steps[0]
+            initial_query = first_step.search_query.strip()
+            # 规划阶段已给出明确首轮检索词时，直接复用首步调用以省去一轮多余的模型派发。
+            if first_step.status == "pending" and not first_step.depends_on and first_step.tool_name in ctx.executable_tools:
+                if plan.review_web_evidence and first_step.tool_name == SEARCH_TOOL_NAME and 2 <= len(initial_query) <= 500:
+                    ctx.task_initial_call = ToolCall(
+                        id=f"planned-initial-{first_step.id}",
+                        name=SEARCH_TOOL_NAME,
+                        arguments={"query": initial_query},
+                    )
+                elif plan.review_task_evidence and first_step.tool_name == "search_library" and 1 <= len(initial_query) <= 500:
+                    ctx.task_initial_call = ToolCall(
+                        id=f"planned-initial-{first_step.id}",
+                        name="search_library",
+                        arguments={"query": initial_query},
+                    )
         return await self._run_tool_loop(ctx, start_round=clarification_snapshot.rounds_used + 1 if clarification_snapshot else 1)
 
     async def _resume_run(

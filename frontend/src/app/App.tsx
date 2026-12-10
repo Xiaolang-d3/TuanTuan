@@ -3,10 +3,6 @@ import { useAgentPreferences } from "./useAgentPreferences";
 import { useConversationModels } from "./useConversationModels";
 import { ModelSettingsRoute } from "./ModelSettingsRoute";
 import { useTheme } from "../features/appearance/ThemeProvider";
-import { AppearanceSettingsPage } from "../features/settings/AppearanceSettingsPage";
-import { PersonalizationSettingsPage } from "../features/settings/PersonalizationSettingsPage";
-import { AgentKernelSettings } from "../features/settings/AgentKernelSettings";
-import { WeixinSettingsPage } from "../features/settings/WeixinSettingsPage";
 import { useWeixinBot } from '../features/chat/useWeixinBot';
 import { useWeixinStatus } from '../features/chat/useWeixinStatus';
 import { ExtensionPreviewProvider } from "../features/extensions/ExtensionPreviewContext";
@@ -16,8 +12,6 @@ import { downloadConversationMarkdown } from "../features/chat/conversationActio
 import { useImageEdits } from "../features/chat/useImageEdits";
 import { useChatRun } from "../features/chat/useChatRun";
 import { useConversationWebSearch } from "../features/chat/useConversationWebSearch";
-import { VideoPage, WorksPage } from "../features/product/ProductPages";
-import { ImageWorkspacePage } from "../features/product/ImageWorkspacePage";
 import { createImageStudioApi } from "../features/product/imageStudioApi";
 import { useLibrary } from "../features/library/useLibrary";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -29,22 +23,19 @@ import type { AuthUser, UpdateSession } from "../features/auth/session";
 import { AssistantSurface } from "../components/AssistantSurface";
 import { AIWorkspaceModules } from "../features/chat/AIWorkspaceModules";
 import { AppSidebar, type ProductNavKey } from "../components/AppSidebar";
-import { FirstRunGuide } from "../features/onboarding/FirstRunGuide";
 import { useFirstRun } from "../features/onboarding/useFirstRun";
 import { AppIdentityMenu } from "../components/AppIdentityMenu";
 import { AppTopBar } from "../components/AppTopBar";
 import { ActionButton } from "../components/ui/ActionButton";
 import { Dialog, DialogContent, DialogClose } from "../components/ui/Dialog";
-import { ConversationDialog } from "../components/ConversationDialog";
 import type { AttachmentConfig, ChatAttachment } from "../features/chat/types";
 import type { ArtifactManifest } from "../features/chat/result-types";
 import { CreationEntry } from "../features/home/CreationEntry";
 import { ComposerModelPicker } from "../features/chat/ComposerModelPicker";
 import { CreationRecordsPopover } from "../features/product/CreationRecords";
-import { TaskCenter, type TaskCenterView, type TaskSource } from "../features/product/TaskCenter";
-import { GlobalSearch, type SearchHit } from "../features/product/GlobalSearch";
+import type { TaskCenterView, TaskSource } from "../features/product/TaskCenter";
+import type { SearchHit } from "../features/product/GlobalSearch";
 import type { CreationRecord } from "../features/product/creationRecordsApi";
-import { ProjectsPage } from "../features/product/ProjectsPage";
 import { createProjectsApi, type Project, type ProjectItem } from "../features/product/projectsApi";
 import { pageMeta, topbarSectionForPage } from "../constants";
 import { createPagePrefetcher } from "../page-prefetch";
@@ -60,6 +51,7 @@ import "../styles/foundations.css";
 import "../AppStyles";
 
 const loadChatWorkspace = () => import("../components/ChatWorkspace");
+const loadAgUiClient = () => import("@ag-ui/client");
 
 const loadHomePage = () => import("../features/home/HomePage");
 
@@ -106,8 +98,56 @@ const MemorySettingsPage = lazy(() => loadMemorySettingsPage().then((module) => 
   default: module.MemorySettingsPage
 })));
 
+const AppearanceSettingsPage = lazy(() => import("../features/settings/AppearanceSettingsPage").then((module) => ({
+  default: module.AppearanceSettingsPage
+})));
+
+const PersonalizationSettingsPage = lazy(() => import("../features/settings/PersonalizationSettingsPage").then((module) => ({
+  default: module.PersonalizationSettingsPage
+})));
+
+const AgentKernelSettings = lazy(() => import("../features/settings/AgentKernelSettings").then((module) => ({
+  default: module.AgentKernelSettings
+})));
+
+const WeixinSettingsPage = lazy(() => import("../features/settings/WeixinSettingsPage").then((module) => ({
+  default: module.WeixinSettingsPage
+})));
+
+const VideoPage = lazy(() => import("../features/product/ProductPages").then((module) => ({
+  default: module.VideoPage
+})));
+
+const WorksPage = lazy(() => import("../features/product/ProductPages").then((module) => ({
+  default: module.WorksPage
+})));
+
+const ImageWorkspacePage = lazy(() => import("../features/product/ImageWorkspacePage").then((module) => ({
+  default: module.ImageWorkspacePage
+})));
+
+const ProjectsPage = lazy(() => import("../features/product/ProjectsPage").then((module) => ({
+  default: module.ProjectsPage
+})));
+
+const TaskCenter = lazy(() => import("../features/product/TaskCenter").then((module) => ({
+  default: module.TaskCenter
+})));
+
+const GlobalSearch = lazy(() => import("../features/product/GlobalSearch").then((module) => ({
+  default: module.GlobalSearch
+})));
+
+const FirstRunGuide = lazy(() => import("../features/onboarding/FirstRunGuide").then((module) => ({
+  default: module.FirstRunGuide
+})));
+
+const ConversationDialog = lazy(() => import("../components/ConversationDialog").then((module) => ({
+  default: module.ConversationDialog
+})));
+
 const pagePrefetcher = createPagePrefetcher({
-  chat: loadChatWorkspace,
+  chat: () => Promise.all([loadChatWorkspace(), loadAgUiClient()]),
   library: loadMyFilesView,
   account: () => Promise.all([loadSettingsWorkspace(), loadAccountSettingsPage()]),
   memory: () => Promise.all([loadSettingsWorkspace(), loadMemorySettingsPage()]),
@@ -303,13 +343,13 @@ export function App({
     return () => window.removeEventListener("keydown", focusComposer);
   }, []);
 
-  function toggleSidebar() {
+  const toggleSidebar = useCallback(() => {
     setSidebarCollapsed((current) => {
       const next = !current;
       window.localStorage.setItem(preferenceKey("tuantuan-sidebar", userEmail), next ? "collapsed" : "expanded");
       return next;
     });
-  }
+  }, [userEmail]);
 
   const hasLibrarySources = librarySources.some((source) => source.enabled && !source.trashed_at && source.parse_status === "ready");
   const readyLibrarySourceTitle = librarySources.find((source) => source.enabled && !source.trashed_at && source.parse_status === "ready")?.title ?? null;
@@ -442,8 +482,16 @@ export function App({
       homeCreation.claimAutoSendDraft(draft.id, sent);
       return draft;
     };
+    // 首页直发刚创建空会话时无需等待空历史拉取，直接发送以消除额外 RTT。
+    if (autoSendDraftRef.current?.conversationId === conversationId) {
+      const draft = claimAutoSend(true);
+      if (draft) {
+        void sendChatMessage(draft.content, [], [], draft.webSearch, undefined, undefined, conversationId);
+        return;
+      }
+    }
     Promise.all([
-      refreshChat(conversationId),
+      refreshChat(conversationId, () => currentConversationIdRef.current === conversationId),
     ]).then(() => {
       // 工作台直接发送的消息要等历史加载完成后再发，否则会被这次刷新覆盖。
       const draft = claimAutoSend(true);
@@ -488,6 +536,24 @@ export function App({
     } else navigateRoute({ section: "settings", page: "channels" });
   }
 
+  const openWeixinRef = useRef(openWeixinConversation);
+  openWeixinRef.current = openWeixinConversation;
+  const handleOpenWeixin = useCallback(() => { void openWeixinRef.current(); }, []);
+  const prefetchPage = useCallback((page: Parameters<typeof pagePrefetcher.prefetch>[0]) => {
+    void pagePrefetcher.prefetch(page);
+  }, []);
+  const goHome = useCallback(() => {
+    navigateRouteRef.current({ section: "dashboard" });
+  }, []);
+  const selectProductNav = useCallback((key: ProductNavKey) => {
+    if (key === "chat") return navigateRouteRef.current({ section: "chat", conversationId: currentConversationIdRef.current ?? undefined });
+    if (key === "settings") return navigateRouteRef.current({ section: "settings", page: "overview" });
+    navigateRouteRef.current({ section: key });
+  }, [currentConversationIdRef]);
+  const openProjects = useCallback((projectId?: string, startProjectChat?: boolean) => {
+    navigateRouteRef.current({ section: "chat", page: "projects", projectId, startProjectChat });
+  }, []);
+
   const documentPageTitle = appRoute.section === "chat"
     ? currentConversation?.title || "新对话"
     : routePageMeta.title;
@@ -512,29 +578,20 @@ export function App({
     </div>
   ) : null;
 
-  const identityMenu = (
+  const settingsPage = appRoute.section === "settings" ? appRoute.page : undefined;
+  const identityMenu = useMemo(() => (
     <AppIdentityMenu
       userEmail={user.qq_only ? "QQ 登录" : userEmail}
       accountName={user.display_name || (user.qq_only ? "QQ 用户" : undefined)}
       avatarUrl={avatarUrl}
       activeView={activeView}
-      settingsPage={appRoute.section === "settings" ? appRoute.page : undefined}
-      onOpenFiles={() => navigateRoute({ section: "files" })}
-      onOpenAccount={() => navigateRoute({ section: "settings", page: "account" })}
+      settingsPage={settingsPage}
+      onOpenFiles={() => navigateRouteRef.current({ section: "files" })}
+      onOpenAccount={() => navigateRouteRef.current({ section: "settings", page: "account" })}
       onLogout={onLogout}
-      onPrefetchPage={(page) => void pagePrefetcher.prefetch(page)}
+      onPrefetchPage={prefetchPage}
     />
-  );
-
-  function selectProductNav(key: ProductNavKey) {
-    if (key === "chat") return navigateRoute({ section: "chat", conversationId: currentConversationId ?? undefined });
-    if (key === "settings") return navigateRoute({ section: "settings", page: "overview" });
-    navigateRoute({ section: key });
-  }
-
-  function openProjects(projectId?: string, startProjectChat?: boolean) {
-    navigateRoute({ section: "chat", page: "projects", projectId, startProjectChat });
-  }
+  ), [user.qq_only, userEmail, user.display_name, avatarUrl, activeView, settingsPage, onLogout, prefetchPage]);
 
   const recordNavigation = useRef(0);
   const recordClient = useRef(fetchJson);
@@ -637,14 +694,14 @@ export function App({
         collapsed={sidebarCollapsed}
         activeView={activeView}
         onToggle={toggleSidebar}
-        onGoHome={() => navigateRoute({ section: "dashboard" })}
-        onPrefetchPage={(page) => void pagePrefetcher.prefetch(page)}
-        settingsPage={appRoute.section === "settings" ? appRoute.page : undefined}
+        onGoHome={goHome}
+        onPrefetchPage={prefetchPage}
+        settingsPage={settingsPage}
         onSelectNav={selectProductNav}
         identity={identityMenu}
         weixinBot={weixinBot}
         weixinActive={weixinActive}
-        onOpenWeixin={openWeixinConversation}
+        onOpenWeixin={handleOpenWeixin}
       />
 
       <section className={`content${activeView === "chat" ? " chat-content is-chat-focus" : ""}${activeView === "dashboard" ? " home-content" : ""}${activeView === "files" ? " resources-host" : ""}${appRoute.section === "images" || appRoute.section === "works" ? " image-studio-host" : ""}${appRoute.section === "works" ? " works-page-host" : ""}${topbarTitle ? "" : " is-titleless"}`}>
@@ -711,7 +768,7 @@ export function App({
         {appRoute.section === "chat" && appRoute.page === "projects" && <Dialog open onOpenChange={open => { if (!open) selectProductNav("chat"); }}>
           <DialogContent className="projects-dialog" backdropClassName="action-dialog-backdrop" aria-label="管理项目">
             <div className="projects-dialog-toolbar"><DialogClose render={<ActionButton size="sm" variant="ghost" aria-label="关闭项目" />}><X size={16} aria-hidden="true" /></DialogClose></div>
-            {databaseReady ? <ProjectsPage key={creationScope} id={appRoute.projectId} startChat={appRoute.startProjectChat} fetchJson={fetchJson}
+            {databaseReady ? <Suspense fallback={<PageLoading label="正在连接项目…" />}><ProjectsPage key={creationScope} id={appRoute.projectId} startChat={appRoute.startProjectChat} fetchJson={fetchJson}
             modelOptions={activeModelProfiles.filter(profile => profile.supported_purposes?.includes("chat")).map(profile => ({
               id: profile.id, label: `${profile.model_name} · ${modelCatalog.catalog.connections.find(connection => connection.id === profile.connection_id)?.name ?? "模型连接"}`,
             }))}
@@ -719,7 +776,7 @@ export function App({
             onRetryModels={() => { void modelCatalog.reload(); }} conversationBusy={conversationBusy || chatBusy}
             onProjectsChanged={() => { setProjectsRevision(revision => revision + 1); void refreshConversations(); }}
             onSelect={projectId => openProjects(projectId)} onOpen={openProjectItem}
-            onOpenConversation={(create, signal) => homeCreation.openHomeConversation(create, "", "已新建项目对话", { ownerSignal: signal })} />
+            onOpenConversation={(create, signal) => homeCreation.openHomeConversation(create, "", "已新建项目对话", { ownerSignal: signal })} /></Suspense>
           : <PageLoading label="正在连接项目…" />}
           </DialogContent>
         </Dialog>}
@@ -736,29 +793,31 @@ export function App({
         ) : <PageLoading label="正在连接技能中心…" />) : null}
 
         {visitedImageWorkspace || appRoute.section === "images" ? <div hidden={appRoute.section !== "images"}>
-          <ImageWorkspacePage
-            key={`${apiBase}:${userEmail}`}
-            apiBase={apiBase}
-            accessToken={accessToken}
-            fetchJson={fetchJson}
-            ready={databaseReady}
-            active={appRoute.section === "images"}
-            initialTaskId={appRoute.section === "images" ? appRoute.taskId : undefined}
-            onCloseInitialTask={() => navigateRoute({ section: "images" }, true)}
-            accountKey={userEmail}
-            onOpenWorks={() => navigateRoute({ section: "works" })}
-            refreshConversations={refreshConversations}
-            onLibraryChanged={refreshLibrary}
-            onOpenConversation={openImageConversation}
-            onOpenSettings={() => navigateRoute({ section: "settings", page: "model", purpose: "image" })}
-          />
+          <Suspense fallback={<PageLoading label="正在加载图片工作台…" />}>
+            <ImageWorkspacePage
+              key={`${apiBase}:${userEmail}`}
+              apiBase={apiBase}
+              accessToken={accessToken}
+              fetchJson={fetchJson}
+              ready={databaseReady}
+              active={appRoute.section === "images"}
+              initialTaskId={appRoute.section === "images" ? appRoute.taskId : undefined}
+              onCloseInitialTask={() => navigateRoute({ section: "images" }, true)}
+              accountKey={userEmail}
+              onOpenWorks={() => navigateRoute({ section: "works" })}
+              refreshConversations={refreshConversations}
+              onLibraryChanged={refreshLibrary}
+              onOpenConversation={openImageConversation}
+              onOpenSettings={() => navigateRoute({ section: "settings", page: "model", purpose: "image" })}
+            />
+          </Suspense>
         </div> : null}
-        {appRoute.section === "video" ? <VideoPage
+        {appRoute.section === "video" ? <Suspense fallback={<PageLoading label="正在加载页面…" />}><VideoPage
           onOpenChat={() => navigateRoute({ section: "chat", conversationId: currentConversationId ?? undefined })}
           onOpenLibrary={() => navigateRoute({ section: "files" })}
           onOpenSettings={() => navigateRoute({ section: "settings", page: "model" })}
-        /> : null}
-        {appRoute.section === "works" ? <WorksPage
+        /></Suspense> : null}
+        {appRoute.section === "works" ? <Suspense fallback={<PageLoading label="正在加载页面…" />}><WorksPage
           apiBase={apiBase}
           accessToken={accessToken}
           fetchJson={fetchJson}
@@ -769,7 +828,7 @@ export function App({
           onOpenImages={() => navigateRoute({ section: "images" })}
           onOpenRecord={openCreationRecord}
           workspaceActions={workspaceActions}
-        /> : null}
+        /></Suspense> : null}
         {appRoute.section === "files" ? (
           <Suspense fallback={<PageLoading label="正在加载我的文件…" />}>
             <MyFilesView
@@ -866,17 +925,19 @@ export function App({
       </section>
 
       {firstRun.shouldShow && activeView === "dashboard" ? (
-        <FirstRunGuide
-          onDismiss={firstRun.complete}
-          onOpenModelSettings={() => {
-            firstRun.complete();
-            navigateRoute({ section: "settings", page: "model" });
-          }}
-          onOpenLibrary={() => {
-            firstRun.complete();
-            navigateRoute({ section: "files" });
-          }}
-        />
+        <Suspense fallback={null}>
+          <FirstRunGuide
+            onDismiss={firstRun.complete}
+            onOpenModelSettings={() => {
+              firstRun.complete();
+              navigateRoute({ section: "settings", page: "model" });
+            }}
+            onOpenLibrary={() => {
+              firstRun.complete();
+              navigateRoute({ section: "files" });
+            }}
+          />
+        </Suspense>
       ) : null}
 
       <AssistantSurface page={activeView === "chat"} open={assistantOpen} busy={chatBusy} onClose={() => setAssistantOpen(false)} onExpand={() => { setAssistantOpen(false); navigateRoute({ section: "chat", conversationId: currentConversationId ?? undefined }); }}>
@@ -995,19 +1056,21 @@ export function App({
       {noticeMessage ? (
         <div className="feedback-banner notice-banner global-notice-toast" role="status" aria-live="polite"><CheckCircle2 size={16} /><span>{noticeMessage}</span></div>
       ) : null}
-      {databaseReady && taskCenter?.scope === creationScope && <TaskCenter key={creationScope} view={taskCenter.view} focusKey={taskCenter.focusId} fetchJson={fetchJson}
+      {databaseReady && taskCenter?.scope === creationScope && <Suspense fallback={null}><TaskCenter key={creationScope} view={taskCenter.view} focusKey={taskCenter.focusId} fetchJson={fetchJson}
         onClose={() => setTaskCenter(null)} onChange={view => setTaskCenter({ scope: creationScope, view })}
-        onOpenSource={openTaskSource} onOpenConfirmation={openTaskConfirmation} />}
-      {databaseReady && searchScope === creationScope && <GlobalSearch key={creationScope} fetchJson={fetchJson}
-        onClose={() => setSearchScope(null)} onOpen={openSearchHit} />}
+        onOpenSource={openTaskSource} onOpenConfirmation={openTaskConfirmation} /></Suspense>}
+      {databaseReady && searchScope === creationScope && <Suspense fallback={null}><GlobalSearch key={creationScope} fetchJson={fetchJson}
+        onClose={() => setSearchScope(null)} onOpen={openSearchHit} /></Suspense>}
       {conversationDialog ? (
-        <ConversationDialog
-          dialog={conversationDialog}
-          busy={conversationBusy}
-          onClose={() => setConversationDialog(null)}
-          onRename={(conversation, title) => void renameConversation(conversation, title)}
-          onDelete={(conversation) => void removeConversation(conversation)}
-        />
+        <Suspense fallback={null}>
+          <ConversationDialog
+            dialog={conversationDialog}
+            busy={conversationBusy}
+            onClose={() => setConversationDialog(null)}
+            onRename={(conversation, title) => void renameConversation(conversation, title)}
+            onDelete={(conversation) => void removeConversation(conversation)}
+          />
+        </Suspense>
       ) : null}
     </main>
     </LocalCitationProvider>

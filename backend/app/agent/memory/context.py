@@ -11,7 +11,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
-from ...db import connect, db_write_version
+from ...db import connect, db_domain_version
 from ...domain import AgentMessage
 from ...knowledge.embeddings import embed_text, get_embedder
 from ...workspace import resolve_db_path
@@ -77,14 +77,14 @@ def _read_memory_snapshot(db_path: str | Path | None) -> _MemorySnapshot:
 def _load_memory_snapshot(db_path: str | Path | None) -> _MemorySnapshot:
     if connect is not _ORIGINAL_CONNECT:
         return _read_memory_snapshot(db_path)
-    key = (str(resolve_db_path(db_path)), db_write_version(db_path))
+    key = (str(resolve_db_path(db_path)), db_domain_version("memory", db_path))
     with _memory_cache_lock:
         cached = _memory_cache.get(key)
         if cached is not None:
             _memory_cache.move_to_end(key)
             return cached
     snapshot = _read_memory_snapshot(db_path)
-    if db_write_version(db_path) == key[1]:
+    if db_domain_version("memory", db_path) == key[1]:
         with _memory_cache_lock:
             _memory_cache[key] = snapshot
             _memory_cache.move_to_end(key)

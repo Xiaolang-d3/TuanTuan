@@ -256,3 +256,58 @@ def test_saved_preference_reaches_planning_and_explicit_request_has_priority(tmp
     messages = next(request.messages for request in model.requests if request.messages[-1].content.startswith("为下面的工作任务"))
     assert messages[0].role == "system" and "默认按部门汇总" in messages[0].content
     assert request in messages[-1].content
+
+
+def test_planned_library_search_query_skips_first_round_model_dispatch(tmp_path):
+    class LibrarySearchStubTool(CountingTool):
+        def __init__(self, card):
+            super().__init__("search_library")
+            self.queries = []
+            self.card = card
+
+        async def execute(self, arguments, context):
+            from app.domain import ToolResult
+            self.calls += 1
+            self.queries.append(arguments["query"])
+            return ToolResult(ok=True, status="done", message="检索成功", data={
+                "evidence": [self.card],
+                "excerpts": [{"id": 1, "source_id": self.card["source_id"], "title": "验收文档", "content": self.card["excerpt"]}],
+                "facts": [],
+            })
+
+    with use_workspace(1, tmp_path):
+        init_db()
+        source = versioned_fixture(None, FIRST)
+        target = identity(source)
+        with __import__("app.db", fromlist=["connect"]).connect() as conn:
+            row = conn.execute(
+                "SELECT blocks_json FROM document_source_versions WHERE source_kind='library' AND source_key=? AND revision=?",
+                (str(source["id"]), source["source_revision"]),
+            ).fetchone()
+        block_id = json.loads(row["blocks_json"])[0]["block_id"]
+        from app.documents.blocks import DocumentTarget
+        from app.library.evidence import evidence_for_target
+        card = evidence_for_target(
+            DocumentTarget(source_kind="library", source_id=source["id"], source_revision=target["source_revision"]),
+            block_id,
+        )
+        plan = ModelResponse(content=json.dumps({
+            "expected_output": "说明验收期限",
+            "success_criteria": ["找到验收期限原文"],
+            "steps": [{"tool_name": "search_library", "title": "检索验收期限", "search_query": "验收期限"}],
+        }, ensure_ascii=False))
+        review = ModelResponse(content=json.dumps({
+            "action": "deliver",
+            "support": [{"criterion": 1, "source_id": card["citation_id"], "quote": FIRST}],
+        }, ensure_ascii=False))
+        model = ScriptedModel([
+            plan,
+            review,
+            ModelResponse(content=f"验收期限为周五下午四点。[[cite:{card['citation_id']}]]"),
+            FINAL_EVIDENCE_VERIFIED,
+        ])
+        lib_tool = LibrarySearchStubTool(card)
+        result = asyncio.run(runtime_for(model, lib_tool).run("根据我的知识库查找验收期限"))
+    assert result.status == "done"
+    assert lib_tool.queries == ["验收期限"]
+    assert len(model.requests) == 4

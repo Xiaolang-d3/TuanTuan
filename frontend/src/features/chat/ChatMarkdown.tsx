@@ -217,10 +217,6 @@ function MarkdownPreRenderer({
   const { streaming } = useContext(MarkdownRenderContext);
   if (containsMermaid) return children;
 
-  // Markdown adds a final LF to nonempty blocks. Remove only that separator for display numbering.
-  const lines = source ? source.replace(/\n$/, "").split("\n") : [];
-  const kinds = diffLineKinds(lines, language);
-  const long = lines.length > 24;
   async function copyCode() {
     const request = ++copyRequest.current;
     let feedback = "已复制";
@@ -228,6 +224,27 @@ function MarkdownPreRenderer({
     catch { feedback = "复制失败，请重试"; }
     if (copyRequest.current === request) setCopyFeedback(feedback);
   }
+  // 流式输出期间跳过逐行拆行与 diff 正则扫描，避免长代码块每帧触发大量 <span> diff。
+  if (streaming) {
+    return <div className="chat-code-block">
+      <div className="chat-code-toolbar">
+        <span className="chat-code-language"><Code2 size={15} aria-hidden="true" />{language}</span>
+        <div className="chat-code-actions">
+          <button type="button" disabled onClick={() => downloadText(source, codeFilename(language), "text/plain")}><Download size={14} aria-hidden="true" />下载代码</button>
+          <button type="button" onClick={() => void copyCode()}>{copyFeedback === "已复制" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}{copyFeedback || "复制"}</button>
+        </div>
+      </div>
+      <pre {...props} tabIndex={0} aria-label="代码内容" className="chat-code-scroll">
+        <code className={child?.props.className}>{source}</code>
+      </pre>
+      <span className="sr-only" role="status">{copyFeedback}</span>
+    </div>;
+  }
+
+  // Markdown adds a final LF to nonempty blocks. Remove only that separator for display numbering.
+  const lines = source ? source.replace(/\n$/, "").split("\n") : [];
+  const kinds = diffLineKinds(lines, language);
+  const long = lines.length > 24;
   return <div className="chat-code-block">
     <div className="chat-code-toolbar">
       <span className="chat-code-language">{kinds.length ? <GitCompareArrows size={15} aria-hidden="true" /> : <Code2 size={15} aria-hidden="true" />}{language === "代码" && kinds.length ? "diff" : language}</span>
@@ -287,6 +304,68 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
 const EMPTY_SOURCES: WebSource[] = [];
 const EMPTY_EVIDENCE: LocalEvidence[] = [];
 const REMARK_PLUGINS = [remarkGfm, remarkLocalCitations];
+const REFERENCE_LINK_PATTERN = /^ {0,3}\[[^\]]+\]:/m;
+const FENCE_OPEN_PATTERN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE_PATTERN = /^ {0,3}(`{3,}|~{3,})\s*$/;
+const BLOCK_CONTINUATION_PATTERN = /^(?: {2,}|\t| {0,3}(?:[-*+]|\d+[.)])\s| {0,3}>)/;
+
+/**
+ * 在流式输出时将已封口的顶层 Markdown 段落拆成独立块，避免每帧对前文重复解析。
+ */
+function splitStreamingMarkdownBlocks(source: string): string[] {
+  if (!source.trim() || REFERENCE_LINK_PATTERN.test(source)) return [source];
+  const lines = source.split("\n");
+  const blocks: string[] = [];
+  let start = 0;
+  let hasContent = false;
+  let fenceChar = "";
+  let fenceLength = 0;
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    if (fenceChar) {
+      hasContent = true;
+      const close = FENCE_CLOSE_PATTERN.exec(line);
+      if (close && close[1][0] === fenceChar && close[1].length >= fenceLength) {
+        fenceChar = "";
+        fenceLength = 0;
+      }
+      continue;
+    }
+    const open = FENCE_OPEN_PATTERN.exec(line);
+    if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+      hasContent = true;
+      fenceChar = open[1][0];
+      fenceLength = open[1].length;
+      continue;
+    }
+    if (line.trim() !== "") {
+      hasContent = true;
+      continue;
+    }
+    if (!hasContent) continue;
+    let nextNonBlank = index + 1;
+    while (nextNonBlank < lines.length && lines[nextNonBlank].trim() === "") nextNonBlank++;
+    if (nextNonBlank >= lines.length || BLOCK_CONTINUATION_PATTERN.test(lines[nextNonBlank])) continue;
+    blocks.push(lines.slice(start, nextNonBlank).join("\n"));
+    start = nextNonBlank;
+    hasContent = false;
+    index = nextNonBlank - 1;
+  }
+  blocks.push(lines.slice(start).join("\n"));
+  return blocks;
+}
+
+const MarkdownBlock = memo(function MarkdownBlock({ content }: { content: string }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      skipHtml
+      components={MARKDOWN_COMPONENTS}
+    >
+      {content}
+    </ReactMarkdown>
+  );
+});
 
 export const MarkdownContent = memo(function MarkdownContent({
   children,
@@ -309,16 +388,13 @@ export const MarkdownContent = memo(function MarkdownContent({
     () => ({ sources, localEvidence, streaming, onOpenSource, imageLoader, allowRemoteImages }),
     [sources, localEvidence, streaming, onOpenSource, imageLoader, allowRemoteImages]
   );
+  const blocks = useMemo(() => (streaming ? splitStreamingMarkdownBlocks(children) : [children]), [children, streaming]);
   return (
     <div className="message-markdown">
       <MarkdownRenderContext.Provider value={renderContext}>
-        <ReactMarkdown
-          remarkPlugins={REMARK_PLUGINS}
-          skipHtml
-          components={MARKDOWN_COMPONENTS}
-        >
-          {children}
-        </ReactMarkdown>
+        {blocks.map((block, index) => (
+          <MarkdownBlock key={index} content={block} />
+        ))}
       </MarkdownRenderContext.Provider>
     </div>
   );

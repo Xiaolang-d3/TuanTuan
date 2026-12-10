@@ -9,7 +9,7 @@ from ..domain import AgentMessage
 from ..attachments.service import get_attachment
 from .source_versions import source_state
 from .project_scope import project_source_ids
-from .evidence import _resolve, _evidence_card, bounded_evidence_data, TRUSTED_EVIDENCE_TOOLS
+from .evidence import _resolve, _resolve_with_index, _evidence_card, bounded_evidence_data, TRUSTED_EVIDENCE_TOOLS
 
 ATTACHMENT_PREFIX = "\n\n以下为用户主动上传附件的本地解析文本，请基于此内容回答：\n"
 DOCUMENT_CONTEXT_CHARACTERS = 12000
@@ -116,9 +116,26 @@ def bounded_document_messages(
     A None budget retains whole authorized tool cards for later projection.
     Attachment previews remain individually bounded in either mode.
     """
+    # 普通纯文本与联网对话不含附件或资料证据，直接短路避免无谓查询。
+    has_document_context = any(
+        ATTACHMENT_PREFIX in message.content
+        or (message.role == "user" and (
+            message.payload.get("document_targets")
+            or message.payload.get("evidence")
+            or message.payload.get("document_attachment_ids")
+        ))
+        or ((message.role == "tool" or message.payload.get("retained_evidence"))
+            and (message.payload.get("tool_name") in TRUSTED_EVIDENCE_TOOLS
+                 or (message.role == "user" and message.payload.get("retained_evidence"))))
+        for message in messages
+    )
+    if not has_document_context:
+        return list(messages)
     remaining, result = max_characters, []
     scope_checked = False
     selected_sources = None
+    settings = None
+    resolve_cache = {}
     for message in reversed(messages):
         payload = message.payload
         refs = document_targets_in_messages([message], conversation_id, db_path=db_path) if message.role == "user" else []
@@ -143,7 +160,8 @@ def bounded_document_messages(
             if not scope_checked:
                 selected_sources = project_source_ids(conversation_id, db_path)
                 scope_checked = True
-            settings = get_agent_settings(db_path)
+            if settings is None:
+                settings = get_agent_settings(db_path)
             library_allowed = library_read_allowed and settings["library_memory_enabled"] and settings["knowledge_memory_enabled"]
             permitted, used = [], 0
             for card in payload.get("evidence", []):
@@ -152,8 +170,11 @@ def bounded_document_messages(
                     if (target.source_kind == "library" and not library_allowed
                             or target.source_kind == "attachment" and conversation_id is None):
                         continue
-                    source, version, original = _resolve(target, db_path, conversation_id=conversation_id, automatic=target.source_kind == "library")
-                    block = next(b for b in version["blocks"] if b["block_id"] == card["block_id"])
+                    source, _, original, blocks_by_id = _resolve_with_index(
+                        target, db_path, conversation_id=conversation_id,
+                        automatic=target.source_kind == "library", resolve_cache=resolve_cache,
+                    )
+                    block = blocks_by_id[card["block_id"]]
                     current = _evidence_card(target, source, block, original=original, automatic=target.source_kind == "library")
                     if any(card.get(k) != current[k] for k in ("citation_id", "excerpt", "excerpt_hash", "locator")):
                         continue

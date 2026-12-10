@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultAgentSettings } from "../constants";
@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   chatSessionContexts: [] as Array<ChatSessionContext | undefined>,
   documentDialogMounts: 0,
   homeActiveProps: [] as Array<boolean | undefined>,
+  homeCreationOnOpen: undefined as ((content: string) => void) | undefined,
 }));
 const conversations = vi.hoisted(() => ({
   conversations: [] as Conversation[],
@@ -39,7 +40,8 @@ const chat = vi.hoisted(() => ({
   setChatBusy: vi.fn(),
   setRetryChatDraft: vi.fn(),
   setModelUnavailable: vi.fn(),
-  refreshChat: vi.fn().mockResolvedValue(undefined)
+  refreshChat: vi.fn().mockResolvedValue(undefined),
+  sendChatMessage: vi.fn().mockResolvedValue(true)
 }));
 const library = vi.hoisted(() => ({
   libraryEditor: { name: "", privacyMode: "redacted" },
@@ -118,8 +120,9 @@ vi.mock("../components/ChatWorkspace", () => ({
   }
 }));
 vi.mock("../features/home/HomePage", () => ({
-  HomePage: ({ active }: { active?: boolean }) => {
+  HomePage: ({ active, creationEntry }: { active?: boolean; creationEntry?: { props?: { onOpen?: (content: string) => void } } }) => {
     state.homeActiveProps.push(active);
+    state.homeCreationOnOpen = creationEntry?.props?.onOpen;
     return (
       <section data-testid="mock-home-page" data-active={String(active)}>
         <h2>测试首页</h2>
@@ -153,9 +156,13 @@ beforeEach(() => {
   state.chatSessionContexts = [];
   state.documentDialogMounts = 0;
   state.homeActiveProps = [];
+  state.homeCreationOnOpen = undefined;
   conversations.conversations = [];
   conversations.currentConversationId = null;
+  conversations.setCurrentConversationId.mockReset();
   chat.chatMessages = [];
+  chat.refreshChat.mockClear();
+  chat.sendChatMessage.mockClear();
   api.fetchJson.mockReset();
   api.fetchJson.mockImplementation(async (path) => {
     if (path === "/system/database-status") return { status: "ready" };
@@ -215,5 +222,36 @@ describe("App performance gates", () => {
     expect(workspace).toHaveAttribute("data-visible", "false");
     expect(state.chatWorkspaceMounts).toBe(1);
     expect(draftInput).toHaveValue("保留的草稿");
+  });
+
+  it("sends home auto-send drafts directly without an empty refreshChat round-trip", async () => {
+    const created: Conversation = {
+      id: 99,
+      title: "新对话",
+      status: "active",
+      summary: "",
+      message_count: 0,
+      task_status: "completed",
+      updated_at: "2026-10-08T00:00:00Z"
+    };
+    const defaultImpl = api.fetchJson.getMockImplementation();
+    api.fetchJson.mockImplementation(async (path, options) => {
+      if (path === "/conversations" && options?.method === "POST") return created;
+      return defaultImpl!(path, options);
+    });
+    conversations.setCurrentConversationId.mockImplementation((next: number | null | ((current: number | null) => number | null)) => {
+      conversations.currentConversationId = typeof next === "function" ? next(conversations.currentConversationId) : next;
+    });
+
+    renderApp();
+    expect(await screen.findByTestId("mock-home-page")).toBeInTheDocument();
+    act(() => {
+      state.homeCreationOnOpen?.("直接发送首页问题");
+    });
+
+    await waitFor(() => {
+      expect(chat.sendChatMessage).toHaveBeenCalledWith("直接发送首页问题", [], [], expect.any(Boolean), undefined, undefined, 99);
+    });
+    expect(chat.refreshChat).not.toHaveBeenCalled();
   });
 });

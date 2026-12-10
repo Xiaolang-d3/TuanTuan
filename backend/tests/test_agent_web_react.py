@@ -219,3 +219,67 @@ def test_recovery_reuses_checkpointed_decision_and_sends_only_the_follow_up(monk
     assert search.queries == [FIRST_QUERY, FOLLOW_UP]
     assert len(resumed_model.requests) == 3
     assert [event.data["decision"] for event in result.events if event.tool_name == "web_evidence_check"] == ["search", "answer"]
+
+
+def test_planned_search_query_skips_first_round_model_dispatch():
+    search = WebTool()
+    planned = ModelResponse(content=json.dumps({
+        "expected_output": "交付公开信息及来源",
+        "success_criteria": ["来源支持核心问题"],
+        "steps": [{"tool_name": "search_public_web", "title": "查找公开证据", "search_query": FIRST_QUERY}],
+    }))
+    model = ScriptedModel([planned, web_evidence_ready(QUOTES[0]), ModelResponse(content="已查到公开说明。[[web:W1]]"),
+                           FINAL_EVIDENCE_VERIFIED])
+    result = asyncio.run(runtime_for(model, search).run(GOAL, web_search_options=WebSearchOptions(enabled=True)))
+    assert result.status == "done" and "https://example.com/source-1" in result.content
+    assert search.queries == [FIRST_QUERY]
+    assert len(model.requests) == 4
+
+
+@pytest.mark.parametrize("bad_query", ["", "a"])
+def test_planned_search_without_valid_query_falls_back_to_model_dispatch(bad_query):
+    search = WebTool()
+    planned = ModelResponse(content=json.dumps({
+        "expected_output": "交付公开信息及来源",
+        "success_criteria": ["来源支持核心问题"],
+        "steps": [{"tool_name": "search_public_web", "title": "查找公开证据", "search_query": bad_query}],
+    }))
+    first = ModelResponse(tool_calls=[ToolCall(id="first", name="search_public_web", arguments={"query": FIRST_QUERY})])
+    model = ScriptedModel([planned, first, web_evidence_ready(QUOTES[0]), ModelResponse(content="已查到公开说明。[[web:W1]]"),
+                           FINAL_EVIDENCE_VERIFIED])
+    result = asyncio.run(runtime_for(model, search).run(GOAL, web_search_options=WebSearchOptions(enabled=True)))
+    assert result.status == "done"
+    assert search.queries == [FIRST_QUERY]
+    assert len(model.requests) == 5
+
+
+def test_planned_initial_search_resume_does_not_duplicate_first_query(monkeypatch):
+    search = WebTool()
+    planned = ModelResponse(content=json.dumps({
+        "expected_output": "交付公开信息及来源",
+        "success_criteria": ["来源支持核心问题"],
+        "steps": [{"tool_name": "search_public_web", "title": "查找公开证据", "search_query": FIRST_QUERY}],
+    }))
+    gap = ModelResponse(content=json.dumps({"action": "search", "gap": GAP, "query": FOLLOW_UP}))
+    runtime = runtime_for(ScriptedModel([planned, gap]), search)
+    snapshots = []
+
+    class Interrupted(Exception):
+        pass
+
+    def interrupt_at_checkpoint(ctx, *, rounds_used):
+        if ctx.events and ctx.events[-1].data.get("decision") == "search":
+            snapshots.append(runtime._build_snapshot(ctx, rounds_used=rounds_used).model_dump_json())
+            raise Interrupted
+
+    monkeypatch.setattr(runtime, "_checkpoint_run", interrupt_at_checkpoint)
+    asyncio.run(runtime.run(GOAL, web_search_options=WebSearchOptions(enabled=True)))
+    assert search.queries == [FIRST_QUERY]
+    snapshot = AgentRunSnapshot.model_validate_json(snapshots[0])
+    resumed_model = ScriptedModel([web_evidence_ready(QUOTES[1], "W2"), ModelResponse(content="已核实。[[web:W2]]"),
+                                   FINAL_EVIDENCE_VERIFIED])
+    result = asyncio.run(runtime_for(resumed_model, search).run(GOAL, resume=snapshot))
+    assert result.status == "done" and "https://example.com/source-2" in result.content
+    assert search.queries == [FIRST_QUERY, FOLLOW_UP]
+    assert len(resumed_model.requests) == 3
+    assert [event.data["decision"] for event in result.events if event.tool_name == "web_evidence_check"] == ["search", "answer"]
