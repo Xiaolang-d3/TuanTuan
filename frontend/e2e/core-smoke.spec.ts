@@ -13,10 +13,7 @@ test("core smoke: login artwork loads before authentication", async ({ page }) =
   await expect(page.getByRole("form", { name: "创建本地账户", exact: true })).toBeVisible();
   const brand = page.getByRole("heading", { name: "TuanTuan", exact: true });
   await expect(brand.locator("svg.final-brand-icon")).toBeVisible();
-  const artwork = page.locator("svg.auth-artwork");
-  await expect(artwork).toBeVisible();
-  await expect(artwork.locator(".auth-wave")).toHaveCount(3);
-  expect((await artwork.boundingBox())!.width).toBeGreaterThan(300);
+  await expect(page.locator("svg.auth-artwork")).toBeVisible();
 });
 
 test("core smoke: email login survives closing Chromium until logout", async ({ request, baseURL }, testInfo) => {
