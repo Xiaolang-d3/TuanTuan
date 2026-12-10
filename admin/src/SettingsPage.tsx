@@ -32,12 +32,12 @@ export function SettingsPage() {
       const [pol, alerts, inviteRes] = await Promise.all([
         request<PlatformPolicy>("/admin/policy"),
         request<AlertEvent[]>("/admin/alerts/history?limit=20"),
-        request<{ items: AdminInviteCode[] }>("/admin/invite-codes"),
+        request<{ items?: AdminInviteCode[] }>("/admin/invite-codes"),
       ]);
       setPolicy(pol);
       setSavedSnapshot(pol);
-      setHistory(alerts);
-      setInvites(inviteRes.items);
+      setHistory(Array.isArray(alerts) ? alerts : []);
+      setInvites(Array.isArray(inviteRes?.items) ? inviteRes.items : []);
     } catch (reason) {
       setError((reason as Error).message);
     } finally {
