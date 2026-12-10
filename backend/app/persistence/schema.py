@@ -231,6 +231,7 @@ CREATE TABLE IF NOT EXISTS model_profiles (
     price_per_million_input REAL,
     price_per_million_output REAL,
     reasoning_effort TEXT,
+    deleted_at TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -528,16 +529,19 @@ CREATE TABLE IF NOT EXISTS users (
     display_name TEXT NOT NULL DEFAULT '',
     avatar_relpath TEXT NOT NULL DEFAULT '',
     role TEXT NOT NULL DEFAULT 'user',
+    status TEXT NOT NULL DEFAULT 'active',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS auth_login_attempts (
     throttle_key TEXT PRIMARY KEY,
+    email_hash TEXT NOT NULL DEFAULT '',
     failure_count INTEGER NOT NULL DEFAULT 0,
     window_expires_at INTEGER NOT NULL DEFAULT 0,
     locked_until INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_auth_login_attempts_window ON auth_login_attempts(window_expires_at);
+CREATE INDEX IF NOT EXISTS idx_auth_login_attempts_email_hash ON auth_login_attempts(email_hash);
 CREATE TABLE IF NOT EXISTS auth_sessions (
     token_hash TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id),

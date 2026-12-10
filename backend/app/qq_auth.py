@@ -173,7 +173,9 @@ def finish_flow(
                 conn.execute("INSERT INTO auth_qq_identities VALUES (?, ?, ?, 1)", (settings.qq_app_id, record["subject_hash"], user_id))
             else:
                 user_id = linked_user_id
-            user_row = dict(conn.execute("SELECT id, email, password_hash FROM users WHERE id = ?", (user_id,)).fetchone())
+            user_row = dict(conn.execute("SELECT id, email, password_hash, status FROM users WHERE id = ?", (user_id,)).fetchone())
+            if user_row["status"] != "active":
+                raise HTTPException(status_code=403, detail="该账号已被停用，请联系管理员")
     if authorization is not None:
         return {"user": get_account(user_id)}
     with _connect_auth() as conn:

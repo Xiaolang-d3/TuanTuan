@@ -19,6 +19,7 @@ from .workspace import ensure_workspace, use_workspace
 from .version import APP_VERSION
 from .api import router as api_router
 from .api.system import startup
+from .platform_ops import PlatformQuotaExceeded
 from .redaction import install_log_redaction
 
 # Before anything logs: exception chains can carry upstream text that echoes keys.
@@ -99,6 +100,7 @@ app = FastAPI(
 
 _OPEN_AUTH_PATHS = {
     "/health",
+    "/system/announcement",
     "/auth/config",
     "/auth/bootstrap",
     "/auth/login",
@@ -209,6 +211,11 @@ async def _validation_error(request: Request, exc: RequestValidationError):
     return await request_validation_exception_handler(request, exc)
 
 
+@app.exception_handler(PlatformQuotaExceeded)
+async def _quota_exceeded_error(_request: Request, exc: PlatformQuotaExceeded):
+    return JSONResponse(status_code=429, content={"detail": str(exc)}, headers={"Cache-Control": "no-store"})
+
+
 @app.middleware("http")
 async def require_login(request: Request, call_next: Any) -> Any:
     path = request.url.path
@@ -300,7 +307,7 @@ async def add_security_headers(request: Request, call_next: Any) -> Any:
     response = await call_next(request)
     headers = _DOCS_SECURITY_HEADERS if request.url.path in _DOC_PATHS else _SECURITY_HEADERS
     path = request.url.path
-    if path.startswith(("/admin/", "/auth/")) or path.endswith("/reveal-key"):
+    if path.startswith(("/admin/", "/auth/")) or path == "/system/announcement" or path.endswith("/reveal-key"):
         response.headers["Cache-Control"] = "no-store"
     if path == "/console" or path.startswith("/console/"):
         response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"

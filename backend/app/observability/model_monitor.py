@@ -108,6 +108,24 @@ def record_model_service_event(
             conn.execute(
                 "DELETE FROM model_service_events WHERE created_at < datetime('now', '-30 days')"
             )
+    profile_id = str(identity.get("profile_id") or "")
+    if request_kind != "transport_attempt" and profile_id.startswith("platform:"):
+        from .. import platform_ops
+        from ..platform_models import is_platform_db
+        from ..workspace import current_user_id
+
+        if not is_platform_db(db_path):
+            platform_ops.record_platform_usage_event(
+                user_id=current_user_id(),
+                profile_id=profile_id,
+                model_name=model_name,
+                status=status,
+                latency_ms=latency_ms,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cost_usd=cost,
+                error_code=error_code,
+            )
 
 
 def get_model_monitor_snapshot(

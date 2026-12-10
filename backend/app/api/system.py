@@ -5,12 +5,13 @@ from ..branding import env
 import os
 from pathlib import Path
 from typing import Any
-from fastapi import HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from .admin import require_admin
 from ..workspace import ensure_workspace, list_user_ids, use_workspace
 from ..database_lifecycle import database_status, initialize_or_report, rebuild_database_v2
+from ..platform_ops import get_public_announcement
 from ..agent.run_store import AgentRunStore
 from ..version import APP_VERSION
-from fastapi import APIRouter
 
 
 router = APIRouter()
@@ -45,13 +46,18 @@ def health() -> dict[str, str]:
     }
 
 
+@router.get("/system/announcement")
+def public_announcement() -> dict[str, Any]:
+    return get_public_announcement()
+
+
 @router.get("/system/database-status")
 def get_database_status() -> dict[str, Any]:
     return database_status()
 
 
 @router.post("/system/database-rebuild")
-def rebuild_database(payload: dict[str, Any]) -> dict[str, Any]:
+def rebuild_database(payload: dict[str, Any], _: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
     try:
         return rebuild_database_v2(str(payload.get("confirmation") or ""))
     except ValueError as exc:
