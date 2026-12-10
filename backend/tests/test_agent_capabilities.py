@@ -129,3 +129,73 @@ class AgentCapabilitiesApiTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_capabilities_and_catalog_upgrade_v51_platform_and_workspace_dbs(tmp_path, monkeypatch) -> None:
+    import sqlite3
+
+    from app import platform_models, platform_ops
+    from app.workspace import invalidate_workspace_cache, workspace_db_path, workspace_root_for
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "tuantuan.db")
+    platform_ops.reset_runtime_state()
+    client = create_authenticated_client(app)
+    try:
+        user_db = workspace_db_path(workspace_root_for(1))
+        platform_db = platform_models.platform_db_path()
+        init_db(platform_db)
+        with sqlite3.connect(platform_db) as conn:
+            conn.execute(
+                "INSERT INTO model_connections(id,name,effective_base_url,protocol,data_boundary,enabled) "
+                "VALUES('p-conn','平台连接','http://example.invalid','ollama','internal-boundary',1)"
+            )
+            conn.execute(
+                "INSERT INTO model_profiles(id,connection_id,model_name,name,enabled) "
+                "VALUES('p-prof','p-conn','platform-v51-model','platform-v51-model',1)"
+            )
+            conn.execute("UPDATE agent_settings SET default_model_profile_id='p-prof' WHERE id=1")
+        for target in (user_db, platform_db):
+            with sqlite3.connect(target) as conn:
+                conn.execute("ALTER TABLE model_profiles DROP COLUMN deleted_at")
+                conn.execute("UPDATE schema_migrations SET version=51, name='performance_indexes'")
+
+        db.invalidate_db_cache()
+        invalidate_workspace_cache()
+
+        catalog_resp = client.get("/agent/model-connections")
+        assert catalog_resp.status_code == 200, catalog_resp.text
+        platform_profiles = [p for p in catalog_resp.json()["profiles"] if p.get("scope") == "platform"]
+        assert [p["model_name"] for p in platform_profiles] == ["platform-v51-model"]
+
+        cap_resp = client.get("/agent/capabilities")
+        assert cap_resp.status_code == 200, cap_resp.text
+        cap_payload = cap_resp.json()
+        assert cap_payload["configured"] is True
+        assert cap_payload["active_model_name"] == "platform-v51-model"
+    finally:
+        client.close()
+        platform_ops.reset_runtime_state()
+
+
+def test_selection_catalog_excludes_soft_deleted_profile(tmp_path, monkeypatch) -> None:
+    from app import secret_store
+    from app.agent.model_catalog import create_model_connection, ensure_service_model_profile, get_model_catalog, remove_model_profile
+    from app.agent.model_purposes import selection_catalog
+
+    workspace = tmp_path / "selection.db"
+    monkeypatch.setattr(db, "DB_PATH", workspace)
+    monkeypatch.setattr(secret_store, "_MEMORY_SECRETS", {})
+    init_db(workspace)
+
+    created = create_model_connection({
+        "name": "Svc", "model_base_url": "https://svc.example.test/v1",
+        "model_protocol": "openai", "api_key": "sk-test", "model_name": "keep-model",
+    }, db_path=workspace)
+    ensure_service_model_profile(created["id"], {"model_name": "drop-model", "expected_revision": created["revision"]}, db_path=workspace)
+    catalog = get_model_catalog(workspace)
+    drop_profile = next(item for item in catalog["profiles"] if item["model_name"] == "drop-model")
+
+    remove_model_profile(drop_profile["id"], {"expected_revision": drop_profile["revision"]}, db_path=workspace)
+
+    selected = selection_catalog(workspace)
+    assert [item["model_name"] for item in selected["profiles"]] == ["keep-model"]

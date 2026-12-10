@@ -8,7 +8,7 @@ from ..model_protocol import model_protocol_for_profile, resolve_model_protocol
 from ..models.selection import is_chatgpt_subscription, model_output_types, supported_purposes, purpose_exclusion, select_model_for_purpose
 from . import settings
 from .model_capabilities import infer_vision
-from ..platform_models import PREFIX, is_platform_db, is_platform_id, platform_db_path, platform_profile_source, published_platform_records
+from ..platform_models import PREFIX, existing_platform_db, is_platform_db, is_platform_id, platform_profile_source, published_platform_records
 
 
 PURPOSE_LABELS = {"chat": "聊天", "image": "图片生成", "vision": "图像理解"}
@@ -73,7 +73,7 @@ def selection_catalog(db_path=None, *, include_vision=False):
 
     with settings.connect(db_path) as conn:
         sources = [_decode_connection(row) for row in conn.execute("SELECT * FROM model_connections WHERE deleted_at IS NULL ORDER BY created_at, id")]
-        profiles = [_decode_profile(row) for row in conn.execute("SELECT p.* FROM model_profiles p JOIN model_connections c ON c.id=p.connection_id WHERE c.deleted_at IS NULL ORDER BY p.created_at, p.id")]
+        profiles = [_decode_profile(row) for row in conn.execute("SELECT p.* FROM model_profiles p JOIN model_connections c ON c.id=p.connection_id WHERE c.deleted_at IS NULL AND p.deleted_at IS NULL ORDER BY p.created_at, p.id")]
         if include_vision:
             vision_records = catalog_vision_statuses(conn)
             source_map = {source["id"]: source for source in sources}
@@ -97,8 +97,9 @@ def selection_catalog(db_path=None, *, include_vision=False):
                     configured, status = False, "unavailable"
             source.update(api_key_configured=configured, credential_status=status)
     platform_defaults = {}
-    if not is_platform_db(db_path) and platform_db_path().exists():
-        platform = selection_catalog(platform_db_path(), include_vision=include_vision)
+    platform_path = None if is_platform_db(db_path) else existing_platform_db()
+    if platform_path is not None:
+        platform = selection_catalog(platform_path, include_vision=include_vision)
         published_connections, published_profiles = published_platform_records(platform)
         # 选择器在服务端使用原始协议、地址和凭证可用性。预览仅返回选择结果。
         sources += [item | {"id": PREFIX + item["id"], "scope": "platform"} for item in published_connections]

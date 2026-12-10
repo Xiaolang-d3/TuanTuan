@@ -46,7 +46,7 @@ def test_real_old_workspace_upgrades_to_current(tmp_path, version):
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         migrations = dict(conn.execute("SELECT version, name FROM schema_migrations"))
         assert migrations[old_version] == ("litellm_model_layer" if version == "29_litellm" else "independent_library")
-        assert migrations[DB_SCHEMA_VERSION] == migration_name(DB_SCHEMA_VERSION) == "performance_indexes"
+        assert migrations[DB_SCHEMA_VERSION] == migration_name(DB_SCHEMA_VERSION) == "model_profile_soft_delete"
         # No existing row is lost (schema_migrations gains one row).
         for table, count in before_counts.items():
             expected = count + 1 if table == "schema_migrations" else count
@@ -55,7 +55,7 @@ def test_real_old_workspace_upgrades_to_current(tmp_path, version):
         event = conn.execute("SELECT model_name, cost_usd, backend, fallback_from_profile_id FROM model_service_events").fetchone()
         assert event == ("gpt-4o", None, "", "")
         assert {"detected_protocol", "deleted_at"} <= columns(conn, "model_connections")
-        assert {"reasoning_effort"} <= columns(conn, "model_profiles")
+        assert {"reasoning_effort", "deleted_at"} <= columns(conn, "model_profiles")
         assert {"cost_usd", "backend", "fallback_from_profile_id"} <= columns(conn, "model_service_events")
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"model_fallback_policy", "model_capability_records", "chat_image_assets", "chat_image_operations"} <= tables
@@ -80,7 +80,7 @@ def test_fresh_workspace_records_named_current_migration(tmp_path):
     init_db(path)
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT version, name FROM schema_migrations").fetchall() == [
-            (DB_SCHEMA_VERSION, "performance_indexes"),
+            (DB_SCHEMA_VERSION, "model_profile_soft_delete"),
         ]
 
 
@@ -101,7 +101,7 @@ def test_project_context_upgrade_preserves_projects_and_legacy_sources(tmp_path)
     init_db(path)
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT version, name FROM schema_migrations ORDER BY version").fetchall() == [
-            (48, "workspace_projects"), (DB_SCHEMA_VERSION, "performance_indexes"),
+            (48, "workspace_projects"), (DB_SCHEMA_VERSION, "model_profile_soft_delete"),
         ]
         assert conn.execute("SELECT id, name, default_model_profile_id FROM projects").fetchall() == [("prior-project", "旧项目", None)]
         assert conn.execute("SELECT * FROM conversation_project_scopes").fetchall() == []
@@ -148,3 +148,41 @@ def test_v36_services_remain_visible_after_removal_migration(tmp_path):
     backup = tmp_path / ".upgrade-backups" / f"before-schema-v{DB_SCHEMA_VERSION}" / path.name
     with sqlite3.connect(backup) as conn:
         assert "deleted_at" not in columns(conn, "model_connections")
+
+
+def test_v51_workspace_and_platform_db_upgrade_adds_profile_deleted_at(tmp_path, monkeypatch):
+    from app import db, platform_models
+    from app.database_lifecycle import initialize_or_report
+    from app.workspace import invalidate_workspace_cache, workspace_db_path, workspace_root_for
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "tuantuan.db")
+    user_db = workspace_db_path(workspace_root_for(1))
+    platform_db = platform_models.platform_db_path()
+    for target, row_ids in ((user_db, ("u-conn", "u-prof", "user-model")), (platform_db, ("p-conn", "p-prof", "platform-model"))):
+        init_db(target)
+        conn_id, prof_id, model_name = row_ids
+        with sqlite3.connect(target) as conn:
+            conn.execute(
+                "INSERT INTO model_connections(id,name,effective_base_url,protocol,data_boundary,enabled) VALUES(?,?, 'http://example.invalid', 'ollama', 'internal-boundary', 1)",
+                (conn_id, "conn"),
+            )
+            conn.execute(
+                "INSERT INTO model_profiles(id,connection_id,model_name,name,enabled) VALUES(?,?,?,?,1)",
+                (prof_id, conn_id, model_name, model_name),
+            )
+            conn.execute("ALTER TABLE model_profiles DROP COLUMN deleted_at")
+            conn.execute("UPDATE schema_migrations SET version=51, name='performance_indexes'")
+
+    db.invalidate_db_cache()
+    invalidate_workspace_cache()
+
+    state = initialize_or_report()
+    assert state["status"] == "ready"
+    assert state["schema_version"] == DB_SCHEMA_VERSION
+    for target, prof_id, model_name in ((user_db, "u-prof", "user-model"), (platform_db, "p-prof", "platform-model")):
+        with sqlite3.connect(target) as conn:
+            assert "deleted_at" in columns(conn, "model_profiles")
+            assert conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == DB_SCHEMA_VERSION
+            assert conn.execute("SELECT id, model_name, deleted_at FROM model_profiles WHERE id=?", (prof_id,)).fetchone() == (
+                prof_id, model_name, None,
+            )

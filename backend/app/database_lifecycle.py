@@ -74,9 +74,13 @@ def initialize_or_report(db_path: str | Path | None = None) -> dict[str, Any]:
         return status
 
     db_module.adopt_legacy_database()
+    from . import platform_models
     from .workspace import auth_db_path, existing_workspace_roots, migrate_legacy_workspaces, workspace_db_path
 
     migrate_legacy_workspaces()
+    platform_path = platform_models.platform_db_path()
+    if platform_path.is_file():
+        initialize_or_report(platform_path)
     roots = existing_workspace_roots()
     if roots:
         last = None

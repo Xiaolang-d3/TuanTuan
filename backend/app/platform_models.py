@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .branding import DATABASE_NAME
-from .workspace import data_dir, resolve_db_path
+from .workspace import data_dir, ensure_workspace_db, mark_workspace_initialized, resolve_db_path
 
 PREFIX = "platform:"
 _PUBLIC_CONNECTION_FIELDS = ("name", "enabled", "revision", "protocol", "model_protocol", "detected_protocol", "protocol_label", "auth_kind")
@@ -32,6 +32,17 @@ def ensure_platform_db() -> Path:
     path = platform_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     initialize_workspace(path)
+    mark_workspace_initialized(path)
+    return path
+
+
+def existing_platform_db() -> Path | None:
+    """返回已存在的平台库路径；若为普通文件，则按进程缓存确保已完成 schema 升级。"""
+    path = platform_db_path()
+    if not path.exists():
+        return None
+    if path.is_file():
+        ensure_workspace_db(path)
     return path
 
 
@@ -53,8 +64,8 @@ def published_platform_records(platform: dict[str, Any]) -> tuple[list[dict], li
 
 def merge_platform_catalog(catalog: dict[str, Any]) -> dict[str, Any]:
     """把平台已发布（连接与档案均启用）的模型追加到用户目录，标记为只读平台模型。"""
-    path = platform_db_path()
-    if not path.exists():
+    path = existing_platform_db()
+    if path is None:
         return catalog
     from . import platform_ops
     from .workspace import current_user_id
@@ -97,8 +108,8 @@ def merge_platform_catalog(catalog: dict[str, Any]) -> dict[str, Any]:
 
 def platform_default_profile_id() -> str | None:
     """平台默认档案的带前缀 id；平台库不存在或未设默认时为 None。"""
-    path = platform_db_path()
-    if not path.exists():
+    path = existing_platform_db()
+    if path is None:
         return None
     from .agent.model_catalog import get_model_catalog
     return _prefixed(get_model_catalog(path)["default_profile_id"])
@@ -112,7 +123,7 @@ def resolve_platform_profile(profile_id: str, selection: dict[str, Any] | None, 
         from .workspace import current_user_id
         platform_ops.check_platform_quota(current_user_id())
     bare = {key: value.removeprefix(PREFIX) if key in ("profile_id", "connection_id") and isinstance(value, str) else value for key, value in (selection or {}).items()}
-    resolved = get_profile_connection(profile_id.removeprefix(PREFIX), platform_db_path(), bare if selection is not None else None, resolve_credentials=resolve_credentials)
+    resolved = get_profile_connection(profile_id.removeprefix(PREFIX), existing_platform_db() or platform_db_path(), bare if selection is not None else None, resolve_credentials=resolve_credentials)
     return resolved | {"profile_id": PREFIX + resolved["profile_id"], "connection_id": PREFIX + resolved["connection_id"], "scope": "platform"}
 
 
@@ -121,8 +132,8 @@ def get_platform_fallback_policy() -> dict[str, Any]:
     from .agent.model_catalog import get_model_catalog
     from .agent.model_routing import DEFAULT_FALLBACK_POLICY, get_fallback_policy
 
-    path = platform_db_path()
-    if not path.exists():
+    path = existing_platform_db()
+    if path is None:
         return {**DEFAULT_FALLBACK_POLICY}
     policy = get_fallback_policy(path)
     _, published_profiles = published_platform_records(get_model_catalog(path))
@@ -134,7 +145,7 @@ def get_platform_fallback_policy() -> dict[str, Any]:
 
 def resolve_platform_service(connection_id: str) -> dict[str, Any]:
     from .agent.model_catalog import get_service_connection
-    resolved = get_service_connection(connection_id.removeprefix(PREFIX), platform_db_path())
+    resolved = get_service_connection(connection_id.removeprefix(PREFIX), existing_platform_db() or platform_db_path())
     return resolved | {"connection_id": connection_id, "scope": "platform"}
 
 
@@ -142,7 +153,7 @@ def platform_profile_source(profile_id: str) -> tuple[dict[str, Any], dict[str, 
     """读取平台档案及其连接（含密钥是否已配置），供用户把平台模型设为场景默认。"""
     from .agent import settings
     from .agent.model_catalog import _connection, _profile
-    with settings.connect(platform_db_path()) as conn:
+    with settings.connect(existing_platform_db() or platform_db_path()) as conn:
         profile = _profile(conn, profile_id.removeprefix(PREFIX))
         source = _connection(conn, profile["connection_id"])
     return profile, source
