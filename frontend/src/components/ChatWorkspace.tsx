@@ -1,6 +1,6 @@
 import { AssistantRuntimeProvider, ThreadPrimitive, type ThreadMessageLike, useExternalStoreRuntime } from "@assistant-ui/react";
 import { CheckCircle2, Download, History, Plus, TriangleAlert, X } from "lucide-react";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AttachmentPreviewContext, AttachmentPreviewDialog } from "../features/chat/AttachmentPreviewDialog";
 import { DocumentReviewPanel } from "../features/chat/DocumentReviewPanel";
 import { AssetOriginalContext, LatestGeneratedImageContext, ProposalGalleryContext } from "../features/chat/GeneratedImage";
@@ -13,6 +13,7 @@ import type { AgentRunResult, AttachmentTransferActions, ChatAttachment, ChatCla
 import { PresentationChat } from "../features/extensions/PresentationChat";
 import { ChatComposer } from "./chat-workspace/ChatComposer";
 import { ChatComposerStatus } from "./chat-workspace/ChatComposerStatus";
+import { ChatShortcutHelpDialog } from "./chat-workspace/ChatShortcutHelpDialog";
 import { ChatThread } from "./chat-workspace/ChatThread";
 import { useComposerAttachments } from "./chat-workspace/useComposerAttachments";
 import { useConversationAttachments } from "./chat-workspace/useConversationAttachments";
@@ -66,6 +67,8 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
   const conversationId = props.currentConversationId;
   const [presentationContent, setPresentationContent] = useState<{ conversationId: number; hasContent: boolean } | null>(null);
   const [reviewContent, setReviewContent] = useState<{ conversationId: number | null; hasContent: boolean } | null>(null);
+  const [threadSearchOpen, setThreadSearchOpen] = useState(false);
+  const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const handleReviewContentChange = useCallback((hasContent: boolean) => {
     setReviewContent(previous => previous?.conversationId === conversationId && previous.hasContent === hasContent ? previous : { conversationId, hasContent });
   }, [conversationId]);
@@ -139,6 +142,67 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
     [handleQuickReply, props.chatBusy]
   );
   const closeConversationList = useCallback(() => { setConversationListOpen(false); }, []);
+  useEffect(() => {
+    setThreadSearchOpen(false);
+  }, [conversationId]);
+
+  useEffect(() => {
+    if (props.visible === false) return;
+    function isEditableTarget(target: EventTarget | null): boolean {
+      if (!(target instanceof HTMLElement)) return false;
+      return target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable;
+    }
+    function onWindowKeyDown(event: KeyboardEvent) {
+      if (event.isComposing) return;
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "o") {
+        if (props.conversationBusy) return;
+        event.preventDefault();
+        props.onCreateConversation();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "f") {
+        if (!props.messages.length) return;
+        event.preventDefault();
+        setThreadSearchOpen(true);
+        return;
+      }
+      if (event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (isEditableTarget(event.target) || document.querySelector('[role="dialog"]')) return;
+        event.preventDefault();
+        props.chatInputRef.current?.focus();
+        return;
+      }
+      if (event.key === "?" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (isEditableTarget(event.target) || document.querySelector('[role="dialog"]')) return;
+        event.preventDefault();
+        setShortcutHelpOpen((open) => !open);
+        return;
+      }
+      if (event.key === "Escape") {
+        if (!props.chatBusy || props.taskCancelBusy) return;
+        if (threadSearchOpen || shortcutHelpOpen || conversationListOpen || researchPanelOpen || expandedPreview || resultSelection) return;
+        if (document.querySelector('[role="dialog"]')) return;
+        props.onStop();
+      }
+    }
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => window.removeEventListener("keydown", onWindowKeyDown);
+  }, [
+    props.visible,
+    props.conversationBusy,
+    props.onCreateConversation,
+    props.messages.length,
+    props.chatInputRef,
+    props.chatBusy,
+    props.taskCancelBusy,
+    props.onStop,
+    threadSearchOpen,
+    shortcutHelpOpen,
+    conversationListOpen,
+    researchPanelOpen,
+    expandedPreview,
+    resultSelection
+  ]);
   const presentationRefreshSignal = useMemo(() => (
     props.messages.reduce(
       (count, message) => count + (message.payload?.agent?.events?.filter(
@@ -239,6 +303,8 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           chatEndRef={props.chatEndRef}
           scrolling={scrolling}
           modelFeedback={hasConversationContent ? modelFeedback : null}
+          searchOpen={threadSearchOpen}
+          onCloseSearch={() => setThreadSearchOpen(false)}
           imageProposals={props.imageProposals}
         >
           {presentationService && conversationId ? <PresentationChat service={presentationService} conversationId={conversationId} request={pptSelected && !quickMode ? 1 : 0} refreshSignal={presentationRefreshSignal} visible={props.visible ?? true} hideStoredForm={quickMode} modelScope={modelScope} disabled={Boolean(props.modelSelectionBusy)} submittedJob={submittedJob} onReuseQuick={reuseQuickPpt} onContentChange={handlePresentationContentChange} onOpenModelSettings={handleOpenModelSettings} /> : null}
@@ -260,6 +326,8 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           webSearchActive={webSearchActive}
           modelFeedback={hasConversationContent ? null : modelFeedback}
           notices={<ChatComposerStatus {...props} clarification={clarification} webSearchActive={webSearchActive} />}
+          onOpenThreadSearch={() => setThreadSearchOpen((open) => !open)}
+          onOpenShortcuts={() => setShortcutHelpOpen(true)}
           attachmentPreview={expandedPreview ? (
             <AttachmentPreviewDialog
               attachment={expandedPreview}
@@ -319,6 +387,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       </QuoteSelectionContext.Provider>
       </ResearchPanelActionsContext.Provider>
       {researchPanelOpen ? <button className="research-panel-backdrop" type="button" aria-label="关闭来源详情" onClick={() => closeResearchDetails()} /> : null}
+      {shortcutHelpOpen ? <ChatShortcutHelpDialog onClose={() => setShortcutHelpOpen(false)} /> : null}
     </section>
   );
 }

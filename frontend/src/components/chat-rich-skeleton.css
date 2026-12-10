@@ -1,0 +1,245 @@
+@keyframes chat-skeleton-shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
+@keyframes chat-rich-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+:is(.chat-chart, .chat-cards, .chat-timeline, .chat-mermaid, .chat-mindmap, .chat-choices).is-ready {
+  animation: chat-rich-reveal .22s ease-out;
+}
+
+.chat-skeleton {
+  display: grid;
+  gap: 10px;
+}
+
+.chat-skeleton-shimmer {
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    var(--color-surface-subtle) 25%,
+    var(--color-surface-emphasis) 50%,
+    var(--color-surface-subtle) 75%
+  );
+  background-size: 200% 100%;
+  animation: chat-skeleton-shimmer 1.5s ease-in-out infinite;
+}
+
+.chat-skeleton-line {
+  height: 12px;
+}
+
+.chat-skeleton-pill {
+  height: 22px;
+  border-radius: 999px;
+}
+
+.chat-skeleton-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface-subtle);
+}
+
+.chat-skeleton-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 12px 10px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+/* 图表骨架 */
+.chat-skeleton-chart-body {
+  display: grid;
+  align-items: end;
+  gap: 8px;
+  min-height: 210px;
+  padding: 18px 20px 10px;
+}
+
+.chat-skeleton-chart-bars {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: end;
+  gap: 14px;
+  height: 158px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.chat-skeleton-chart-bars > span {
+  border-radius: 6px 6px 2px 2px;
+}
+
+/* 卡片骨架 */
+.chat-skeleton-cards {
+  display: grid;
+  gap: 8px;
+}
+
+.chat-skeleton-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
+
+.assistant-popup .chat-skeleton-cards-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.chat-skeleton-card {
+  display: grid;
+  gap: 8px;
+  min-height: 122px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+  align-content: start;
+}
+
+.chat-skeleton-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* 时间轴骨架 */
+.chat-skeleton-timeline {
+  display: grid;
+  gap: 12px;
+}
+
+.chat-skeleton-timeline-rows {
+  display: grid;
+  gap: 14px;
+  padding-top: 6px;
+}
+
+.chat-skeleton-timeline-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.chat-skeleton-timeline-row:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 9px;
+  inset-block-start: 22px;
+  bottom: -14px;
+  width: 2px;
+  background: var(--color-border);
+}
+
+.chat-skeleton-timeline-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+}
+
+.chat-skeleton-timeline-card {
+  display: grid;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+}
+
+/* 流程图骨架 */
+.chat-skeleton-mermaid-body {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  min-height: 190px;
+  padding: 18px 16px 8px;
+}
+
+.chat-skeleton-mermaid-node {
+  width: 118px;
+  height: 32px;
+  border-radius: 10px;
+}
+
+.chat-skeleton-mermaid-link {
+  width: 2px;
+  height: 16px;
+  background: var(--color-border);
+}
+
+.chat-skeleton-mermaid-branches {
+  display: flex;
+  gap: 24px;
+}
+
+/* 思维导图骨架 */
+.chat-skeleton-mindmap-body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  min-height: 176px;
+  padding: 16px;
+}
+
+.chat-skeleton-mindmap-branches {
+  display: grid;
+  gap: 12px;
+}
+
+/* 选项骨架 */
+.chat-skeleton-choices {
+  display: grid;
+  gap: 10px;
+}
+
+.chat-skeleton-choices-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.assistant-popup .chat-skeleton-choices-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.chat-skeleton-choice {
+  height: 46px;
+  border-radius: 10px;
+}
+
+@media (max-width: 600px) {
+  .chat-skeleton-choices-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-skeleton-shimmer,
+  :is(.chat-chart, .chat-cards, .chat-timeline, .chat-mermaid, .chat-mindmap, .chat-choices).is-ready {
+    animation: none;
+  }
+}

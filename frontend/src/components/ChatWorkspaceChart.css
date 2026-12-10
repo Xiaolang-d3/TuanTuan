@@ -45,7 +45,8 @@
   gap: 6px;
 }
 
-.chat-chart-view-switch {
+.chat-chart-view-switch,
+.chat-chart-kind-switch {
   display: inline-flex;
   padding: 2px;
   border: 1px solid var(--color-border);
@@ -53,7 +54,8 @@
   background: var(--color-surface);
 }
 
-.chat-chart-view-switch button {
+.chat-chart-view-switch button,
+.chat-chart-kind-switch button {
   padding: 3px 8px;
   border: 0;
   border-radius: 6px;
@@ -64,10 +66,35 @@
   cursor: pointer;
 }
 
-.chat-chart-view-switch button[aria-pressed="true"] {
+.chat-chart-view-switch button[aria-pressed="true"],
+.chat-chart-kind-switch button[aria-pressed="true"] {
   color: var(--color-brand-strong);
   background: var(--color-brand-soft);
   font-weight: 600;
+}
+
+.chat-chart-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  font-weight: inherit;
+  cursor: pointer;
+}
+
+.chat-chart-sort-btn:hover,
+.chat-chart-sort-btn:focus-visible {
+  color: var(--color-brand-strong);
+}
+
+.chat-chart-sort-btn:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .chat-chart-export-actions {

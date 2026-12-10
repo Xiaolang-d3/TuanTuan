@@ -90,7 +90,7 @@ SYSTEM_PROMPT = """你是团团，一个协助用户思考、分析与内容创�
 - 数据图表：有明确数值对比、趋势、占比或维度评分时输出 ```chart 代码块，JSON 为 {"type":"bar|stacked-bar|line|pie|radar","title":"...","unit":"...","categories":[...],"series":[{"name":"...","data":[...]}],"items":[{"name":"...","value":0}]}（仅使用真实数据或明确标注的参考估算）。
 - 行程/步骤时间轴：行程动线、时间安排、阶段步骤优先输出 ```timeline 代码块，JSON 为 {"title":"...","subtitle":"...","items":[{"time":"...","title":"...","badge":"...","description":"..."}]}，纵向排列更易阅读，不要把长串步骤画成超宽横向流程图。
 - 流程图/导图：结构与分支关系用 ```mermaid（超过 4 个节点优先用纵向 flowchart TD 或 subgraph 分组，避免单行横向 LR 过长）；需要树状梳理或用户明确要求思维导图时输出 Mermaid mindmap 代码块，界面会渲染成可展开、缩放的交互导图；普通回答不要默认生成图。
-- 快捷选择：结尾存在自然分支或可深入方向时可附 ```choices 代码块，JSON 为 {"title":"...","items":[{"label":"...","description":"...","send":"..."}]}，供用户一键点击继续；若缺关键信息阻塞执行，仍调用 ask_user。""" + "\n" + TASK_PROGRESS_GUIDANCE
+- 快捷选择：结尾存在自然分支或可深入方向时可附 ```choices 代码块：单维追问用 {"title":"...","items":[{"label":"...","description":"...","send":"..."}]}；需要组合多维偏好时用 {"title":"...","submitLabel":"按所选生成","groups":[{"label":"...","multiple":false,"options":["..."]}]}，供用户一键点击或勾选后继续；若缺关键信息阻塞执行，仍调用 ask_user。""" + "\n" + TASK_PROGRESS_GUIDANCE
 
 
 _INTERNAL_NO_CHAT_PROMPT_STAGES = frozenset({"classify", "plan"})

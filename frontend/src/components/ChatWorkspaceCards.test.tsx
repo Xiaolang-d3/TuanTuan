@@ -22,10 +22,12 @@ it("renders streaming placeholder, ready cards, and malformed fallback", () => {
     title: "推荐方案",
     items: [{ title: "高效一日游", badge: "推荐", value: "¥475 起", points: ["早享卡入园"] }]
   });
-  const { rerender } = render(<ChatWorkspaceCards source={source} streaming />);
+  const { container, rerender } = render(<ChatWorkspaceCards source={source} streaming />);
   expect(screen.getByRole("status")).toHaveTextContent("卡片内容整理中");
+  expect(container.querySelector('[data-skeleton="cards"]')).toBeInTheDocument();
 
   rerender(<ChatWorkspaceCards source={source} />);
+  expect(container.querySelector(".chat-cards.is-ready")).toBeInTheDocument();
   expect(screen.getByText("推荐方案")).toBeVisible();
   expect(screen.getByText("高效一日游")).toBeVisible();
   expect(screen.getByText("¥475 起")).toBeVisible();

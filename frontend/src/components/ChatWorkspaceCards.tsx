@@ -1,5 +1,6 @@
 import { useState } from "react";
 import "./ChatWorkspaceCards.css";
+import "./chat-rich-skeleton.css";
 
 export type InfoCardItem = {
   title: string;
@@ -90,7 +91,23 @@ export function ChatWorkspaceCards({
   if (streaming) {
     return (
       <div className="chat-cards is-pending" data-testid="chat-cards">
-        <div className="chat-cards-pending" role="status">卡片内容整理中…</div>
+        <div className="chat-skeleton-cards" data-skeleton="cards">
+          <div className="chat-skeleton-shimmer chat-skeleton-line" style={{ width: "136px" }} aria-hidden="true" />
+          <div className="chat-skeleton-cards-grid" aria-hidden="true">
+            {[0, 1, 2].map((index) => (
+              <div className="chat-skeleton-card" key={index}>
+                <div className="chat-skeleton-card-head">
+                  <span className="chat-skeleton-shimmer chat-skeleton-line" style={{ width: "58%" }} />
+                  <span className="chat-skeleton-shimmer chat-skeleton-pill" style={{ width: "44px" }} />
+                </div>
+                <span className="chat-skeleton-shimmer chat-skeleton-line" style={{ width: "40%" }} />
+                <span className="chat-skeleton-shimmer chat-skeleton-line" style={{ width: "86%" }} />
+                <span className="chat-skeleton-shimmer chat-skeleton-line" style={{ width: "70%" }} />
+              </div>
+            ))}
+          </div>
+          <div className="chat-skeleton-status" role="status">卡片内容整理中…</div>
+        </div>
       </div>
     );
   }

@@ -1,0 +1,84 @@
+:root {
+  --hljs-keyword: #cf222e;
+  --hljs-string: #0a3069;
+  --hljs-number: #0550ae;
+  --hljs-title: #8250df;
+  --hljs-attr: #116329;
+  --hljs-built-in: #953800;
+  --hljs-comment: #6e7781;
+  --hljs-meta: #57606a;
+  --hljs-type: #953800;
+  --hljs-tag: #116329;
+  --hljs-operator: #0550ae;
+  --hljs-addition: #116329;
+  --hljs-deletion: #82071e;
+}
+
+:root[data-theme="dark"] {
+  --hljs-keyword: #ff7b72;
+  --hljs-string: #a5d6ff;
+  --hljs-number: #79c0ff;
+  --hljs-title: #d2a8ff;
+  --hljs-attr: #7ee787;
+  --hljs-built-in: #ffa657;
+  --hljs-comment: #8b949e;
+  --hljs-meta: #a5d6ff;
+  --hljs-type: #ffa657;
+  --hljs-tag: #7ee787;
+  --hljs-operator: #79c0ff;
+  --hljs-addition: #aff5b4;
+  --hljs-deletion: #ffdcd7;
+}
+
+.chat-code-line-content :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-section, .hljs-link) {
+  color: var(--hljs-keyword);
+}
+
+.chat-code-line-content :is(.hljs-string, .hljs-regexp, .hljs-addition) {
+  color: var(--hljs-string);
+}
+
+.chat-code-line-content :is(.hljs-number, .hljs-symbol, .hljs-bullet) {
+  color: var(--hljs-number);
+}
+
+.chat-code-line-content :is(.hljs-title, .hljs-title\.function_, .hljs-title\.class_, .hljs-function) {
+  color: var(--hljs-title);
+}
+
+.chat-code-line-content :is(.hljs-attr, .hljs-attribute, .hljs-property, .hljs-name, .hljs-selector-class, .hljs-selector-id) {
+  color: var(--hljs-attr);
+}
+
+.chat-code-line-content :is(.hljs-built_in, .hljs-variable.language_, .hljs-params) {
+  color: var(--hljs-built-in);
+}
+
+.chat-code-line-content :is(.hljs-type, .hljs-class, .hljs-template-variable) {
+  color: var(--hljs-type);
+}
+
+.chat-code-line-content :is(.hljs-tag, .hljs-selector-attr, .hljs-selector-pseudo) {
+  color: var(--hljs-tag);
+}
+
+.chat-code-line-content :is(.hljs-operator, .hljs-punctuation) {
+  color: var(--hljs-operator);
+}
+
+.chat-code-line-content :is(.hljs-comment, .hljs-quote) {
+  color: var(--hljs-comment);
+  font-style: italic;
+}
+
+.chat-code-line-content :is(.hljs-meta, .hljs-doctag) {
+  color: var(--hljs-meta);
+}
+
+.chat-code-line-content .hljs-emphasis {
+  font-style: italic;
+}
+
+.chat-code-line-content .hljs-strong {
+  font-weight: 650;
+}

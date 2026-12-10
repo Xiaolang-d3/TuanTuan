@@ -41,6 +41,8 @@ class OpenAICompatibleProviderTest(unittest.TestCase):
         self.assertIn("```chart", SYSTEM_PROMPT)
         self.assertIn("```timeline", SYSTEM_PROMPT)
         self.assertIn("```choices", SYSTEM_PROMPT)
+        self.assertIn('"groups"', SYSTEM_PROMPT)
+        self.assertIn("按所选生成", SYSTEM_PROMPT)
         self.assertIn("ask_user", SYSTEM_PROMPT)
         self.assertIn("不要猜测后继续", SYSTEM_PROMPT)
 

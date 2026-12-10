@@ -1,0 +1,20 @@
+.message-markdown .md-math-block {
+  display: block;
+  max-width: 100%;
+  margin: 12px 0;
+  padding: 6px 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+}
+
+.message-markdown .md-math-inline {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: baseline;
+}
+
+.message-markdown .md-math.is-raw {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--color-text-secondary);
+}

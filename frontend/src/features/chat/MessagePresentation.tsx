@@ -5,7 +5,7 @@ export type { WebSource } from "./ChatMarkdown";
 import type { AgentRunResult, ChatAttachment, ChatClarification, ChatImageProposalServices, ChatMessage, ChatSessionContext } from "./types";
 import type { LocalEvidence } from "./local-evidence";
 import { ImageProposal } from "./ImageProposal";
-import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type SyntheticEvent } from "react";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "../../components/ui/Trace";
 import { searchMetadataFromAgent, type SearchMetadata } from "./searchMetadata";
 import { webSearchTopicLabels } from "./webSearchOptions";
@@ -16,6 +16,7 @@ import { GeneratedImage, GeneratedImageActions, ProposalGalleryContext } from ".
 import { ImageGenerationProgress } from "./ImageGenerationProgress";
 import { copyMessageText, MessageCopyInProgressError } from "./messageCopy";
 import { formatRichBlocksForCopy } from "./rich-copy";
+import { SelectionQuoteToolbar, type SelectionAnchorRect } from "./SelectionQuoteToolbar";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { ActionBarPrimitive, ComposerPrimitive, MessagePrimitive, type AppendMessage, type ThreadPrimitive } from "@assistant-ui/react";
 import { ArrowUp, BookOpen, Check, CheckCircle2, ChevronRight, Circle, CircleAlert, CircleHelp, Copy, FolderPlus, LoaderCircle, Minus, Pencil, RefreshCw, Search, Trash2, X } from "lucide-react";
@@ -716,18 +717,31 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
   const openAttachment = useContext(AttachmentPreviewContext);
   const openResult = useContext(ResultActionsContext);
   const source = state.metadata.custom.source as ChatMessage | undefined;
-  const [quoted, setQuoted] = useState("");
+  const messageContentRef = useRef<HTMLDivElement>(null);
+  const [selectionPopover, setSelectionPopover] = useState<{ text: string; rect: SelectionAnchorRect } | null>(null);
   const [proposalResult, setProposalResult] = useState<{ requestId: string; assets: ChatAttachment[]; durationMs: number | null }>();
   const [readyImageIds, setReadyImageIds] = useState(() => new Set<string>());
   const loadThumbnail = useContext(AttachmentThumbnailContext);
   const publishGallery = useContext(ProposalGalleryContext);
-  useEffect(() => { setQuoted(""); }, [source?.id]);
+  useEffect(() => { setSelectionPopover(null); }, [source?.id]);
   const agent = source?.payload?.agent;
   const webSources = useMemo(() => webSourcesFromAgent(agent), [agent?.events]);
   const localEvidence = useMemo(() => agent?.evidence ?? EMPTY_LOCAL_EVIDENCE, [agent?.evidence]);
   const openResearch = useCallback((selectedSource?: number) => {
     researchPanel?.openDetails(agent, webSources, selectedSource);
   }, [researchPanel, agent, webSources]);
+  const isActiveAssistant = Boolean(source && ((chatBusy && source.id < 0) || !!source.payload?.image_edit_pending));
+  useEffect(() => {
+    if (isActiveAssistant) setSelectionPopover(null);
+  }, [isActiveAssistant]);
+  useEffect(() => {
+    if (!selectionPopover) return;
+    function onSelectionChange() {
+      if (!window.getSelection()?.toString().trim()) setSelectionPopover(null);
+    }
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => document.removeEventListener("selectionchange", onSelectionChange);
+  }, [selectionPopover]);
   if (!source) return null;
   const attachments = source.payload?.attachments ?? [];
   const modelSelection = source.payload?.agent?.model_selection ?? source.payload?.model_selection;
@@ -737,7 +751,6 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
   const thoughtEvent = source.payload?.agent?.events.find(
     (event) => event.tool_name === "agent_thinking"
   );
-  const isActiveAssistant = (chatBusy && source.id < 0) || !!source.payload?.image_edit_pending;
   const proposal = source.payload?.image_proposal;
   const currentProposal = proposalResult?.requestId === proposal?.request_id ? proposalResult : undefined;
   const proposalAssets = currentProposal?.assets ?? [];
@@ -774,16 +787,31 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
     return <GeneratedImage key={id} asset={asset} prompt={agent?.image_generation_prompt} onPreviewReadyChange={updatePreviewReady} />;
   };
 
-  function captureSelection(event: MouseEvent<HTMLDivElement>) {
+  function captureSelection(event: SyntheticEvent<HTMLDivElement>) {
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest(".message-quote-action")) return;
+    if (target?.closest(".message-selection-toolbar")) return;
+    const container = messageContentRef.current;
     const selection = window.getSelection();
     const text = selection?.toString().trim() ?? "";
-    if (!quoteSelection || source?.role !== "assistant" || isActiveAssistant || !text || !selection || selection.rangeCount === 0 || !event.currentTarget.contains(selection.anchorNode)) {
-      setQuoted("");
+    if (!container || !quoteSelection || source?.role !== "assistant" || isActiveAssistant || !text || !selection || selection.isCollapsed || selection.rangeCount === 0 || !container.contains(selection.anchorNode)) {
+      setSelectionPopover(null);
       return;
     }
-    setQuoted(text.slice(0, 2000));
+    const range = selection.getRangeAt(0);
+    const bounds = typeof range.getBoundingClientRect === "function" ? range.getBoundingClientRect() : null;
+    const clientRect = typeof range.getClientRects === "function" ? range.getClientRects()[0] : undefined;
+    const fallbackRect = bounds && (bounds.width > 0 || bounds.height > 0)
+      ? bounds
+      : clientRect ?? container.getBoundingClientRect();
+    setSelectionPopover({
+      text: text.slice(0, 2000),
+      rect: {
+        left: fallbackRect.left,
+        top: fallbackRect.top,
+        bottom: fallbackRect.bottom,
+        width: fallbackRect.width
+      }
+    });
   }
 
   return (
@@ -794,7 +822,7 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
         if (event.pointerType === "touch") event.currentTarget.focus({ preventScroll: true });
       }}
     >
-      <div className="message-content" onMouseUp={captureSelection}>
+      <div className="message-content" ref={messageContentRef} onMouseUp={captureSelection} onKeyUp={captureSelection}>
         {source.role === "assistant" ? (
           <>
             <RunProcess agent={agent} streaming={isActiveAssistant} stopping={stopping && isActiveAssistant}
@@ -816,7 +844,6 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
               />
             ) : null}
             {!isActiveAssistant ? <div className="message-footer">
-              {quoted ? <button type="button" className="message-quote-action" onMouseDown={(event) => event.preventDefault()} onClick={() => { quoteSelection?.(quoted); setQuoted(""); }}>针对这段提问</button> : null}
               <div className="message-footer-tools">
                 <WebSourcesPanel sources={webSources} onOpen={() => openResearch()} />
                 <ActionBarPrimitive.Root className="message-actions" hideWhenRunning>
@@ -830,6 +857,18 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
               {answerModelName ? <span className="message-answer-model" aria-label={`回答模型：${answerModelName}`} title={answerModelName}>{answerModelName}</span> : null}
             </div> : <WebSourcesPanel sources={webSources} onOpen={() => openResearch()} />}
             {mayRegenerate && <span className="message-action-hint sr-only" id={`regenerate-impact-${source.id}`}>重新生成将替换本轮及后续消息</span>}
+            {selectionPopover && quoteSelection && !isActiveAssistant ? (
+              <SelectionQuoteToolbar
+                text={selectionPopover.text}
+                rect={selectionPopover.rect}
+                onAsk={(selected) => {
+                  quoteSelection(selected);
+                  window.getSelection()?.removeAllRanges();
+                  setSelectionPopover(null);
+                }}
+                onClose={() => setSelectionPopover(null)}
+              />
+            ) : null}
           </>
         ) : (
           <>

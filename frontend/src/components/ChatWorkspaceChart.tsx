@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import type { EChartsCoreOption, EChartsType } from "echarts/core";
+import { tableRowsToCsv } from "../features/chat/MarkdownTable";
 import { downloadText } from "../features/chat/result-files";
 import "./ChatWorkspaceChart.css";
+import "./chat-rich-skeleton.css";
+
+const SWITCHABLE_CHART_KINDS: Array<{ kind: ChartKind; label: string }> = [
+  { kind: "bar", label: "柱状" },
+  { kind: "horizontal-bar", label: "横向" },
+  { kind: "line", label: "折线" }
+];
 
 export type ChartKind = "bar" | "stacked-bar" | "horizontal-bar" | "line" | "pie" | "radar";
 
@@ -366,6 +374,12 @@ export function ChatWorkspaceChart({
   const [themeRevision, setThemeRevision] = useState(0);
   const [copied, setCopied] = useState(false);
   const [viewMode, setViewMode] = useState<"chart" | "table">("chart");
+  const [kindOverride, setKindOverride] = useState<{ source: string; kind: ChartKind } | null>(null);
+  const [sortState, setSortState] = useState<{ source: string; colIndex: number; dir: "asc" | "desc" } | null>(null);
+  const canSwitchKind = Boolean(spec && SWITCHABLE_CHART_KINDS.some((entry) => entry.kind === spec.type));
+  const activeKind = spec && kindOverride?.source === trimmed ? kindOverride.kind : spec?.type;
+  const effectiveSpec = spec && activeKind ? { ...spec, type: activeKind } : null;
+  const activeSort = sortState?.source === trimmed ? sortState : null;
 
   useEffect(() => {
     setViewMode("chart");
@@ -386,7 +400,7 @@ export function ChatWorkspaceChart({
 
   useEffect(() => {
     setCopied(false);
-    if (streaming || !spec || !hostRef.current) {
+    if (streaming || !effectiveSpec || !hostRef.current) {
       setStatus(streaming ? "idle" : "error");
       return;
     }
@@ -402,7 +416,7 @@ export function ChatWorkspaceChart({
         if (cancelled || !hostRef.current) return;
         instance = echarts.init(element, undefined, { renderer: "svg" });
         chartRef.current = instance;
-        instance.setOption(buildChartOption(spec, readChartTheme(element)));
+        instance.setOption(buildChartOption(effectiveSpec, readChartTheme(element)));
         if (typeof ResizeObserver !== "undefined") {
           resizeObserver = new ResizeObserver(() => instance?.resize());
           resizeObserver.observe(element);
@@ -419,12 +433,27 @@ export function ChatWorkspaceChart({
       instance?.dispose();
       if (chartRef.current === instance) chartRef.current = null;
     };
-  }, [trimmed, streaming, themeRevision]);
+  }, [trimmed, streaming, themeRevision, activeKind]);
 
   if (streaming) {
     return (
       <div className="chat-chart is-pending" data-testid="chat-chart">
-        <div className="chat-chart-pending" role="status">图表生成中，完成后显示…</div>
+        <div className="chat-skeleton" data-skeleton="chart">
+          <div className="chat-skeleton-toolbar" aria-hidden="true">
+            <span className="chat-skeleton-shimmer chat-skeleton-line" style={{ width: "120px" }} />
+            <span className="chat-skeleton-shimmer chat-skeleton-pill" style={{ width: "84px" }} />
+          </div>
+          <div className="chat-skeleton-chart-body" aria-hidden="true">
+            <div className="chat-skeleton-chart-bars">
+              <span className="chat-skeleton-shimmer" style={{ height: "38%" }} />
+              <span className="chat-skeleton-shimmer" style={{ height: "74%" }} />
+              <span className="chat-skeleton-shimmer" style={{ height: "52%" }} />
+              <span className="chat-skeleton-shimmer" style={{ height: "88%" }} />
+              <span className="chat-skeleton-shimmer" style={{ height: "62%" }} />
+            </div>
+          </div>
+          <div className="chat-skeleton-status" role="status">图表生成中，完成后显示…</div>
+        </div>
       </div>
     );
   }
@@ -453,12 +482,51 @@ export function ChatWorkspaceChart({
     );
   }
 
+  const resolvedSpec = effectiveSpec ?? spec;
+  const sortedRowIndices = resolvedSpec.categories.map((_, index) => index);
+  if (activeSort) {
+    const sign = activeSort.dir === "asc" ? 1 : -1;
+    sortedRowIndices.sort((a, b) => {
+      if (activeSort.colIndex === -1) {
+        return resolvedSpec.categories[a].localeCompare(resolvedSpec.categories[b], "zh-Hans-CN", { numeric: true }) * sign;
+      }
+      const series = resolvedSpec.series[activeSort.colIndex];
+      if (!series) return 0;
+      return (series.data[a] - series.data[b]) * sign;
+    });
+  }
+
+  function toggleSort(colIndex: number) {
+    const initialDir: "asc" | "desc" = colIndex === -1 ? "asc" : "desc";
+    if (!activeSort || activeSort.colIndex !== colIndex) {
+      setSortState({ source: trimmed, colIndex, dir: initialDir });
+      return;
+    }
+    if (activeSort.dir === initialDir) {
+      setSortState({ source: trimmed, colIndex, dir: initialDir === "asc" ? "desc" : "asc" });
+      return;
+    }
+    setSortState(null);
+  }
+
+  function exportCsv() {
+    const headers = [
+      "类目",
+      ...resolvedSpec.series.map((series) => `${series.name}${resolvedSpec.unit ? `（${resolvedSpec.unit}）` : ""}`)
+    ];
+    const rows = sortedRowIndices.map((rowIndex) => [
+      resolvedSpec.categories[rowIndex],
+      ...resolvedSpec.series.map((series) => String(series.data[rowIndex]))
+    ]);
+    downloadText(tableRowsToCsv([headers, ...rows]), `${resolvedSpec.title || "图表数据"}.csv`, "text/csv;charset=utf-8");
+  }
+
   return (
-    <section className={`chat-chart is-${status}`} data-testid="chat-chart" aria-label={spec.title || "数据图表"}>
+    <section className={`chat-chart is-${status}`} data-testid="chat-chart" aria-label={resolvedSpec.title || "数据图表"}>
       <div className="chat-chart-toolbar">
         <div className="chat-chart-heading">
-          <strong>{spec.title || "数据视图"}</strong>
-          {spec.subtitle ? <small>{spec.subtitle}</small> : null}
+          <strong>{resolvedSpec.title || "数据视图"}</strong>
+          {resolvedSpec.subtitle ? <small>{resolvedSpec.subtitle}</small> : null}
         </div>
         <div className="chat-chart-actions">
           <div className="chat-chart-export-actions">
@@ -470,17 +538,32 @@ export function ChatWorkspaceChart({
             >
               {copied ? "已复制" : "复制数据"}
             </button>
+            <button type="button" onClick={exportCsv}>导出 CSV</button>
             <button
               type="button"
               disabled={status !== "ready" || viewMode !== "chart"}
               onClick={() => {
                 const svg = hostRef.current?.querySelector("svg");
-                if (svg) downloadText(new XMLSerializer().serializeToString(svg), `${spec.title || "图表"}.svg`, "image/svg+xml");
+                if (svg) downloadText(new XMLSerializer().serializeToString(svg), `${resolvedSpec.title || "图表"}.svg`, "image/svg+xml");
               }}
             >
               下载 SVG
             </button>
           </div>
+          {viewMode === "chart" && canSwitchKind ? (
+            <div className="chat-chart-kind-switch" role="group" aria-label="切换图表形态">
+              {SWITCHABLE_CHART_KINDS.map((entry) => (
+                <button
+                  key={entry.kind}
+                  type="button"
+                  aria-pressed={resolvedSpec.type === entry.kind}
+                  onClick={() => setKindOverride({ source: trimmed, kind: entry.kind })}
+                >
+                  {entry.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
           <div className="chat-chart-view-switch" role="group" aria-label="切换视图">
             <button
               type="button"
@@ -502,30 +585,48 @@ export function ChatWorkspaceChart({
       <div className="chat-chart-canvas-wrap" hidden={viewMode !== "chart"}>
         <div
           ref={hostRef}
-          className={`chat-chart-canvas is-${spec.type}`}
+          className={`chat-chart-canvas is-${resolvedSpec.type}`}
           role="img"
-          aria-label={spec.title || "数据图表"}
+          aria-label={resolvedSpec.title || "数据图表"}
         />
         {status === "loading" ? <div className="chat-chart-pending" role="status">正在绘制图表…</div> : null}
       </div>
       {viewMode === "table" ? (
-        <div className="chat-chart-table-wrap" role="region" aria-label={`${spec.title || "数据视图"} 数据表`} tabIndex={0}>
+        <div className="chat-chart-table-wrap" role="region" aria-label={`${resolvedSpec.title || "数据视图"} 数据表`} tabIndex={0}>
           <table className="chat-chart-table">
             <thead>
               <tr>
-                <th scope="col">类目</th>
-                {spec.series.map((series, index) => (
-                  <th key={`${series.name}-${index}`} scope="col">
-                    {series.name}{spec.unit ? `（${spec.unit}）` : ""}
-                  </th>
-                ))}
+                <th
+                  scope="col"
+                  aria-sort={activeSort?.colIndex === -1 ? (activeSort.dir === "asc" ? "ascending" : "descending") : "none"}
+                >
+                  <button type="button" className="chat-chart-sort-btn" onClick={() => toggleSort(-1)}>
+                    <span>类目</span>
+                    {activeSort?.colIndex === -1 ? <span aria-hidden="true">{activeSort.dir === "asc" ? "↑" : "↓"}</span> : null}
+                  </button>
+                </th>
+                {resolvedSpec.series.map((series, index) => {
+                  const sorted = activeSort?.colIndex === index;
+                  return (
+                    <th
+                      key={`${series.name}-${index}`}
+                      scope="col"
+                      aria-sort={sorted ? (activeSort.dir === "asc" ? "ascending" : "descending") : "none"}
+                    >
+                      <button type="button" className="chat-chart-sort-btn" onClick={() => toggleSort(index)}>
+                        <span>{series.name}{resolvedSpec.unit ? `（${resolvedSpec.unit}）` : ""}</span>
+                        {sorted ? <span aria-hidden="true">{activeSort.dir === "asc" ? "↑" : "↓"}</span> : null}
+                      </button>
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
             <tbody>
-              {spec.categories.map((category, rowIndex) => (
-                <tr key={`${category}-${rowIndex}`}>
-                  <td>{category}</td>
-                  {spec.series.map((series, colIndex) => (
+              {sortedRowIndices.map((rowIndex) => (
+                <tr key={`${resolvedSpec.categories[rowIndex]}-${rowIndex}`}>
+                  <td>{resolvedSpec.categories[rowIndex]}</td>
+                  {resolvedSpec.series.map((series, colIndex) => (
                     <td key={`${colIndex}-${rowIndex}`}>{series.data[rowIndex]}</td>
                   ))}
                 </tr>

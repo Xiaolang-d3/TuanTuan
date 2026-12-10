@@ -1,6 +1,6 @@
 import { ComposerPrimitive } from "@assistant-ui/react";
 import { useAuiState } from "@assistant-ui/store";
-import { ArrowUp, FileText, Globe, ImagePlus, LoaderCircle, Mic, Plug, Square, X } from "lucide-react";
+import { ArrowUp, FileText, Globe, ImagePlus, Keyboard, LoaderCircle, Mic, Plug, Search, Square, X } from "lucide-react";
 import { useCallback, useLayoutEffect, useState, type ReactNode } from "react";
 import { CHAT_ATTACHMENT_ACCEPT, DOCUMENT_ATTACHMENT_ACCEPT, chatAttachmentKind } from "../../features/chat/attachment-formats";
 import { ComposerModelPicker } from "../../features/chat/ComposerModelPicker";
@@ -10,9 +10,41 @@ import { SkillPicker } from "../../features/extensions/SkillPicker";
 import { ComposerResources } from "../ComposerResources";
 import { ActionButton } from "../ui/ActionButton";
 import { CreationPromptLayout } from "../CreationPromptLayout";
+import { ComposerSlashMenu, filterSlashCommands, matchSlashQuery } from "./ComposerSlashMenu";
 import type { useComposerAttachments } from "./useComposerAttachments";
 import type { useConversationComposer } from "./useConversationComposer";
 import type { useQuickPresentationComposer } from "./useQuickPresentationComposer";
+
+const WELCOME_STARTERS = [
+  {
+    id: "trip",
+    title: "出行攻略规划",
+    tag: "时间轴 + 对比",
+    description: "按时间节点规划一日游动线并附避坑要点",
+    prompt: "帮我规划一份上海迪士尼亲子一日高效游玩攻略，优先用时间轴和对比卡片整理。"
+  },
+  {
+    id: "compare",
+    title: "多方案对比",
+    tag: "对比卡片 + 图表",
+    description: "结构化拆解优缺点、预算与适用场景",
+    prompt: "请用对比卡片和数据图表帮我对比几个主流云原生部署方案的成本与适用场景。"
+  },
+  {
+    id: "flow",
+    title: "系统架构流程图",
+    tag: "流程图",
+    description: "梳理业务链路、异常处理与关键节点",
+    prompt: "请画一张清晰的流程图说明用户下单到支付回调的完整异步状态流转。"
+  },
+  {
+    id: "mindmap",
+    title: "知识体系梳理",
+    tag: "思维导图",
+    description: "分层展开核心概念与学习路径",
+    prompt: "请用思维导图梳理前端性能优化的核心方向与落地指标。"
+  }
+];
 
 type ChatComposerProps = Pick<ChatWorkspaceProps,
   "additionalServiceModels" | "attachmentBusy" | "chatBusy" | "chatInputRef" | "currentConversationId"
@@ -23,7 +55,7 @@ type ChatComposerProps = Pick<ChatWorkspaceProps,
   | "sessionContext" | "taskCancelBusy" | "webSearchAvailable"
 > & {
   composer: Pick<ReturnType<typeof useConversationComposer>,
-    "voiceListening" | "voiceError" | "voiceIconRef" | "toggleVoice" | "hasIncomingDraft" | "importIncomingDraft"
+    "voiceListening" | "voiceError" | "voiceIconRef" | "toggleVoice" | "hasIncomingDraft" | "importIncomingDraft" | "setText"
   >;
   attachmentInput: ReturnType<typeof useComposerAttachments>;
   quickPresentation: Pick<ReturnType<typeof useQuickPresentationComposer>,
@@ -42,6 +74,8 @@ type ChatComposerProps = Pick<ChatWorkspaceProps,
   modelFeedback: ReactNode;
   notices: ReactNode;
   attachmentPreview: ReactNode;
+  onOpenThreadSearch?: () => void;
+  onOpenShortcuts?: () => void;
 };
 
 /** 渲染输入框、附件、输入选项和发送操作。 */
@@ -49,10 +83,29 @@ export function ChatComposer(props: ChatComposerProps) {
   const { composer, attachmentInput, quickPresentation, currentConversationId: conversationId, webSearchActive } = props;
   const composerText = useAuiState((state) => state.composer.text);
   const [composerFocused, setComposerFocused] = useState(false);
+  const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
+  const [slashActiveIndex, setSlashActiveIndex] = useState(0);
   const showComposerHint = (!props.chatBusy && (composerFocused || (!props.hasMessages && props.density !== "dock"))) || composerText.length >= 180_000;
   const { voiceListening, voiceError, voiceIconRef, toggleVoice } = composer;
   const { attachmentInputRef, isDraggingAttachment, draftFiles, hasDraftFiles, uploadDraftFile } = attachmentInput;
   const { presentationService, quickMode, quickStatus, quickBusy, quickBaseDisabled, quickError, pptAttachmentProblem, submitQuickPpt, retryQuickCheck } = quickPresentation;
+  const slashQuery = !quickMode && !props.chatBusy ? matchSlashQuery(composerText) : null;
+  const matchedSlashCommands = slashQuery !== null ? filterSlashCommands(slashQuery) : [];
+  const slashOpen = slashQuery !== null && slashDismissedFor !== composerText && matchedSlashCommands.length > 0;
+  const activeSlashIndex = Math.min(slashActiveIndex, Math.max(0, matchedSlashCommands.length - 1));
+
+  function applyComposerTemplate(template: string) {
+    composer.setText(template);
+    setSlashDismissedFor(null);
+    setSlashActiveIndex(0);
+    requestAnimationFrame(() => {
+      const input = props.chatInputRef.current;
+      if (!input) return;
+      input.focus();
+      const cursor = template.length;
+      input.setSelectionRange(cursor, cursor);
+    });
+  }
   const pptProblem = pptAttachmentProblem
     || ([...composerText.trim()].length > 16_000 ? "主题或粘贴内容最多 16,000 字，请精简后发送。" : "");
   const quickDisabled = quickBaseDisabled || Boolean(pptProblem) || (!composerText.trim() && !props.pendingAttachments.length);
@@ -118,6 +171,24 @@ export function ChatComposer(props: ChatComposerProps) {
         <div className="chat-welcome">
           <h2>今天，想完成什么？</h2>
           <p>提问、查资料，或描述你想生成的图片。</p>
+          {!quickMode ? (
+            <div className="chat-welcome-starters" role="group" aria-label="快速体验场景">
+              {WELCOME_STARTERS.map((starter) => (
+                <button
+                  key={starter.id}
+                  type="button"
+                  className="chat-welcome-starter"
+                  onClick={() => applyComposerTemplate(starter.prompt)}
+                >
+                  <span className="chat-welcome-starter-head">
+                    <strong>{starter.title}</strong>
+                    <small>{starter.tag}</small>
+                  </span>
+                  <span className="chat-welcome-starter-desc">{starter.description}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : null}
       {props.modelFeedback}
@@ -190,21 +261,55 @@ export function ChatComposer(props: ChatComposerProps) {
           {quickStatus && !quickStatus.available ? <button type="button" onClick={quickStatus.code === "model_unavailable" ? props.onOpenModelSettings : retryQuickCheck}>{quickStatus.code === "model_unavailable" ? "模型设置" : "重新检查"}</button> : null}
           {pptProblem || quickError?.conversationId === conversationId ? <p role="alert">{pptProblem || quickError?.message}</p> : null}
         </div> : null}
-        <ComposerPrimitive.Root
-          className="creation-entry-form creation-prompt-surface"
-          onFocusCapture={() => setComposerFocused(true)}
-          onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setComposerFocused(false); }}
-          onSubmit={(event) => {
-            if (quickMode) { event.preventDefault(); if (!props.chatBusy) void submitQuickPpt(); }
-            else if (hasDraftFiles || props.attachmentBusy || props.modelSelectionBusy || props.modelProfileUnavailable) event.preventDefault();
-          }}
-        >
-          <CreationPromptLayout
-            modelPicker={modelPicker}
-            input={<ComposerPrimitive.Input ref={props.chatInputRef} rows={2} maxLength={200_000}
-              aria-label="输入消息" aria-describedby="composer-input-hint"
-              placeholder={quickMode ? "例如：智能体架构设计讲解" : props.hasClarification ? "回答上面的问题，或直接说下一件…" : "说说你想做什么，或描述想要的画面…"}
-              submitMode="enter" unstable_insertNewlineOnTouchEnter onPaste={attachmentInput.handleComposerPaste} />}
+        <div className="composer-slash-anchor">
+          {slashOpen ? (
+            <ComposerSlashMenu
+              commands={matchedSlashCommands}
+              activeIndex={activeSlashIndex}
+              onHoverIndex={setSlashActiveIndex}
+              onSelect={(command) => applyComposerTemplate(command.template)}
+            />
+          ) : null}
+          <ComposerPrimitive.Root
+            className="creation-entry-form creation-prompt-surface"
+            onFocusCapture={() => setComposerFocused(true)}
+            onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setComposerFocused(false); }}
+            onSubmit={(event) => {
+              if (quickMode) { event.preventDefault(); if (!props.chatBusy) void submitQuickPpt(); }
+              else if (hasDraftFiles || props.attachmentBusy || props.modelSelectionBusy || props.modelProfileUnavailable) event.preventDefault();
+            }}
+          >
+            <CreationPromptLayout
+              modelPicker={modelPicker}
+              input={<ComposerPrimitive.Input ref={props.chatInputRef} rows={2} maxLength={200_000}
+                aria-label="输入消息" aria-describedby="composer-input-hint"
+                placeholder={quickMode ? "例如：智能体架构设计讲解" : props.hasClarification ? "回答上面的问题，或直接说下一件…" : "说说你想做什么，或描述想要的画面…"}
+                submitMode="enter" unstable_insertNewlineOnTouchEnter
+                onKeyDownCapture={(event) => {
+                  if (!slashOpen) return;
+                  if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    setSlashActiveIndex((activeSlashIndex + 1) % matchedSlashCommands.length);
+                    return;
+                  }
+                  if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    setSlashActiveIndex((activeSlashIndex - 1 + matchedSlashCommands.length) % matchedSlashCommands.length);
+                    return;
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setSlashDismissedFor(composerText);
+                    return;
+                  }
+                  if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const picked = matchedSlashCommands[activeSlashIndex];
+                    if (picked) applyComposerTemplate(picked.template);
+                  }
+                }}
+                onPaste={attachmentInput.handleComposerPaste} />}
             tools={<>
               <ComposerResources key={conversationId} busy={props.attachmentBusy} documentsOnly={quickMode}
                 onUpload={() => attachmentInputRef.current?.click()} onOpenLibrary={props.onOpenLibrary} />
@@ -246,6 +351,7 @@ export function ChatComposer(props: ChatComposerProps) {
             </>}
           />
         </ComposerPrimitive.Root>
+        </div>
         <span id="composer-input-hint" className="sr-only"><span className="composer-keyboard-hint">Enter 发送 · Shift + Enter 换行</span><span className="composer-touch-hint">回车换行，点击发送按钮发送</span></span>
         <div className="composer-footer">
           <div className="composer-tools-bar" role="group" aria-label="技能与外部工具">
@@ -253,6 +359,28 @@ export function ChatComposer(props: ChatComposerProps) {
             <a className="composer-tool composer-connections-tool" href="#/settings/extensions" aria-label="外部连接" title="管理插件与 MCP 外部连接">
               <Plug size={16} aria-hidden="true" /><span>外部连接</span>
             </a>
+            {props.hasMessages && props.onOpenThreadSearch ? (
+              <button
+                type="button"
+                className="composer-tool composer-search-tool"
+                aria-label="对话内查找"
+                title="在当前对话中查找 (Ctrl+F)"
+                onClick={props.onOpenThreadSearch}
+              >
+                <Search size={15} aria-hidden="true" /><span>查找</span>
+              </button>
+            ) : null}
+            {props.onOpenShortcuts ? (
+              <button
+                type="button"
+                className="composer-tool composer-shortcuts-tool"
+                aria-label="键盘快捷键"
+                title="键盘快捷键速查 (Shift+?)"
+                onClick={props.onOpenShortcuts}
+              >
+                <Keyboard size={15} aria-hidden="true" /><span>快捷键</span>
+              </button>
+            ) : null}
           </div>
           <div className={`composer-input-hint${showComposerHint ? " is-active" : ""}`} aria-hidden={!showComposerHint}>
             <span className="composer-keyboard-hint" aria-hidden="true"><kbd>Enter</kbd><span>发送</span><span className="composer-hint-divider">·</span><kbd>Shift</kbd><span>+</span><kbd>Enter</kbd><span>换行</span></span>

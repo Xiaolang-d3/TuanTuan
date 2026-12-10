@@ -56,4 +56,18 @@ describe("formatRichBlocksForCopy", () => {
     const source = "普通文本\n\n```python\nprint('hello')\n```";
     expect(formatRichBlocksForCopy(source)).toBe(source);
   });
+
+  it("strips grouped multi-dimensional choices blocks when copying", () => {
+    const markdown = [
+      "结论如下：",
+      "",
+      "```choices",
+      JSON.stringify({
+        title: "偏好筛选",
+        groups: [{ label: "节奏", multiple: false, options: ["轻松", "紧凑"] }]
+      }),
+      "```"
+    ].join("\n");
+    expect(formatRichBlocksForCopy(markdown)).toBe("结论如下：");
+  });
 });

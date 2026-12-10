@@ -165,7 +165,15 @@ export function useConversationComposer(props: ComposerOptions) {
   }, []);
 
   const setText = useCallback((text: string) => {
-    auiRef.current.composer().setText(text);
+    flushTapSync(() => {
+      auiRef.current.composer().setText(text);
+    });
+    const id = currentConversationIdRef.current;
+    if (id) {
+      if (text) draftsRef.current.set(id, text);
+      else draftsRef.current.delete(id);
+    }
+    persistDraftsRef.current?.();
   }, []);
 
   const clearDraft = useCallback((conversationId: number) => {

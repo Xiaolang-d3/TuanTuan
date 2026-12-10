@@ -1,3 +1,108 @@
+.message-markdown .chat-table-wrap {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  margin: 16px 0;
+}
+
+.message-markdown .chat-table-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .message-markdown .chat-table-toolbar {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .15s ease;
+  }
+  .message-markdown .chat-table-wrap:is(:hover, :focus-within) .chat-table-toolbar {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.message-markdown .chat-table-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: color .15s ease, border-color .15s ease, background-color .15s ease;
+}
+
+.message-markdown .chat-table-toolbar button:hover,
+.message-markdown .chat-table-toolbar button:focus-visible {
+  color: var(--color-brand-strong);
+  border-color: var(--color-brand);
+  background: var(--color-brand-soft);
+}
+
+.message-markdown .chat-table-toolbar button:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .message-markdown .chat-table-toolbar button {
+    min-height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-markdown .chat-table-toolbar,
+  .message-markdown .chat-table-toolbar button {
+    transition: none;
+  }
+}
+
+.message-markdown .chat-table-scroll-shell {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 10px;
+}
+
+.message-markdown .chat-table-scroll-shell::before,
+.message-markdown .chat-table-scroll-shell::after {
+  content: "";
+  position: absolute;
+  inset-block: 1px;
+  width: 24px;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 2;
+  transition: opacity .15s ease;
+}
+
+.message-markdown .chat-table-scroll-shell::before {
+  inset-inline-start: 1px;
+  border-radius: 9px 0 0 9px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--color-text) 9%, transparent), transparent);
+}
+
+.message-markdown .chat-table-scroll-shell::after {
+  inset-inline-end: 1px;
+  border-radius: 0 9px 9px 0;
+  background: linear-gradient(270deg, color-mix(in srgb, var(--color-text) 9%, transparent), transparent);
+}
+
+.message-markdown .chat-table-scroll-shell.has-scroll-left::before,
+.message-markdown .chat-table-scroll-shell.has-scroll-right::after {
+  opacity: 1;
+}
+
 .message-markdown .chat-table-scroll {
   min-width: 0;
   max-width: 100%;
@@ -9,6 +114,11 @@
   background: var(--color-surface);
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--color-text-muted) 30%, transparent) transparent;
+}
+
+.chat-workspace .chat-table-wrap .chat-table-scroll,
+.message-markdown .chat-table-wrap .chat-table-scroll {
+  margin: 0;
 }
 
 .message-markdown .chat-table-scroll > table,

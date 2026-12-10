@@ -29,7 +29,10 @@ it("retains source download when rendering fails and disables SVG export", async
 });
 
 it("does not offer final downloads during generation", () => {
-  render(<ChatWorkspaceMermaid source={source} streaming />);
+  const { container } = render(<ChatWorkspaceMermaid source={source} streaming />);
+  expect(container.querySelector(".chat-mermaid.is-pending")).toBeInTheDocument();
+  expect(container.querySelector('[data-skeleton="mermaid"]')).toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("图表生成中");
   expect(screen.queryByRole("button", { name: "下载 SVG" })).not.toBeInTheDocument();
   expect(mocks.render).not.toHaveBeenCalled();
 });

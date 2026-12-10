@@ -1,0 +1,92 @@
+.chat-thread-search {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-end: 16px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: min(360px, calc(100% - 24px));
+  padding: 5px 8px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 12px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md);
+}
+
+.chat-thread-search:focus-within {
+  border-color: var(--color-brand);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-brand) 18%, transparent), var(--shadow-md);
+}
+
+.chat-thread-search-icon {
+  flex: none;
+  color: var(--color-text-muted);
+}
+
+.chat-thread-search input,
+.chat-thread-search input:is(:focus, :focus-visible) {
+  min-width: 120px;
+  width: 170px;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+  box-shadow: none;
+  appearance: none;
+}
+
+.chat-thread-search-count {
+  flex: none;
+  padding-inline: 4px;
+  color: var(--color-text-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-thread-search button {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--color-text-secondary);
+  background: transparent;
+  cursor: pointer;
+}
+
+.chat-thread-search button:hover:not(:disabled),
+.chat-thread-search button:focus-visible {
+  color: var(--color-brand-strong);
+  background: var(--color-brand-soft);
+}
+
+.chat-thread-search button:disabled {
+  opacity: .4;
+  cursor: not-allowed;
+}
+
+.is-search-match-active {
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--color-brand) 14%, transparent);
+  outline: 2px solid color-mix(in srgb, var(--color-brand) 42%, transparent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 600px) {
+  .chat-thread-search {
+    inset-inline: 12px;
+    max-width: none;
+  }
+  .chat-thread-search input {
+    flex: 1 1 auto;
+    width: auto;
+  }
+}
