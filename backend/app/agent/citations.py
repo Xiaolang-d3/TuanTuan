@@ -272,12 +272,13 @@ def finalize_local_citations(result, input_evidence, *, conversation_id=None, db
 
         settings = get_agent_settings(db_path)
         library_allowed = settings["library_memory_enabled"] and settings["knowledge_memory_enabled"]
+    resolve_cache = {}
     for citation_id in citation_ids:
         card = by_id.get(citation_id)
         authorized = card is not None and (
             not strict or (library_allowed if card.get("source_kind") == "library" else conversation_id is not None)
         )
-        valid = authorized and validate_evidence(card, db_path, conversation_id=conversation_id)
+        valid = authorized and validate_evidence(card, db_path, conversation_id=conversation_id, resolve_cache=resolve_cache)
         result.citations.append({"citation_id": citation_id, "status": "verified" if valid else "unverified"})
         if valid:
             result.evidence.append(card)

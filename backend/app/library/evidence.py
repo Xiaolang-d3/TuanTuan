@@ -29,6 +29,24 @@ def _resolve(target, db_path=None, *, conversation_id=None, automatic=False):
     return source, version, original
 
 
+def _resolve_with_index(target, db_path=None, *, conversation_id=None, automatic=False, resolve_cache=None):
+    """解析资料版本并建立 block_id 索引，在单次调用缓存命中时避免重复开库和反序列化。"""
+    if resolve_cache is None:
+        source, version, original = _resolve(target, db_path, conversation_id=conversation_id, automatic=automatic)
+        return source, version, original, {b["block_id"]: b for b in version["blocks"]}
+    key = (target.source_kind, target.source_id, target.attachment_id, target.source_revision, bool(automatic))
+    if key not in resolve_cache:
+        try:
+            source, version, original = _resolve(target, db_path, conversation_id=conversation_id, automatic=automatic)
+            resolve_cache[key] = (source, version, original, {b["block_id"]: b for b in version["blocks"]})
+        except ValueError:
+            resolve_cache[key] = None
+    cached = resolve_cache[key]
+    if cached is None:
+        raise ValueError("资料或版本不可用")
+    return cached
+
+
 def _block(version, block_id):
     block = next((b for b in version["blocks"] if b["block_id"] == block_id), None)
     if block is None:
@@ -36,10 +54,14 @@ def _block(version, block_id):
     return block
 
 
-def evidence_for_target(target: DocumentTarget, block_id: str, db_path=None, *, conversation_id=None, automatic=None):
+def evidence_for_target(target: DocumentTarget, block_id: str, db_path=None, *, conversation_id=None, automatic=None, resolve_cache=None):
     automatic = target.source_kind == "library" if automatic is None else automatic
-    source, version, original = _resolve(target, db_path, conversation_id=conversation_id, automatic=automatic)
-    block = _block(version, block_id)
+    source, _, original, blocks_by_id = _resolve_with_index(
+        target, db_path, conversation_id=conversation_id, automatic=automatic, resolve_cache=resolve_cache,
+    )
+    block = blocks_by_id.get(block_id)
+    if block is None:
+        raise ValueError("引用片段不属于此资料版本")
     return _evidence_card(target, source, block, original=original, automatic=automatic)
 
 
@@ -56,13 +78,13 @@ def _evidence_card(target, source, block, *, original, automatic):
             "usage": "automatic" if automatic else "explicit"}
 
 
-def validate_evidence(card, db_path=None, *, conversation_id=None):
+def validate_evidence(card, db_path=None, *, conversation_id=None, resolve_cache=None):
     if not isinstance(card, dict):
         return False
     try:
         target = DocumentTarget(**{key: card[key] for key in ("source_kind", "source_id", "attachment_id", "source_revision") if key in card})
         expected = evidence_for_target(target, card["block_id"], db_path, conversation_id=conversation_id,
-                                       automatic=target.source_kind == "library")
+                                       automatic=target.source_kind == "library", resolve_cache=resolve_cache)
         return all(card.get(key) == expected[key] for key in ("citation_id", "excerpt", "excerpt_hash", "locator"))
     except (ValueError, KeyError, TypeError):
         return False

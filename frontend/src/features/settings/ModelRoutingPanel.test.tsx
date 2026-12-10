@@ -113,4 +113,69 @@ describe("ModelRoutingPanel", () => {
     await act(async () => pending.resolve({ ...initial, version: 2 }));
     expect(onApplied).not.toHaveBeenCalled();
   });
+
+  it("recommends a non-reasoning fast chat model and fills only unset classify/plan roles", async () => {
+    const multiCatalog: ModelCatalog = {
+      connections: [
+        ...catalog.connections,
+        { id: "sub", name: "订阅服务", model_base_url: "https://sub.example.test", model_protocol: "openai", auth_kind: "chatgpt_subscription", api_key_configured: true, enabled: true, revision: 1 },
+        { id: "img", name: "生图服务", model_base_url: "https://img.example.test", model_protocol: "images", api_key_configured: true, enabled: true, revision: 1 }
+      ],
+      profiles: [
+        { id: "main", connection_id: "c", model_name: "gpt-4o", enabled: true, revision: 1 },
+        { id: "r1", connection_id: "c", model_name: "deepseek-r1", enabled: true, revision: 1 },
+        { id: "sub-mini", connection_id: "sub", model_name: "gpt-4o-mini", enabled: true, revision: 1 },
+        { id: "img-flash", connection_id: "img", model_name: "imagen-flash", output_types: ["image"], enabled: true, revision: 1 },
+        { id: "fast", connection_id: "c", model_name: "gpt-4o-mini", enabled: true, revision: 1 }
+      ],
+      default_profile_id: "main"
+    };
+    const fetchJson = vi.fn().mockResolvedValue({ ...initial, roles: { plan: "main" } });
+    render(<ModelRoutingPanel fetchJson={fetchJson as unknown as Client} catalog={multiCatalog} onApplied={vi.fn()} />);
+    await open();
+    expect(screen.getByText(/推荐：测试服务 \/ gpt-4o-mini/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "填入推荐快模型" }));
+    expect(screen.getByRole("combobox", { name: "意图识别模型" })).toHaveValue("fast");
+    expect(screen.getByRole("combobox", { name: "任务规划模型" })).toHaveValue("main");
+    expect(screen.getByRole("combobox", { name: "执行回答模型" })).toHaveValue("");
+    expect(screen.getByRole("button", { name: "保存分工" })).toBeEnabled();
+    expect(fetchJson).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides fast-model suggestion when fewer than two chat models exist or both classify and plan are set", async () => {
+    const fetchJson = vi.fn().mockResolvedValueOnce(initial).mockResolvedValueOnce({ ...initial, roles: { classify: "main", plan: "fast" } });
+    render(<ModelRoutingPanel fetchJson={fetchJson as unknown as Client} catalog={catalog} onApplied={vi.fn()} />);
+    await open();
+    expect(screen.queryByRole("button", { name: "填入推荐快模型" })).not.toBeInTheDocument();
+
+    cleanup();
+    const twoModels: ModelCatalog = {
+      ...catalog,
+      profiles: [
+        { id: "main", connection_id: "c", model_name: "gpt-4o", enabled: true, revision: 1 },
+        { id: "fast", connection_id: "c", model_name: "gpt-4o-mini", enabled: true, revision: 1 }
+      ],
+      default_profile_id: "main"
+    };
+    render(<ModelRoutingPanel fetchJson={fetchJson as unknown as Client} catalog={twoModels} onApplied={vi.fn()} />);
+    await open();
+    expect(screen.queryByRole("button", { name: "填入推荐快模型" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/当前尚未为/)).not.toBeInTheDocument();
+  });
+
+  it("shows general guidance without auto-fill button when no model name indicates a fast model", async () => {
+    const twoGeneric: ModelCatalog = {
+      ...catalog,
+      profiles: [
+        { id: "a", connection_id: "c", model_name: "model-alpha", enabled: true, revision: 1 },
+        { id: "b", connection_id: "c", model_name: "model-beta", enabled: true, revision: 1 }
+      ],
+      default_profile_id: "a"
+    };
+    const fetchJson = vi.fn().mockResolvedValue(initial);
+    render(<ModelRoutingPanel fetchJson={fetchJson as unknown as Client} catalog={twoGeneric} onApplied={vi.fn()} />);
+    await open();
+    expect(screen.getByText(/当前尚未为“意图识别 \/ 复核”和“任务规划”指定独立模型/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "填入推荐快模型" })).not.toBeInTheDocument();
+  });
 });

@@ -60,6 +60,7 @@ export function HomePage({ fetchJson, active = true, accountName, accountKey, on
   const { feed, loading, error, refreshing, notice, setNotice, refresh, savePreferences, setItemState, generateDigest, regenerateCuration } = useHomeFeed(fetchJson, active);
   const { workspace, loading: workspaceLoading, error: workspaceError, refresh: refreshWorkspace } = useHomeWorkspace(fetchJson);
   const [now, setNow] = useState(() => new Date());
+  const minuteRef = useRef(Math.floor(now.getTime() / 60_000));
   const [mode, setMode] = useState<"info" | "compact">(() => readDisplayPreference(`tuantuan-home-mode:${accountKey}`, "info") === "compact" ? "compact" : "info");
   const [productUpdatesOpen, setProductUpdatesOpen] = useState(false);
   const [newsFilter, setNewsFilter] = useState("all");
@@ -90,7 +91,13 @@ export function HomePage({ fetchJson, active = true, accountName, accountKey, on
   }
 
   useEffect(() => {
-    const updateTime = () => setNow(new Date());
+    const updateTime = () => {
+      const next = new Date();
+      const nextMinute = Math.floor(next.getTime() / 60_000);
+      if (nextMinute === minuteRef.current) return;
+      minuteRef.current = nextMinute;
+      setNow(next);
+    };
     let timer: number | null = null;
     const stopTimer = () => {
       if (timer !== null) window.clearInterval(timer);
@@ -102,7 +109,8 @@ export function HomePage({ fetchJson, active = true, accountName, accountKey, on
         return;
       }
       updateTime();
-      if (timer === null) timer = window.setInterval(updateTime, 1000);
+      // 创建入口模式下不展示时钟，按分钟调度即可；常规模式下同一分钟内跳过 state 更新以避免整页每秒重渲染。
+      if (timer === null) timer = window.setInterval(updateTime, hasCreationEntry ? 60_000 : 1_000);
     };
     syncTimer();
     window.addEventListener("focus", syncTimer);
@@ -112,7 +120,7 @@ export function HomePage({ fetchJson, active = true, accountName, accountKey, on
       window.removeEventListener("focus", syncTimer);
       document.removeEventListener("visibilitychange", syncTimer);
     };
-  }, [active]);
+  }, [active, hasCreationEntry]);
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => { setNotice(null); setUndoItem(null); }, 7000); return () => window.clearTimeout(timer); }, [notice, setNotice]);
 
   function normalizedTag(value: string) { return ({ "评测": "eval", "开发工具": "tools" }[value] || value).toLowerCase(); }

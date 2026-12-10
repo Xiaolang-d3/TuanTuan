@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { LibrarySourceDetail } from "../../types";
 import type { ChatAttachment } from "./types";
 import { DocumentReviewCard } from "./DocumentReviewCard";
@@ -13,7 +13,7 @@ const fields: { key: keyof ReviewBudget; label: string; max: number }[] = [
   { key: "output_tokens", label: "输出 token 上限", max: 256000 }, { key: "active_seconds", label: "活动秒数上限", max: 14400 },
 ];
 
-export function DocumentReviewPanel({ service, conversationId, source, attachments = [], onContentChange }: Props) {
+export const DocumentReviewPanel = memo(function DocumentReviewPanel({ service, conversationId, source, attachments = [], onContentChange }: Props) {
   const sourceKey = source ? `${source.id}:${source.source_revision ?? "pending"}` : "chat";
   const scope = { service, conversationId, sourceKey };
   const latest = useRef(scope);
@@ -109,4 +109,4 @@ export function DocumentReviewPanel({ service, conversationId, source, attachmen
     {jobs.length || error ? <button className="extension-button compact" type="button" disabled={busy} onClick={() => { setError(""); setEpoch(value => value + 1); }}>刷新审阅任务</button> : null}
     {jobs.map(job => <div key={job.id}>{source?.source_revision && job.request.target.source_revision !== source.source_revision ? <p className="document-review-muted">该审阅基于较早的资料版本。</p> : null}<DocumentReviewCard job={job} service={service} onChange={next => { merge([next], scope); setEpoch(value => value + 1); }} /></div>)}
   </section>;
-}
+});

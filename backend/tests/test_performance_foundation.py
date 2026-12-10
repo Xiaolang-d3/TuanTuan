@@ -170,16 +170,12 @@ def test_agent_settings_cache_hits_and_invalidates_on_mutations(
     assert connect_calls == 0
     assert preview_calls == 0
 
-    # 无关表写入会推进 db_write_version，应回退到单次 JOIN 检查且仍跳过 _secret_preview。
+    # 无关表写入不应推进 settings 域版本号，继续保持 Tier 1 内存命中。
     with db.connect(path) as conn:
         conn.execute("INSERT INTO conversations (title) VALUES ('无关写入')")
     assert settings.get_agent_settings(path)["model_name"] == "gpt-4o-mini"
-    assert connect_calls == 1
+    assert connect_calls == 0
     assert preview_calls == 0
-
-    # 再次读取重新命中 Tier 1。
-    assert settings.get_agent_settings(path)["model_name"] == "gpt-4o-mini"
-    assert connect_calls == 1
 
     # 通过服务保存与直接 SQL 修改均应立即生效。
     saved = settings.save_agent_settings({"display_name": "新团团"}, path)
@@ -189,6 +185,35 @@ def test_agent_settings_cache_hits_and_invalidates_on_mutations(
     with db.connect(path) as conn:
         conn.execute("UPDATE agent_settings SET response_style = 'detailed' WHERE id = 1")
     assert settings.get_agent_settings(path)["response_style"] == "detailed"
+
+
+def test_db_domain_version_isolates_unrelated_writes_and_temp_tables(tmp_path: Path) -> None:
+    path = tmp_path / "domain_versions.db"
+    db.init_db(path)
+
+    mem_v0 = db.db_domain_version("memory", path)
+    set_v0 = db.db_domain_version("settings", path)
+    lib_v0 = db.db_domain_version("library", path)
+
+    with db.connect(path) as conn:
+        conn.execute("INSERT INTO conversations (title) VALUES ('闲聊记录')")
+        conn.execute("CREATE TEMP TABLE tmp_filter (id INTEGER)")
+        conn.execute("INSERT INTO tmp_filter (id) VALUES (1)")
+    assert db.db_domain_version("memory", path) == mem_v0
+    assert db.db_domain_version("settings", path) == set_v0
+    assert db.db_domain_version("library", path) == lib_v0
+
+    with db.connect(path) as conn:
+        conn.execute("UPDATE memory_rules SET enabled = 1 WHERE 1 = 0")
+        conn.execute("INSERT INTO memory_rules (rule, enabled) VALUES ('简洁回复', 1)")
+    assert db.db_domain_version("memory", path) == mem_v0 + 1
+    assert db.db_domain_version("settings", path) == set_v0
+    assert db.db_domain_version("library", path) == lib_v0
+
+    db.invalidate_db_cache(path)
+    assert db.db_domain_version("memory", path) == mem_v0 + 2
+    assert db.db_domain_version("settings", path) == set_v0 + 1
+    assert db.db_domain_version("library", path) == lib_v0 + 1
 
 
 def test_await_with_cancellation_uses_event_without_polling(

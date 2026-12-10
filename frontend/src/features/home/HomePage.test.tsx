@@ -542,4 +542,27 @@ describe("developer HomePage", () => {
     });
     expect(screen.getByLabelText("当前时间")).toHaveTextContent("18:06");
   });
+
+  it("skips HomePage re-renders while the clock stays within the same minute", async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date(2026, 9, 8, 11, 59, 10));
+    const page = setup();
+    render(<HomePage {...page} active />);
+    await load();
+    await screen.findByRole("heading", { name: "更新日志精选" });
+
+    const formatSpy = vi.spyOn(Date.prototype, "toLocaleTimeString");
+    formatSpy.mockClear();
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(formatSpy).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(25_000);
+    });
+    expect(formatSpy).toHaveBeenCalled();
+    expect(screen.getByLabelText("当前时间")).toHaveTextContent("12:00");
+  });
 });

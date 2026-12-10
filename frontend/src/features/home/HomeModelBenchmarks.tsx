@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { ExternalLink, Search, SlidersHorizontal } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import type { HomeModelBenchmark, HomeModelBenchmarks as BenchmarkData } from "./types";
@@ -117,7 +117,7 @@ function HomeLanguageBenchmarks({ data }: { data?: BenchmarkData }) {
 const CATEGORIES = { language: "语言模型", image: "图像", video: "视频", speech: "语音" } as const;
 type Category = keyof typeof CATEGORIES;
 
-export function HomeModelBenchmarks({ data }: { data?: BenchmarkData }) {
+export const HomeModelBenchmarks = memo(function HomeModelBenchmarks({ data }: { data?: BenchmarkData }) {
   const categories = Object.keys(CATEGORIES) as Category[];
   return <Tabs render={<section />} className="home-module home-benchmarks" aria-labelledby="home-benchmarks-title" defaultValue="language">
     <div className="home-module-head"><h2 className="home-module-title" id="home-benchmarks-title">模型评测</h2><a className="home-benchmark-source" href={SOURCE_URL} target="_blank" rel="noreferrer">Artificial Analysis <ExternalLink size={11} /></a></div>
@@ -128,4 +128,4 @@ export function HomeModelBenchmarks({ data }: { data?: BenchmarkData }) {
       {category === "language" ? <HomeLanguageBenchmarks data={data} /> : <HomeMediaBenchmarks category={category} data={data} />}
     </TabsContent>)}
   </Tabs>;
-}
+});

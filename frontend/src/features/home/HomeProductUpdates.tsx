@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { ChevronDown, Package, Sparkles, TriangleAlert } from "lucide-react";
 import type { HomeChangelogItem, HomeWorkspaceResponse } from "./types";
 
@@ -15,7 +15,7 @@ type HomeProductUpdatesProps = {
   loading: boolean;
 };
 
-export function HomeProductUpdates({ workspace, loading }: HomeProductUpdatesProps) {
+export const HomeProductUpdates = memo(function HomeProductUpdates({ workspace, loading }: HomeProductUpdatesProps) {
   if (loading && !workspace) {
     return <div className="home-product-updates" role="status" aria-label="团团动态加载中">{Array.from({ length: 2 }, (_, index) => <div className="home-updates-card home-skeleton-card" key={index}><div className="home-skeleton home-skeleton-title" /><div className="home-skeleton home-skeleton-line" /><div className="home-skeleton home-skeleton-line short" /></div>)}</div>;
   }
@@ -32,4 +32,4 @@ export function HomeProductUpdates({ workspace, loading }: HomeProductUpdatesPro
       {workspace.skills.error ? <p className="home-workspace-block-error"><TriangleAlert size={14} />{workspace.skills.error}</p> : skills.length === 0 ? <div className="home-workspace-empty"><p>技能中心会持续上新，先看看已安装的技能。</p><a className="home-link-btn" href="#/settings/extensions">打开技能中心</a></div> : <div className="home-skill-list">{skills.map((skill) => <a className="home-skill-card" key={`${skill.name}:${skill.source}`} href="#/settings/extensions" title={skill.name}><span className="home-skill-name">{skill.name}</span><span className="home-skill-summary">{skill.summary}</span><span className="home-skill-source">{skill.source}</span></a>)}</div>}
     </section>
   </div>;
-}
+});

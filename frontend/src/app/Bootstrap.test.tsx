@@ -92,7 +92,7 @@ describe("public product entry", () => {
     configureService();
     render(<Bootstrap />);
 
-    const nav = within(await screen.findByRole("contentinfo", { name: "网站页脚" })).getByRole("navigation");
+    const nav = within(await screen.findByRole("contentinfo", { name: "网站页脚" }, { timeout: 5000 })).getByRole("navigation");
     const links = within(nav).getAllByRole("link");
     expect(links).toHaveLength(2);
     expect(links[0]).toHaveAccessibleName("隐私政策");

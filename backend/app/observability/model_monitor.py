@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import math
+import threading
+import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -9,8 +11,14 @@ from typing import Any
 from ..agent.settings import get_model_connection
 from ..db import connect, row_to_dict
 from ..redaction import redact_secrets
+from ..workspace import resolve_db_path
 from ..model_protocol import base_url_for_protocol, connection_protocol_label, model_protocol_candidates, normalize_detected_protocol, normalize_model_protocol
 from .model_context import current_model_call
+
+
+_PRUNE_INTERVAL_SECONDS = 300.0
+_prune_lock = threading.Lock()
+_last_pruned: dict[str, float] = {}
 
 
 ERROR_LABELS = {
@@ -88,9 +96,18 @@ def record_model_service_event(
                 cost, backend, fallback_from_profile_id,
             ),
         )
-        conn.execute(
-            "DELETE FROM model_service_events WHERE created_at < datetime('now', '-30 days')"
-        )
+        resolved = str(resolve_db_path(db_path).resolve())
+        now = time.monotonic()
+        should_prune = False
+        with _prune_lock:
+            last = _last_pruned.get(resolved)
+            if last is None or now - last >= _PRUNE_INTERVAL_SECONDS:
+                _last_pruned[resolved] = now
+                should_prune = True
+        if should_prune:
+            conn.execute(
+                "DELETE FROM model_service_events WHERE created_at < datetime('now', '-30 days')"
+            )
 
 
 def get_model_monitor_snapshot(

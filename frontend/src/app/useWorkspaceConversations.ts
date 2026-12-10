@@ -101,7 +101,11 @@ export function useWorkspaceConversations({ appRoute, navigateRoute, userEmail, 
 
   async function loadInitialConversations() {
     const next = await refreshConversations();
-    setCurrentConversationId((current) => current ?? next.find((item) => item.status === "active")?.id ?? next[0]?.id ?? null);
+    const requestedId = appRoute.section === "chat" && !appRoute.page && appRoute.conversationId
+      && next.some((item) => item.id === appRoute.conversationId)
+      ? appRoute.conversationId
+      : null;
+    setCurrentConversationId((current) => current ?? requestedId ?? next.find((item) => item.status === "active")?.id ?? next[0]?.id ?? null);
   }
 
   async function ensurePresentationConversation() {

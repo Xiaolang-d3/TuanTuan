@@ -6,7 +6,7 @@ import {
   LayoutDashboard,
   Settings
 } from "lucide-react";
-import { type MouseEvent, type ReactNode, useEffect, useRef } from "react";
+import { memo, type MouseEvent, type ReactNode, useEffect, useRef } from "react";
 import { sidebarHighlightForView, type SidebarHighlight } from "../constants";
 import type { ViewKey } from "../types";
 import { appRouteHash, type SettingsPage } from "../routing";
@@ -46,7 +46,7 @@ type AppSidebarProps = {
   onOpenWeixin?: () => void;
 };
 
-export function AppSidebar({
+export const AppSidebar = memo(function AppSidebar({
   collapsed,
   activeView,
   onToggle,
@@ -155,4 +155,4 @@ export function AppSidebar({
       </div>
     </aside>
   );
-}
+});

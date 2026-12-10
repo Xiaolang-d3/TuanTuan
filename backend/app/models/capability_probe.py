@@ -44,23 +44,28 @@ async def probe_tools(provider: Any) -> dict[str, str]:
 
 
 async def probe_capabilities(provider: Any, timeout: float) -> tuple[dict[str, Any], list[str]]:
-    results = {}
-    errors = []
-    for name, label, probe in (("vision", "图片输入", provider.probe_vision), ("streaming", "流式输出", lambda: probe_streaming(provider)), ("tools", "工具调用", lambda: probe_tools(provider))):
+    specs = (
+        ("vision", "图片输入", provider.probe_vision),
+        ("streaming", "流式输出", lambda: probe_streaming(provider)),
+        ("tools", "工具调用", lambda: probe_tools(provider)),
+    )
+
+    async def _run_probe(name: str, label: str, probe: Any) -> tuple[str, dict[str, str], str | None]:
         try:
-            async with asyncio.timeout(timeout / 3):
-                results[name] = await probe()
-            results[name]["protocol"] = provider.name
+            async with asyncio.timeout(timeout):
+                result = await probe()
+            return name, {**result, "protocol": provider.name}, None
         except TimeoutError:
             message = f"{label}检测超时，请重试"
-            results[name] = flag("unknown", message)
-            errors.append(message)
+            return name, flag("unknown", message), message
         except ModelProviderError as exc:
             message = f"{label}检测失败：{exc}"
-            results[name] = flag("unknown", message)
-            errors.append(message)
+            return name, flag("unknown", message), message
         except Exception:
             message = f"{label}检测失败，请确认服务配置后重试"
-            results[name] = flag("unknown", message)
-            errors.append(message)
+            return name, flag("unknown", message), message
+
+    outcomes = await asyncio.gather(*(_run_probe(name, label, probe) for name, label, probe in specs))
+    results = {name: result for name, result, _ in outcomes}
+    errors = [error for _, _, error in outcomes if error is not None]
     return results, errors

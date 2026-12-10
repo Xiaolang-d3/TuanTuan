@@ -196,6 +196,7 @@ export function useHomeCreation({
     if (!databaseReady) return;
     // 有附件时仍需在对话中上传后再发送；纯文字直接发送，避免二次确认。
     const sendNow = Boolean(content.trim()) && !activeHomeFiles.length;
+    if (sendNow) void import("@ag-ui/client").catch(() => {});
     const notice = sendNow ? "" : activeHomeFiles.length ? "对话草稿已准备，编辑后发送" : "已新建对话";
     void openNewChatDraft(content, notice, undefined, activeHomeFiles, {
       autoSend: sendNow,

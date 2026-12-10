@@ -21,17 +21,24 @@ import pytest
 
 from app.agent.memory import context as memory_context_mod
 from app.agent.memory import service as memory_service
+from app.agent.run_store import AgentRunStore
 from app.config import Settings
 from app.db import connect, init_db
+from app.documents.blocks import DocumentTarget
+from app.domain import AgentMessage, AgentRunSnapshot
 from app.knowledge import embeddings as embeddings_mod
 from app.knowledge.embeddings import EmbeddingSpec, FastEmbedEmbedder, embed_text, reset_embedder, set_embedder
+from app.library import document_context as document_context_mod
+from app.library import evidence as evidence_mod
 from app.library import service as library_service
+from app.library.evidence import evidence_for_target
 from app.library.knowledge import propose_knowledge, review_knowledge
 from app.library.sources import create_text_source
 from app.research import tavily as tavily_mod
 from app.research import web as web_mod
 from app.research.options import SearchResponse
 from app.research.tavily import TavilySearchClient, aclose_shared_clients
+from app.search_options import WebSearchOptions
 from app.tools import SearchPublicWebTool, ToolContext
 from app.tools import library as library_tool_mod
 from app.tools.library import SearchLibraryTool
@@ -457,3 +464,145 @@ def test_search_public_web_uses_enrich_concurrency_four() -> None:
     result = asyncio.run(tool.execute({"query": "并发抓取测试"}, ToolContext(platform_name="manual")))
     assert result.ok
     assert recorded_concurrency == [4]
+
+
+def test_domain_caches_survive_unrelated_conversation_writes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "domain_caches.db"
+    init_db(path)
+    memory_service.add_memory_item("fact", "偏好 Python 后端性能测试", db_path=path)
+    create_text_source(title="缓存测试文档", content="分域缓存隔离验证内容。", enabled=True, db_path=path)
+
+    # 预热记忆快照缓存与资料搜索缓存。
+    assert memory_context_mod.memory_context_messages("Python", db_path=path)
+    tool = SearchLibraryTool(path)
+    ctx = ToolContext(platform_name="manual")
+    assert asyncio.run(tool.execute({"query": "分域缓存"}, ctx)).ok
+
+    mem_reads = 0
+    orig_mem_read = memory_context_mod._read_memory_snapshot
+
+    def counting_mem_read(db_path_arg):
+        nonlocal mem_reads
+        mem_reads += 1
+        return orig_mem_read(db_path_arg)
+
+    search_reads = 0
+    orig_search = library_tool_mod._ORIGINAL_SEARCH_KNOWLEDGE
+
+    def counting_search(*args, **kwargs):
+        nonlocal search_reads
+        search_reads += 1
+        return orig_search(*args, **kwargs)
+
+    monkeypatch.setattr(memory_context_mod, "_read_memory_snapshot", counting_mem_read)
+    monkeypatch.setattr(library_tool_mod, "_ORIGINAL_SEARCH_KNOWLEDGE", counting_search)
+    monkeypatch.setattr(library_tool_mod, "search_knowledge", counting_search)
+
+    with connect(path) as conn:
+        cid = conn.execute("INSERT INTO conversations (title) VALUES ('新会话')").lastrowid
+        conn.execute(
+            "INSERT INTO chat_messages (conversation_id, role, content) VALUES (?, 'user', '测试消息')",
+            (cid,),
+        )
+
+    assert memory_context_mod.memory_context_messages("Python", db_path=path)
+    assert asyncio.run(tool.execute({"query": "分域缓存"}, ctx)).ok
+    assert mem_reads == 0
+    assert search_reads == 0
+
+
+def test_bounded_document_messages_short_circuits_and_memoizes_resolve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "bounded_doc.db"
+    init_db(path)
+    source = create_text_source(
+        title="长文档",
+        content=("第一段内容。\n\n" * 6),
+        enabled=True,
+        db_path=path,
+    )
+    target = DocumentTarget(
+        source_kind="library",
+        source_id=source["id"],
+        source_revision=source["source_revision"],
+    )
+    with connect(path) as conn:
+        row = conn.execute(
+            "SELECT blocks_json FROM document_source_versions WHERE source_kind='library' AND source_key=? AND revision=?",
+            (str(source["id"]), source["source_revision"]),
+        ).fetchone()
+    blocks = json.loads(row["blocks_json"])[:3]
+    cards = [
+        evidence_for_target(target, block["block_id"], path)
+        for block in blocks
+    ]
+
+    connect_calls = 0
+    orig_connect = document_context_mod.connect
+
+    def counting_connect(db_arg=None):
+        nonlocal connect_calls
+        connect_calls += 1
+        return orig_connect(db_arg)
+
+    monkeypatch.setattr(document_context_mod, "connect", counting_connect)
+    plain = [AgentMessage(role="user", content="普通问答"), AgentMessage(role="assistant", content="普通回复")]
+    assert document_context_mod.bounded_document_messages(plain, None, db_path=path) == plain
+    assert connect_calls == 0
+
+    resolve_calls = 0
+    orig_resolve = evidence_mod._resolve
+
+    def counting_resolve(*args, **kwargs):
+        nonlocal resolve_calls
+        resolve_calls += 1
+        return orig_resolve(*args, **kwargs)
+
+    monkeypatch.setattr(evidence_mod, "_resolve", counting_resolve)
+    tool_msg = AgentMessage(
+        role="tool",
+        content="{}",
+        payload={"tool_name": "search_library", "status": "done", "evidence": cards},
+    )
+    out = document_context_mod.bounded_document_messages([tool_msg], None, db_path=path)
+    assert len(out) == 1 and len(out[0].payload["evidence"]) == len(cards)
+    assert resolve_calls == 1
+
+
+def test_run_store_checkpoint_extracts_web_options_without_decoding_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "checkpoint.db"
+    init_db(path)
+    with connect(path) as conn:
+        cid = conn.execute("INSERT INTO conversations (title) VALUES ('检查点测试')").lastrowid
+    store = AgentRunStore(path)
+    initial_opts = WebSearchOptions(enabled=True, topic="news")
+    store.start_run("run-light-1", conversation_id=cid, task_id=None, user_content="测试", web_search_options=initial_opts)
+
+    def forbid_get_run(_run_id):
+        raise AssertionError("checkpoint() 不应调用 get_run() 重读完整快照")
+
+    monkeypatch.setattr(store, "get_run", forbid_get_run)
+
+    def forbid_validate(*args, **kwargs):
+        raise AssertionError("checkpoint() 不应反序列化历史 AgentRunSnapshot")
+
+    monkeypatch.setattr(AgentRunSnapshot, "model_validate", classmethod(forbid_validate))
+
+    snap = AgentRunSnapshot(
+        user_content="测试",
+        route_kind="web_research",
+        needs_plan=False,
+        rounds_used=2,
+        web_search_options=WebSearchOptions(enabled=False),
+    )
+    store.checkpoint("run-light-1", snap)
+
+    monkeypatch.undo()
+    restored = store.get_run("run-light-1")
+    assert restored is not None
+    assert restored["checkpoint"].rounds_used == 2
+    assert restored["web_search_options"].enabled is True
+    assert restored["web_search_options"].topic == "news"

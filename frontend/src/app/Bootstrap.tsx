@@ -1,12 +1,16 @@
 import { TriangleAlert } from "lucide-react";
-import { useEffect, useState } from "react";
-import { App } from "./App";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { resolveApiBase, type DesktopRuntimeConfig } from "./runtime";
 import { isPrivacyPolicyHash, isPublicEntryHash } from "../routing";
-import { AuthGate } from "../components/AuthGate";
+import { readStorageItem } from "../storage";
 import { PageLoading } from "../components/PageLoading";
 import { PrivacyPolicyPage } from "../features/about/PrivacyPolicyPage";
 import { ProductIntroPage } from "../features/about/ProductIntroPage";
+
+const loadApp = () => import("./App");
+const loadAuthGate = () => import("../components/AuthGate");
+const App = lazy(() => loadApp().then((module) => ({ default: module.App })));
+const AuthGate = lazy(() => loadAuthGate().then((module) => ({ default: module.AuthGate })));
 
 export function Bootstrap() {
   const [runtime, setRuntime] = useState<DesktopRuntimeConfig | null>(null);
@@ -23,6 +27,15 @@ export function Bootstrap() {
     window.addEventListener("hashchange", syncEntry);
     return () => window.removeEventListener("hashchange", syncEntry);
   }, []);
+
+  useEffect(() => {
+    if (showPublicPage) return;
+    if (readStorageItem("tuantuan-auth-token")) {
+      void loadApp();
+      return;
+    }
+    void loadAuthGate();
+  }, [showPublicPage]);
 
   useEffect(() => {
     let cancelled = false;
@@ -51,10 +64,14 @@ export function Bootstrap() {
     );
   }
   return (
-    <AuthGate apiBase={runtime.apiBase} publicPage={showPublicPage ? publicPage : undefined}>
-      {(accessToken, onLogout, user, updateSession) => (
-        <App apiBase={runtime.apiBase!} accessToken={accessToken} onLogout={onLogout} user={user} updateSession={updateSession} />
-      )}
-    </AuthGate>
+    <Suspense fallback={showPublicPage ? publicPage() : <PageLoading label="正在启动 团团…" />}>
+      <AuthGate apiBase={runtime.apiBase} publicPage={showPublicPage ? publicPage : undefined}>
+        {(accessToken, onLogout, user, updateSession) => (
+          <Suspense fallback={<PageLoading label="正在加载工作台…" />}>
+            <App apiBase={runtime.apiBase!} accessToken={accessToken} onLogout={onLogout} user={user} updateSession={updateSession} />
+          </Suspense>
+        )}
+      </AuthGate>
+    </Suspense>
   );
 }

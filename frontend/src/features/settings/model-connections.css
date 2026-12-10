@@ -66,6 +66,8 @@
 .model-routing-fields select { min-width: 0; width: 100%; }
 .model-routing-strict { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .model-routing-strict input { width: auto; }
+.model-routing-speed-tip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: var(--radius-md, 10px); border: 1px solid var(--color-border-subtle, var(--color-border)); background: var(--color-bg-subtle, rgba(127, 127, 127, 0.06)); font-size: 12px; }
+.model-routing-speed-tip p { margin: 0; color: var(--color-text-muted); line-height: 1.5; flex: 1 1 220px; }
 @media (max-width: 520px) { .model-routing-fields > label:not(.model-routing-strict) { grid-template-columns: 1fr; } }
 .model-profile-capability-panel { display: grid; gap: 8px; padding: 2px 0 10px; }
 .model-connection-select strong { display: flex; align-items: center; gap: 8px; }

@@ -1,4 +1,5 @@
 import asyncio
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -70,3 +71,27 @@ def test_timeout_closes_stream_and_preserves_other_results():
     assert "流式输出检测超时" in errors[0]
     assert closed == [True]
     item.generate.assert_awaited_once()
+
+
+def test_probe_capabilities_runs_probes_concurrently():
+    async def slow_vision():
+        await asyncio.sleep(0.06)
+        return {"status": "supported", "source": "probe", "detail": "image ok"}
+
+    async def slow_stream(_request):
+        await asyncio.sleep(0.06)
+        yield ModelStreamEvent(type="text_delta", delta="OK")
+        yield ModelStreamEvent(type="completed", response=ModelResponse(content="OK"))
+
+    async def slow_generate(request):
+        await asyncio.sleep(0.06)
+        token = request.messages[0].content.split("token ")[1].split(".")[0]
+        return ModelResponse(tool_calls=[ToolCall(id="ok", name="tuantuan_capability_echo", arguments={"token": token})])
+
+    item = SimpleNamespace(name="responses", probe_vision=slow_vision, stream=slow_stream, generate=slow_generate)
+    started = time.perf_counter()
+    results, errors = asyncio.run(probe_capabilities(item, 0.5))
+    elapsed = time.perf_counter() - started
+    assert not errors
+    assert all(results[key]["status"] == "supported" for key in ("vision", "streaming", "tools"))
+    assert elapsed < 0.14

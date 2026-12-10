@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Archive, ChevronRight, FolderKanban, FolderPlus, History, MessageCircle, MoreHorizontal, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
 import type { Conversation } from "../types";
 import { DropdownMenu, DropdownMenuContent } from "./ui/DropdownMenu";
@@ -29,18 +29,18 @@ export function conversationGroupLabel(value: string, now = new Date()): string 
   return "更早";
 }
 
+const TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const MONTH_DAY_FORMATTER = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" });
+const FULL_DATE_FORMATTER = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "numeric", day: "numeric" });
+
 export function formatConversationTime(value: string, now = new Date()): string {
   const date = parseConversationDate(value);
   if (!date) return value;
   const dayDiff = Math.round((startOfLocalDay(now) - startOfLocalDay(date)) / 86_400_000);
-  const time = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
+  const time = TIME_FORMATTER.format(date);
   if (dayDiff <= 0) return time;
   if (dayDiff === 1) return `昨天 ${time}`;
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "numeric",
-    day: "numeric",
-    year: date.getFullYear() === now.getFullYear() ? undefined : "numeric"
-  }).format(date);
+  return (date.getFullYear() === now.getFullYear() ? MONTH_DAY_FORMATTER : FULL_DATE_FORMATTER).format(date);
 }
 
 export function groupConversationsByTime(
@@ -135,7 +135,20 @@ type Props = {
   onAssignFolder?: (conversation: Conversation, folderId: string | null) => void;
 };
 
-export function ConversationHistoryPanel({
+// 抽屉收起且未开启前保持惰性占位，避免在流式输出期间每帧重算列表与日期格式。
+export const ConversationHistoryPanel = memo(
+  function ConversationHistoryPanel(props: Props) {
+    const hasOpenedRef = useRef(Boolean(props.open));
+    if (props.open) hasOpenedRef.current = true;
+    if (!hasOpenedRef.current) {
+      return <aside id="conversation-history-drawer" className="conversation-history-panel" hidden aria-label="对话记录" />;
+    }
+    return <ConversationHistoryPanelBody {...props} />;
+  },
+  (prev, next) => !prev.open && !next.open
+);
+
+function ConversationHistoryPanelBody({
   conversations,
   currentConversationId,
   busy,
@@ -265,11 +278,12 @@ export function ConversationHistoryPanel({
     return conversations.filter((conversation) => !needle || `${conversation.title} ${conversation.summary}`.toLocaleLowerCase().includes(needle));
   }, [conversations, query, remoteResults]);
   const searching = Boolean(query.trim());
+  const hasProjects = Boolean(onOpenProjects);
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string | null>>(() => new Set());
   const projectGroups = useMemo(() => {
     const now = new Date();
     const groupItems = (items: Conversation[]) => groupConversationsByTime(items, now, pinnedIds, searching ? [] : folders, searching ? {} : folderAssignments);
-    if (!onOpenProjects) return [{ id: null, name: "", archived: false, count: filtered.length, groups: groupItems(filtered) }];
+    if (!hasProjects) return [{ id: null, name: "", archived: false, count: filtered.length, groups: groupItems(filtered) }];
     const projectsById = new Map<string | null, { name: string; archived: boolean; items: Conversation[] }>();
     for (const project of projects ?? []) {
       if (project.status === "active") projectsById.set(project.id, { name: project.name, archived: false, items: [] });
@@ -286,7 +300,8 @@ export function ConversationHistoryPanel({
     return Array.from(projectsById).filter(([, group]) => !searching || group.items.length > 0).map(([id, group]) => ({
       id, name: group.name, archived: group.archived, count: group.items.length, groups: groupItems(group.items)
     }));
-  }, [filtered, folders, folderAssignments, onOpenProjects, pinnedIds, projects, searching]);
+  }, [filtered, folders, folderAssignments, hasProjects, pinnedIds, projects, searching]);
+  const renderNow = new Date();
   useEffect(() => setOpenMenuId(null), [currentConversationId, open, query]);
 
   function openConversationDialog(action: (conversation: Conversation) => void, conversation: Conversation) {
@@ -399,7 +414,7 @@ export function ConversationHistoryPanel({
               <div className={`conversation-history-item ${conversation.id === currentConversationId ? "active" : ""} ${conversation.status}`} key={conversation.id}>
                 <button className="conversation-history-select" title={conversation.title} aria-current={conversation.id === currentConversationId ? "page" : undefined} type="button" onClick={() => { onSelect(conversation.id); closeDrawer(); setOpenMenuId(null); }}>
                   <MessageCircle size={14} />
-                  <span><strong>{conversation.title}</strong><small>{conversationSubtitle(conversation)}</small></span>
+                  <span><strong>{conversation.title}</strong><small>{conversationSubtitle(conversation, renderNow)}</small></span>
                 </button>
                 <div className="conversation-history-actions">
                   <DropdownMenu.Root

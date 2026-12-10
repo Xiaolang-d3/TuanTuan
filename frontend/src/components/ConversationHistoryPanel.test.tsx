@@ -265,4 +265,14 @@ describe("ConversationHistoryPanel", () => {
     expect(groups.map((group) => group.label)).toEqual(["今天", "昨天", "更早"]);
     expect(formatConversationTime(new Date(2026, 7, 13, 10, 20, 0).toISOString(), now)).toMatch(/10:20/);
   });
+
+  it("skips rendering items and Intl allocation while the drawer stays closed", () => {
+    const spy = vi.spyOn(Intl, "DateTimeFormat");
+    spy.mockClear();
+    const { view, ...props } = renderPanel(false);
+    expect(spy).not.toHaveBeenCalled();
+    view.rerender(<ConversationHistoryPanel {...props} open={false} conversations={[conversation, { ...conversation, id: 2, title: "新会话" }]} />);
+    expect(screen.queryByTitle("新会话")).not.toBeInTheDocument();
+    expect(spy).not.toHaveBeenCalled();
+  });
 });

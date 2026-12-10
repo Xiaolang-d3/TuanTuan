@@ -608,3 +608,42 @@ def test_r4_unambiguous_greeting_runtime_single_call_fast_path() -> None:
         assert len(model.requests) == 1
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("prompt", [
+    "翻译这段话：Hello world",
+    "优化这段代码：\n```python\nprint(1)\n```",
+    "128 * (4 + 6) = ?",
+    "不客气",
+])
+def test_unambiguous_direct_text_prompts_skip_classifier(prompt: str) -> None:
+    route = route_task(prompt, set(TOOL_SPECS))
+    assert route.kind == "conversation"
+    assert should_classify_kind(route, prompt) is False
+
+
+def test_direct_translation_runtime_single_call_without_classifier() -> None:
+    async def scenario() -> None:
+        model = ScriptedModel([ModelResponse(content="你好，世界")])
+        result = await runtime_for(model).run("翻译这段话：Hello world")
+        assert result.status == "done"
+        assert len(model.requests) == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("prompt", [
+    "这段代码升级 React 19 后失效了，看看社区里大家怎么解决的\n```tsx\nfoo()\n```",
+    "翻译成英文发一封给客户的正式邮件：Hello",
+    "帮我看看这段报错：\n```text\nTypeError: x is undefined\n```",
+])
+def test_fenced_and_ambiguous_prompts_keep_classification(prompt: str) -> None:
+    route = route_task(prompt, set(TOOL_SPECS))
+    assert should_classify_kind(route, prompt) is True
+
+
+def test_context_or_attachment_keeps_direct_text_classification_while_greetings_skip() -> None:
+    trans_route = route_task("翻译这段话：Hello world", set(TOOL_SPECS))
+    greeting_route = route_task("不客气", set(TOOL_SPECS))
+    assert should_classify_kind(trans_route, "翻译这段话：Hello world", has_context=True) is True
+    assert should_classify_kind(greeting_route, "不客气", has_context=True) is False
