@@ -13,6 +13,7 @@ from openai import APIStatusError
 from app import db, secret_store
 from app.agent import settings
 from app.agent.model_catalog import get_profile_connection, record_detected_protocol
+from app.agent.model_routing import profile_capability_report
 from app.api import model
 from app.chat.ag_ui import event_stream
 from app.db import DB_SCHEMA_VERSION, init_db
@@ -182,6 +183,23 @@ def test_monitor_and_capabilities_show_detected_label(client):
     assert capabilities["protocol"] == "responses"
     assert capabilities["protocol_label"] == "自动 · 实际使用 OpenAI Responses API"
     assert client.get("/agent/settings").json()["detected_model_protocol"] == "responses"
+
+
+def test_detected_protocol_does_not_leak_to_incompatible_sibling_model(client):
+    connection, grok_profile = _create(client, "shared-gateway")
+    created = client.post("/agent/model-profiles", json={
+        "connection_id": connection["id"],
+        "model_name": "claude-sonnet-5",
+    })
+    assert created.status_code == 200, created.text
+    claude_profile = next(
+        item for item in created.json()["profiles"]
+        if item["connection_id"] == connection["id"] and item["model_name"] == "claude-sonnet-5"
+    )
+    assert record_detected_protocol(get_profile_connection(grok_profile["id"]), "responses") is True
+    assert get_profile_connection(grok_profile["id"])["detected_protocol"] == "responses"
+    assert get_profile_connection(claude_profile["id"])["detected_protocol"] is None
+    assert profile_capability_report(claude_profile["id"])["protocol"] == "anthropic"
 
 
 # --- 4. check-failure hint --------------------------------------------------

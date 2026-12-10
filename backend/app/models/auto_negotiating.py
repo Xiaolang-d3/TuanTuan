@@ -130,16 +130,33 @@ class AutoNegotiatingModelProvider:
     def _can_fallback(error: ModelProviderError, position: int, candidate_count: int) -> bool:
         return error.code in FALLBACK_ERROR_CODES and position + 1 < candidate_count
 
+    @staticmethod
+    def _select_error(primary: ModelProviderError | None, fallback: ModelProviderError) -> ModelProviderError:
+        """回退协议本身不被支持或无路由时，保留首选协议的真实失败原因，避免次生报错掩盖原错。"""
+        if primary is None or primary.code == "protocol_unsupported":
+            return fallback
+        if fallback.code == "protocol_unsupported":
+            return primary
+        if primary.code == "invalid_provider_response" and fallback.code == "route_not_found":
+            return primary
+        return fallback
+
     async def _call(self, method: str, *args: Any) -> Any:
         candidates = self._candidate_indexes()
+        primary_error: ModelProviderError | None = None
         for position, index in enumerate(candidates):
             provider = self._providers[index][1]
             try:
                 result = await getattr(provider, method)(*args)
             except ModelProviderError as error:
-                if not self._can_fallback(error, position, len(candidates)):
+                if self._can_fallback(error, position, len(candidates)):
+                    if primary_error is None:
+                        primary_error = error
+                    continue
+                chosen = self._select_error(primary_error, error)
+                if chosen is error:
                     raise
-                continue
+                raise chosen from error
             self._remember(index)
             return result
         raise RuntimeError("自动协议匹配没有可用候选")
@@ -171,6 +188,7 @@ class AutoNegotiatingModelProvider:
                 yield event
             return
         candidates = self._candidate_indexes()
+        primary_error: ModelProviderError | None = None
         for position, index in enumerate(candidates):
             provider = self._providers[index][1]
             emitted = False
@@ -179,9 +197,16 @@ class AutoNegotiatingModelProvider:
                     emitted = True
                     yield event
             except ModelProviderError as error:
-                if emitted or not self._can_fallback(error, position, len(candidates)):
+                if emitted:
                     raise
-                continue
+                if self._can_fallback(error, position, len(candidates)):
+                    if primary_error is None:
+                        primary_error = error
+                    continue
+                chosen = self._select_error(primary_error, error)
+                if chosen is error:
+                    raise
+                raise chosen from error
             self._remember(index)
             return
         raise RuntimeError("自动协议匹配没有可用候选")

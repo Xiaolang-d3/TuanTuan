@@ -254,6 +254,9 @@ class RoutedModelProvider:
             result = target.provider.response_from_completion(raw)
         except Exception as exc:
             error = map_litellm_error(exc, primary.provider.name, self._secrets(primary))
+            if error.code == "protocol_unsupported" and hasattr(self._primary, "active_provider"):
+                self._routers.clear()
+                return await self._primary.generate(request)
             self._record(primary, "generate", started_at, error=error)
             raise error from exc
         return self._finish(primary, target, "generate", started_at, result)
@@ -273,6 +276,7 @@ class RoutedModelProvider:
         arguments.update(stream=True, stream_options={"include_usage": True})
         result: ModelResponse | None = None
         target = primary
+        emitted = False
         try:
             stream = await self._router(primary).acompletion(model=PRIMARY_GROUP, **arguments)
             target = self._target_for(str((getattr(stream, "_hidden_params", None) or {}).get("model_id") or ""), primary)
@@ -280,9 +284,15 @@ class RoutedModelProvider:
                 if event.type == "completed":
                     result = event.response
                 else:
+                    emitted = True
                     yield event
         except Exception as exc:
             error = map_litellm_error(exc, primary.provider.name, self._secrets(primary))
+            if not emitted and error.code == "protocol_unsupported" and hasattr(self._primary, "active_provider"):
+                self._routers.clear()
+                async for event in self._primary.stream(request):
+                    yield event
+                return
             self._record(target, "stream", started_at, error=error)
             raise error from exc
         if result is None:

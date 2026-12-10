@@ -249,3 +249,63 @@ def test_runtime_marks_fallback_answer_on_model_selection():
     assert public["fallback_used"] is True
     assert public["answered_model_name"] == "model-backup"
     assert "fallback_used" not in runtime.model_selection
+
+
+def test_routed_auto_provider_renegotiates_on_protocol_unsupported(server):
+    from app.models.auto_negotiating import (
+        AutoNegotiatingModelProvider, clear_protocol_cache, get_negotiated_model_protocol, protocol_cache_key,
+    )
+
+    async def collect_stream(target_provider):
+        return [event async for event in target_provider.stream(request())]
+
+    clear_protocol_cache()
+    try:
+        base_url = f"{server.url}/primary/v1"
+        server.errors["/primary/v1/chat/completions"] = (400, {"error": {"message": "模型 grok-4.7 不支持 chat completions 协议"}})
+        chat = LiteLLMProvider("key-primary", "grok-4.7", base_url, 10, protocol="openai")
+        responses = LiteLLMProvider("key-primary", "grok-4.7", base_url, 10, protocol="responses")
+        detected: list[str] = []
+        auto = AutoNegotiatingModelProvider(
+            [("openai", chat), ("responses", responses)],
+            protocol_cache_key(base_url, "grok-4.7", "key-primary"),
+            preferred="openai",
+            on_protocol_detected=detected.append,
+        )
+        backup = target(server, "backup")
+        identity = {"profile_id": "profile-primary", "connection_id": "conn-primary",
+                    "profile_revision": 1, "connection_revision": 1, "model_name": "grok-4.7"}
+        provider = RoutedModelProvider(
+            primary=auto, primary_identity=identity, primary_parameters={}, primary_reasoning_effort=None,
+            fallbacks={"context_window": [backup]}, policy=DEFAULT_FALLBACK_POLICY | {"enabled": True},
+        )
+
+        generated = run(provider.generate(request()))
+        assert generated.content == "你好"
+        assert auto.name == "responses"
+        assert detected == ["responses"]
+        assert get_negotiated_model_protocol("grok-4.7", "auto", base_url, "key-primary") == "responses"
+
+        streamed = run(collect_stream(provider))
+        assert "".join(e.delta for e in streamed if e.type == "text_delta") == "你好"
+        assert paths(server, "primary")[-1]["path"] == "/primary/v1/responses"
+
+        clear_protocol_cache()
+        detected.clear()
+        auto_stream = AutoNegotiatingModelProvider(
+            [("openai", chat), ("responses", responses)],
+            protocol_cache_key(base_url, "grok-4.7", "key-primary"),
+            preferred="openai",
+            on_protocol_detected=detected.append,
+        )
+        stream_provider = RoutedModelProvider(
+            primary=auto_stream, primary_identity=identity, primary_parameters={}, primary_reasoning_effort=None,
+            fallbacks={"context_window": [backup]}, policy=DEFAULT_FALLBACK_POLICY | {"enabled": True},
+        )
+        streamed_first = run(collect_stream(stream_provider))
+        assert "".join(e.delta for e in streamed_first if e.type == "text_delta") == "你好"
+        assert auto_stream.name == "responses"
+        assert detected == ["responses"]
+        assert get_negotiated_model_protocol("grok-4.7", "auto", base_url, "key-primary") == "responses"
+    finally:
+        clear_protocol_cache()
