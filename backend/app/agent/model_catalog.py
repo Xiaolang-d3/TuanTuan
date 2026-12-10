@@ -17,7 +17,7 @@ from .. import chatgpt_subscription as subscription
 from ..db import db_write_version
 from ..workspace import resolve_db_path
 from ..model_connection import normalize_api_root, resolve_model_connection
-from ..model_protocol import model_protocol_for_profile, PROTOCOL_LABELS, connection_protocol_label, normalize_detected_protocol, normalize_model_protocol, resolve_model_protocol
+from ..model_protocol import model_protocol_candidates, model_protocol_for_profile, PROTOCOL_LABELS, connection_protocol_label, normalize_detected_protocol, normalize_model_protocol, resolve_model_protocol
 from ..secret_store import secret_backend_name, secret_storage_writable, secret_reference_backend, SecretStoreUnavailable
 from .. import platform_models
 from . import settings
@@ -373,7 +373,9 @@ def get_profile_connection(profile_id: str | None = None, db_path: str | Path | 
                 or live["secret_ref"] != subscription.AUTH_KIND):
             raise ValueError("ChatGPT 订阅连接配置无效，无法继续使用。")
     resolved = resolve_model_connection({"model_name": profile["model_name"], "model_base_url": connection["effective_base_url"], "model_protocol": profile_protocol, "api_key": api_key})
-    if resolved["resolved_model_protocol"] == "images":
+    if resolved["resolved_model_protocol"] == "images" or (
+        detected and detected not in model_protocol_candidates(profile["model_name"], profile_protocol, connection["effective_base_url"])
+    ):
         detected = None
     resolved.update(profile_id=profile["id"], connection_id=connection["id"], profile_revision=profile["revision"], connection_revision=connection["revision"], secret_ref=connection["secret_ref"], credential_fingerprint=credential_fingerprint, data_boundary=connection["data_boundary"], parameters=profile["parameters"], capabilities=profile["capabilities"], context_limit=profile["context_limit"], price_per_million_input=profile["price_per_million_input"], price_per_million_output=profile["price_per_million_output"], config_revision=config_revision, connection_configured_base_url=connection["base_url"], api_key_source=source if resolved["api_key"] else "none", secret_migration_warning=warning)
     resolved.update(connection_effective_base_url=connection["effective_base_url"], detected_protocol=detected, reasoning_effort=normalize_reasoning_effort(profile.get("reasoning_effort")))
