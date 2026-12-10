@@ -105,6 +105,7 @@ MAX_INVALID_ARGUMENT_RETRIES = 2
 CITATION_REPAIR_TIMEOUT_SECONDS = 30
 CITATION_REPAIR_MAX_OUTPUT_TOKENS = 3000
 CLASSIFICATION_MAX_OUTPUT_TOKENS = 1024
+PLAN_MAX_OUTPUT_TOKENS = 2048
 FINAL_ANSWER_TIMEOUT_SECONDS = 60
 COMPANY_REFERENCE_PHRASES = ("这家公司", "该公司", "这个公司", "这家企业", "该企业")
 COMPANY_SUFFIX = r"(?:有限责任公司|股份有限公司|有限公司)"
@@ -593,100 +594,126 @@ class AgentRuntime:
         expects_draft = requests_writing_output(routing_text) or bool(clarification_snapshot and clarification_snapshot.expects_draft)
         requested_web = requests_public_web(routing_text)
         needs_public_web = requested_web
-        presentation_workflow = (self._skill_context.get() or {}).get("id") == "ppt-master"
-        if not presentation_workflow and (task_context is not None or should_classify_kind(route, routing_text)):
-            try:
-                classified = await self._generate_for_stage(
-                    provider, "classify",
-                    ModelRequest(
-                        messages=[AgentMessage(role="user", content=classifier_prompt(classification_content))],
-                        tool_choice="none", reasoning_effort="low",
-                        parameters={"max_output_tokens": CLASSIFICATION_MAX_OUTPUT_TOKENS},
-                    ),
-                    event_callback=event_callback,
-                )
-                route = refine_route_from_classifier(
-                    route,
-                    routing_text,
-                    available_tools,
-                    classified,
-                    tool_specs=tool_specs,
-                    force=task_context is not None,
-                )
-                understanding = parse_task_understanding(classified)
-                if understanding is not None:
-                    if understanding.image_request not in (None, "none"):
-                        from ..chat.image_assets import image_text_signals
-                        from .image_routing import ImageIntent, decide_image_route, image_service_available
-
-                        # 语义分类只能说明用户想要图片，不授予付费执行权；它与暂缓、文字交付信号冲突时按文字处理。
-                        deferred, text_only = image_text_signals(routing_text)
-                        image_route = decide_image_route(
-                            ImageIntent(understanding.image_request, "semantic", deferred=deferred, text_only=text_only),
-                            service_available=image_service_available())
-                        if image_route.action in {"require_authorization", "unavailable", "clarify"}:
-                            return self._unrouted_image_result(selected_platform, image_route)
-                    if understanding.expects_draft is not None:
-                        expects_draft |= understanding.expects_draft
-                    if understanding.goal.strip() and understanding.goal.strip() != request_goal:
-                        task_goal = f"{request_goal}\n任务理解（参考）：{understanding.goal.strip()}"
-                    if understanding.sources is not None:
-                        needs_public_web = understanding.kind == "web_search" or "public_web" in understanding.sources
-                    else:
-                        needs_public_web |= understanding.kind == "web_search"
-            except ModelProviderError as exc:
-                if exc.code in {"model_capability_unavailable", "model_context_limit", "model_not_configured"}:
-                    raise
-            except Exception:
-                pass
-        brief_delivery = None
-        if (not presentation_workflow and not web_forbidden and (requested_web or needs_public_web)
-                and ((requests_writing_output(routing_text) and requests_brief_output(routing_text))
-                     or (expects_draft and (requests_brief_output(task_goal)
-                                            or requests_brief_output(task_context or ""))))):
-            brief_delivery = BriefDeliveryState(request=request_goal)
-        library_read_allowed = bool({"get_library_context", "search_library", "read_library_source"} & set(route.allowed_tools))
-        self._document_library_permission.set(library_read_allowed)
-        history = bounded_document_messages(history, conversation_id, library_read_allowed=library_read_allowed,
-                                            db_path=self._document_db_path, max_characters=None)
-        if web_forbidden:
-            history = [message for message in history if not (
-                message.payload.get("retained_evidence") and message.payload.get("tool_name") == SEARCH_TOOL_NAME
-            )]
-        attachment_targets = [*document_targets, *document_targets_in_messages(history, conversation_id, db_path=self._document_db_path)]
-        if attachment_targets:
-            readers = tuple(name for name in ("search_library", "read_library_source") if name in self._tools.names())
-            route = replace(route, allowed_tools=tuple(dict.fromkeys((*route.allowed_tools, *readers))))
-        plan = None
-        events: list[ToolEvent] = [
-            ToolEvent(
-                round=0,
-                tool_call_id="agent-thinking",
-                tool_name="agent_thinking",
-                status="done",
-                message=("已根据最新答复重新分析目标与信息来源。" if task_context is not None else "") + route_summary(route),
-                data={"route": route.kind, "allowed_tools": list(route.allowed_tools), "replanned_after_reply": task_context is not None},
-            )
-        ]
-        await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=events[0]))
-        unresolved_error: ToolError | None = None
-
-        verify_web_claims = requests_web_fact_check(request_goal)
-        review_web_evidence = (route.allowed_tools == (SEARCH_TOOL_NAME,) and not private_context
-                               and not expects_draft and not verify_web_claims)
-        review_task = not presentation_workflow and (review_web_evidence or (
-            bool(route.allowed_tools) and set(route.allowed_tools) <= LOCAL_READ_TOOLS
-            and not expects_draft and not verify_web_claims
-        ))
         from .memory.context import memory_context_messages
+
+        presentation_workflow = (self._skill_context.get() or {}).get("id") == "ppt-master"
+        needs_classify = not presentation_workflow and (task_context is not None or should_classify_kind(route, routing_text))
+        memory_task: asyncio.Task[list[AgentMessage]] | None = None
+        memory_messages: list[AgentMessage] = []
         try:
-            memory_messages = [] if review_web_evidence or attachment_scope is not None else await asyncio.to_thread(
-                memory_context_messages,
-                user_content,
-                db_path=self._document_db_path,
-            )
-        except (TypeError, ValueError):
-            memory_messages = []
+            if needs_classify:
+                if attachment_scope is None:
+                    # 记忆检索与意图分类无数据依赖，在线程池并行启动以隐藏 SQLite/向量延迟。
+                    memory_task = asyncio.create_task(
+                        asyncio.to_thread(memory_context_messages, user_content, db_path=self._document_db_path)
+                    )
+                try:
+                    classified = await self._generate_for_stage(
+                        provider, "classify",
+                        ModelRequest(
+                            messages=[AgentMessage(role="user", content=classifier_prompt(classification_content))],
+                            tool_choice="none", reasoning_effort="low",
+                            parameters={"max_output_tokens": CLASSIFICATION_MAX_OUTPUT_TOKENS},
+                            include_chat_system_prompt=False,
+                        ),
+                        event_callback=event_callback,
+                    )
+                    route = refine_route_from_classifier(
+                        route,
+                        routing_text,
+                        available_tools,
+                        classified,
+                        tool_specs=tool_specs,
+                        force=task_context is not None,
+                    )
+                    understanding = parse_task_understanding(classified)
+                    if understanding is not None:
+                        if understanding.image_request not in (None, "none"):
+                            from ..chat.image_assets import image_text_signals
+                            from .image_routing import ImageIntent, decide_image_route, image_service_available
+
+                            # 语义分类只能说明用户想要图片，不授予付费执行权；它与暂缓、文字交付信号冲突时按文字处理。
+                            deferred, text_only = image_text_signals(routing_text)
+                            image_route = decide_image_route(
+                                ImageIntent(understanding.image_request, "semantic", deferred=deferred, text_only=text_only),
+                                service_available=image_service_available())
+                            if image_route.action in {"require_authorization", "unavailable", "clarify"}:
+                                return self._unrouted_image_result(selected_platform, image_route)
+                        if understanding.expects_draft is not None:
+                            expects_draft |= understanding.expects_draft
+                        if understanding.goal.strip() and understanding.goal.strip() != request_goal:
+                            task_goal = f"{request_goal}\n任务理解（参考）：{understanding.goal.strip()}"
+                        if understanding.sources is not None:
+                            needs_public_web = understanding.kind == "web_search" or "public_web" in understanding.sources
+                        else:
+                            needs_public_web |= understanding.kind == "web_search"
+                except ModelProviderError as exc:
+                    if exc.code in {"model_capability_unavailable", "model_context_limit", "model_not_configured"}:
+                        raise
+                except Exception:
+                    pass
+            brief_delivery = None
+            if (not presentation_workflow and not web_forbidden and (requested_web or needs_public_web)
+                    and ((requests_writing_output(routing_text) and requests_brief_output(routing_text))
+                         or (expects_draft and (requests_brief_output(task_goal)
+                                                or requests_brief_output(task_context or ""))))):
+                brief_delivery = BriefDeliveryState(request=request_goal)
+            library_read_allowed = bool({"get_library_context", "search_library", "read_library_source"} & set(route.allowed_tools))
+            self._document_library_permission.set(library_read_allowed)
+            history = bounded_document_messages(history, conversation_id, library_read_allowed=library_read_allowed,
+                                                db_path=self._document_db_path, max_characters=None)
+            if web_forbidden:
+                history = [message for message in history if not (
+                    message.payload.get("retained_evidence") and message.payload.get("tool_name") == SEARCH_TOOL_NAME
+                )]
+            attachment_targets = [*document_targets, *document_targets_in_messages(history, conversation_id, db_path=self._document_db_path)]
+            if attachment_targets:
+                readers = tuple(name for name in ("search_library", "read_library_source") if name in self._tools.names())
+                route = replace(route, allowed_tools=tuple(dict.fromkeys((*route.allowed_tools, *readers))))
+            plan = None
+            events: list[ToolEvent] = [
+                ToolEvent(
+                    round=0,
+                    tool_call_id="agent-thinking",
+                    tool_name="agent_thinking",
+                    status="done",
+                    message=("已根据最新答复重新分析目标与信息来源。" if task_context is not None else "") + route_summary(route),
+                    data={"route": route.kind, "allowed_tools": list(route.allowed_tools), "replanned_after_reply": task_context is not None},
+                )
+            ]
+            await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=events[0]))
+            unresolved_error: ToolError | None = None
+
+            verify_web_claims = requests_web_fact_check(request_goal)
+            review_web_evidence = (route.allowed_tools == (SEARCH_TOOL_NAME,) and not private_context
+                                   and not expects_draft and not verify_web_claims)
+            review_task = not presentation_workflow and (review_web_evidence or (
+                bool(route.allowed_tools) and set(route.allowed_tools) <= LOCAL_READ_TOOLS
+                and not expects_draft and not verify_web_claims
+            ))
+            skip_memory = review_web_evidence or attachment_scope is not None
+            if skip_memory and memory_task is not None:
+                if not memory_task.done():
+                    memory_task.cancel()
+                await asyncio.gather(memory_task, return_exceptions=True)
+                memory_task = None
+            if not skip_memory:
+                try:
+                    if memory_task is not None:
+                        task = memory_task
+                        memory_task = None
+                        memory_messages = await task
+                    if not needs_classify:
+                        memory_messages = await asyncio.to_thread(
+                            memory_context_messages, user_content, db_path=self._document_db_path
+                        )
+                except (TypeError, ValueError):
+                    memory_messages = []
+        finally:
+            if memory_task is not None:
+                if not memory_task.done():
+                    memory_task.cancel()
+                await asyncio.gather(memory_task, return_exceptions=True)
         mode = "llm" if review_task else self._plan_mode(route, tool_specs)
         if mode == "static":
             plan = fallback_plan(task_goal, route, tool_specs)
@@ -711,7 +738,10 @@ class AgentRuntime:
                                 role="user",
                                 content=planner_prompt(task_goal, route, tool_specs),
                             )
-                        ]
+                        ],
+                        reasoning_effort="low",
+                        parameters={"max_output_tokens": PLAN_MAX_OUTPUT_TOKENS},
+                        include_chat_system_prompt=False,
                     ),
                     event_callback=event_callback,
                 )
@@ -2231,6 +2261,7 @@ class AgentRuntime:
             self._generate_for_stage(provider=ctx.provider, stage="classify", request=ModelRequest(
                 messages=messages, tools=[], tool_choice="none", reasoning_effort="low",
                 parameters={"max_output_tokens": max_tokens},
+                include_chat_system_prompt=False,
             )), timeout=timeout,
         ), ctx.run_id)
         if review.tool_calls:
@@ -3132,7 +3163,10 @@ class AgentRuntime:
                                 tool_specs,
                             ),
                         )
-                    ]
+                    ],
+                    reasoning_effort="low",
+                    parameters={"max_output_tokens": PLAN_MAX_OUTPUT_TOKENS},
+                    include_chat_system_prompt=False,
                 )
             )
             plan = parse_plan(response, ctx.contract.request if ctx.contract else ctx.user_content, route, tool_specs)

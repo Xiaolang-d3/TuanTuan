@@ -104,29 +104,36 @@ def memory_context_messages(
         return []
     content = user_content or ""
     try:
-        backend = f"{get_embedder().spec.backend}:{get_embedder().spec.model}"
         snapshot = _load_memory_snapshot(db_path)
     except Exception:
         return []
-    if backend.startswith("fastembed"):
+    matched: list[_MemoryItem] = []
+    if snapshot.items:
         try:
-            query_vector = embed_text(content)
+            embedder = get_embedder()
+            backend = f"{embedder.spec.backend}:{embedder.spec.model}"
+            if backend.startswith("fastembed"):
+                # 仅在存在同后端且带有向量的记忆条目时才加载/调用 FastEmbed 推理。
+                candidates = [
+                    item for item in snapshot.items
+                    if item.embedding_backend == backend and item.embedding
+                ]
+                if candidates:
+                    query_vector = embed_text(content)
+                    scored: list[tuple[float, _MemoryItem]] = []
+                    for item in candidates:
+                        score = _cosine(query_vector, item.embedding)
+                        if score >= MEMORY_CONTEXT_THRESHOLD:
+                            scored.append((score, item))
+                    scored.sort(key=lambda pair: pair[0], reverse=True)
+                    matched = [item for _, item in scored[:MEMORY_TOP_K]]
+            if not backend.startswith("fastembed"):
+                terms = _lexical_terms(content)
+                matched = [
+                    item for item in snapshot.items if terms & item.terms
+                ][:MEMORY_TOP_K]
         except Exception:
             return []
-        scored: list[tuple[float, _MemoryItem]] = []
-        for item in snapshot.items:
-            if item.embedding_backend != backend or not item.embedding:
-                continue
-            score = _cosine(query_vector, item.embedding)
-            if score >= MEMORY_CONTEXT_THRESHOLD:
-                scored.append((score, item))
-        scored.sort(key=lambda pair: pair[0], reverse=True)
-        matched = [item for _, item in scored[:MEMORY_TOP_K]]
-    else:
-        terms = _lexical_terms(content)
-        matched = [
-            item for item in snapshot.items if terms & item.terms
-        ][:MEMORY_TOP_K]
     lines: list[str] = []
     if matched:
         lines.append(_CONTEXT_PREAMBLE)

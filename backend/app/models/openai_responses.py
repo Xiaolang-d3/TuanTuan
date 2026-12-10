@@ -13,7 +13,13 @@ from ..agent.settings import get_agent_settings, persona_prompt
 from ..domain import ModelRequest, ModelResponse, ModelStreamEvent, ModelUsage, ToolCall
 from .base import ModelProviderError
 from .validation import upstream_error_detail, validate_diagnostic_response
-from .openai_compatible import OpenAICompatibleProvider, SYSTEM_PROMPT, _TINY_PNG_DATA_URL, _looks_like_vision_rejection
+from .openai_compatible import (
+    OpenAICompatibleProvider,
+    SYSTEM_PROMPT,
+    _TINY_PNG_DATA_URL,
+    _looks_like_vision_rejection,
+    uses_chat_system_prompt,
+)
 from ..domain.agent import ModelImageOutput
 
 
@@ -278,13 +284,15 @@ class OpenAIResponsesProvider(OpenAICompatibleProvider):
         return {"status": "supported", "source": "probe", "detail": "服务接受了图片输入，当前模型支持多模态"}
 
     def _request_arguments(self, request: ModelRequest) -> dict[str, Any]:
-        settings = get_agent_settings()
+        base_instructions = (
+            SYSTEM_PROMPT + persona_prompt(get_agent_settings())
+            if uses_chat_system_prompt(request)
+            else ""
+        )
         extra_instructions = "\n".join(
             message.content for message in request.messages if message.role == "system" and message.content
         )
-        instructions = SYSTEM_PROMPT + persona_prompt(settings)
-        if extra_instructions:
-            instructions = f"{instructions}\n{extra_instructions}"
+        instructions = "\n".join(part for part in (base_instructions, extra_instructions) if part)
         input_items: list[dict[str, Any]] = []
         for message in request.messages:
             if message.role == "system":
@@ -292,10 +300,11 @@ class OpenAIResponsesProvider(OpenAICompatibleProvider):
             input_items.extend(self._convert_input_message(message))
         arguments: dict[str, Any] = {
             "model": self._model,
-            "instructions": instructions,
             "input": input_items,
             "store": False,
         }
+        if instructions:
+            arguments["instructions"] = instructions
         arguments.update(request_parameters(request.parameters, "max_output_tokens"))
         if request.response_format:
             schema = request.response_format.get("json_schema")

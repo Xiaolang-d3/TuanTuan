@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import unittest
+from collections import Counter
 from unittest.mock import patch
 
 import httpx
@@ -372,3 +374,93 @@ class TavilySearchTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.ok)
         self.assertEqual(result.error.code, "web_research_disabled")
         self.assertNotIn("AgentSearch", result.message)
+
+    async def test_search_validates_urls_concurrently_with_dedup_and_enrich_skips_revalidation(self) -> None:
+        main_thread_id = threading.main_thread().ident
+        barrier = threading.Barrier(2, timeout=2.0)
+        lock = threading.Lock()
+        seen_calls: list[tuple[str, int]] = []
+        thread_ids: list[int | None] = []
+
+        def fake_getaddrinfo(host, port, *args, **kwargs):
+            with lock:
+                seen_calls.append((host, port))
+                thread_ids.append(threading.current_thread().ident)
+            barrier.wait()
+            return [(2, 1, 6, "", ("93.184.216.34", port))]
+
+        def respond(request):
+            if request.url.path == "/search":
+                return httpx.Response(200, json={"results": [
+                    {"title": "Alpha 1", "url": "https://alpha.example.com/1", "content": "摘要 1", "raw_content": None, "score": 0.9},
+                    {"title": "Alpha 2", "url": "https://alpha.example.com/2", "content": "摘要 2", "raw_content": None, "score": 0.8},
+                    {"title": "Beta 1", "url": "https://beta.example.com/1", "content": "摘要 3", "raw_content": "已有正文", "score": 0.7},
+                    {"title": "Private", "url": "http://127.0.0.1/private", "content": "私有", "raw_content": None, "score": 0.6},
+                ]})
+            return httpx.Response(200, json={"results": [
+                {"url": "https://alpha.example.com/1", "raw_content": "提取正文 1"},
+                {"url": "https://alpha.example.com/2", "raw_content": "提取正文 2"},
+            ]})
+
+        client = TavilySearchClient(TEST_KEY, transport=httpx.MockTransport(respond))
+        with patch("app.research.web.socket.getaddrinfo", side_effect=fake_getaddrinfo):
+            sources = await client.search("并发去重测试", 4)
+
+        self.assertEqual(
+            [item["url"] for item in sources],
+            ["https://alpha.example.com/1", "https://alpha.example.com/2", "https://beta.example.com/1"],
+        )
+        self.assertEqual(
+            Counter(seen_calls),
+            Counter({("alpha.example.com", 443): 1, ("beta.example.com", 443): 1}),
+        )
+        self.assertTrue(all(tid != main_thread_id for tid in thread_ids))
+
+        # 已通过 search() 校验的 URL 在 enrich_sources() 中不得再次触发 DNS / URL 校验。
+        with patch(
+            "app.research.web.socket.getaddrinfo",
+            side_effect=AssertionError("enrich_sources 不应重复校验 search 已验证的 URL"),
+        ), patch(
+            "app.research.web.is_public_source_url",
+            side_effect=AssertionError("enrich_sources 不应调用同步 is_public_source_url"),
+        ):
+            enriched, warnings = await client.enrich_sources(sources)
+
+        self.assertEqual(warnings, [])
+        self.assertEqual([item["content"] for item in enriched], ["提取正文 1", "提取正文 2", "已有正文"])
+
+    async def test_standalone_enrich_sources_deduplicates_and_rejects_private_urls(self) -> None:
+        extract_payloads = []
+        seen_calls: list[tuple[str, int]] = []
+
+        def fake_getaddrinfo(host, port, *args, **kwargs):
+            seen_calls.append((host, port))
+            return [(2, 1, 6, "", ("93.184.216.34", port))]
+
+        def respond(request):
+            extract_payloads.append(json.loads(request.content))
+            return httpx.Response(200, json={"results": [
+                {"url": "https://dup.example.com/1", "raw_content": "正文 1"},
+                {"url": "https://dup.example.com/2", "raw_content": "正文 2"},
+            ]})
+
+        client = TavilySearchClient(TEST_KEY, transport=httpx.MockTransport(respond))
+        standalone_sources = [
+            {"url": "http://127.0.0.1/secret", "content": ""},
+            {"url": "https://[malformed-ipv6/", "content": ""},
+            {"url": "https://dup.example.com/1", "content": ""},
+            {"url": "https://dup.example.com/1", "content": ""},
+            {"url": "https://dup.example.com/2", "content": ""},
+        ]
+        with patch("app.research.web.socket.getaddrinfo", side_effect=fake_getaddrinfo):
+            enriched, warnings = await client.enrich_sources(standalone_sources)
+
+        self.assertEqual(seen_calls, [("dup.example.com", 443)])
+        self.assertEqual(
+            extract_payloads[0]["urls"],
+            ["https://dup.example.com/1", "https://dup.example.com/2"],
+        )
+        self.assertEqual(warnings, [])
+        self.assertEqual(enriched[0]["content"], "")
+        self.assertEqual(enriched[2]["content"], "正文 1")
+        self.assertEqual(enriched[4]["content"], "正文 2")

@@ -67,6 +67,8 @@ class ModelRequest(BaseModel):
     prompt_cache: bool = True
     # Budgeted workflows reserve each network attempt before dispatch.
     allow_option_fallback: bool = True
+    # 内部阶段（如 classify/plan）可跳过长聊天系统提示词以降低首字延迟。
+    include_chat_system_prompt: bool = Field(default=True, exclude_if=lambda value: value)
 
 
 class ModelImageOutput(BaseModel):

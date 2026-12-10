@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import threading
 import unittest
+from collections import Counter
 from unittest.mock import patch
 
 from app.config import Settings
@@ -8,7 +10,13 @@ from app.research.options import SearchRequest, SearchResponse
 from app.research.search import public_search_capabilities, validate_search_options
 from app.search_options import WebSearchOptions
 from app.tools import SearchPublicWebTool, ToolContext
-from app.research.web import AgentSearchClient, WebResearchError, validate_backend_url
+from app.research.web import (
+    AgentSearchClient,
+    WebResearchError,
+    filter_public_source_urls,
+    is_public_source_url_async,
+    validate_backend_url,
+)
 
 
 class FakeAgentSearchClient:
@@ -241,6 +249,117 @@ class WebResearchTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(public_search_capabilities(provider)["supported_topics"], [])
             with self.assertRaises(WebResearchError):
                 validate_search_options(WebSearchOptions(enabled=True), provider)
+
+    async def test_filter_public_source_urls_deduplicates_and_checks_dns_concurrently(self) -> None:
+        barrier = threading.Barrier(2, timeout=2.0)
+        lock = threading.Lock()
+        seen_calls: list[tuple[str, int]] = []
+
+        def fake_getaddrinfo(host, port, *args, **kwargs):
+            with lock:
+                seen_calls.append((host, port))
+            barrier.wait()
+            return [(2, 1, 6, "", ("93.184.216.34", port))]
+
+        urls = [
+            "https://alpha.example.com/1",
+            "https://alpha.example.com/2",
+            "https://alpha.example.com/1",
+            "https://beta.example.com/1",
+            "http://127.0.0.1/private",
+            "https://internal.local/secret",
+            "https://[malformed-ipv6/",
+        ]
+        with patch("app.research.web.socket.getaddrinfo", side_effect=fake_getaddrinfo):
+            allowed = await filter_public_source_urls(urls)
+
+        self.assertEqual(
+            allowed,
+            {
+                "https://alpha.example.com/1",
+                "https://alpha.example.com/2",
+                "https://beta.example.com/1",
+            },
+        )
+        self.assertEqual(
+            Counter(seen_calls),
+            Counter({("alpha.example.com", 443): 1, ("beta.example.com", 443): 1}),
+        )
+
+        with patch("app.research.web.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]):
+            self.assertTrue(await is_public_source_url_async("https://gamma.example.com/a"))
+            self.assertFalse(await is_public_source_url_async("https://[malformed-ipv6/"))
+
+    async def test_agent_search_normalizes_urls_concurrently_off_main_thread(self) -> None:
+        main_thread_id = threading.main_thread().ident
+        barrier = threading.Barrier(2, timeout=2.0)
+        lock = threading.Lock()
+        seen_calls: list[tuple[str, int]] = []
+        thread_ids: list[int | None] = []
+
+        def fake_getaddrinfo(host, port, *args, **kwargs):
+            with lock:
+                seen_calls.append((host, port))
+                thread_ids.append(threading.current_thread().ident)
+            barrier.wait()
+            return [(2, 1, 6, "", ("93.184.216.34", port))]
+
+        client = AgentSearchClient(base_url="http://127.0.0.1:3939")
+        payload = {
+            "results": [
+                {"url": "https://one.example.com/a", "title": "A", "snippet": "摘要 A"},
+                {"url": "https://one.example.com/b", "title": "B", "snippet": "摘要 B"},
+                {"url": "https://two.example.com/c", "title": "C", "snippet": "摘要 C"},
+                {"url": "http://127.0.0.1/local", "title": "Local"},
+            ]
+        }
+        with patch.object(AgentSearchClient, "_request", return_value=payload), patch(
+            "app.research.web.socket.getaddrinfo", side_effect=fake_getaddrinfo
+        ):
+            response = await client.search(SearchRequest(query="公开资料", count=4))
+
+        self.assertEqual(
+            [item["url"] for item in response.sources],
+            ["https://one.example.com/a", "https://one.example.com/b", "https://two.example.com/c"],
+        )
+        self.assertEqual(
+            Counter(seen_calls),
+            Counter({("one.example.com", 443): 1, ("two.example.com", 443): 1}),
+        )
+        self.assertTrue(all(tid != main_thread_id for tid in thread_ids))
+
+    async def test_search_public_web_enriches_agent_search_concurrently(self) -> None:
+        barrier = threading.Barrier(4, timeout=2.0)
+
+        def fake_request(_self, path: str, params: dict):
+            if path == "/search":
+                return {
+                    "results": [
+                        {"url": f"https://example.com/{index}", "title": f"标题 {index}", "snippet": f"摘要 {index}"}
+                        for index in range(1, 5)
+                    ]
+                }
+            if path == "/read":
+                barrier.wait()
+                return {"success": True, "content": f"正文 {params['url']}"}
+            raise AssertionError(f"unexpected path: {path}")
+
+        client = AgentSearchClient(base_url="http://127.0.0.1:3939")
+        with patch.object(AgentSearchClient, "_request", autospec=True, side_effect=fake_request), patch(
+            "app.research.web.socket.getaddrinfo",
+            return_value=[(2, 1, 6, "", ("93.184.216.34", 443))],
+        ):
+            result = await SearchPublicWebTool(
+                settings=Settings(web_research_enabled=True, web_search_provider="agent_search"),
+                client=client,
+            ).execute({"query": "并发抓取测试"}, ToolContext(platform_name="manual"))
+
+        self.assertTrue(result.ok)
+        self.assertEqual(result.data["source_count"], 4)
+        self.assertEqual(
+            [item["content"] for item in result.data["sources"]],
+            [f"正文 https://example.com/{index}" for index in range(1, 5)],
+        )
 
 
 

@@ -12,7 +12,7 @@ import httpx
 
 from ..version import USER_AGENT
 from .options import SearchRequest, SearchResponse, TECHNICAL_DOMAINS, legacy_search_request
-from .web import AgentSearchClient, WebResearchError, is_public_source_url
+from .web import AgentSearchClient, WebResearchError, filter_public_source_urls
 
 
 _POOL_MAX_PER_LOOP = 16
@@ -22,40 +22,6 @@ _shared_clients: WeakKeyDictionary[asyncio.AbstractEventLoop, OrderedDict[tuple[
 
 def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
-
-
-def _normalize_results(raw_results: list[Any], limit: int) -> list[dict[str, Any]]:
-    sources: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for item in raw_results:
-        if not isinstance(item, dict):
-            continue
-        try:
-            normalized = AgentSearchClient._normalize_result({
-                "url": _text(item.get("url")),
-                "title": _text(item.get("title")),
-                "snippet": _text(item.get("content")),
-                "content": _text(item.get("raw_content")),
-                "published_at": _text(item.get("published_date")),
-                "score": item.get("score"),
-                "source": "Tavily",
-            })
-        except ValueError:
-            continue
-        if normalized is None or normalized["url"] in seen:
-            continue
-        seen.add(normalized["url"])
-        sources.append(normalized)
-        if len(sources) >= limit:
-            break
-    return sources
-
-
-def _missing_public_urls(sources: list[dict[str, Any]]) -> list[str]:
-    return list(dict.fromkeys(
-        source["url"] for source in sources
-        if not source.get("content") and is_public_source_url(source["url"])
-    ))[:4]
 
 
 async def aclose_shared_clients() -> None:
@@ -81,6 +47,7 @@ class TavilySearchClient:
     api_key: str = field(repr=False)
     timeout_seconds: float = 25
     transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False)
+    _verified_urls: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.api_key.strip():
@@ -92,6 +59,7 @@ class TavilySearchClient:
     async def search(
         self, request: SearchRequest | str, count: int | None = None, *, mode: str = "general",
     ) -> SearchResponse | list[dict[str, Any]]:
+        """Execute a Tavily search and validate candidate URLs concurrently with deduplication."""
         legacy = isinstance(request, str)
         if legacy:
             request = legacy_search_request(request, count if count is not None else 8, mode)
@@ -114,7 +82,37 @@ class TavilySearchClient:
         raw_results = payload.get("results")
         if not isinstance(raw_results, list):
             raise WebResearchError("invalid_response", "Tavily 搜索结果格式不正确")
-        sources = await asyncio.to_thread(_normalize_results, raw_results, limit)
+        candidates = [
+            {
+                "url": _text(item.get("url")),
+                "title": _text(item.get("title")),
+                "snippet": _text(item.get("content")),
+                "content": _text(item.get("raw_content")),
+                "published_at": _text(item.get("published_date")),
+                "score": item.get("score"),
+                "source": "Tavily",
+            }
+            for item in raw_results
+            if isinstance(item, dict)
+        ]
+        public_urls = await filter_public_source_urls(item["url"] for item in candidates if item["url"])
+        self._verified_urls.update(public_urls)
+        sources: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in candidates:
+            url = item["url"]
+            if url not in public_urls or url in seen:
+                continue
+            try:
+                normalized = AgentSearchClient._normalize_result(item, check_url=False)
+            except ValueError:
+                continue
+            if normalized is None:
+                continue
+            seen.add(normalized["url"])
+            sources.append(normalized)
+            if len(sources) >= limit:
+                break
         if legacy:
             return sources
         returned_parameters = payload.get("auto_parameters")
@@ -140,11 +138,22 @@ class TavilySearchClient:
         *,
         concurrency: int = 1,
     ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+        """Extract missing source contents via Tavily without re-validating verified URLs."""
         # Search often already supplies raw_content. Extract only missing pages,
         # in one bounded batch, rather than depending on the local AgentSearch.
-        if not any(not source.get("content") for source in sources):
+        candidates = list(
+            dict.fromkeys(
+                source["url"]
+                for source in sources
+                if not source.get("content") and isinstance(source.get("url"), str) and source["url"]
+            )
+        )
+        if not candidates:
             return sources, []
-        missing = await asyncio.to_thread(_missing_public_urls, sources)
+        unverified = [url for url in candidates if url not in self._verified_urls]
+        if unverified:
+            self._verified_urls.update(await filter_public_source_urls(unverified))
+        missing = [url for url in candidates if url in self._verified_urls][:4]
         if not missing:
             return sources, []
         try:
