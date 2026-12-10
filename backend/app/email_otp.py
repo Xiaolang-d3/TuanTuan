@@ -18,7 +18,7 @@ from typing import Literal
 from . import auth
 from .config import Settings, get_settings
 
-EmailOtpPurpose = Literal["enable", "login", "register"]
+EmailOtpPurpose = Literal["enable", "login", "register", "reset_password", "bind_email", "security_verify"]
 _now = time
 _CODE_TTL = 300
 _TICKET_TTL = 300
@@ -43,6 +43,24 @@ _COPY = {
         "你正在使用邮箱验证码创建团团账号。",
         "请在团团登录页输入这 6 位数字。",
         "如果你没有发起此操作，可忽略这封邮件。",
+    ),
+    "reset_password": (
+        "重置你的团团登录密码",
+        "你正在通过邮箱验证码重置团团账号的登录密码。",
+        "请在团团重置密码页面输入这 6 位数字。",
+        "如果你没有发起重置密码操作，请忽略此邮件并注意账号安全。",
+    ),
+    "bind_email": (
+        "确认绑定团团登录邮箱",
+        "你正在将此邮箱绑定为你的团团登录邮箱。",
+        "请在团团「设置 → 账号」页面输入这 6 位数字。",
+        "如果你没有发起邮箱绑定或更换操作，可忽略这封邮件。",
+    ),
+    "security_verify": (
+        "确认你的团团账号操作",
+        "你正在进行修改安全设置（设置密码或更换登录邮箱）的身份确认。",
+        "请在团团「设置 → 账号」页面输入这 6 位数字。",
+        "如果这不是你本人操作，请立即检查账号安全。",
     ),
 }
 
@@ -126,12 +144,12 @@ def _challenge_mac(
 
 
 def issue_email_otp(
-    *, purpose: Literal["enable", "login"], ip: str, email: str,
+    *, purpose: Literal["enable", "login", "reset_password", "bind_email", "security_verify"], ip: str, email: str,
     user_id: int | None = None, password_hash: str | None = None, session_hash: str | None = None,
 ) -> bool:
     """原子预留发信额度并发送验证码。登录申请在事务内决定是登录还是注册。
 
-    启用时调用方须传入已验证账户的密码哈希，使用登录凭据时另传会话摘要。
+    启用、绑定邮箱或安全确认时调用方须传入已验证账户的 user_id 与密码哈希，使用登录凭据时另传会话摘要。
     """
     settings = get_settings()
     if not _configured(settings):
@@ -154,28 +172,50 @@ def issue_email_otp(
         if not auth._valid_account_email(normalized):
             return False
 
-        user = conn.execute(
-            """
-            SELECT users.id, users.password_hash, enrollment.email AS enrolled_email
-            FROM users LEFT JOIN auth_email_otp_enrollments AS enrollment ON enrollment.user_id = users.id
-            WHERE users.email = ?
-            """,
-            (normalized,),
-        ).fetchone()
         challenge_purpose: EmailOtpPurpose = purpose
-        if user is None:
-            if purpose != "login" or not auth._otp_registration_allowed(conn):
+        if purpose == "bind_email":
+            if user_id is None or password_hash is None:
                 return False
-            challenge_purpose = "register"
-        if user is not None:
-            enrolled = user["enrolled_email"] == normalized
-            if purpose == "login" and not enrolled:
+            user = conn.execute(
+                "SELECT id, email, password_hash, status FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+            if user is None or user["status"] != "active" or password_hash != user["password_hash"]:
                 return False
-            if purpose == "enable" and (
-                enrolled or user_id != user["id"] or password_hash != user["password_hash"]
-                or (session_hash is not None and not _active_session(conn, user["id"], session_hash))
-            ):
+            if str(user["email"]).lower() == normalized:
                 return False
+            if conn.execute("SELECT 1 FROM users WHERE email = ? AND id != ?", (normalized, user_id)).fetchone() is not None:
+                return False
+        else:
+            user = conn.execute(
+                """
+                SELECT users.id, users.password_hash, users.status, enrollment.email AS enrolled_email
+                FROM users LEFT JOIN auth_email_otp_enrollments AS enrollment ON enrollment.user_id = users.id
+                WHERE users.email = ?
+                """,
+                (normalized,),
+            ).fetchone()
+            if user is None:
+                if purpose != "login" or not auth._otp_registration_allowed(conn):
+                    return False
+                challenge_purpose = "register"
+            else:
+                enrolled = user["enrolled_email"] == normalized
+                if purpose == "login" and not enrolled:
+                    return False
+                # 仅允许已验证邮箱自助重置密码，避免未验证邮箱注册的账号被邮箱持有人接管。
+                if purpose == "reset_password" and (not enrolled or user["status"] != "active"):
+                    return False
+                if purpose == "security_verify" and (
+                    not enrolled or user["status"] != "active"
+                    or user_id != user["id"] or password_hash != user["password_hash"]
+                ):
+                    return False
+                if purpose == "enable" and (
+                    enrolled or user_id != user["id"] or password_hash != user["password_hash"]
+                    or (session_hash is not None and not _active_session(conn, user["id"], session_hash))
+                ):
+                    return False
 
         email_hash = _mac(key, "email", normalized)
         email_usage = conn.execute(
@@ -268,12 +308,16 @@ def _consume_challenge(
     return True
 
 
-def consume_email_login_code(email: str, code: str) -> Row | None:
-    """消费已验证账户的登录码，或在同一事务内消费注册码、建号并验证邮箱。"""
+def consume_email_login_code_with_flag(
+    email: str, code: str, *, invite_code: str | None = None,
+) -> tuple[Row | None, bool]:
+    """消费已验证账户的登录码，或在同一事务内消费注册码并建号，同时返回是否新建账户。"""
+    from . import platform_ops
+
     settings = get_settings()
     normalized = email.strip().lower()
     if not _configured(settings) or not auth._valid_account_email(normalized):
-        return None
+        return None, False
     key = settings.email_otp_secret.get_secret_value().encode("utf-8")
     with auth._connect_auth() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -288,10 +332,12 @@ def consume_email_login_code(email: str, code: str) -> Row | None:
         # 只按事务内的账户状态查找对应的验证码。注册期间出现的账户无法使用注册码登录。
         if user is not None:
             if user["enrolled_email"] == normalized and _consume_challenge(conn, key, "login", normalized, code, user):
-                return user
-            return None
+                return user, False
+            return None, False
         if not auth._otp_registration_allowed(conn) or not _consume_challenge(conn, key, "register", normalized, code, None):
-            return None
+            return None, False
+        if platform_ops.is_registration_invite_only():
+            auth.consume_invite_code_in_tx(conn, invite_code)
         # 会话签名仍需要每个账户独立的密钥，密码校验会拒绝这类密钥。
         user = conn.execute(
             """
@@ -301,7 +347,55 @@ def consume_email_login_code(email: str, code: str) -> Row | None:
             (normalized, f"{auth._OTP_ONLY_PASSWORD_PREFIX}{secrets.token_urlsafe(32)}"),
         ).fetchone()
         conn.execute("INSERT INTO auth_email_otp_enrollments (user_id, email) VALUES (?, ?)", (user["id"], normalized))
-        return user
+        return user, True
+
+
+def consume_email_login_code(email: str, code: str, *, invite_code: str | None = None) -> Row | None:
+    """消费已验证账户的登录码，或在同一事务内消费注册码、建号并验证邮箱。"""
+    user, _ = consume_email_login_code_with_flag(email, code, invite_code=invite_code)
+    return user
+
+
+def consume_password_reset_code_in_tx(conn: Connection, email: str, code: str) -> Row | None:
+    """在调用方事务内验证已绑定邮箱并消费重置密码验证码，校验失败返回 None。"""
+    settings = get_settings()
+    normalized = email.strip().lower()
+    if not _configured(settings) or not auth._valid_account_email(normalized):
+        return None
+    key = settings.email_otp_secret.get_secret_value().encode("utf-8")
+    user = conn.execute(
+        """
+        SELECT users.id, users.email, users.password_hash, users.status, enrollment.email AS enrolled_email
+        FROM users LEFT JOIN auth_email_otp_enrollments AS enrollment ON enrollment.user_id = users.id
+        WHERE users.email = ?
+        """,
+        (normalized,),
+    ).fetchone()
+    if user is None or user["status"] != "active" or user["enrolled_email"] != normalized:
+        return None
+    if not _consume_challenge(conn, key, "reset_password", normalized, code, user):
+        return None
+    return user
+
+
+def consume_bind_email_code(conn: Connection, user: Row, new_email: str, code: str) -> bool:
+    """在调用方事务内校验并消费绑定/更换邮箱验证码。"""
+    settings = get_settings()
+    normalized = new_email.strip().lower()
+    if not _configured(settings) or not auth._valid_account_email(normalized):
+        return False
+    key = settings.email_otp_secret.get_secret_value().encode("utf-8")
+    return _consume_challenge(conn, key, "bind_email", normalized, code, user)
+
+
+def consume_security_verify_code_in_tx(conn: Connection, user: Row, code: str) -> bool:
+    """在调用方事务内消费原邮箱安全身份确认码。"""
+    settings = get_settings()
+    normalized = str(user["email"]).strip().lower()
+    if not _configured(settings) or not auth._valid_account_email(normalized):
+        return False
+    key = settings.email_otp_secret.get_secret_value().encode("utf-8")
+    return _consume_challenge(conn, key, "security_verify", normalized, code, user)
 
 
 def confirm_email_otp_enrollment(user_id: int, email: str, code: str, token: str) -> bool:

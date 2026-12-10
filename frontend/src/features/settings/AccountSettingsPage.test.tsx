@@ -355,4 +355,131 @@ describe("AccountSettingsPage", () => {
     await waitFor(() => expect(wink).toHaveAttribute("aria-pressed", "false"));
     expect(await screen.findByText("头像已更新")).toBeInTheDocument();
   });
+
+  it("lets a code-only account set an initial login password", async () => {
+    const onPasswordChanged = vi.fn();
+    stubAccountFetch(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe("https://app.example.com/auth/me/password/set");
+      expect(init?.method).toBe("POST");
+      expect(JSON.parse(String(init?.body))).toEqual({ new_password: "a-strong-initial-password" });
+      return Response.json({ access_token: "token-with-pw", user: account });
+    }));
+    render(<AccountSettingsPage {...props({ account: { ...account, password_enabled: false }, onPasswordChanged })} />);
+    expect(screen.getByRole("heading", { name: "设置登录密码" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("新密码"), { target: { value: "a-strong-initial-password" } });
+    fireEvent.change(screen.getByLabelText("确认新密码"), { target: { value: "a-strong-initial-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "设置密码" }));
+    await waitFor(() => expect(onPasswordChanged).toHaveBeenCalledWith("token-with-pw", account));
+    expect(await screen.findByText("登录密码已设置")).toBeInTheDocument();
+  });
+
+  it("lets a QQ-only account bind an email and lets a bound account unbind QQ", async () => {
+    const onAccountChange = vi.fn();
+    const onPasswordChanged = vi.fn();
+    const boundUser: AuthUser = { ...account, email: "bound@example.com", qq_enabled: true, qq_bound: true, email_verified: true };
+    stubAccountFetch(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/me/email/request") {
+        expect(JSON.parse(String(init?.body))).toEqual({ email: "bound@example.com" });
+        return Response.json({ ok: true });
+      }
+      if (path === "/auth/me/email/confirm") {
+        expect(JSON.parse(String(init?.body))).toEqual({ email: "bound@example.com", code: "123456" });
+        return Response.json({ access_token: "token-bound", user: boundUser });
+      }
+      if (path === "/auth/qq/bind" && init?.method === "DELETE") {
+        return Response.json({ user: { ...boundUser, qq_bound: false } });
+      }
+      throw new Error(`Unexpected ${path}`);
+    }));
+
+    const { rerender } = render(
+      <AccountSettingsPage
+        {...props({
+          account: { ...account, email: "qq@qq.tuantuan.invalid", qq_only: true, qq_enabled: true, qq_bound: true },
+          onAccountChange,
+          onPasswordChanged,
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "绑定邮箱" }));
+    fireEvent.change(screen.getByLabelText("新邮箱地址"), { target: { value: "bound@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送验证码" }));
+    const code = await screen.findByRole("textbox", { name: "邮箱验证码" });
+    fireEvent.change(code, { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认绑定" }));
+    await waitFor(() => expect(onPasswordChanged).toHaveBeenCalledWith("token-bound", boundUser));
+
+    rerender(<AccountSettingsPage {...props({ account: boundUser, onAccountChange, onPasswordChanged })} />);
+    fireEvent.click(screen.getByRole("button", { name: "解绑 QQ" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认解绑" }));
+    await waitFor(() => expect(onAccountChange).toHaveBeenCalledWith({ ...boundUser, qq_bound: false }));
+  });
+
+  it("prompts for security email verification code when OTP account upgrades password after grace window", async () => {
+    const onPasswordChanged = vi.fn();
+    let setAttempts = 0;
+    const upgradedUser = { email: "otp@example.com", email_verified: true };
+    stubAccountFetch(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/me/password/set") {
+        setAttempts += 1;
+        const body = JSON.parse(String(init?.body));
+        if (setAttempts === 1) {
+          expect(body).toEqual({ new_password: "a-new-strong-password" });
+          return Response.json({ detail: "为了账号安全，请先验证当前邮箱验证码" }, { status: 403 });
+        }
+        expect(body).toEqual({ new_password: "a-new-strong-password", verification_code: "654321" });
+        return Response.json({ access_token: "upgraded-tok", user: upgradedUser });
+      }
+      if (path === "/auth/me/security-code/request") {
+        return Response.json({ ok: true });
+      }
+      throw new Error(`Unexpected ${path}`);
+    }));
+
+    render(
+      <AccountSettingsPage
+        {...props({
+          account: { ...account, email: "otp@example.com", password_enabled: false, email_verified: true },
+          onPasswordChanged,
+        })}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("新密码"), { target: { value: "a-new-strong-password" } });
+    fireEvent.change(screen.getByLabelText("确认新密码"), { target: { value: "a-new-strong-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "设置密码" }));
+
+    expect(await screen.findByLabelText("当前邮箱安全验证码")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "发送安全验证码" }));
+    await waitFor(() => expect(screen.getByLabelText("当前邮箱安全验证码")).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText("当前邮箱安全验证码"), { target: { value: "654321" } });
+    fireEvent.click(screen.getByRole("button", { name: "设置密码" }));
+    await waitFor(() => expect(onPasswordChanged).toHaveBeenCalledWith("upgraded-tok", upgradedUser));
+  });
+
+  it("loads active device sessions on demand and revokes other devices", async () => {
+    stubAccountFetch(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/me/sessions") {
+        return Response.json({
+          items: [
+            { id: "aaaa1111bbbb2222", current: true, created_at: 1700000000, last_used_at: 1700001000, expires_at: 1701000000, user_agent: "Chrome · Windows", ip_hint: "127.0.0.1", persistent: true },
+            { id: "cccc3333dddd4444", current: false, created_at: 1700000000, last_used_at: 1700000500, expires_at: 1700086400, user_agent: "Safari · macOS", ip_hint: "203.0.*.*", persistent: false },
+          ],
+        });
+      }
+      if (path === "/auth/me/sessions/cccc3333dddd4444" && init?.method === "DELETE") {
+        return Response.json({ ok: true });
+      }
+      throw new Error(`Unexpected ${path}`);
+    }));
+    render(<AccountSettingsPage {...props()} />);
+    fireEvent.click(screen.getByRole("button", { name: "查看活跃设备" }));
+    expect(await screen.findByText("Chrome · Windows")).toBeInTheDocument();
+    expect(screen.getByText("Safari · macOS")).toBeInTheDocument();
+    expect(screen.getByText("当前设备")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "下线" }));
+    await waitFor(() => expect(screen.queryByText("Safari · macOS")).not.toBeInTheDocument());
+  });
 });

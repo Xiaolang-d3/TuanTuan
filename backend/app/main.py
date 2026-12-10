@@ -120,6 +120,9 @@ _OPEN_AUTH_PATHS = {
     "/auth/login",
     "/auth/email-otp/login/request",
     "/auth/email-otp/login/verify",
+    "/auth/password-reset/request",
+    "/auth/password-reset/confirm",
+    "/auth/password-reset/token",
     "/auth/register",
     "/auth/qq/start",
     "/auth/qq/callback",
@@ -305,8 +308,22 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Retry-After"],
+    expose_headers=["Retry-After", "X-Tuantuan-Session-Persistent"],
 )
+
+def _effective_security_headers() -> dict[str, str]:
+    settings = get_settings()
+    if not (settings.turnstile_site_key and settings.turnstile_secret_key.get_secret_value()):
+        return _SECURITY_HEADERS
+    # 仅在显式开启 Cloudflare Turnstile 人机验证时放行其官方脚本与框架。
+    csp = _CONTENT_SECURITY_POLICY.replace(
+        "script-src 'self' 'wasm-unsafe-eval';",
+        "script-src 'self' 'wasm-unsafe-eval' https://challenges.cloudflare.com;",
+    ).replace(
+        "frame-src 'self';",
+        "frame-src 'self' https://challenges.cloudflare.com;",
+    )
+    return {**_SECURITY_HEADERS, "Content-Security-Policy": csp}
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next: Any) -> Any:
@@ -319,7 +336,7 @@ async def add_security_headers(request: Request, call_next: Any) -> Any:
     deliberate SAMEORIGIN framing policy.
     """
     response = await call_next(request)
-    headers = _DOCS_SECURITY_HEADERS if request.url.path in _DOC_PATHS else _SECURITY_HEADERS
+    headers = _DOCS_SECURITY_HEADERS if request.url.path in _DOC_PATHS else _effective_security_headers()
     path = request.url.path
     if path.startswith(("/admin/", "/auth/")) or path == "/system/announcement" or path.endswith("/reveal-key"):
         response.headers["Cache-Control"] = "no-store"

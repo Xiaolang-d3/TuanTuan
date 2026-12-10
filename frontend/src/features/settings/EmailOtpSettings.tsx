@@ -1,12 +1,23 @@
 import { Mail } from "lucide-react";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createApiClient } from "../../api/client";
+import { OtpCodeInput } from "../../components/OtpCodeInput";
 import { ActionButton } from "../../components/ui";
 
-type EmailOtpStatus = { available: boolean; enabled: boolean };
+export type EmailOtpStatus = { available: boolean; enabled: boolean };
 
 /** 查询当前账号的邮箱验证码设置，并通过当前密码和验证码开通。 */
-export function EmailOtpSettings({ apiBase, accessToken, email }: { apiBase: string; accessToken: string; email: string }) {
+export function EmailOtpSettings({
+  apiBase,
+  accessToken,
+  email,
+  onStatusChange,
+}: {
+  apiBase: string;
+  accessToken: string;
+  email: string;
+  onStatusChange?: (status: EmailOtpStatus | null) => void;
+}) {
   const [status, setStatus] = useState<EmailOtpStatus | null>(null);
   const [step, setStep] = useState<"idle" | "password" | "code">("idle");
   const [value, setValue] = useState("");
@@ -17,20 +28,32 @@ export function EmailOtpSettings({ apiBase, accessToken, email }: { apiBase: str
   const statusRef = useRef<HTMLSpanElement>(null);
   const submission = useRef<AbortController | null>(null);
   const submitted = useRef(false);
+  const onStatusChangeRef = useRef(onStatusChange);
+  onStatusChangeRef.current = onStatusChange;
   const confirming = step === "code";
 
   useEffect(() => {
     const controller = new AbortController();
     void createApiClient(apiBase, accessToken)<EmailOtpStatus>("/auth/email-otp/status", { signal: controller.signal, cache: "no-store" })
-      .then((current) => { if (!controller.signal.aborted) setStatus(current); })
-      .catch(() => { if (!controller.signal.aborted) setStatus(null); });
+      .then((current) => {
+        if (!controller.signal.aborted) {
+          setStatus(current);
+          onStatusChangeRef.current?.(current);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setStatus(null);
+          onStatusChangeRef.current?.(null);
+        }
+      });
     return () => {
       controller.abort();
       submission.current?.abort();
     };
   }, [apiBase, accessToken]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (busy || !submitted.current) return;
     if (step !== "idle") inputRef.current?.focus();
     if (step === "idle" && status?.enabled) statusRef.current?.focus();
@@ -66,7 +89,9 @@ export function EmailOtpSettings({ apiBase, accessToken, email }: { apiBase: str
       });
       if (controller.signal.aborted) return;
       if (confirming && result.enabled) {
-        setStatus({ available: true, enabled: true });
+        const nextStatus = { available: true, enabled: true };
+        setStatus(nextStatus);
+        onStatusChangeRef.current?.(nextStatus);
         goTo("idle");
         return;
       }
@@ -94,24 +119,37 @@ export function EmailOtpSettings({ apiBase, accessToken, email }: { apiBase: str
           <span>验证码已发送至</span>
           <strong>{email}</strong>
         </p> : null}
-        <label htmlFor="account-email-otp-input">
-          <span>{confirming ? "邮箱验证码" : "开通所需的当前密码"}</span>
-          <input
-            key={step}
-            id="account-email-otp-input"
-            ref={inputRef}
-            type={confirming ? "text" : "password"}
-            name={confirming ? "code" : "current-password"}
-            autoComplete={confirming ? "one-time-code" : "current-password"}
-            inputMode={confirming ? "numeric" : undefined}
-            placeholder={confirming ? "请输入 6 位验证码" : undefined}
-            value={value}
-            disabled={busy}
-            aria-invalid={Boolean(error)}
-            aria-describedby={error ? "account-email-otp-error" : undefined}
-            onChange={(event) => { setValue(event.target.value); setError(""); }}
-          />
-        </label>
+        <div className="account-otp-field">
+          <label htmlFor="account-email-otp-input">
+            <span>{confirming ? "邮箱验证码" : "开通所需的当前密码"}</span>
+          </label>
+          {confirming ? (
+            <OtpCodeInput
+              key="code"
+              id="account-email-otp-input"
+              inputRef={inputRef}
+              value={value}
+              disabled={busy}
+              invalid={Boolean(error)}
+              describedBy={error ? "account-email-otp-error" : undefined}
+              onChange={(nextValue) => { setValue(nextValue); setError(""); }}
+            />
+          ) : (
+            <input
+              key={step}
+              id="account-email-otp-input"
+              ref={inputRef}
+              type="password"
+              name="current-password"
+              autoComplete="current-password"
+              value={value}
+              disabled={busy}
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? "account-email-otp-error" : undefined}
+              onChange={(event) => { setValue(event.target.value); setError(""); }}
+            />
+          )}
+        </div>
         {error ? <p className="account-field-error" id="account-email-otp-error" role="alert">{error}</p> : null}
         <div className="account-inline-actions">
           {confirming ? <ActionButton variant="secondary" type="button" disabled={busy} onClick={() => goTo("password")}>重新获取验证码</ActionButton> : null}

@@ -7,7 +7,8 @@ const METHOD_LABELS: Record<string, string> = { password: "密码", email_otp: "
 type PendingAction =
   | { kind: "role"; user: AdminUser; role: "admin" | "user" }
   | { kind: "status"; user: AdminUser; status: "active" | "disabled" }
-  | { kind: "revoke"; user: AdminUser };
+  | { kind: "revoke"; user: AdminUser }
+  | { kind: "reset_password"; user: AdminUser };
 
 export function UsersPage() {
   const [data, setData] = useState<AdminUserPage>();
@@ -21,6 +22,7 @@ export function UsersPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [pending, setPending] = useState<PendingAction>();
+  const [resetResult, setResetResult] = useState<{ email: string; token: string; expiresAt: number } | null>(null);
 
   const load = (nextPage = page, q = appliedQuery, role = roleFilter, status = statusFilter) => {
     setLoading(true);
@@ -66,6 +68,15 @@ export function UsersPage() {
         });
         setNotice(pending.status === "disabled" ? `已停用 ${pending.user.email}（同时撤销 ${res.revoked_sessions} 个会话）` : `已恢复 ${pending.user.email}`);
         await load();
+      });
+    }
+    if (pending.kind === "reset_password") {
+      return void runAction(async () => {
+        const res = await request<{ id: number; token: string; expires_at: number }>(`/admin/users/${pending.user.id}/password-reset-token`, {
+          method: "POST",
+        });
+        setResetResult({ email: pending.user.email, token: res.token, expiresAt: res.expires_at });
+        setNotice(`已为 ${pending.user.email} 生成一次性密码重置口令`);
       });
     }
     return void runAction(async () => {
@@ -150,6 +161,38 @@ export function UsersPage() {
 
       <Banner tone="error" message={error} onClose={() => setError("")} />
       <Banner tone="success" message={notice} onClose={() => setNotice("")} />
+      {resetResult ? (
+        <div className="banner" role="region" aria-label="一次性重置口令">
+          <div className="stack">
+            <strong>{resetResult.email} 的一次性重置口令（有效期至 {new Date(resetResult.expiresAt * 1000).toLocaleString("zh-CN")}）</strong>
+            <div className="row">
+              <code>{resetResult.token}</code>
+              <button
+                type="button"
+                className="small"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(resetResult.token);
+                  setNotice("已复制重置口令");
+                }}
+              >
+                复制口令
+              </button>
+              <button
+                type="button"
+                className="small"
+                onClick={() => {
+                  const link = `${window.location.origin}/#/reset-password?token=${encodeURIComponent(resetResult.token)}`;
+                  void navigator.clipboard?.writeText(link);
+                  setNotice("已复制重置链接");
+                }}
+              >
+                复制链接
+              </button>
+              <button type="button" className="small ghost" onClick={() => setResetResult(null)}>关闭</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {loading && !data ? <LoadingBlock /> : !data?.items.length ? (
         <EmptyState title="没有匹配的用户" description="可尝试清空搜索关键词或更换筛选条件。" />
@@ -219,6 +262,9 @@ export function UsersPage() {
                           })}>启用</button>
                         )}
                         <button type="button" className="small" disabled={busy || user.active_sessions === 0} onClick={() => setPending({ kind: "revoke", user })}>踢下线</button>
+                        {!user.email.endsWith("@qq.tuantuan.invalid") && (
+                          <button type="button" className="small" disabled={busy} onClick={() => setPending({ kind: "reset_password", user })}>重置密码</button>
+                        )}
                         {user.locked && (
                           <button type="button" className="small" disabled={busy} onClick={() => void runAction(async () => {
                             await request(`/admin/users/${user.id}/unlock`, { method: "POST" });
@@ -258,6 +304,7 @@ export function UsersPage() {
         title={
           pending?.kind === "role" ? "确认变更用户角色"
             : pending?.kind === "revoke" ? "确认强制下线"
+            : pending?.kind === "reset_password" ? "确认生成密码重置口令"
             : pending?.status === "disabled" ? "确认停用账号" : "确认启用账号"
         }
         description={
@@ -265,6 +312,8 @@ export function UsersPage() {
             ? `确定将 ${pending.user.email} 的角色设为「${pending.role === "admin" ? "管理员" : "普通用户"}」？`
             : pending?.kind === "revoke"
             ? `确定撤销 ${pending.user.email} 的全部活跃会话（共 ${pending.user.active_sessions} 个）？该用户需重新登录。`
+            : pending?.kind === "reset_password"
+            ? `确定为 ${pending.user.email} 生成一次性密码重置口令？口令 30 分钟内有效，使用后旧会话将全部失效。`
             : pending ? `确定停用 ${pending.user.email}？停用后将立即踢出所有在线会话并禁止登录。` : ""
         }
         confirmText="确认执行"

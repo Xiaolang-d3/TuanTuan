@@ -151,6 +151,52 @@ def init_auth_db() -> None:
             if "email_hash" not in attempt_columns:
                 conn.execute("ALTER TABLE auth_login_attempts ADD COLUMN email_hash TEXT NOT NULL DEFAULT ''")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_auth_login_attempts_email_hash ON auth_login_attempts(email_hash)")
+            session_columns = {row["name"] for row in conn.execute("PRAGMA table_info(auth_sessions)")}
+            for col_name, col_def in (
+                ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+                ("last_used_at", "INTEGER NOT NULL DEFAULT 0"),
+                ("user_agent", "TEXT NOT NULL DEFAULT ''"),
+                ("ip_hint", "TEXT NOT NULL DEFAULT ''"),
+                ("persistent", "INTEGER NOT NULL DEFAULT 0"),
+                ("max_expires_at", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if col_name not in session_columns:
+                    conn.execute(f"ALTER TABLE auth_sessions ADD COLUMN {col_name} {col_def}")
+            challenge_sql_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'auth_email_otp_challenges'"
+            ).fetchone()
+            challenge_sql = str(challenge_sql_row["sql"] or "") if challenge_sql_row else ""
+            if challenge_sql and any(
+                tag not in challenge_sql for tag in ("'reset_password'", "'bind_email'", "'security_verify'")
+            ):
+                conn.execute(
+                    """
+                    CREATE TABLE auth_email_otp_challenges_v2 (
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        purpose TEXT NOT NULL CHECK (purpose IN ('enable', 'login', 'reset_password', 'bind_email', 'security_verify')),
+                        email TEXT NOT NULL,
+                        nonce TEXT NOT NULL UNIQUE,
+                        code_mac TEXT NOT NULL,
+                        expires_at REAL NOT NULL,
+                        wrong_attempts INTEGER NOT NULL DEFAULT 0 CHECK (wrong_attempts BETWEEN 0 AND 5),
+                        delivered INTEGER NOT NULL DEFAULT 0 CHECK (delivered IN (0, 1)),
+                        PRIMARY KEY (user_id, purpose)
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO auth_email_otp_challenges_v2
+                        (user_id, purpose, email, nonce, code_mac, expires_at, wrong_attempts, delivered)
+                    SELECT user_id, purpose, email, nonce, code_mac, expires_at, wrong_attempts, delivered
+                    FROM auth_email_otp_challenges
+                    """
+                )
+                conn.execute("DROP TABLE auth_email_otp_challenges")
+                conn.execute("ALTER TABLE auth_email_otp_challenges_v2 RENAME TO auth_email_otp_challenges")
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_auth_email_otp_challenges_expiry ON auth_email_otp_challenges(expires_at)"
+                )
             # 升级前没有角色：最早创建的账户视为管理员，保证旧部署仍有人能进管理端。
             conn.execute("UPDATE users SET role = 'admin' WHERE id = (SELECT MIN(id) FROM users) AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')")
         new_ident = _file_identity(path)

@@ -1,17 +1,39 @@
-import { Camera, Check, Eye, EyeOff, Link2, LoaderCircle, Save, ShieldCheck, Sparkles, Trash2, UserRound, X } from "lucide-react";
+import { Camera, Check, Eye, EyeOff, KeyRound, Link2, LoaderCircle, LogOut, Mail, MonitorSmartphone, Save, ShieldCheck, Sparkles, Trash2, UserRound, X } from "lucide-react";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { createApiClient } from "../../api/client";
 import { isCookieSessionReference } from "../../api/sessionHeaders";
 import { type AuthUser, type UpdateSession, validateSession } from "../auth/session";
 import { ActionButton } from "../../components/ui/ActionButton";
+import { OtpCodeInput } from "../../components/OtpCodeInput";
 import { PasswordGuidance } from "../../components/PasswordGuidance";
 import { newPasswordError, passwordLength, passwordMaxLength, passwordMinLength } from "../auth/passwordPolicy";
 import { beginQq, canUseQq } from "../auth/qq";
 import { presetAvatarFile } from "./avatar-raster";
 import { avatarPresets, type AvatarPreset } from "./avatar-presets";
 import { PresetAvatarPicker } from "./PresetAvatarPicker";
-import { EmailOtpSettings } from "./EmailOtpSettings";
+import { EmailOtpSettings, type EmailOtpStatus } from "./EmailOtpSettings";
 import "./account-settings.css";
+
+type ActiveSessionItem = {
+  id: string;
+  current: boolean;
+  created_at: number;
+  last_used_at: number;
+  expires_at: number;
+  user_agent: string;
+  ip_hint: string;
+  persistent: boolean;
+};
+
+function formatSessionTimestamp(unixSeconds: number): string {
+  if (!unixSeconds) return "未知";
+  return new Date(unixSeconds * 1000).toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
 
 type Props = {
   apiBase: string;
@@ -63,12 +85,36 @@ export function AccountSettingsPage({
   const [localAvatar, setLocalAvatar] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [qqBusy, setQqBusy] = useState(false);
+  const [confirmUnbindQq, setConfirmUnbindQq] = useState(false);
   const [qqError, setQqError] = useState("");
   // Which built-in avatar was applied during this visit. The account only stores
   // the resulting picture, so after a reload there is no preset to highlight.
   const [presetActiveId, setPresetActiveId] = useState<string | null>(null);
   const [presetBusyId, setPresetBusyId] = useState<string | null>(null);
   const [presetStatus, setPresetStatus] = useState<{ tone: "notice" | "error"; text: string } | null>(null);
+  const [emailOtpStatus, setEmailOtpStatus] = useState<EmailOtpStatus | null>(null);
+  const [emailBindStep, setEmailBindStep] = useState<"idle" | "input" | "code">("idle");
+  const [bindEmail, setBindEmail] = useState("");
+  const [bindEmailPassword, setBindEmailPassword] = useState("");
+  const [bindEmailCode, setBindEmailCode] = useState("");
+  const [bindEmailBusy, setBindEmailBusy] = useState(false);
+  const [bindEmailError, setBindEmailError] = useState("");
+  const [bindEmailNotice, setBindEmailNotice] = useState("");
+  const [initialPassword, setInitialPassword] = useState("");
+  const [initialPasswordConfirm, setInitialPasswordConfirm] = useState("");
+  const [initialPasswordVisible, setInitialPasswordVisible] = useState(false);
+  const [initialPasswordBusy, setInitialPasswordBusy] = useState(false);
+  const [initialPasswordError, setInitialPasswordError] = useState("");
+  const [initialPasswordNotice, setInitialPasswordNotice] = useState("");
+  const [needsSecurityVerify, setNeedsSecurityVerify] = useState(false);
+  const [securityVerifyTarget, setSecurityVerifyTarget] = useState<"password" | "email" | null>(null);
+  const [securityCode, setSecurityCode] = useState("");
+  const [securityCodeSent, setSecurityCodeSent] = useState(false);
+  const [securityBusy, setSecurityBusy] = useState(false);
+  const [sessions, setSessions] = useState<ActiveSessionItem[] | null>(null);
+  const [sessionsBusy, setSessionsBusy] = useState(false);
+  const [sessionsError, setSessionsError] = useState("");
+  const [sessionsNotice, setSessionsNotice] = useState("");
 
   useEffect(() => {
     setDisplayName(account.display_name || "");
@@ -276,6 +322,215 @@ export function AccountSettingsPage({
     }
   }
 
+  async function unbindQq() {
+    if (qqBusy) return;
+    setQqBusy(true);
+    setQqError("");
+    try {
+      const payload = await fetchJson<{ user: AuthUser }>("/auth/qq/bind", { method: "DELETE" });
+      setConfirmUnbindQq(false);
+      onAccountChange(payload.user);
+    } catch (reason) {
+      setQqError(reason instanceof Error ? reason.message : "解绑 QQ 失败，请重试。");
+    } finally {
+      setQqBusy(false);
+    }
+  }
+
+  async function sendSecurityVerifyCode() {
+    if (securityBusy) return;
+    setSecurityBusy(true);
+    if (securityVerifyTarget === "password") setInitialPasswordError("");
+    if (securityVerifyTarget === "email") setBindEmailError("");
+    try {
+      await fetchJson<{ ok: true }>("/auth/me/security-code/request", { method: "POST" });
+      setSecurityCodeSent(true);
+    } catch (reason) {
+      const msg = reason instanceof Error ? reason.message : "发送安全验证码失败";
+      if (securityVerifyTarget === "password") setInitialPasswordError(msg);
+      else setBindEmailError(msg);
+    } finally {
+      setSecurityBusy(false);
+    }
+  }
+
+  async function submitSetPassword(event: FormEvent) {
+    event.preventDefault();
+    if (initialPasswordBusy) return;
+    if (initialPassword.normalize("NFC") !== initialPasswordConfirm.normalize("NFC")) {
+      setInitialPasswordError("两次输入的新密码不一致");
+      return;
+    }
+    const policyErr = newPasswordError(initialPassword, account.email);
+    if (policyErr) {
+      setInitialPasswordError(policyErr);
+      return;
+    }
+    if (needsSecurityVerify && securityVerifyTarget === "password" && !/^\d{6}$/.test(securityCode.trim())) {
+      setInitialPasswordError("请输入 6 位当前邮箱安全验证码");
+      return;
+    }
+    setInitialPasswordBusy(true);
+    setInitialPasswordError("");
+    setInitialPasswordNotice("");
+    try {
+      const payload = await fetchJson("/auth/me/password/set", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          new_password: initialPassword,
+          ...(needsSecurityVerify && securityVerifyTarget === "password" ? { verification_code: securityCode.trim() } : {}),
+        }),
+      });
+      const cookie = isCookieSessionReference(accessToken);
+      const next = validateSession(payload, cookie);
+      setInitialPassword("");
+      setInitialPasswordConfirm("");
+      setNeedsSecurityVerify(false);
+      setSecurityVerifyTarget(null);
+      setSecurityCode("");
+      setSecurityCodeSent(false);
+      if (cookie && next.expiresAt !== null) onPasswordChanged(next.token, next.user, next.expiresAt);
+      else onPasswordChanged(next.token, next.user);
+      setInitialPasswordNotice("登录密码已设置");
+    } catch (reason) {
+      if (reason instanceof Error && reason.message.includes("验证当前邮箱")) {
+        setNeedsSecurityVerify(true);
+        setSecurityVerifyTarget("password");
+      }
+      setInitialPasswordError(reason instanceof Error ? reason.message : "设置密码失败");
+    } finally {
+      setInitialPasswordBusy(false);
+    }
+  }
+
+  async function submitEmailBind(event: FormEvent) {
+    event.preventDefault();
+    if (bindEmailBusy) return;
+    const cleanEmail = bindEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setBindEmailError("请输入有效的邮箱地址");
+      return;
+    }
+    const needsCurrentPassword = !account.qq_only && account.password_enabled !== false;
+    if (emailBindStep === "input") {
+      if (needsCurrentPassword && !bindEmailPassword) {
+        setBindEmailError("请输入当前密码");
+        return;
+      }
+      if (needsSecurityVerify && securityVerifyTarget === "email" && !/^\d{6}$/.test(securityCode.trim())) {
+        setBindEmailError("请输入 6 位当前邮箱安全验证码");
+        return;
+      }
+      setBindEmailBusy(true);
+      setBindEmailError("");
+      setBindEmailNotice("");
+      try {
+        await fetchJson<{ ok: true }>("/auth/me/email/request", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: cleanEmail,
+            ...(needsCurrentPassword ? { current_password: bindEmailPassword } : {}),
+            ...(needsSecurityVerify && securityVerifyTarget === "email" ? { verification_code: securityCode.trim() } : {}),
+          }),
+        });
+        setNeedsSecurityVerify(false);
+        setSecurityVerifyTarget(null);
+        setSecurityCode("");
+        setSecurityCodeSent(false);
+        setEmailBindStep("code");
+      } catch (reason) {
+        if (reason instanceof Error && reason.message.includes("验证当前邮箱")) {
+          setNeedsSecurityVerify(true);
+          setSecurityVerifyTarget("email");
+        }
+        setBindEmailError(reason instanceof Error ? reason.message : "发送验证码失败");
+      } finally {
+        setBindEmailBusy(false);
+      }
+      return;
+    }
+    if (!/^\d{6}$/.test(bindEmailCode.trim())) {
+      setBindEmailError("请输入 6 位数字验证码");
+      return;
+    }
+    setBindEmailBusy(true);
+    setBindEmailError("");
+    try {
+      const payload = await fetchJson("/auth/me/email/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: cleanEmail, code: bindEmailCode.trim() }),
+      });
+      const cookie = isCookieSessionReference(accessToken);
+      const next = validateSession(payload, cookie);
+      setEmailBindStep("idle");
+      setBindEmail("");
+      setBindEmailPassword("");
+      setBindEmailCode("");
+      if (cookie && next.expiresAt !== null) onPasswordChanged(next.token, next.user, next.expiresAt);
+      else onPasswordChanged(next.token, next.user);
+      setBindEmailNotice(account.qq_only ? "登录邮箱已绑定" : "登录邮箱已更换");
+    } catch (reason) {
+      setBindEmailError(reason instanceof Error ? reason.message : "验证码无效或已过期");
+    } finally {
+      setBindEmailBusy(false);
+    }
+  }
+
+  async function loadSessions() {
+    if (sessionsBusy) return;
+    setSessionsBusy(true);
+    setSessionsError("");
+    setSessionsNotice("");
+    try {
+      const res = await fetchJson<{ items: ActiveSessionItem[] }>("/auth/me/sessions", { cache: "no-store" });
+      setSessions(res.items);
+    } catch (reason) {
+      setSessionsError(reason instanceof Error ? reason.message : "加载活跃设备失败");
+    } finally {
+      setSessionsBusy(false);
+    }
+  }
+
+  async function revokeSingleSession(sessionId: string) {
+    setSessionsBusy(true);
+    setSessionsError("");
+    setSessionsNotice("");
+    try {
+      await fetchJson<{ ok: true }>(`/auth/me/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+      setSessions((prev) => prev ? prev.filter((item) => item.id !== sessionId) : prev);
+      setSessionsNotice("已下线该设备会话");
+    } catch (reason) {
+      setSessionsError(reason instanceof Error ? reason.message : "下线设备失败");
+    } finally {
+      setSessionsBusy(false);
+    }
+  }
+
+  async function revokeOtherDevices() {
+    setSessionsBusy(true);
+    setSessionsError("");
+    setSessionsNotice("");
+    try {
+      const res = await fetchJson<{ revoked: number }>("/auth/me/sessions/revoke-others", { method: "POST" });
+      setSessions((prev) => prev ? prev.filter((item) => item.current) : prev);
+      setSessionsNotice(`已下线 ${res.revoked} 台其他设备`);
+    } catch (reason) {
+      setSessionsError(reason instanceof Error ? reason.message : "操作失败");
+    } finally {
+      setSessionsBusy(false);
+    }
+  }
+
+  const canUnbindQq = Boolean(
+    account.qq_bound
+    && !account.qq_only
+    && (account.password_enabled !== false || account.email_verified || emailOtpStatus?.enabled),
+  );
+  const canBindOrChangeEmail = Boolean(account.qq_only || emailOtpStatus?.available);
+
   return (
     <section className="account-settings-page">
       <header className="library-page-heading">
@@ -374,10 +629,35 @@ export function AccountSettingsPage({
                 </small>
               </span>
             </label>
-            {!account.qq_only ? <p className="account-email-line">
-              <span>登录邮箱</span>
-              <strong>{account.email}</strong>
-            </p> : null}
+            {!account.qq_only ? <div className="account-email-row">
+              <p className="account-email-line">
+                <span>登录邮箱</span>
+                <strong>{account.email}</strong>
+              </p>
+              {canBindOrChangeEmail && emailBindStep === "idle" ? (
+                <button
+                  type="button"
+                  className="account-text-action"
+                  onClick={() => { setEmailBindStep("input"); setBindEmail(""); setBindEmailPassword(""); setBindEmailCode(""); setBindEmailError(""); setBindEmailNotice(""); }}
+                >
+                  更换邮箱
+                </button>
+              ) : null}
+            </div> : (
+              <div className="account-email-row">
+                <p className="account-email-line"><span>登录邮箱</span><strong>未绑定</strong></p>
+                {emailBindStep === "idle" ? (
+                  <button
+                    type="button"
+                    className="account-text-action"
+                    onClick={() => { setEmailBindStep("input"); setBindEmail(""); setBindEmailPassword(""); setBindEmailCode(""); setBindEmailError(""); setBindEmailNotice(""); }}
+                  >
+                    绑定邮箱
+                  </button>
+                ) : null}
+              </div>
+            )}
+            {bindEmailNotice ? <p className="account-notice"><Check size={14} />{bindEmailNotice}</p> : null}
             {profileError ? <p className="account-field-error" role="alert">{profileError}</p> : null}
             {profileNotice ? <p className="account-notice"><Check size={14} />{profileNotice}</p> : null}
             {dirty ? (
@@ -414,6 +694,87 @@ export function AccountSettingsPage({
         </section>
       </form>
 
+      {emailBindStep !== "idle" ? (
+        <form className="account-card" aria-labelledby="account-bind-email-title" onSubmit={(event) => void submitEmailBind(event)}>
+          <header className="library-foundation-heading">
+            <span><Mail size={18} aria-hidden="true" /></span>
+            <div>
+              <h3 id="account-bind-email-title">{account.qq_only ? "绑定登录邮箱" : "更换登录邮箱"}</h3>
+              <p>{emailBindStep === "code" ? `验证码已发送至 ${bindEmail.trim().toLowerCase()}` : "验证新邮箱后，即可用该邮箱接收验证码或找回密码。"}</p>
+            </div>
+          </header>
+          <div className="account-fields">
+            {emailBindStep === "input" ? (
+              <>
+                <label htmlFor="account-new-email">
+                  <span>新邮箱地址</span>
+                  <input
+                    id="account-new-email"
+                    type="email"
+                    placeholder="name@example.com"
+                    value={bindEmail}
+                    disabled={bindEmailBusy}
+                    onChange={(event) => { setBindEmail(event.target.value); setBindEmailError(""); }}
+                  />
+                </label>
+                {!account.qq_only && account.password_enabled !== false ? (
+                  <label htmlFor="account-bind-email-password">
+                    <span>当前密码</span>
+                    <input
+                      id="account-bind-email-password"
+                      type="password"
+                      autoComplete="current-password"
+                      placeholder="验证当前账号密码"
+                      value={bindEmailPassword}
+                      disabled={bindEmailBusy}
+                      onChange={(event) => { setBindEmailPassword(event.target.value); setBindEmailError(""); }}
+                    />
+                  </label>
+                ) : null}
+                {needsSecurityVerify && securityVerifyTarget === "email" ? (
+                  <div className="account-otp-field">
+                    <label htmlFor="account-bind-security-code">
+                      <span>当前邮箱安全验证码</span>
+                    </label>
+                    <OtpCodeInput
+                      id="account-bind-security-code"
+                      value={securityCode}
+                      disabled={bindEmailBusy || securityBusy}
+                      onChange={(next) => { setSecurityCode(next); setBindEmailError(""); }}
+                    />
+                    <div className="account-inline-actions">
+                      <ActionButton variant="secondary" type="button" disabled={securityBusy || bindEmailBusy} onClick={() => void sendSecurityVerifyCode()}>
+                        {securityBusy ? "发送中…" : securityCodeSent ? "重发安全验证码" : "发送安全验证码"}
+                      </ActionButton>
+                    </div>
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <div className="account-otp-field">
+                <label htmlFor="account-bind-email-code">
+                  <span>邮箱验证码</span>
+                </label>
+                <OtpCodeInput
+                  id="account-bind-email-code"
+                  value={bindEmailCode}
+                  disabled={bindEmailBusy}
+                  invalid={Boolean(bindEmailError)}
+                  onChange={(next) => { setBindEmailCode(next); setBindEmailError(""); }}
+                />
+              </div>
+            )}
+            {bindEmailError ? <p className="account-field-error" role="alert">{bindEmailError}</p> : null}
+            <div className="account-inline-actions">
+              <ActionButton variant="secondary" type="button" disabled={bindEmailBusy} onClick={() => { setEmailBindStep("idle"); setBindEmailError(""); }}>取消</ActionButton>
+              <ActionButton variant="primary" type="submit" disabled={bindEmailBusy}>
+                {emailBindStep === "input" ? (bindEmailBusy ? "发送中…" : "发送验证码") : (bindEmailBusy ? "确认中…" : "确认绑定")}
+              </ActionButton>
+            </div>
+          </div>
+        </form>
+      ) : null}
+
       {qqAvailable || account.qq_bound ? <section className="account-card" aria-labelledby="account-qq-title">
         <header className="library-foundation-heading">
           <span><Link2 size={18} aria-hidden="true" /></span>
@@ -424,14 +785,100 @@ export function AccountSettingsPage({
         </header>
         {qqError ? <p className="account-field-error" role="alert">{qqError}</p> : null}
         <footer className="account-card-footer">
-          <span>{!qqAvailable ? "QQ 登录暂不可用" : account.qq_bound ? "已绑定 QQ" : "尚未绑定"}</span>
+          <span>{!qqAvailable && !account.qq_bound ? "QQ 登录暂不可用" : account.qq_bound ? "已绑定 QQ" : "尚未绑定"}</span>
           {qqAvailable && !account.qq_bound ? <ActionButton variant="secondary" type="button" disabled={qqBusy} onClick={() => void bindQq()}>
             {qqBusy ? "正在前往 QQ…" : "绑定 QQ"}
           </ActionButton> : null}
+          {canUnbindQq ? (
+            confirmUnbindQq ? (
+              <div className="account-inline-actions">
+                <ActionButton variant="secondary" type="button" disabled={qqBusy} onClick={() => setConfirmUnbindQq(false)}>取消</ActionButton>
+                <ActionButton variant="primary" type="button" disabled={qqBusy} onClick={() => void unbindQq()}>
+                  {qqBusy ? "解绑中…" : "确认解绑"}
+                </ActionButton>
+              </div>
+            ) : (
+              <ActionButton variant="secondary" type="button" disabled={qqBusy} onClick={() => setConfirmUnbindQq(true)}>
+                解绑 QQ
+              </ActionButton>
+            )
+          ) : null}
         </footer>
       </section> : null}
 
-      {!account.qq_only ? <EmailOtpSettings key={`${apiBase}:${account.id}:${account.email}:${accessToken}`} apiBase={apiBase} accessToken={accessToken} email={account.email} /> : null}
+      {!account.qq_only ? <EmailOtpSettings key={`${apiBase}:${account.id}:${account.email}:${accessToken}`} apiBase={apiBase} accessToken={accessToken} email={account.email} onStatusChange={setEmailOtpStatus} /> : null}
+
+      {!account.qq_only && account.password_enabled === false ? (
+        <form className="account-card" onSubmit={(event) => void submitSetPassword(event)} noValidate>
+          <header className="library-foundation-heading">
+            <span><KeyRound size={18} /></span>
+            <div>
+              <h3>设置登录密码</h3>
+              <p>设置后，除了验证码外也可以使用邮箱和密码登录。</p>
+            </div>
+          </header>
+          <div className="account-password-fields">
+            <label htmlFor="account-init-new-password">
+              <span id="account-init-new-password-label">新密码</span>
+              <span className="account-password-input">
+                <input
+                  id="account-init-new-password"
+                  aria-labelledby="account-init-new-password-label"
+                  type={initialPasswordVisible ? "text" : "password"}
+                  autoComplete="new-password"
+                  placeholder="设置登录密码"
+                  disabled={initialPasswordBusy}
+                  value={initialPassword}
+                  onChange={(event) => { setInitialPassword(event.target.value); setInitialPasswordError(""); setInitialPasswordNotice(""); }}
+                />
+                <button type="button" onClick={() => setInitialPasswordVisible((v) => !v)} aria-label={initialPasswordVisible ? "隐藏密码" : "显示密码"}>
+                  {initialPasswordVisible ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </span>
+              <PasswordGuidance password={initialPassword} email={account.email} id="account-init-password-guidance" />
+            </label>
+            <label htmlFor="account-init-confirm-password">
+              <span>确认新密码</span>
+              <input
+                id="account-init-confirm-password"
+                type={initialPasswordVisible ? "text" : "password"}
+                autoComplete="new-password"
+                placeholder="再次输入新密码"
+                disabled={initialPasswordBusy}
+                value={initialPasswordConfirm}
+                onChange={(event) => { setInitialPasswordConfirm(event.target.value); setInitialPasswordError(""); setInitialPasswordNotice(""); }}
+              />
+            </label>
+            {needsSecurityVerify && securityVerifyTarget === "password" ? (
+              <div className="account-otp-field">
+                <label htmlFor="account-init-security-code">
+                  <span>当前邮箱安全验证码</span>
+                </label>
+                <OtpCodeInput
+                  id="account-init-security-code"
+                  value={securityCode}
+                  disabled={initialPasswordBusy || securityBusy}
+                  onChange={(next) => { setSecurityCode(next); setInitialPasswordError(""); }}
+                />
+                <div className="account-inline-actions">
+                  <ActionButton variant="secondary" type="button" disabled={securityBusy || initialPasswordBusy} onClick={() => void sendSecurityVerifyCode()}>
+                    {securityBusy ? "发送中…" : securityCodeSent ? "重发安全验证码" : "发送安全验证码"}
+                  </ActionButton>
+                </div>
+              </div>
+            ) : null}
+          </div>
+          {initialPasswordError ? <p className="account-field-error" role="alert">{initialPasswordError}</p> : null}
+          {initialPasswordNotice ? <p className="account-notice"><Check size={14} />{initialPasswordNotice}</p> : null}
+          <footer className="account-card-footer">
+            <span>至少 {passwordMinLength} 个字符</span>
+            <ActionButton variant="primary" type="submit" disabled={initialPasswordBusy || !initialPassword || !initialPasswordConfirm}>
+              {initialPasswordBusy ? <LoaderCircle className="spinning" size={16} /> : <Save size={16} />}
+              {initialPasswordBusy ? "设置中…" : "设置密码"}
+            </ActionButton>
+          </footer>
+        </form>
+      ) : null}
 
       {!account.qq_only && account.password_enabled !== false ? <form className="account-card" onSubmit={(event) => void savePassword(event)} noValidate>
         <header className="library-foundation-heading">
@@ -530,6 +977,54 @@ export function AccountSettingsPage({
           </ActionButton>
         </footer>
       </form> : null}
+
+      <section className="account-card" aria-labelledby="account-sessions-title">
+        <header className="library-foundation-heading">
+          <span><MonitorSmartphone size={18} aria-hidden="true" /></span>
+          <div>
+            <h3 id="account-sessions-title">活跃设备与会话</h3>
+            <p>查看当前已登录的设备，支持单独下线或一键踢出其他设备。</p>
+          </div>
+        </header>
+        {sessionsError ? <p className="account-field-error" role="alert">{sessionsError}</p> : null}
+        {sessionsNotice ? <p className="account-notice"><Check size={14} />{sessionsNotice}</p> : null}
+        {sessions ? (
+          <div className="account-sessions-list">
+            {sessions.length === 0 ? <p className="account-sessions-empty">暂无活跃会话记录</p> : sessions.map((item) => (
+              <div key={item.id} className="account-session-row">
+                <div className="account-session-meta">
+                  <strong>
+                    {item.user_agent || "浏览器 / 客户端"}
+                    {item.current ? <span className="account-session-badge">当前设备</span> : null}
+                    {item.persistent ? <span className="account-session-badge is-persistent">保持登录</span> : null}
+                  </strong>
+                  <small>
+                    {item.ip_hint ? `${item.ip_hint} · ` : ""}最近活跃 {formatSessionTimestamp(item.last_used_at || item.created_at)} · 到期 {formatSessionTimestamp(item.expires_at)}
+                  </small>
+                </div>
+                {!item.current ? (
+                  <ActionButton variant="secondary" type="button" disabled={sessionsBusy} onClick={() => void revokeSingleSession(item.id)}>
+                    <LogOut size={14} />下线
+                  </ActionButton>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
+        <footer className="account-card-footer">
+          <span>{sessions ? `共 ${sessions.length} 个活跃会话` : "点击查看当前账号的所有在线会话"}</span>
+          <div className="account-inline-actions">
+            {sessions && sessions.some((item) => !item.current) ? (
+              <ActionButton variant="secondary" type="button" disabled={sessionsBusy} onClick={() => void revokeOtherDevices()}>
+                下线其他设备
+              </ActionButton>
+            ) : null}
+            <ActionButton variant="secondary" type="button" disabled={sessionsBusy} onClick={() => void loadSessions()}>
+              {sessionsBusy ? "加载中…" : sessions ? "刷新列表" : "查看活跃设备"}
+            </ActionButton>
+          </div>
+        </footer>
+      </section>
     </section>
   );
 }

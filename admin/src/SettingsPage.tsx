@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
-import { AlertEvent, PlatformPolicy, request } from "./api";
+import { AdminInviteCode, AlertEvent, PlatformPolicy, request } from "./api";
 import { Banner, EmptyState, Icon, LoadingBlock, StatusBadge, Toast, formatTime } from "./ui";
 
 const optInt = (value: string) => (value.trim() ? Number(value.trim()) : null);
@@ -13,6 +13,12 @@ export function SettingsPage() {
   const [qqSecret, setQqSecret] = useState("");
   const [clearSecret, setClearSecret] = useState(false);
   const [history, setHistory] = useState<AlertEvent[]>([]);
+  const [invites, setInvites] = useState<AdminInviteCode[]>([]);
+  const [inviteNote, setInviteNote] = useState("");
+  const [inviteMaxUses, setInviteMaxUses] = useState("1");
+  const [inviteHours, setInviteHours] = useState("72");
+  const [createdInvite, setCreatedInvite] = useState<AdminInviteCode | null>(null);
+  const [inviteBusy, setInviteBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [testingAlert, setTestingAlert] = useState(false);
@@ -23,13 +29,15 @@ export function SettingsPage() {
     setLoading(true);
     setError("");
     try {
-      const [pol, alerts] = await Promise.all([
+      const [pol, alerts, inviteRes] = await Promise.all([
         request<PlatformPolicy>("/admin/policy"),
         request<AlertEvent[]>("/admin/alerts/history?limit=20"),
+        request<{ items?: AdminInviteCode[] }>("/admin/invite-codes"),
       ]);
       setPolicy(pol);
       setSavedSnapshot(pol);
-      setHistory(alerts);
+      setHistory(Array.isArray(alerts) ? alerts : []);
+      setInvites(Array.isArray(inviteRes?.items) ? inviteRes.items : []);
     } catch (reason) {
       setError((reason as Error).message);
     } finally {
@@ -57,6 +65,7 @@ export function SettingsPage() {
     try {
       const payload = {
         registration_open: policy.registration_open,
+        registration_invite_only: policy.registration_invite_only,
         allow_platform_models_for_users: policy.allow_platform_models_for_users,
         global_daily_call_limit: policy.global_daily_call_limit,
         global_daily_token_limit: policy.global_daily_token_limit,
@@ -135,6 +144,46 @@ export function SettingsPage() {
     }
   };
 
+  const handleCreateInvite = async () => {
+    setInviteBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const maxUses = Math.max(1, Number(inviteMaxUses) || 1);
+      const hours = optInt(inviteHours);
+      const item = await request<AdminInviteCode>("/admin/invite-codes", {
+        method: "POST",
+        body: JSON.stringify({
+          note: inviteNote.trim(),
+          max_uses: maxUses,
+          expires_in_hours: hours,
+        }),
+      });
+      setCreatedInvite(item);
+      setInvites((prev) => [item, ...prev]);
+      setInviteNote("");
+      setNotice(`已创建邀请码 ${item.code_preview}`);
+    } catch (reason) {
+      setError((reason as Error).message);
+    } finally {
+      setInviteBusy(false);
+    }
+  };
+
+  const handleRevokeInvite = async (codeHash: string) => {
+    setInviteBusy(true);
+    setError("");
+    try {
+      await request(`/admin/invite-codes/${encodeURIComponent(codeHash)}/revoke`, { method: "POST" });
+      setInvites((prev) => prev.map((item) => (item.code_hash === codeHash ? { ...item, revoked_at: Math.floor(Date.now() / 1000) } : item)));
+      setNotice("邀请码已作废");
+    } catch (reason) {
+      setError((reason as Error).message);
+    } finally {
+      setInviteBusy(false);
+    }
+  };
+
   if (loading && !policy) return <LoadingBlock text="正在加载平台策略…" />;
   if (!policy) return <Banner tone="error" message={error} />;
 
@@ -155,6 +204,15 @@ export function SettingsPage() {
                 onChange={(event) => setPolicy({ ...policy, registration_open: event.target.checked })}
               />
               开放新用户注册（关闭后仅现有用户与管理员可登录）
+            </label>
+            <label className="inline">
+              <input
+                type="checkbox"
+                checked={policy.registration_invite_only}
+                disabled={!policy.registration_open}
+                onChange={(event) => setPolicy({ ...policy, registration_invite_only: event.target.checked })}
+              />
+              仅限邀请码注册（需凭管理员生成的邀请码才能注册新账号）
             </label>
             <label className="inline">
               <input
@@ -399,6 +457,91 @@ export function SettingsPage() {
           </div>
         )}
       </form>
+
+      <section className="panel">
+        <div className="panel-header">
+          <h2>注册邀请码</h2>
+        </div>
+        <div className="row">
+          <input
+            aria-label="邀请码备注"
+            placeholder="备注（如：内测群）"
+            value={inviteNote}
+            onChange={(event) => setInviteNote(event.target.value)}
+          />
+          <input
+            aria-label="可用次数"
+            type="number"
+            min={1}
+            max={1000}
+            style={{ width: 96 }}
+            value={inviteMaxUses}
+            onChange={(event) => setInviteMaxUses(event.target.value)}
+          />
+          <input
+            aria-label="有效期小时"
+            type="number"
+            min={1}
+            placeholder="有效小时(空=永久)"
+            style={{ width: 140 }}
+            value={inviteHours}
+            onChange={(event) => setInviteHours(event.target.value)}
+          />
+          <button type="button" className="primary-inline" disabled={inviteBusy} onClick={() => void handleCreateInvite()}>
+            {inviteBusy ? "生成中…" : "生成邀请码"}
+          </button>
+        </div>
+        {createdInvite?.code ? (
+          <div className="banner" role="status">
+            <span>新邀请码（仅展示一次）：<code>{createdInvite.code}</code></span>
+            <button
+              type="button"
+              className="small"
+              onClick={() => {
+                if (createdInvite.code) void navigator.clipboard?.writeText(createdInvite.code);
+                setNotice("已复制邀请码");
+              }}
+            >
+              复制
+            </button>
+          </div>
+        ) : null}
+        {!invites.length ? <EmptyState title="暂无邀请码" /> : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr><th>前缀</th><th>备注</th><th className="num">已用 / 上限</th><th>状态</th><th>操作</th></tr>
+              </thead>
+              <tbody>
+                {invites.map((item) => {
+                  const expired = Boolean(item.expires_at && item.expires_at * 1000 <= Date.now());
+                  const exhausted = item.used_count >= item.max_uses;
+                  const active = !item.revoked_at && !expired && !exhausted;
+                  return (
+                    <tr key={item.code_hash}>
+                      <td><code>{item.code_preview}</code></td>
+                      <td>{item.note || "—"}</td>
+                      <td className="num">{item.used_count} / {item.max_uses}</td>
+                      <td>
+                        <StatusBadge tone={active ? "success" : "danger"}>
+                          {item.revoked_at ? "已作废" : expired ? "已过期" : exhausted ? "已用完" : "可用"}
+                        </StatusBadge>
+                      </td>
+                      <td>
+                        {!item.revoked_at ? (
+                          <button type="button" className="small danger" disabled={inviteBusy} onClick={() => void handleRevokeInvite(item.code_hash)}>
+                            作废
+                          </button>
+                        ) : "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       <section className="panel">
         <div className="panel-header">

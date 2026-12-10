@@ -14,7 +14,12 @@ export async function beginQq(apiBase: string, accessToken?: string) {
 }
 
 /** 完成 QQ 授权或确认创建、绑定账号。 */
-export function finishQq(apiBase: string, accessToken?: string, decision?: { action: "create" | "bind"; confirmation: string }, signal?: AbortSignal) {
+export function finishQq(
+  apiBase: string,
+  accessToken?: string,
+  decision?: { action: "create" | "bind"; confirmation: string; invite_code?: string; turnstile_token?: string },
+  signal?: AbortSignal,
+) {
   const headers = new Headers();
   if (!accessToken && supportsCookieSession(apiBase)) headers.set(SESSION_HEADER, COOKIE_SESSION_MARKER);
   if (decision) headers.set("Content-Type", "application/json");

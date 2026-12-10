@@ -77,6 +77,7 @@ CREATE INDEX IF NOT EXISTS idx_platform_alert_events_created ON platform_alert_e
 
 DEFAULT_POLICY: dict[str, Any] = {
     "registration_open": True,
+    "registration_invite_only": False,
     "allow_platform_models_for_users": True,
     "global_daily_call_limit": None,
     "global_daily_token_limit": None,
@@ -251,6 +252,7 @@ def _normalize_policy(
     channel = str(merged.get("alert_channel") or "webhook")
     return {
         "registration_open": bool(merged["registration_open"]),
+        "registration_invite_only": bool(merged.get("registration_invite_only", False)),
         "allow_platform_models_for_users": bool(merged["allow_platform_models_for_users"]),
         "global_daily_call_limit": _opt_pos_int(merged.get("global_daily_call_limit"), "global_daily_call_limit"),
         "global_daily_token_limit": _opt_pos_int(merged.get("global_daily_token_limit"), "global_daily_token_limit"),
@@ -427,6 +429,10 @@ def save_platform_policy(values: dict[str, Any]) -> dict[str, Any]:
 
 def is_registration_open() -> bool:
     return bool(get_platform_policy()["registration_open"])
+
+
+def is_registration_invite_only() -> bool:
+    return bool(get_platform_policy().get("registration_invite_only", False))
 
 
 def can_user_access_platform_models(user_id: int | None) -> bool:
@@ -1178,6 +1184,21 @@ def run_storage_cleanup(
             deleted_auth += int(conn.execute("DELETE FROM auth_qq_flows WHERE expires_at <= ?", (now,)).rowcount)
             deleted_auth += int(conn.execute("DELETE FROM auth_email_otp_challenges WHERE expires_at <= ?", (now_float,)).rowcount)
             deleted_auth += int(conn.execute("DELETE FROM auth_email_otp_registrations WHERE expires_at <= ?", (now_float,)).rowcount)
+            try:
+                deleted_auth += int(
+                    conn.execute(
+                        "DELETE FROM auth_password_reset_tokens WHERE expires_at <= ? OR used_at IS NOT NULL",
+                        (now,),
+                    ).rowcount
+                )
+                deleted_auth += int(
+                    conn.execute(
+                        "DELETE FROM auth_register_attempts WHERE attempted_at <= ?",
+                        (now_float - 3600,),
+                    ).rowcount
+                )
+            except sqlite3.OperationalError:
+                pass
         if not _reclaim_db(auth_db_path(), vacuum=vacuum_dbs):
             skipped_locked_dbs += 1
 

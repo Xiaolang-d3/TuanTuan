@@ -10,7 +10,10 @@ from urllib.parse import parse_qs, urlencode
 import httpx
 from fastapi import HTTPException
 
-from .auth import QQ_ACCOUNT_SUFFIX, _connect_auth, _issue_token, _token_hash, current_user, get_account
+from .auth import (
+    QQ_ACCOUNT_SUFFIX, _OTP_ONLY_PASSWORD_PREFIX, _check_register_rate_limit, _connect_auth, _is_registration_open,
+    _issue_token, _token_hash, _verify_turnstile, consume_invite_code_in_tx, current_user, get_account,
+)
 from .config import Settings
 from .workspace import ensure_workspace
 
@@ -126,6 +129,8 @@ def new_result(settings: Settings, browser: str, session_hash: str | None, subje
 def finish_flow(
     settings: Settings, browser: str, ticket: str, authorization: str | None,
     *, action: Literal["create", "bind"] | None = None, confirmation: str = "", ttl_seconds: int | None = None,
+    client: str | None = None, user_agent: str | None = None, persistent: bool = False, max_expires_at: int | None = None,
+    invite_code: str | None = None, turnstile_token: str | None = None,
 ) -> dict:
     """消费 QQ 授权结果并完成绑定或登录，登录时可指定令牌有效期。"""
     if not _OPAQUE.fullmatch(ticket) or not _OPAQUE.fullmatch(browser):
@@ -137,6 +142,11 @@ def finish_flow(
         raise HTTPException(status_code=401, detail="请先登录团团账号，再绑定 QQ")
     if action == "create" and authorization is not None:
         raise HTTPException(status_code=400, detail="请退出当前账号，再创建新账号")
+    if action == "create":
+        if not _is_registration_open():
+            raise HTTPException(status_code=403, detail="暂未开放注册")
+        _verify_turnstile(turnstile_token, client)
+        _check_register_rate_limit(client)
     user_id = current_user(authorization)["id"] if authorization is not None else None
     session_hash = _token_hash(authorization.partition(" ")[2].strip()) if authorization is not None else None
     with _connect_auth() as conn:
@@ -164,6 +174,12 @@ def finish_flow(
                 conn.execute("INSERT INTO auth_qq_identities VALUES (?, ?, ?, 0)", (settings.qq_app_id, record["subject_hash"], user_id))
         else:
             if linked_user_id is None:
+                from . import platform_ops
+
+                if not _is_registration_open():
+                    raise HTTPException(status_code=403, detail="暂未开放注册")
+                if platform_ops.is_registration_invite_only():
+                    consume_invite_code_in_tx(conn, invite_code)
                 email = f"qq-{secrets.token_hex(16)}{QQ_ACCOUNT_SUFFIX}"
                 created = conn.execute(
                     "INSERT INTO users (email, password_hash, display_name) VALUES (?, ?, ?)",
@@ -181,4 +197,32 @@ def finish_flow(
     with _connect_auth() as conn:
         conn.execute("BEGIN IMMEDIATE")
         ensure_workspace(user_id)
-    return {"access_token": _issue_token(user_row, ttl_seconds=ttl_seconds), "token_type": "bearer", "user": get_account(user_id)}
+    return {
+        "access_token": _issue_token(
+            user_row, ttl_seconds=ttl_seconds, client=client, user_agent=user_agent,
+            persistent=persistent, max_expires_at=max_expires_at,
+        ),
+        "token_type": "bearer",
+        "user": get_account(user_id),
+    }
+
+
+def unbind_qq(user_id: int) -> dict:
+    """在至少保留一种可用登录方式的前提下解绑 QQ。"""
+    with _connect_auth() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        user = conn.execute("SELECT email, password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
+        if user is None:
+            raise HTTPException(status_code=404, detail="账号不存在")
+        qq_row = conn.execute("SELECT qq_only FROM auth_qq_identities WHERE user_id = ?", (user_id,)).fetchone()
+        if qq_row is None:
+            raise HTTPException(status_code=404, detail="当前账号尚未绑定 QQ")
+        has_password = not str(user["password_hash"]).startswith(_OTP_ONLY_PASSWORD_PREFIX) and not str(user["email"]).endswith(QQ_ACCOUNT_SUFFIX)
+        has_otp = conn.execute(
+            "SELECT 1 FROM auth_email_otp_enrollments WHERE user_id = ? AND lower(email) = lower(?)",
+            (user_id, user["email"]),
+        ).fetchone() is not None
+        if qq_row["qq_only"] == 1 or (not has_password and not has_otp):
+            raise HTTPException(status_code=409, detail="请先绑定登录邮箱或设置密码，再解绑 QQ")
+        conn.execute("DELETE FROM auth_qq_identities WHERE user_id = ?", (user_id,))
+    return get_account(user_id)
