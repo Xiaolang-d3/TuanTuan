@@ -197,6 +197,8 @@ export function App({
   const [visibleMessageCount, setVisibleMessageCount] = useState(12);
   const [errorMessage, setErrorMessage] = useState("");
   const [noticeMessage, setNoticeMessage] = useState("");
+  const [announcement, setAnnouncement] = useState<{ enabled: boolean; title: string; body: string; level: "info" | "warning" | "danger" } | null>(null);
+  const [announcementDismissed, setAnnouncementDismissed] = useState(false);
   const workspaceConversations = useWorkspaceConversations({ appRoute, navigateRoute, fetchJson, userEmail, setActiveView, setErrorMessage, setNoticeMessage });
   const {
     invalidateConversationReads, conversations, setConversations, currentConversation, currentConversationId, currentConversationIdRef,
@@ -439,6 +441,16 @@ export function App({
       setErrorMessage(error instanceof Error ? error.message : "系统连接失败");
     });
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetchJson<{ enabled: boolean; title: string; body: string; level: "info" | "warning" | "danger" }>("/system/announcement")
+      .then((data) => {
+        if (active && data?.enabled) setAnnouncement(data);
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [fetchJson]);
 
   useEffect(() => {
     if (!databaseReady) return;
@@ -705,6 +717,17 @@ export function App({
       />
 
       <section className={`content${activeView === "chat" ? " chat-content is-chat-focus" : ""}${activeView === "dashboard" ? " home-content" : ""}${activeView === "files" ? " resources-host" : ""}${appRoute.section === "images" || appRoute.section === "works" ? " image-studio-host" : ""}${appRoute.section === "works" ? " works-page-host" : ""}${topbarTitle ? "" : " is-titleless"}`}>
+        {announcement?.enabled && !announcementDismissed && (announcement.title || announcement.body) ? (
+          <div className={`feedback-banner announcement-banner announcement-${announcement.level}`} role="status">
+            <span className="announcement-badge">{announcement.level === "danger" ? "紧急" : announcement.level === "warning" ? "提醒" : "公告"}</span>
+            <div>
+              {announcement.title ? <strong>{announcement.title}</strong> : null}
+              {announcement.title && announcement.body ? " · " : ""}
+              {announcement.body ? <span>{announcement.body}</span> : null}
+            </div>
+            <button type="button" aria-label="关闭公告" onClick={() => setAnnouncementDismissed(true)}>✕</button>
+          </div>
+        ) : null}
         {activeView !== "chat" && activeView !== "files" && activeView !== "works" && activeView !== "skills" && <AppTopBar section={topbarSection} title={topbarTitle}>
           {workspaceActions}
           {appRoute.section === "dashboard" && databaseReady && <CreationRecordsPopover

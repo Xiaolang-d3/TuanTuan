@@ -27,6 +27,10 @@ def _throttle_key(email: str, client: str | None) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def _email_hash(email: str) -> str:
+    return hashlib.sha256(email.strip().lower().encode("utf-8")).hexdigest()
+
+
 def check_login_allowed(email: str, client: str | None = None) -> None:
     key = _throttle_key(email, client)
     now = int(time.time())
@@ -60,18 +64,20 @@ def _record_login_failure(email: str, client: str | None) -> None:
         count = int(record["failure_count"]) + 1 if record and int(record["window_expires_at"]) > now else 1
         expires_at = now + settings.login_lockout_seconds
         locked_until = expires_at if count >= settings.login_max_attempts else 0
+        email_hash = _email_hash(email)
         conn.execute(
             """
             INSERT INTO auth_login_attempts (
-                throttle_key, failure_count, window_expires_at, locked_until, updated_at
-            ) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                throttle_key, email_hash, failure_count, window_expires_at, locked_until, updated_at
+            ) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             ON CONFLICT(throttle_key) DO UPDATE SET
+                email_hash = excluded.email_hash,
                 failure_count = excluded.failure_count,
                 window_expires_at = excluded.window_expires_at,
                 locked_until = excluded.locked_until,
                 updated_at = CURRENT_TIMESTAMP
             """,
-            (key, count, expires_at, locked_until),
+            (key, email_hash, count, expires_at, locked_until),
         )
 
 
@@ -80,6 +86,29 @@ def _clear_login_failures(email: str, client: str | None) -> None:
         conn.execute(
             "DELETE FROM auth_login_attempts WHERE throttle_key = ?",
             (_throttle_key(email, client),),
+        )
+
+
+def clear_user_login_lock(email: str) -> int:
+    """清除指定邮箱在所有来源 IP 下的登录失败锁定记录。"""
+    with _connect_auth() as conn:
+        return int(
+            conn.execute(
+                "DELETE FROM auth_login_attempts WHERE email_hash = ?",
+                (_email_hash(email),),
+            ).rowcount
+        )
+
+
+def revoke_all_user_sessions(user_id: int) -> int:
+    """撤销指定用户的全部未过期活跃会话。"""
+    now = int(time.time())
+    with _connect_auth() as conn:
+        return int(
+            conn.execute(
+                "UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?",
+                (now, user_id, now),
+            ).rowcount
         )
 
 
@@ -96,16 +125,21 @@ _REGISTRATION_OPEN = True
 _OTP_ONLY_PASSWORD_PREFIX = "otp-only$"
 
 
+def _is_registration_open() -> bool:
+    from . import platform_ops
+    return _REGISTRATION_OPEN and platform_ops.is_registration_open()
+
+
 def _otp_registration_allowed(conn: sqlite3.Connection) -> bool:
     # 只有密码注册或初始化能在空库中创建首个管理员。
-    return _REGISTRATION_OPEN and conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None
+    return _is_registration_open() and conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None
 
 
 def public_auth_config() -> dict[str, bool]:
     """Return only the information a browser needs to decide whether to log in."""
     with _connect_auth() as conn:
         exists = conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None
-    return {"enabled": True, "setup_required": not exists, "registration_open": _REGISTRATION_OPEN, "qq_enabled": get_settings().qq_origin is not None}
+    return {"enabled": True, "setup_required": not exists, "registration_open": _is_registration_open(), "qq_enabled": get_settings().qq_origin is not None}
 
 
 def _encode(value: bytes) -> str:
@@ -198,7 +232,7 @@ def authenticate(
     check_login_allowed(normalized, client)
     with _connect_auth() as conn:
         row = conn.execute(
-            "SELECT id, email, password_hash FROM users WHERE email = ?", (normalized,),
+            "SELECT id, email, password_hash, status FROM users WHERE email = ?", (normalized,),
         ).fetchone()
     verified = _verify_password(password, row["password_hash"] if row else _DUMMY_PASSWORD_HASH)
     if row is None or not verified:
@@ -206,6 +240,8 @@ def authenticate(
         if row is None:
             raise HTTPException(status_code=404, detail="该邮箱尚未注册")
         raise HTTPException(status_code=401, detail="密码不正确")
+    if row["status"] != "active":
+        raise HTTPException(status_code=403, detail="该账号已被停用，请联系管理员")
     _clear_login_failures(normalized, client)
     ensure_workspace(int(row["id"]))
     return _issue_token(dict(row), ttl_seconds=ttl_seconds)
@@ -248,6 +284,8 @@ def authenticate_email_code(email: str, code: str, *, ttl_seconds: int | None = 
     user = email_otp.consume_email_login_code(email, code)
     if user is None:
         raise HTTPException(401, "验证码无效或已过期，请检查后重试")
+    if user["status"] != "active":
+        raise HTTPException(status_code=403, detail="该账号已被停用，请联系管理员")
     ensure_workspace(user["id"])
     return _issue_token(dict(user), ttl_seconds=ttl_seconds)
 
@@ -256,7 +294,7 @@ def register_user(
     email: str, password: str, *, initial_only: bool = False, ttl_seconds: int | None = None,
 ) -> str:
     """创建邮箱账户并签发指定有效期的令牌，输入无效或账户冲突时返回 HTTP 错误。"""
-    if not initial_only and not _REGISTRATION_OPEN:
+    if not initial_only and not _is_registration_open():
         raise HTTPException(403, "暂未开放注册")
     normalized_email = email.strip().lower()
     if not _valid_account_email(normalized_email):
@@ -305,27 +343,30 @@ def current_user(authorization: str | None) -> dict[str, Any]:
             raise ValueError("invalid payload")
         with _connect_auth() as conn:
             user = conn.execute(
-                "SELECT id, email, password_hash, role FROM users WHERE id = ?", (data["id"],),
+                "SELECT id, email, password_hash, role, status FROM users WHERE id = ?", (data["id"],),
             ).fetchone()
             if user is None or data["email"].lower() != user["email"].lower():
                 raise ValueError("unexpected user")
             if not hmac.compare_digest(signature.encode("utf-8"), _sign(payload, user["password_hash"]).encode("ascii")):
                 raise ValueError("invalid signature")
-            token_hash = _token_hash(token)
-            # Old signed tokens remain usable until their original expiry. Register
-            # them once so that logout can revoke them too, without storing secrets.
-            if "sid" not in data:
-                conn.execute(
-                    "INSERT OR IGNORE INTO auth_sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
-                    (token_hash, user["id"], data["exp"]),
-                )
-            session = conn.execute(
-                "SELECT user_id, expires_at, revoked_at FROM auth_sessions WHERE token_hash = ?", (token_hash,),
-            ).fetchone()
-            if not session or session["user_id"] != user["id"] or session["revoked_at"] is not None or session["expires_at"] <= time.time():
-                raise ValueError("revoked or unknown session")
+            if user["status"] == "active":
+                token_hash = _token_hash(token)
+                # Old signed tokens remain usable until their original expiry. Register
+                # them once so that logout can revoke them too, without storing secrets.
+                if "sid" not in data:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO auth_sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
+                        (token_hash, user["id"], data["exp"]),
+                    )
+                session = conn.execute(
+                    "SELECT user_id, expires_at, revoked_at FROM auth_sessions WHERE token_hash = ?", (token_hash,),
+                ).fetchone()
+                if not session or session["user_id"] != user["id"] or session["revoked_at"] is not None or session["expires_at"] <= time.time():
+                    raise ValueError("revoked or unknown session")
     except (ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
         raise HTTPException(status_code=401, detail="登录状态已失效，请重新登录", headers={"WWW-Authenticate": "Bearer"}) from None
+    if user["status"] != "active":
+        raise HTTPException(status_code=403, detail="该账号已被停用，请联系管理员")
     return {"id": user["id"], "email": user["email"], "role": user["role"]}
 
 

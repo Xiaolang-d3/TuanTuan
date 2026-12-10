@@ -279,7 +279,7 @@ def consume_email_login_code(email: str, code: str) -> Row | None:
         conn.execute("BEGIN IMMEDIATE")
         user = conn.execute(
             """
-            SELECT users.id, users.email, users.password_hash, enrollment.email AS enrolled_email
+            SELECT users.id, users.email, users.password_hash, users.status, enrollment.email AS enrolled_email
             FROM users LEFT JOIN auth_email_otp_enrollments AS enrollment ON enrollment.user_id = users.id
             WHERE users.email = ?
             """,
@@ -296,7 +296,7 @@ def consume_email_login_code(email: str, code: str) -> Row | None:
         user = conn.execute(
             """
             INSERT INTO users (email, password_hash, role) VALUES (?, ?, 'user')
-            RETURNING id, email, password_hash
+            RETURNING id, email, password_hash, status
             """,
             (normalized, f"{auth._OTP_ONLY_PASSWORD_PREFIX}{secrets.token_urlsafe(32)}"),
         ).fetchone()
