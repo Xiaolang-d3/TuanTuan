@@ -425,3 +425,33 @@
   .creation-inspiration-card,
   .home-page .creation-inspiration-send { transition: none; }
 }
+
+/* 浅色首页：保留中性灰层级和原有蓝色强调，避免低对比度文字及操作图标。 */
+:root[data-theme="light"] .home-page--creation {
+  --color-text-muted: #626262;
+  --home-text-3: var(--color-text-muted);
+  --home-warn-text: #895310;
+}
+:root[data-theme="light"] .home-page--creation .creation-inspiration-card:not(.is-visual) :is(.creation-inspiration-send, .creation-inspiration-delete):not(:disabled) {
+  opacity: 1;
+}
+:root[data-theme="light"] .home-page--creation .creation-entry-model .model-pill:not(:disabled) .model-pill-caret {
+  opacity: 1;
+}
+:root[data-theme="light"] .home-page--creation .creation-entry-model .model-pill-badge {
+  background: #a65c08;
+}
+:root[data-theme="light"] .home-page--creation .home-sync-dot:not(.stale) {
+  background: var(--color-success);
+}
+
+/* 模型菜单挂载到 body，单独限定为首页打开的菜单。 */
+:root[data-theme="light"] body:has(.home-page--creation .creation-entry-model .model-pill.is-open) > .model-menu {
+  --color-text-muted: #626262;
+}
+
+/* 保留动态流光，在输入框外层提供稳定的焦点指示。 */
+:root[data-theme="light"] .home-page--creation .creation-entry-form:focus-within {
+  outline: 2px solid var(--creation-accent);
+  outline-offset: 2px;
+}
