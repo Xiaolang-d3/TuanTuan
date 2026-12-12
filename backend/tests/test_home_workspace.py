@@ -110,3 +110,14 @@ def test_single_block_failure_keeps_rest_of_workspace(api, monkeypatch):
     assert body["skills"] == {"items": [], "error": "技能目录读取失败"}
     assert body["changelog"]["error"] is None and len(body["changelog"]["items"]) == 6
     assert body["conversations"]["error"] is None
+
+
+def test_workspace_returns_skill_ids_sources_and_limits_conversations(api):
+    client, _, _ = api
+    for index in range(5):
+        client.post("/conversations", json={"title": f"测试会话 {index}"}).raise_for_status()
+    body = client.get("/home/workspace").json()
+    assert len(body["conversations"]["items"]) == 3
+    assert all("message_count" in item and "summary" in item for item in body["conversations"]["items"])
+    assert all(item["last_message_at"] for item in body["conversations"]["items"])
+    assert all(item.get("id") and item.get("source") == "内置" and item.get("user_invocable") is True for item in body["skills"]["items"])

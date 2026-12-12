@@ -1,6 +1,7 @@
 import type { HomeModelBenchmark } from "./types";
 
 export type ChartMetric = "task_cost" | "tokens_per_second";
+export type ScoreMetric = "intelligence" | "coding" | "agentic";
 export const CHART = { width: 1100, height: 590, left: 70, right: 1050, top: 60, bottom: 500 };
 export type ChartPoint = { model: HomeModelBenchmark; x: number; y: number };
 export type ChartLabel = ChartPoint & { left: number; top: number; width: number; height: number; lines: string[] };
@@ -43,13 +44,13 @@ export function makeAxis(values: number[], logarithmic: boolean) {
 
 // A frontier point offers a higher score than every cheaper (or faster) point.
 // Equal coordinates share a frontier vertex, while every model remains plotted.
-export function efficientFrontier(points: ChartPoint[], metric: ChartMetric) {
+export function efficientFrontier(points: ChartPoint[], metric: ChartMetric, scoreMetric: ScoreMetric = "intelligence") {
   const sorted = [...points].sort((a, b) => (metric === "task_cost" ? a.model[metric]! - b.model[metric]! : b.model[metric]! - a.model[metric]!)
-    || b.model.intelligence! - a.model.intelligence! || a.model.id.localeCompare(b.model.id));
+    || b.model[scoreMetric]! - a.model[scoreMetric]! || a.model.id.localeCompare(b.model.id));
   let best = -Infinity;
   return sorted.filter(point => {
-    if (point.model.intelligence! <= best) return false;
-    best = point.model.intelligence!;
+    if (point.model[scoreMetric]! <= best) return false;
+    best = point.model[scoreMetric]!;
     return true;
   });
 }
@@ -64,8 +65,8 @@ function labelLines(name: string) {
   return lines.map(line => line.length > 32 ? line.slice(0, 30) + "…" : line);
 }
 
-export function placeLabels(points: ChartPoint[], frontier: ChartPoint[], activeId?: string | null, frame = CHART, limit = 10) {
-  const strongest = [...points].sort((a, b) => b.model.intelligence! - a.model.intelligence! || a.model.id.localeCompare(b.model.id));
+export function placeLabels(points: ChartPoint[], frontier: ChartPoint[], activeId?: string | null, frame = CHART, limit = 10, scoreMetric: ScoreMetric = "intelligence") {
+  const strongest = [...points].sort((a, b) => b.model[scoreMetric]! - a.model[scoreMetric]! || a.model.id.localeCompare(b.model.id));
   const active = points.find(point => point.model.id === activeId);
   // Annotate frontier endpoints and high-scoring creators first so that
   // near-identical reasoning variants cannot consume every available label.

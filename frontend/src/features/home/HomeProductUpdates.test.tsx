@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { HomeProductUpdates } from "./HomeProductUpdates";
 import type { HomeWorkspaceResponse } from "./types";
 
@@ -32,12 +32,14 @@ describe("HomeProductUpdates", () => {
     const workspace = fixtureWorkspace();
     workspace.changelog.items = [
       { category: "智能体", text: "支持更细粒度的工具调用权限配置。", version: "v1.2.0" },
-      { category: "桌面端", text: "修复 Windows 下托盘菜单偶发失效的问题。", version: "v1.1.9" }
+      { category: "桌面端", text: "修复 Windows 下托盘菜单偶发失效的问题。", version: "Unreleased" }
     ];
     render(<HomeProductUpdates workspace={workspace} loading={false} />);
     const card = screen.getByRole("heading", { name: "更新日志精选" }).closest("section")!;
     expect(within(card).getByText("智能体")).toBeInTheDocument();
     expect(within(card).getByText("v1.2.0")).toBeInTheDocument();
+    expect(within(card).getByText("近期更新")).toBeInTheDocument();
+    expect(within(card).queryByText("Unreleased")).not.toBeInTheDocument();
     const text = within(card).getByText("支持更细粒度的工具调用权限配置。");
     expect(text).toHaveClass("home-changelog-text--clamped");
     const toggle = within(card).getAllByRole("button", { name: "展开" })[0];
@@ -88,5 +90,36 @@ describe("HomeProductUpdates", () => {
     render(<HomeProductUpdates workspace={workspace} loading={false} />);
     expect(screen.getByText("更新日志加载失败")).toBeInTheDocument();
     expect(screen.getByText("技能加载失败")).toBeInTheDocument();
+  });
+
+  it("launches a new chat directly when clicking an invocable skill card", () => {
+    const workspace = fixtureWorkspace();
+    workspace.skills.items = [
+      { id: "ppt-master", name: "PPT Master", summary: "制作演示文稿", source: "内置", user_invocable: true },
+    ];
+    const onOpenSkill = vi.fn();
+    render(<HomeProductUpdates workspace={workspace} loading={false} onOpenSkill={onOpenSkill} />);
+    const skillsCard = screen.getByRole("heading", { name: "新技能推荐" }).closest("section")!;
+    expect(within(skillsCard).getByRole("link", { name: "技能中心" })).toHaveAttribute("href", "#/skills");
+    fireEvent.click(within(skillsCard).getByRole("button", { name: /PPT Master/ }));
+    expect(onOpenSkill).toHaveBeenCalledWith("ppt-master");
+  });
+
+  it("expands and collapses all changelog entries at once", () => {
+    const workspace = fixtureWorkspace();
+    workspace.changelog.items = [
+      { category: "功能", text: "日志一内容。", version: "v1.1.0" },
+      { category: "修复", text: "日志二内容。", version: "v1.2.0" },
+    ];
+    render(<HomeProductUpdates workspace={workspace} loading={false} />);
+    const card = screen.getByRole("heading", { name: "更新日志精选" }).closest("section")!;
+    const toggleAll = within(card).getByRole("button", { name: "全部展开" });
+    fireEvent.click(toggleAll);
+    expect(within(card).getByRole("button", { name: "全部收起" })).toBeInTheDocument();
+    expect(within(card).getByText("日志一内容。")).not.toHaveClass("home-changelog-text--clamped");
+    expect(within(card).getByText("日志二内容。")).not.toHaveClass("home-changelog-text--clamped");
+    fireEvent.click(within(card).getByRole("button", { name: "全部收起" }));
+    expect(within(card).getByRole("button", { name: "全部展开" })).toBeInTheDocument();
+    expect(within(card).getByText("日志一内容。")).toHaveClass("home-changelog-text--clamped");
   });
 });

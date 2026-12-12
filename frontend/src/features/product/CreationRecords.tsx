@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, History, Image, MessageCircle, Presentation, X } from "lucide-react";
+import { ArrowRight, History, Image, MessageCircle, Presentation, Search, X } from "lucide-react";
 import { ActionButton } from "../../components/ui/ActionButton";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { creationKinds, readCreationRecords, type CreationKind, type CreationRecord, type FetchCreationJson } from "./creationRecordsApi";
@@ -44,6 +44,7 @@ export function CreationRecordsPopover({ apiBase, accessToken, fetchJson, onOpen
 
 function CreationRecords({ fetchJson, thumbnail, onOpen }: Props & { thumbnail: ImageStudioApi["thumbnail"] }) {
   const [kind, setKind] = useState<CreationKind>("chat");
+  const [query, setQuery] = useState("");
   const [offset, setOffset] = useState(0);
   const [items, setItems] = useState<CreationRecord[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -72,6 +73,7 @@ function CreationRecords({ fetchJson, thumbnail, onOpen }: Props & { thumbnail: 
 
   function filter(value: CreationKind) {
     if (value === kind) return;
+    setQuery("");
     setItems([]);
     setError(false);
     setHasMore(false);
@@ -80,12 +82,27 @@ function CreationRecords({ fetchJson, thumbnail, onOpen }: Props & { thumbnail: 
     setKind(value);
   }
 
+  const needle = query.trim().toLowerCase();
+  const visibleItems = needle ? items.filter(record => record.title.toLowerCase().includes(needle)) : items;
+
   return <div className="creation-records">
     <div className="creation-records-filters" role="group" aria-label="创作类型">
       {(Object.keys(creationKinds) as CreationKind[]).map(value =>
         <ActionButton size="sm" key={value} onClick={() => filter(value)} aria-pressed={kind === value}>{creationKinds[value]}</ActionButton>)}
     </div>
-    {items.length > 0 && <ul className="creation-records-list">{items.map(record => {
+    <label className="creation-records-search">
+      <Search size={14} aria-hidden="true" />
+      <input
+        type="search"
+        aria-label="筛选创作记录"
+        placeholder={`搜索${creationKinds[kind]}标题`}
+        maxLength={60}
+        value={query}
+        onChange={event => setQuery(event.target.value)}
+      />
+      {query && <button type="button" aria-label="清空筛选" onClick={() => setQuery("")}><X size={13} aria-hidden="true" /></button>}
+    </label>
+    {visibleItems.length > 0 && <ul className="creation-records-list">{visibleItems.map(record => {
       const Icon = icons[record.kind];
       const date = new Date(record.updated_at);
       const status = record.status ? statuses[record.status] : null;
@@ -95,8 +112,9 @@ function CreationRecords({ fetchJson, thumbnail, onOpen }: Props & { thumbnail: 
             {record.thumbnail_asset_id ? <StudioThumb id={record.thumbnail_asset_id} load={thumbnail} showPlaceholderText={false} /> : <Icon size={20} />}
           </span> : <Icon size={17} aria-hidden="true" />}
           <span className="creation-records-copy"><strong title={record.title}>{record.title}</strong>
-            {record.kind !== "chat" && <span>{creationKinds[record.kind]}{status ? ` · ${status}` : ""}
-              {!Number.isNaN(date.getTime()) && <> · <time dateTime={record.updated_at}>{formatter.format(date)}</time></>}
+            {(record.kind !== "chat" || !Number.isNaN(date.getTime())) && <span>
+              {record.kind !== "chat" ? `${creationKinds[record.kind]}${status ? ` · ${status}` : ""}` : ""}
+              {!Number.isNaN(date.getTime()) && <>{record.kind !== "chat" ? " · " : ""}<time dateTime={record.updated_at}>{formatter.format(date)}</time></>}
             </span>}
           </span>
           <ArrowRight size={16} aria-hidden="true"/>
@@ -106,7 +124,8 @@ function CreationRecords({ fetchJson, thumbnail, onOpen }: Props & { thumbnail: 
     {error ? <div className="creation-records-state"><p role="alert">暂时无法读取创作记录。</p>
       <ActionButton size="sm" onClick={() => { setPending(true); setError(false); setAttempt(value => value + 1); }}>重新加载</ActionButton></div>
       : pending ? <p className="creation-records-state" role="status">正在读取创作记录…</p>
-        : !items.length ? <p className="creation-records-state">还没有{creationKinds[kind]}记录。</p> : null}
+        : !items.length ? <p className="creation-records-state">还没有{creationKinds[kind]}记录。</p>
+          : !visibleItems.length ? <p className="creation-records-state">没有匹配的{creationKinds[kind]}记录。</p> : null}
     {hasMore && !error && <ActionButton size="sm" disabled={pending} onClick={() => {
       setPending(true);
       setOffset(previous => previous + PAGE_SIZE);

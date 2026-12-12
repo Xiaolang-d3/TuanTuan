@@ -6,6 +6,7 @@ import { useTheme } from "../features/appearance/ThemeProvider";
 import { useWeixinBot } from '../features/chat/useWeixinBot';
 import { useWeixinStatus } from '../features/chat/useWeixinStatus';
 import { ExtensionPreviewProvider } from "../features/extensions/ExtensionPreviewContext";
+import { SkillPicker } from "../features/extensions/SkillPicker";
 import { LocalCitationProvider } from "../features/chat/LocalCitation";
 import { PageLoading } from "../components/PageLoading";
 import { downloadConversationMarkdown } from "../features/chat/conversationActions";
@@ -331,7 +332,9 @@ export function App({
   }, [apiBase, accessToken, user.has_avatar, avatarEpoch]);
 
   useEffect(() => {
+    if (activeView === "dashboard") return;
     function focusComposer(event: KeyboardEvent) {
+      if (event.defaultPrevented || document.querySelector('[role="dialog"]')) return;
       const target = event.target as HTMLElement | null;
       const isTyping = target?.matches("input, textarea, select, [contenteditable='true']");
       if (event.key === "/" && !isTyping && !event.metaKey && !event.ctrlKey && !event.altKey) {
@@ -342,7 +345,7 @@ export function App({
     }
     window.addEventListener("keydown", focusComposer);
     return () => window.removeEventListener("keydown", focusComposer);
-  }, []);
+  }, [activeView, setActiveView]);
 
   const toggleSidebar = useCallback(() => {
     setSidebarCollapsed((current) => {
@@ -742,7 +745,9 @@ export function App({
               fetchJson={fetchJson}
               accountName={user.display_name?.trim() || (user.qq_only ? "QQ 用户" : userEmail.split("@")[0])}
               accountKey={userEmail}
-              creationEntry={<CreationEntry
+              creationEntry={workspace => <CreationEntry
+                workspace={workspace}
+                accountKey={userEmail}
                 draft={homeCreation.form.draft}
                 files={homeCreation.homeFiles}
                 onFiles={homeCreation.setHomeFiles}
@@ -751,6 +756,12 @@ export function App({
                 webSearchEnabled={homeCreation.form.webSearch}
                 webSearchAvailable={webSearchAvailable}
                 onWebSearchChange={enabled => homeCreation.updateForm(form => ({ ...form, webSearch: enabled }))}
+                skillPicker={<SkillPicker
+                  side="bottom"
+                  disabled={!databaseReady || conversationBusy || chatBusy}
+                  selectedSkillId={homeCreation.form.skillId}
+                  onSelectSkill={skillId => homeCreation.updateForm(form => ({ ...form, skillId }))}
+                />}
                 modelPicker={<ComposerModelPicker
                   configured={capabilities?.configured !== false}
                   currentModelName={conversationModels.currentModelName}
@@ -773,6 +784,8 @@ export function App({
                   : conversationModels.modelSelectionFeedback?.kind === "error" ? conversationModels.modelSelectionFeedback.text : undefined}
                 onOpenVideo={() => navigateRoute({ section: "video" })}
                 onOpenSkills={() => navigateRoute({ section: "skills" })}
+                onOpenWorks={() => navigateRoute({ section: "works" })}
+                onOpenLibrary={() => navigateRoute({ section: "files" })}
                 voiceInput={voiceInput}
                 ready={databaseReady && !conversationModels.modelProfileUnavailable}
                 busy={conversationBusy || chatBusy || conversationModels.modelSelectionBusy}
@@ -782,6 +795,7 @@ export function App({
               onOpenTask={openTask}
               onOpenTaskCenter={() => openTasks?.()}
               onOpenLibrarySource={openLibrarySource}
+              onOpenSkill={skillId => homeCreation.openNewChatDraft("", "已选择技能，填写任务后发送", skillId)}
               weixinLive={weixinBot ? { connected: weixinBot.connected, unread_count: weixinBot.unread_count } : null}
             />
           </Suspense>
