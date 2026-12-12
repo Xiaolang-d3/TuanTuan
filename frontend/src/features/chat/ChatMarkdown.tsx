@@ -1,8 +1,9 @@
-import { Children, createContext, isValidElement, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import { Children, createContext, isValidElement, memo, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, ChevronUp, Code2, Copy, Download, ExternalLink, Eye, GitCompareArrows, WrapText } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ChevronUp, Code2, Copy, Download, ExternalLink, Eye, GitCompareArrows, WrapText } from "lucide-react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { webSourceLabel } from "./webSourceLabel";
 import { remarkLocalCitations } from "./remark-local-citations";
 import { remarkMathExpressions } from "./remark-math-expressions";
 import { LocalCitation, LocalCitationContext } from "./LocalCitation";
@@ -77,7 +78,8 @@ export function SourceFavicon({ domain, title }: { domain: string; title: string
   return <span className="web-source-icon" aria-hidden="true">{letter}</span>;
 }
 
-function canonicalCitationUrl(value: string): string {
+/** 将来源网址转换为匹配键，忽略片段和路径末尾的斜杠，保留查询参数。 */
+export function canonicalCitationUrl(value: string): string {
   try {
     const parsed = new URL(value.trim());
     const path = parsed.pathname.replace(/\/+$/, "");
@@ -105,6 +107,7 @@ function CitationLink({
   children?: ReactNode;
   onOpenSource?: (index: number) => void;
 }) {
+  const previewId = useId();
   const anchorRef = useRef<HTMLAnchorElement>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [popoverRect, setPopoverRect] = useState<{ left: number; top: number; bottom: number; width: number } | null>(null);
@@ -122,29 +125,34 @@ function CitationLink({
       setPopoverRect(null);
     }
     document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onScroll);
     window.addEventListener("scroll", onScroll, { capture: true, passive: true });
     return () => {
       document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onScroll);
       window.removeEventListener("scroll", onScroll, true);
     };
   }, [popoverRect]);
 
-  const label = childrenToText(children);
-  if (!href || !/^https?:\/\//i.test(href)) {
+  const url = href && /^https?:\/\//i.test(href) ? canonicalCitationUrl(href) : "";
+  const index = url ? sources.findIndex(source => canonicalCitationUrl(source.url) === url) : -1;
+  if (index < 0) {
     return <a href={href} target="_blank" rel="noreferrer">{children}</a>;
   }
-  const index = sources.findIndex((source) => canonicalCitationUrl(source.url) === canonicalCitationUrl(href));
-  if (sources.length && index < 0) {
-    return <a href={href} target="_blank" rel="noreferrer">{children}</a>;
-  }
-  const source = index >= 0 ? sources[index] : undefined;
-  const title = source?.title || label || href;
-  const domain = sourceDomain(source ?? { title, url: href });
-  const letter = (domain || title).slice(0, 1).toUpperCase();
-  const citationNo = index >= 0 ? index + 1 : null;
-  const rawExcerpt = (source?.snippet || source?.content || "").replace(/\s+/g, " ").trim();
+  const source = sources[index];
+  const title = source.title || childrenToText(children) || source.url;
+  const domain = sourceDomain(source);
+  const citationNo = index + 1;
+  const rawExcerpt = popoverRect ? (source.snippet?.trim() || source.content || "").replace(/\s+/g, " ").trim() : "";
   const excerpt = rawExcerpt.length > 220 ? `${rawExcerpt.slice(0, 220)}…` : rawExcerpt;
-  const published = formatPublishedDate(source?.published_at);
+  const published = formatPublishedDate(source.published_at);
+
+  function openDetails() {
+    // 详情面板从当前焦点记录返回位置，浮层中的按钮会随预览一起卸载。
+    anchorRef.current?.focus({ preventScroll: true });
+    setPopoverRect(null);
+    onOpenSource?.(index);
+  }
 
   function cancelClose() {
     if (closeTimerRef.current) {
@@ -167,11 +175,11 @@ function CitationLink({
     setPopoverRect({ left: rect.left, top: rect.top, bottom: rect.bottom, width: rect.width });
   }
 
-  const popoverHalf = 160;
+  const popoverHalf = popoverRect ? Math.min(160, window.innerWidth / 2 - 12) : 0;
   const clampedLeft = popoverRect
-    ? Math.min(Math.max(popoverRect.left + popoverRect.width / 2, popoverHalf + 12), Math.max(popoverHalf + 12, window.innerWidth - popoverHalf - 12))
+    ? Math.min(Math.max(popoverRect.left + popoverRect.width / 2, popoverHalf + 12), window.innerWidth - popoverHalf - 12)
     : 0;
-  const placement = popoverRect && popoverRect.top < 156 ? "below" : "above";
+  const placement = popoverRect && popoverRect.top < window.innerHeight - popoverRect.bottom ? "below" : "above";
   const popoverTop = popoverRect ? (placement === "above" ? popoverRect.top - 8 : popoverRect.bottom + 8) : 0;
 
   return (
@@ -182,46 +190,42 @@ function CitationLink({
         href={href}
         target="_blank"
         rel="noreferrer"
-        aria-label={citationNo ? `来源 ${citationNo}：${title}` : `来源：${title}`}
+        aria-label={`来源 ${citationNo}：${title}`}
+        aria-describedby={popoverRect ? previewId : undefined}
         onMouseEnter={() => openPreview(true)}
         onMouseLeave={scheduleClose}
         onFocus={() => openPreview(false)}
         onBlur={scheduleClose}
-        onClick={citationNo && onOpenSource ? (event) => {
+        onClick={onOpenSource ? (event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           event.preventDefault();
-          setPopoverRect(null);
-          event.currentTarget.focus({ preventScroll: true });
-          onOpenSource(index);
+          openDetails();
         } : undefined}
       >
-        <span className="md-citation-badge">{citationNo ?? letter}</span>
+        <span className="md-citation-badge">{citationNo}</span>
         <span className="sr-only">{title} {domain}</span>
       </a>
       {popoverRect ? createPortal(
         <div
           className="md-citation-popover"
-          role="tooltip"
           data-placement={placement}
           style={{ left: `${clampedLeft}px`, top: `${popoverTop}px` }}
           onMouseEnter={cancelClose}
           onMouseLeave={scheduleClose}
         >
-          <div className="md-citation-popover-meta">
-            <SourceFavicon domain={domain} title={title} />
-            <span className="md-citation-popover-domain">{domain.replace(/^www\./i, "")}</span>
-            {published ? <span className="md-citation-popover-date">{published}</span> : null}
+          <div className="md-citation-popover-copy" id={previewId} role="tooltip">
+            <div className="md-citation-popover-meta">
+              <SourceFavicon domain={domain} title={title} />
+              <span className="md-citation-popover-domain">{domain.replace(/^www\./i, "")}</span>
+              <span className="md-citation-kind">{webSourceLabel(source)}</span>
+              {published ? <span className="md-citation-popover-date">{published}</span> : null}
+            </div>
+            <strong className="md-citation-popover-title">{title}</strong>
+            {excerpt ? <p className="md-citation-popover-excerpt">{excerpt}</p> : null}
           </div>
-          <strong className="md-citation-popover-title">{title}</strong>
-          {excerpt ? <p className="md-citation-popover-excerpt">{excerpt}</p> : null}
           <div className="md-citation-popover-actions">
-            {citationNo && onOpenSource ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setPopoverRect(null);
-                  onOpenSource(index);
-                }}
-              >
+            {onOpenSource ? (
+              <button type="button" onClick={openDetails}>
                 查看完整来源
               </button>
             ) : (
@@ -239,7 +243,7 @@ function CitationLink({
 }
 
 export type MarkdownImageLoader = (src: string, signal: AbortSignal) => Promise<Blob>;
-const MarkdownRenderContext = createContext<{ sources: WebSource[]; localEvidence: LocalEvidence[]; streaming: boolean; onOpenSource?: (index: number) => void; imageLoader?: MarkdownImageLoader; allowRemoteImages?: boolean }>({
+const MarkdownRenderContext = createContext<{ sources: WebSource[]; localEvidence: LocalEvidence[]; streaming: boolean; shopping?: boolean; onOpenSource?: (index: number) => void; imageLoader?: MarkdownImageLoader; allowRemoteImages?: boolean }>({
   sources: [],
   localEvidence: [],
   streaming: false
@@ -277,7 +281,7 @@ function MarkdownCodeRenderer({
   node: _node,
   ...props
 }: ComponentPropsWithoutRef<"code"> & ExtraProps) {
-  const { streaming } = useContext(MarkdownRenderContext);
+  const { sources, onOpenSource, streaming } = useContext(MarkdownRenderContext);
   const lang = codeLanguage(className);
   if (lang === "mermaid") {
     const source = childrenToText(children);
@@ -289,7 +293,37 @@ function MarkdownCodeRenderer({
     return <ChatWorkspaceChart source={childrenToText(children)} streaming={streaming} />;
   }
   if (lang === "cards") {
-    return <ChatWorkspaceCards source={childrenToText(children)} streaming={streaming} />;
+    return <ChatWorkspaceCards
+      source={childrenToText(children)}
+      streaming={streaming}
+      renderSourceTitle={(item) => {
+        if (!item.sourceUrl) return null;
+        const url = canonicalCitationUrl(item.sourceUrl);
+        const index = sources.findIndex((source) => canonicalCitationUrl(source.url) === url);
+        if (index < 0) return null;
+        const source = sources[index];
+        const published = formatPublishedDate(source.published_at);
+        const name = `来源 ${index + 1}：${item.title}，${sourceDomain(source)}`;
+        const label = <>
+          <span className="chat-source-excerpt-number">{index + 1}</span>
+          <span>
+            <span className="chat-source-excerpt-heading">{item.title}</span>
+            <small>
+              <span>{webSourceLabel(source)}</span>
+              <span>{sourceDomain(source).replace(/^www\./i, "")}</span>
+              {published ? <span>{published}</span> : null}
+            </small>
+          </span>
+          {onOpenSource ? <ChevronRight size={16} aria-hidden="true" /> : <ExternalLink size={15} aria-hidden="true" />}
+        </>;
+        return onOpenSource
+          ? <button type="button" aria-label={name} className="chat-source-excerpt-title" onClick={(event) => {
+            event.currentTarget.focus({ preventScroll: true });
+            onOpenSource(index);
+          }}>{label}</button>
+          : <a aria-label={name} className="chat-source-excerpt-title" href={source.url} target="_blank" rel="noreferrer">{label}</a>;
+      }}
+    />;
   }
   if (lang === "choices" || lang === "options") {
     return <ChatWorkspaceChoices source={childrenToText(children)} streaming={streaming} />;
@@ -477,8 +511,17 @@ function MarkdownPreRenderer({
 }
 
 function MarkdownTableRenderer({ node: _node, ...props }: ComponentPropsWithoutRef<"table"> & ExtraProps) {
-  const { streaming } = useContext(MarkdownRenderContext);
-  return <MarkdownTable streaming={streaming} {...props} />;
+  const { streaming, shopping } = useContext(MarkdownRenderContext);
+  if (!shopping || !childrenToText(props.children).trimStart().startsWith("比较项")) {
+    return <MarkdownTable streaming={streaming} {...props} />;
+  }
+  return <details className="web-compare web-compare-grounded">
+    <summary>
+      <span><GitCompareArrows size={16} aria-hidden="true" />比较关键差异</span>
+      <ChevronDown className="web-compare-chevron" size={15} aria-hidden="true" />
+    </summary>
+    <MarkdownTable aria-label="商品关键差异" {...props} />
+  </details>;
 }
 
 const MARKDOWN_COMPONENTS: Components = {
@@ -621,7 +664,8 @@ export const MarkdownContent = memo(function MarkdownContent({
   streaming = false,
   onOpenSource,
   imageLoader,
-  allowRemoteImages = true
+  allowRemoteImages = true,
+  shopping = false
 }: {
   children: string;
   sources?: WebSource[];
@@ -630,14 +674,15 @@ export const MarkdownContent = memo(function MarkdownContent({
   onOpenSource?: (index: number) => void;
   imageLoader?: MarkdownImageLoader;
   allowRemoteImages?: boolean;
+  shopping?: boolean;
 }) {
   const renderContext = useMemo(
-    () => ({ sources, localEvidence, streaming, onOpenSource, imageLoader, allowRemoteImages }),
-    [sources, localEvidence, streaming, onOpenSource, imageLoader, allowRemoteImages]
+    () => ({ sources, localEvidence, streaming, onOpenSource, imageLoader, allowRemoteImages, shopping }),
+    [sources, localEvidence, streaming, onOpenSource, imageLoader, allowRemoteImages, shopping]
   );
   const blocks = useMemo(() => (streaming ? splitStreamingMarkdownBlocks(children) : [children]), [children, streaming]);
   return (
-    <div className="message-markdown">
+    <div className={shopping ? "message-markdown shopping-answer" : "message-markdown"}>
       <MarkdownRenderContext.Provider value={renderContext}>
         {blocks.map((block, index) => (
           <MarkdownBlock key={index} content={block} />
