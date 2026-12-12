@@ -209,6 +209,8 @@ class HomeWorkspaceConversation(BaseModel):
     title: str
     last_message_at: str | None = None
     task_status: str = "active"
+    message_count: int = 0
+    summary: str = ""
 
 
 class HomeWorkspaceJob(BaseModel):
