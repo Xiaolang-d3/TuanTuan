@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import contextvars
 from datetime import datetime, timezone
 from typing import Any
 
@@ -27,6 +29,14 @@ _WORKSPACE_JOBS_LIMIT = 5
 _WORKSPACE_LIBRARY_LIMIT = 3
 _WORKSPACE_SKILLS_LIMIT = 3
 _WORKSPACE_CHANGELOG_LIMIT = 6
+
+_SKILL_SOURCE_LABELS = {
+    "builtin": "内置",
+    "user": "自定义",
+    "github": "社区",
+}
+
+_WORKSPACE_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="home-ws")
 
 
 def _block(loader) -> HomeWorkspaceBlock:
@@ -83,17 +93,20 @@ def _workspace_weixin() -> HomeWorkspaceWeixin:
 def _home_workspace_snapshot() -> dict[str, Any]:
     context = ExtensionContext.current()
 
-    conversations = _block(lambda: [
-        {
-            "id": item["id"],
-            "title": item.get("title") or "新对话",
-            "last_message_at": item.get("last_message_at"),
-            "task_status": item.get("task_status") or "active",
-        }
-        for item in list_conversations()[:_WORKSPACE_CONVERSATION_LIMIT]
-    ])
+    def load_conversations() -> list[dict[str, Any]]:
+        return [
+            {
+                "id": item["id"],
+                "title": item.get("title") or "新对话",
+                "last_message_at": item.get("last_message_at") or item.get("updated_at"),
+                "task_status": item.get("task_status") or "active",
+                "message_count": int(item.get("message_count") or 0),
+                "summary": str(item.get("summary") or "").strip()[:120],
+            }
+            for item in list_conversations(limit=_WORKSPACE_CONVERSATION_LIMIT, include_project_context=False)
+        ]
 
-    def load_skills():
+    def load_skills() -> list[dict[str, Any]]:
         from ..extensions.skills import SkillService
 
         items = SkillService().list(context, enabled_only=True)
@@ -101,25 +114,35 @@ def _home_workspace_snapshot() -> dict[str, Any]:
         for item in reversed(items[-_WORKSPACE_SKILLS_LIMIT:]):
             description = (item.get("description") or "").strip().splitlines()
             result.append({
+                "id": item.get("id") or "",
                 "name": item.get("name") or "未命名技能",
                 "summary": (description[0] if description else "")[:80],
-                "source": "",
+                "source": _SKILL_SOURCE_LABELS.get(item.get("source") or "", ""),
+                "user_invocable": item.get("user_invocable", True) is not False,
             })
         return result
 
-    library_recent = _block(lambda: [
-        {"id": item["id"], "title": item.get("title") or "资料", "kind": item.get("source_kind") or "upload", "created_at": item.get("created_at") or ""}
-        for item in list_sources(limit=_WORKSPACE_LIBRARY_LIMIT)
-    ])
+    def load_library() -> list[dict[str, Any]]:
+        return [
+            {"id": item["id"], "title": item.get("title") or "资料", "kind": item.get("source_kind") or "upload", "created_at": item.get("created_at") or ""}
+            for item in list_sources(limit=_WORKSPACE_LIBRARY_LIMIT)
+        ]
+
+    # 独立聚合各工作区区块：通过 copy_context 保留请求工作区上下文并并发读取，避免串行放大首屏延迟。
+    conversations_future = _WORKSPACE_EXECUTOR.submit(contextvars.copy_context().run, _block, load_conversations)
+    jobs_future = _WORKSPACE_EXECUTOR.submit(contextvars.copy_context().run, _workspace_jobs, context)
+    weixin_future = _WORKSPACE_EXECUTOR.submit(contextvars.copy_context().run, _workspace_weixin)
+    skills_future = _WORKSPACE_EXECUTOR.submit(contextvars.copy_context().run, _block, load_skills)
+    library_future = _WORKSPACE_EXECUTOR.submit(contextvars.copy_context().run, _block, load_library)
 
     payload = HomeWorkspaceResponse(
         generated_at=datetime.now(timezone.utc).isoformat(),
-        conversations=conversations,
-        jobs=_workspace_jobs(context),
-        weixin=_workspace_weixin(),
+        conversations=conversations_future.result(),
+        jobs=jobs_future.result(),
+        weixin=weixin_future.result(),
         changelog=_block(lambda: [dict(item) for item in HIGHLIGHTS[:_WORKSPACE_CHANGELOG_LIMIT]]),
-        skills=_block(load_skills),
-        library_recent=library_recent,
+        skills=skills_future.result(),
+        library_recent=library_future.result(),
     )
     return payload.model_dump()
 
