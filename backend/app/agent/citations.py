@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import json
 import re
+from html import unescape
 from typing import Literal
 from urllib.parse import quote, urlsplit, urlunsplit
 
+from markdown_it import MarkdownIt
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..domain import AgentMessage, ModelResponse
@@ -14,6 +16,17 @@ from ..domain import AgentMessage, ModelResponse
 _LINK = re.compile(r"\[(?:\\.|[^\]\\])*\]\(\s*(?P<url><?https?://(?:\\.|[^\s()<>\\]|\([^\s()]*\))+>?)\s*\)")
 _PERCENT = re.compile(r"%[0-9a-fA-F]{2}")
 _WEB_REFERENCE = re.compile(r"\[\[web:(W[0-9]+)\]\]")
+_SOFT_WEB_REF_TOKEN = re.compile(
+    r"\[\[web:\s*(?P<multi>W\d+(?:\s*[,，、]\s*W\d+)*)\s*\]\]"
+    r"|\[(?:web:\s*|来源\s*)?(?P<single>W\d+(?:\s*[,，、]\s*W\d+)*)\](?!\()"
+)
+_MARKDOWN = MarkdownIt("commonmark", {"html": False})
+_WEB_LINE_PARTS = re.compile(
+    r"(?P<code>`+[^`\n]*`+)|" + _LINK.pattern
+    + r"|(?P<bare>(?:https?://|(?<![:\w])//|www\.)[^\s<>()\[\]`\u3000-\u303f\uff01-\uff65]+)",
+    re.IGNORECASE,
+)
+_FENCE_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _FACT_CHECK_REQUEST = re.compile(
     r"核实|核查|查证|事实核对|验证真假|辨别真假|fact[- ]check|verify\b|check whether",
     re.IGNORECASE,
@@ -70,6 +83,141 @@ def render_web_references(content: str, sources: dict[str, str]) -> str:
         return f"[来源](<{destination}>)"
 
     return _WEB_REFERENCE.sub(render, content)
+
+
+def _normalize_web_ref_segment(segment: str, sources: dict[str, str]) -> str:
+    def replace(match: re.Match[str]) -> str:
+        raw_ids = match.group("multi") or match.group("single") or ""
+        ids = re.findall(r"W\d+", raw_ids)
+        if not ids:
+            return match.group(0)
+        if match.group("multi") is not None:
+            if len(ids) == 1 and ids[0] not in sources:
+                return f"[[web:{ids[0]}]]"
+            valid = [item for item in ids if item in sources]
+            return "".join(f"[[web:{item}]]" for item in valid) if valid else match.group(0)
+        valid = [item for item in ids if item in sources]
+        if len(valid) != len(ids):
+            return match.group(0)
+        return "".join(f"[[web:{item}]]" for item in valid)
+
+    # 跳过现有 Markdown 链接与行内代码，避免破坏已有语法或代码示例。
+    protected = re.compile(r"`+[^`\n]*`+|\[(?:\\.|[^\]\\])*\]\(\s*<?https?://(?:\\.|[^\s()<>\\]|\([^\s()]*\))+>?\s*\)")
+    parts: list[str] = []
+    pos = 0
+    for token in protected.finditer(content := segment):
+        if token.start() > pos:
+            parts.append(_SOFT_WEB_REF_TOKEN.sub(replace, content[pos:token.start()]))
+        parts.append(token.group(0))
+        pos = token.end()
+    if pos < len(content):
+        parts.append(_SOFT_WEB_REF_TOKEN.sub(replace, content[pos:]))
+    return "".join(parts)
+
+
+def normalize_web_citations(content: str, sources: dict[str, str]) -> str:
+    """将 [W1]、[web:W1]、[[web: W1]] 等常见微偏引用规整为标准 [[web:W1]]（跳过代码块）。"""
+    if not sources or not content:
+        return content
+    lines = content.splitlines(keepends=True)
+    out: list[str] = []
+    fence: str | None = None
+    for line in lines:
+        stripped = line.rstrip("\r\n")
+        match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", stripped)
+        if fence:
+            out.append(line)
+            if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
+                fence = None
+            continue
+        if match:
+            fence = match[1]
+            out.append(line)
+            continue
+        if stripped.startswith(("    ", "\t")):
+            out.append(line)
+            continue
+        out.append(_normalize_web_ref_segment(line, sources))
+    return "".join(out)
+
+
+def _filter_web_link_line(line: str, allowed: set[str]) -> str:
+    def sanitize(match: re.Match[str]) -> str:
+        if match.group("code"):
+            return match.group(0)
+        url = match.group("url")
+        if url:
+            if canonical_url(unescape(url)) in allowed:
+                return match.group(0)
+            label = match.group(0).split("](", 1)[0][1:]
+            return _WEB_LINE_PARTS.sub(sanitize, label)
+        return "（链接已省略）"
+
+    line = _WEB_LINE_PARTS.sub(sanitize, line)
+    # 多行 Markdown 链接的目标可能单独一行，仍需要识别被实体编码的 URL。
+    if "&" in line:
+        decoded = unescape(line)
+        if decoded != line:
+            filtered = _WEB_LINE_PARTS.sub(sanitize, decoded)
+            if filtered != decoded:
+                line = filtered
+    if not ("[" in line or "<" in line):
+        return line
+    # Markdown 解析器可识别带实体、角括号和引用定义的链接，防止只按字符串判断时漏掉它们。
+    env: dict = {}
+    links = {
+        canonical_url(unescape(token.attrGet("href") or ""))
+        for block in _MARKDOWN.parse(line, env) for token in block.children or []
+        if token.type == "link_open"
+    }
+    links.update(canonical_url(unescape(item["href"])) for item in env.get("references", {}).values())
+    if links - allowed:
+        return re.sub(r"[\[\]<>]", r"\\\g<0>", line)
+    return line
+
+
+class StreamingWebCitationBuffer:
+    """按完整行校验链接，分片中的半个地址不会提前成为可点击链接。"""
+
+    def __init__(self, sources: dict[str, str]) -> None:
+        self._sources = sources
+        self._allowed = {canonical_url(url) for url in sources.values()}
+        self._buffer = ""
+        self._fence = ""
+
+    def push(self, delta: str) -> str:
+        """累积模型分片，并返回可立即展示的完整行。"""
+        self._buffer += delta
+        ready, newline, self._buffer = self._buffer.rpartition("\n")
+        return self._render_lines(ready + newline) if newline else ""
+
+    def flush(self) -> str:
+        """在模型完成后校验并返回剩余文本。"""
+        rest, self._buffer = self._buffer, ""
+        return self._render_lines(rest)
+
+    def _render_lines(self, text: str) -> str:
+        out: list[str] = []
+        for line in text.splitlines(keepends=True):
+            fence = _FENCE_LINE.match(line.rstrip("\r\n"))
+            if self._fence:
+                out.append(line)
+                if fence and fence[1].startswith(self._fence) and not fence[2].strip():
+                    self._fence = ""
+                continue
+            if fence and (fence[1][0] == "~" or "`" not in fence[2]):
+                self._fence = fence[1]
+                out.append(line)
+                continue
+            safe_line = _filter_web_link_line(line, self._allowed)
+            out.append(render_web_references(normalize_web_citations(safe_line, self._sources), self._sources))
+        return "".join(out)
+
+
+def render_light_web_answer(content: str, sources: dict[str, str]) -> str:
+    """以流式输出相同的引用规则生成轻量联网终稿。"""
+    buffer = StreamingWebCitationBuffer(sources)
+    return buffer.push(content) + buffer.flush()
 
 
 def evidence_cards(messages: list[AgentMessage], draft: str) -> list[dict]:

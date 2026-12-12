@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from http.client import RemoteDisconnected
 from typing import Any, ClassVar, Iterable
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from ..version import USER_AGENT
@@ -179,6 +179,29 @@ async def filter_public_source_urls(urls: Iterable[str]) -> set[str]:
 async def is_public_source_url_async(value: str) -> bool:
     """Validate asynchronously that a single URL targets a public HTTP(S) host."""
     return value in await filter_public_source_urls((value,))
+
+
+def deduplicate_sources(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按已验证网址合并搜索结果，保留首次排名和信息更完整的原始记录。"""
+    def quality(source: dict[str, Any]) -> tuple[bool, bool, float, int]:
+        score = source.get("score")
+        return (
+            bool(source.get("content")), bool(source.get("snippet")),
+            score if isinstance(score, (int, float)) else 0.5,
+            len(source.get("content") or "") + len(source.get("snippet") or ""),
+        )
+
+    selected = {}
+    for source in sources:
+        url = urlsplit(source["url"])
+        # 仅从比较键移除跟踪参数和普通锚点，保留商品规格、哈希路由及原始抓取链接。
+        query = tuple((name, value) for name, value in parse_qsl(url.query, keep_blank_values=True)
+                      if not name.lower().startswith("utm_") and name.lower() not in {"gclid", "fbclid"})
+        route = url.fragment if "/" in url.fragment or "=" in url.fragment else ""
+        key = (url.scheme, url.netloc.lower(), url.path.rstrip("/"), query, route)
+        if key not in selected or quality(source) > quality(selected[key]):
+            selected[key] = source
+    return list(selected.values())
 
 
 def build_evidence_bundle(
