@@ -26,6 +26,28 @@ function view(props: Partial<Parameters<typeof HomeWorkspaceBar>[0]> = {}) {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("HomeWorkspaceBar", () => {
+  it("keeps a new conversation and library reachable with an empty compact workspace", () => {
+    const onOpenTaskCenter = vi.fn();
+    view({ condensed: true, workspace: fixtureWorkspace(), onOpenTaskCenter });
+    expect(screen.getByRole("link", { name: "开始一个新会话" })).toHaveAttribute("href", "#/chat");
+    expect(screen.getByRole("link", { name: /资料库/ })).toHaveAttribute("href", "#/files");
+    fireEvent.click(screen.getByRole("button", { name: /任务中心/ }));
+    expect(onOpenTaskCenter).toHaveBeenCalledOnce();
+  });
+  it("shows the latest two chats, pending count and exact file in the compact view", () => {
+    const workspace = fixtureWorkspace();
+    workspace.conversations.items = [1, 2, 3].map(id => ({ id, title: `会话 ${id}`, last_message_at: null, task_status: "" }));
+    workspace.jobs.pending_confirmations = [{ id: "j1", kind: "review", display_title: "审核", status: "waiting_user", created_at: null }];
+    workspace.library_recent.items = [{ id: 7, title: "架构笔记", kind: "note", created_at: null }];
+    const onOpenLibrarySource = vi.fn();
+    view({ condensed: true, workspace, onOpenLibrarySource });
+    expect(screen.getByText("会话 2").closest("a")).toHaveAttribute("href", "#/chat/2");
+    expect(screen.queryByText("会话 3")).toBeNull();
+    expect(screen.getByText("1 项待确认")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /架构笔记/ }));
+    expect(onOpenLibrarySource).toHaveBeenCalledWith(7);
+  });
+
   it("shows skeletons while the first workspace response is loading", () => {
     view({ loading: true });
     expect(screen.getByRole("status", { name: "工作区加载中" })).toBeInTheDocument();
@@ -128,5 +150,38 @@ describe("HomeWorkspaceBar", () => {
     view({ workspace, loading: true });
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /周报整理/ })).toBeInTheDocument();
+  });
+
+  it("localizes status chips, exposes view-all links, and renders a compact banner when weixin is disconnected", () => {
+    const workspace = fixtureWorkspace();
+    workspace.conversations.items = [{ id: 1, title: "周报整理", last_message_at: null, task_status: "active" }];
+    workspace.jobs.running = [{ id: "j1", kind: "task", display_title: "整理资料", status: "running", created_at: null }];
+    workspace.library_recent.items = [{ id: 9, title: "需求文档", kind: "upload", created_at: null }];
+    const onOpenTaskCenter = vi.fn();
+    const { container } = view({ workspace, onOpenTaskCenter });
+    expect(screen.queryByText("active")).not.toBeInTheDocument();
+    expect(screen.queryByText("running")).not.toBeInTheDocument();
+    expect(screen.queryByText("upload")).not.toBeInTheDocument();
+    expect(screen.getAllByText("进行中")).toHaveLength(2);
+    expect(screen.getByText("上传文件")).toBeInTheDocument();
+
+    const conversationsCard = screen.getByRole("heading", { name: "最近会话" }).closest("section")!;
+    expect(within(conversationsCard).getByRole("link", { name: "查看全部" })).toHaveAttribute("href", "#/chat");
+    const libraryCard = screen.getByRole("heading", { name: "资料库最近" }).closest("section")!;
+    expect(within(libraryCard).getByRole("link", { name: "查看全部" })).toHaveAttribute("href", "#/files");
+    fireEvent.click(screen.getByRole("button", { name: "任务中心" }));
+    expect(onOpenTaskCenter).toHaveBeenCalledOnce();
+    expect(container.querySelector(".home-weixin-inline")).toBeInTheDocument();
+  });
+
+  it("displays message count badges and summary tooltips on recent conversations", () => {
+    const workspace = fixtureWorkspace();
+    workspace.conversations.items = [
+      { id: 1, title: "代码性能优化", last_message_at: null, task_status: "active", message_count: 6, summary: "首屏加载与并发优化" },
+    ];
+    view({ workspace });
+    const link = screen.getByRole("link", { name: /代码性能优化/ });
+    expect(link).toHaveAttribute("title", "代码性能优化 — 首屏加载与并发优化");
+    expect(within(link).getByText("6 条")).toBeInTheDocument();
   });
 });

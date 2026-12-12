@@ -1,7 +1,19 @@
 import type { MouseEventHandler } from "react";
-import { Newspaper } from "lucide-react";
+import { FolderPlus, Newspaper, Sparkles } from "lucide-react";
 import { validWebUrl } from "./HomeFeedCards";
-import type { HomeCuration } from "./types";
+import type { HomeCuration, HomeCurationItem, HomeReadableItem } from "./types";
+
+function curationReadable(item: HomeCurationItem): HomeReadableItem {
+  return {
+    kind: "article",
+    id: item.id,
+    title: item.title,
+    summary: [item.summary, item.why_it_matters ? `为什么值得看：${item.why_it_matters}` : ""].filter(Boolean).join("\n"),
+    url: item.url,
+    source: item.source,
+    published_at: item.published_at || null,
+  };
+}
 
 type HomeCurationCardProps = {
   curation?: HomeCuration;
@@ -9,9 +21,11 @@ type HomeCurationCardProps = {
   now: Date;
   onRegenerate: () => void;
   onOpenInterest: MouseEventHandler<HTMLButtonElement>;
+  onAnalyze?: (item: HomeReadableItem) => void;
+  onSaveToLibrary?: (item: HomeReadableItem, trigger: HTMLButtonElement) => void;
 };
 
-export function HomeCurationCard({ curation, loading, now, onRegenerate, onOpenInterest }: HomeCurationCardProps) {
+export function HomeCurationCard({ curation, loading, now, onRegenerate, onOpenInterest, onAnalyze, onSaveToLibrary }: HomeCurationCardProps) {
   if (!curation) return loading ? <section className="home-module home-curation" aria-label="今日值得看"><div className="home-skeleton-list" role="status" aria-label="资讯精选加载中"><div className="home-skeleton-card"><div className="home-skeleton home-skeleton-line" /><div className="home-skeleton home-skeleton-line short" /></div></div></section> : null;
   const needsSettings = curation.status === "disabled" || curation.status === "unconfigured";
   const generating = curation.status === "generating";
@@ -35,13 +49,24 @@ export function HomeCurationCard({ curation, loading, now, onRegenerate, onOpenI
     {curation.status === "stale" && <p className="home-digest-status">筛选方向、范围或兴趣有更新，可重新筛选模型相关资讯。</p>}
     {(!generating || curation.items.length > 0) && curation.warnings.map((warning, index) => <p className="home-digest-warning" key={`${index}:${warning}`}>{warning}</p>)}
     {!needsSettings && <div className="home-curation-message"><button className="home-btn" type="button" disabled={generating} onClick={onRegenerate}>重新筛选</button><span>重新筛选会产生新的搜索和模型请求。</span></div>}
-    <div className="home-curation-items">{curation.items.map((item) => <article className="home-curation-item" key={item.id}>
-      <h3>{validWebUrl(item.url) ? <a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> : item.title}</h3>
-      <p>{item.summary}</p>
-      <p className="home-curation-why"><b>为什么值得看</b><span>{item.why_it_matters}</span></p>
-      <div className="home-curation-meta"><span>{item.source}</span><span>发布：<time dateTime={item.published_at || undefined}>{item.published_at || "时间未提供"}</time></span><span>事件：<time dateTime={item.event_date || undefined}>{item.event_date || "时间未提供"}</time></span></div>
-      <details><summary>可信度与依据</summary><p>可信度：{item.confidence === "high" ? "高" : "中"}</p><p>{item.evidence}</p></details>
-    </article>)}</div>
+    <div className="home-curation-items">{curation.items.map((item) => {
+      const readable = curationReadable(item);
+      return <article className="home-curation-item" key={item.id}>
+        <h3>{validWebUrl(item.url) ? <a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> : item.title}</h3>
+        <p>{item.summary}</p>
+        <p className="home-curation-why"><b>为什么值得看</b><span>{item.why_it_matters}</span></p>
+        <div className="home-curation-meta">
+          <span>{item.source}</span>
+          <span>发布：<time dateTime={item.published_at || undefined}>{item.published_at || "时间未提供"}</time></span>
+          <span>事件：<time dateTime={item.event_date || undefined}>{item.event_date || "时间未提供"}</time></span>
+          {(onAnalyze || onSaveToLibrary) && <div className="home-curation-actions">
+            {onAnalyze && <button className="home-act home-analyze" type="button" aria-label={`交给 AI 分析：${item.title}`} onClick={() => onAnalyze(readable)}><Sparkles size={13} />AI 解读</button>}
+            {onSaveToLibrary && <button className="home-act" type="button" aria-label={`存入文件库：${item.title}`} onClick={(event) => onSaveToLibrary(readable, event.currentTarget)}><FolderPlus size={13} />存入文件库</button>}
+          </div>}
+        </div>
+        <details><summary>可信度与依据</summary><p>可信度：{item.confidence === "high" ? "高" : "中"}</p><p>{item.evidence}</p></details>
+      </article>;
+    })}</div>
     {(!generating || curation.items.length > 0) && (curation.model_name || curation.generated_at) && <div className="home-digest-foot"><span>{curation.model_name ? `由 ${curation.model_name} 筛选` : "候选检查"}</span>{curation.generated_at && <span>{curation.model_name ? "筛选于 " : "检查于 "}<time dateTime={curation.generated_at}>{curation.generated_at}</time></span>}</div>}
   </section>;
 }

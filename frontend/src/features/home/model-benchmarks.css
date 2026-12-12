@@ -35,13 +35,34 @@
 .home-benchmark-scatter circle.named, .home-benchmark-scatter circle.efficient { opacity: 1; }
 .home-benchmark-scatter circle:hover, .home-benchmark-scatter circle:focus, .home-benchmark-scatter circle.selected { opacity: 1; stroke: currentColor; stroke-width: 2; outline: none; }
 .home-benchmark-detail { display: grid; align-content: center; gap: 5px; padding: 10px 0; border-top: 1px solid var(--color-border); background: none; font-size: 12px; }
+.home-benchmark-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .home-benchmark-detail a { display: flex; gap: 6px; align-items: center; width: fit-content; font-size: 13px; font-weight: 600; }
 .home-benchmark-legend { display: inline-block; vertical-align: top; font-size: 11px; margin: 0 16px 8px 0; color: var(--color-text-muted); }
 .home-benchmark-legend summary { cursor: pointer; width: fit-content; }
-.home-benchmark-legend > div { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 10px; }
-.home-benchmark-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.home-benchmark-legend > div { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 10px; }
+.home-benchmark-legend button { display: inline-flex; align-items: center; gap: 5px; padding: 2px 6px; border: 1px solid transparent; border-radius: 6px; font: inherit; color: inherit; background: transparent; cursor: pointer; }
+.home-benchmark-legend button:hover { color: var(--color-text); background: color-mix(in srgb, currentColor 5%, transparent); }
+.home-benchmark-legend button.on { color: var(--color-text); border-color: var(--home-accent); background: var(--home-accent-soft); font-weight: 600; }
 .home-benchmark-legend i { width: 8px; height: 8px; border-radius: 50%; }
-.home-benchmark-empty { padding: 20px 0; }
+.home-benchmark-sort { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; font: inherit; font-weight: 600; color: inherit; background: transparent; cursor: pointer; white-space: nowrap; }
+.home-benchmark-sort:hover, .home-benchmark-sort.on { color: var(--home-accent-text); }
+.home-benchmark-compare-btn { padding: 3px 8px; border: 1px solid var(--color-border); border-radius: 6px; font-size: 11px; color: var(--color-text-secondary); background: var(--color-surface); cursor: pointer; white-space: nowrap; }
+.home-benchmark-compare-btn:hover:not(:disabled) { border-color: var(--home-accent); color: var(--home-accent-text); }
+.home-benchmark-compare-btn.on { border-color: var(--home-accent); background: var(--home-accent-soft); color: var(--home-accent-text); font-weight: 600; }
+.home-benchmark-compare-btn:disabled { opacity: .45; cursor: not-allowed; }
+.home-benchmark-compare { margin: 12px 0; padding: 12px 14px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface-subtle); }
+.home-benchmark-compare-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 8px; font-size: 12px; }
+.home-benchmark-compare-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.home-benchmark-advise { height: 28px; padding: 0 10px; font-size: 12px; }
+.home-benchmark-compare-table { min-width: 480px; }
+.home-benchmark-compare-table th:first-child, .home-benchmark-compare-table td:first-child { text-align: left; font-weight: 500; }
+.home-benchmark-compare-table th:nth-child(2), .home-benchmark-compare-table td:nth-child(2) { text-align: right; }
+.home-benchmark-compare-table td.is-best { color: var(--home-accent-text); font-weight: 700; }
+.home-benchmark-compare-col { display: inline-flex; align-items: center; gap: 6px; }
+.home-benchmark-compare-col button { display: inline-grid; place-items: center; padding: 2px; border: 0; border-radius: 4px; color: var(--color-text-muted); background: transparent; cursor: pointer; }
+.home-benchmark-compare-col button:hover { color: var(--color-text); background: color-mix(in srgb, currentColor 8%, transparent); }
+.home-benchmark-empty { padding: 12px 0; }
+.home-benchmark-empty p { margin: 0 0 6px; font-size: 13px; color: var(--color-text-muted); }
 .home-benchmark-table-wrap { overflow-x: auto; }
 .home-benchmark-table { width: 100%; min-width: 800px; border-collapse: collapse; font-size: 12px; }
 .home-benchmark-table caption { text-align: left; margin-bottom: 10px; color: var(--color-text-muted, #7b7b8e); }
@@ -49,7 +70,7 @@
 .home-benchmark-table th:nth-child(-n+2), .home-benchmark-table td:nth-child(-n+2) { text-align: left; }
 .home-benchmark-table a:hover { text-decoration: underline; }
 .home-benchmark-pagination { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 12px; font-size: 12px; }
-.home-benchmark-provenance { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 10px 0 0; font-size: 10px; }
+.home-benchmark-provenance { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 12px 0 8px; font-size: 10px; }
 .home-benchmark-provenance a { display: flex; align-items: center; gap: 4px; color: var(--home-accent); }
 .home-benchmark-provenance > span { margin-left: auto; }
 .home-benchmark-links { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding-top: 12px; border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
@@ -81,7 +102,7 @@
 .home-benchmark-filter > .home-benchmark-controls label:first-child { display: grid; gap: 8px; }
 .home-benchmark-filter select { width: 100%; max-width: none; }
 .home-benchmark-meta { display: flex; justify-content: space-between; gap: 10px; margin: 10px 0 18px; color: var(--color-text-muted); font-size: 11px; }
-.home-benchmark-explainer { display: inline-block; margin: 0 16px 8px 0; font-size: 11px; color: var(--color-text-muted); vertical-align: top; }
+.home-benchmark-explainer { display: inline-block; margin: 4px 16px 6px 0; font-size: 11px; color: var(--color-text-muted); vertical-align: top; }
 .home-benchmark-explainer summary { cursor: pointer; }
 .home-benchmark-explainer[open] { display: block; }
 .home-benchmark-explainer .home-benchmark-note { font-size: 11px; }

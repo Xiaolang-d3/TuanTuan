@@ -163,3 +163,20 @@ it("首页模型选择按账号保存并恢复", () => {
   rerender();
   expect(result.current.form.modelProfileId).toBe("chosen-model");
 });
+
+it("首页选择的技能按账号保存并在发送后交接给新对话后清空", async () => {
+  sessionStorage.setItem("tuantuan-home-draft:a", JSON.stringify({ draft: "请汇总周报", skillId: "skill-weekly" }));
+  const { result, options, rerender } = setup();
+  expect(result.current.form.skillId).toBe("skill-weekly");
+  options.creationScope = "b";
+  rerender();
+  expect(result.current.form.skillId).toBeNull();
+  options.creationScope = "a";
+  rerender();
+  expect(result.current.form.skillId).toBe("skill-weekly");
+
+  act(() => result.current.openCreationWorkspace("请汇总周报"));
+  await waitFor(() => expect(options.selectConversation).toHaveBeenCalledWith(11));
+  expect(options.selectNewConversationSkill).toHaveBeenCalledWith(11, "skill-weekly");
+  expect(result.current.form.skillId).toBeNull();
+});

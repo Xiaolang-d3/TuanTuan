@@ -43,7 +43,7 @@ vi.mock("../components/AssistantSurface", () => ({
   AssistantSurface: ({ page, children }: { page: boolean; children: ReactNode }) => <section hidden={!page}>{children}</section>
 }));
 vi.mock("../components/ChatWorkspace", () => ({ ChatWorkspace: () => <><h2>测试工作区</h2><textarea aria-label="测试对话草稿" defaultValue="" /></> }));
-vi.mock("../features/home/HomePage", () => ({ HomePage: ({ creationEntry }: { creationEntry: ReactNode }) => <><h2>测试首页</h2>{creationEntry}</> }));
+vi.mock("../features/home/HomePage", () => ({ HomePage: ({ creationEntry }: { creationEntry: (workspace: ReactNode) => ReactNode }) => <><h2>测试首页</h2>{creationEntry(null)}</> }));
 vi.mock("../features/library/MyFilesView", () => ({ MyFilesView: () => <h2>测试我的文件</h2> }));
 vi.mock("../features/settings/AccountSettingsPage", () => ({ AccountSettingsPage: () => <h2>测试账号设置</h2> }));
 vi.mock("../features/settings/ModelSettingsPage", () => ({ ModelSettingsPage: () => <h2>测试模型设置</h2> }));

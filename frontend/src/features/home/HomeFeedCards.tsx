@@ -59,6 +59,7 @@ export function FeedActions({ item, bookmarked, busy, onBookmark, onMenuAction }
 
   return <div className="home-actions">
     {validWebUrl(item.url) && <a className="home-act home-primary" href={item.url} target="_blank" rel="noreferrer" title="打开原文" aria-label={`打开原文：${item.title}`}><ExternalLink size={14} /><span className="home-action-label">打开原文</span></a>}
+    <button className="home-act home-analyze" type="button" aria-label={`交给 AI 分析：${item.title}`} title="交给 AI 分析" onClick={(event) => onMenuAction("analyze", item, event.currentTarget)}><Sparkles size={14} /><span className="home-action-label">AI 解读</span></button>
     <button className={`home-act home-bookmark${bookmarked ? " on" : ""}`} type="button" disabled={busy} aria-pressed={bookmarked} aria-label={`${bookmarked ? "取消收藏" : "收藏"}：${item.title}`} title={bookmarked ? "取消收藏" : "收藏"} onClick={onBookmark}><Bookmark size={14} /><span className="home-action-label">{bookmarked ? "已收藏" : "收藏"}</span></button>
     <DropdownMenu.Root modal={false} onOpenChange={(open) => { if (open) openingSaveDialog.current = false; }}>
       <DropdownMenu.Trigger ref={trigger} className="home-act" aria-label={`更多：${item.title}`} title="更多"><MoreHorizontal size={16} aria-hidden="true" /></DropdownMenu.Trigger>
