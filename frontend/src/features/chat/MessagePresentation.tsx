@@ -1,5 +1,7 @@
 import "./run-process.css";
 import "./research-sources.css";
+import { WebAnswerLinks, citedWebLinks } from "./WebAnswerLinks";
+import { webSourceLabel } from "./webSourceLabel";
 import { MarkdownContent, SourceFavicon, sourceDomain, type WebSource } from "./ChatMarkdown";
 export type { WebSource } from "./ChatMarkdown";
 import type { AgentRunResult, ChatAttachment, ChatClarification, ChatImageProposalServices, ChatMessage, ChatSessionContext } from "./types";
@@ -82,7 +84,7 @@ export function webSourcesFromAgent(agent?: AgentRunResult): WebSource[] {
       const candidate = item as Partial<WebSource>;
       return typeof candidate.title === "string"
         && typeof candidate.url === "string"
-        && /^https?:\/\//.test(candidate.url);
+        && /^https?:\/\//.test(candidate.url) && URL.canParse(candidate.url);
     }) ?? [])
     .filter((item, index, all) => all.findIndex((candidate) => candidate.url === item.url) === index);
 }
@@ -431,7 +433,11 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
       : null;
   }
 
-  const title = streaming ? activeTitle : terminalTitle || "思考与执行过程";
+  const sourceCount = (completed || partial) && entries.some(entry => entry.tool === "search_public_web")
+    ? webSourcesFromAgent(agent).length : 0;
+  const summarizing = liveEntry?.event.data?.streaming_answer && liveEntry.event.data.source_count;
+  const title = streaming ? (summarizing && !stopping ? liveEntry.text : activeTitle)
+    : sourceCount ? `${terminalTitle} · ${sourceCount} 个来源` : terminalTitle || "思考与执行过程";
   const status = streaming ? stopping || !planStep || planStep.status === "pending" ? "running" : planStep.status
     : !completed && agent?.status === "done" ? "unknown" : agent?.status ?? "unknown";
   return <section className="run-process run-trace" aria-label="思考与执行过程">
@@ -617,7 +623,7 @@ export function ResearchPanel({
                       <span className="research-source-copy">
                         <span className="research-source-meta">
                           <SourceFavicon domain={sourceDomain(source)} title={source.title} />
-                          <small>{sourceDomain(source).replace(/^www\./i, "")}</small>
+                          <small>{webSourceLabel(source)} · {sourceDomain(source).replace(/^www\./i, "")}</small>
                         </span>
                         <strong title={source.title}>{source.title}</strong>
                       </span>
@@ -761,8 +767,14 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
     && !agent?.assets?.some((asset) => asset.origin === "generated")
     && !agent?.events.some((event) => event.tool_name === "image_generation");
   const resultContent = uncertainWrite && agent ? uncertainWriteAnswer(agent, source.content) : resultOnlyContent(source.content, Boolean(thoughtEvent?.message));
+  const partialWebAnswer = agent?.status !== "done";
+  const webAnswer = !isActiveAssistant && webSources.length > 0 && agent?.events.some(event => event.tool_name === "search_public_web")
+    && (!partialWebAnswer || agent.stop_reason === "partial_result");
+  const answerLinks = webAnswer && !partialWebAnswer ? citedWebLinks(resultContent, webSources) : [];
+  const shopping = answerLinks.some(link => link.label === "商品详情");
   const failed = source.payload?.agent?.status === "failed";
-  const draftPending = isActiveAssistant && planStepsFromAgent(agent, true).length > 0;
+  const streamingAnswer = agent?.events.some(event => event.tool_name === "agent_run_state" && event.data?.streaming_answer === true);
+  const draftPending = isActiveAssistant && !streamingAnswer && planStepsFromAgent(agent, true).length > 0;
   const assets = source.payload?.agent?.assets ?? [];
   const imagePending = isImagePending(agent, isActiveAssistant, stopping);
   const imageDeliveryPending = Boolean(proposal && !proposalAssets.length) || Boolean(loadThumbnail &&
@@ -829,8 +841,11 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
               content={resultContent} imageDeliveryPending={imageDeliveryPending}
               imageDurationMs={proposal ? currentProposal?.durationMs ?? null : undefined} />
             {imagePending ? <section className="message-image-output" aria-label="输出结果">{resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}<ImageGenerationProgress /></section> : assets.length ? <section className="message-image-output" aria-label="输出结果">{blocks.length ? blocks.map((block, index) => block.type === "image" ? imageBlock(block.asset_id) : <MarkdownContent key={`text-${index}`} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{block.text}</MarkdownContent>) : resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}{assets.filter(asset => !seenAssets.has(asset.id)).map(asset => imageBlock(asset.id))}</section> : <>
-              {resultContent && !draftPending ? <section className="message-result message-dialog" aria-label="输出结果"><MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent></section> : null}
+              {resultContent && !draftPending ? <section className="message-result message-dialog" aria-label="输出结果"><MarkdownContent shopping={shopping} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent></section> : null}
             </>}
+            {webAnswer && (
+              <WebAnswerLinks links={answerLinks} partial={partialWebAnswer} last={state.isLast} onOpen={openResearch} />
+            )}
             {source.id > 0 && !isActiveAssistant && (!agent || agent.status === "done") && proposal && imageProposals ? (
               <ImageProposal
                 key={`${source.id}:${proposal.request_id}`}

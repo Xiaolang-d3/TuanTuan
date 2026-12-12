@@ -137,9 +137,15 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
   const handleQuickReply = useCallback((text: string) => {
     void onSendRef.current(text, [], [], webSearchActiveRef.current);
   }, []);
+  const { getText, setText } = composer;
+  const draftFollowUp = useCallback((text: string) => {
+    const current = getText();
+    if (!current.split("\n").includes(text)) setText(current ? `${current}\n${text}` : text);
+    props.chatInputRef.current?.focus();
+  }, [getText, setText, props.chatInputRef]);
   const quickReplyValue = useMemo(
-    () => ({ send: handleQuickReply, busy: props.chatBusy }),
-    [handleQuickReply, props.chatBusy]
+    () => ({ send: handleQuickReply, draft: draftFollowUp, busy: props.chatBusy }),
+    [handleQuickReply, draftFollowUp, props.chatBusy]
   );
   const closeConversationList = useCallback(() => { setConversationListOpen(false); }, []);
   useEffect(() => {

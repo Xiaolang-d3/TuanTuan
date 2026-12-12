@@ -47,12 +47,37 @@
 .message-markdown .chat-markdown-image { display: inline-block; max-width: 100%; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
 .message-markdown .chat-markdown-image img { display: block; max-width: 100%; max-height: 320px; object-fit: contain; border-radius: 10px; }
 
+.message-markdown a.md-citation:focus-visible,
+.md-citation-popover-actions :focus-visible {
+  outline: 2px solid var(--color-brand-strong);
+  outline-offset: 1px;
+  border-radius: 6px;
+}
+.message-markdown a.md-citation + a.md-citation[href] { margin-left: 1px; }
+.message-markdown a.md-citation .md-citation-badge {
+  min-width: 20px;
+  height: 20px;
+  margin-inline: 2px;
+  vertical-align: .12em;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  background: var(--color-surface-subtle);
+  box-shadow: inset 0 0 0 1px var(--color-border);
+}
+.message-markdown a.md-citation[href]:is(:hover, :focus-visible) .md-citation-badge {
+  color: var(--color-brand-strong);
+  background: var(--color-brand-soft);
+  box-shadow: inset 0 0 0 1px currentColor;
+}
 .md-citation-popover {
   position: fixed;
   z-index: 65;
   display: grid;
   gap: 6px;
   width: min(320px, calc(100vw - 24px));
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  grid-template-columns: minmax(0, 1fr);
   padding: 12px 14px;
   border: 1px solid var(--color-border-strong);
   border-radius: 12px;
@@ -63,14 +88,16 @@
 }
 .md-citation-popover[data-placement="above"] { transform: translate(-50%, -100%); }
 .md-citation-popover[data-placement="below"] { transform: translate(-50%, 0); }
-.md-citation-popover-meta { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--color-text-muted); }
+.md-citation-popover-copy { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.md-citation-popover-meta { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--color-text-secondary); }
+.md-citation-kind { flex: none; padding: 1px 6px; background: var(--color-surface-subtle); border-radius: 5px; }
 .md-citation-popover-domain { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .md-citation-popover-date { margin-left: auto; flex: none; font-variant-numeric: tabular-nums; }
-.md-citation-popover-title { color: var(--color-text); font-size: 13px; font-weight: 620; line-height: 1.4; }
+.md-citation-popover-title { color: var(--color-text); font-size: 14px; font-weight: 620; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .md-citation-popover-excerpt { margin: 0; color: var(--color-text-secondary); font-size: 12px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .md-citation-popover-actions { display: flex; justify-content: flex-end; margin-top: 2px; }
 .md-citation-popover-actions button,
-.md-citation-popover-actions a { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 0; border-radius: 6px; color: var(--color-brand-strong); background: var(--color-brand-soft); font: inherit; font-size: 11.5px; font-weight: 600; text-decoration: none; cursor: pointer; }
+.md-citation-popover-actions a { display: inline-flex; min-height: 28px; align-items: center; gap: 4px; padding: 3px 8px; border: 0; border-radius: 6px; color: var(--color-brand-strong); background: var(--color-brand-soft); font: inherit; font-size: 11.5px; font-weight: 600; text-decoration: none; cursor: pointer; }
 
 .md-image-lightbox {
   position: fixed;
