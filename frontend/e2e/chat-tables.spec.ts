@@ -51,6 +51,8 @@ for (const theme of ["light", "dark"] as const) {
       await mkdir(output, { recursive: true });
       await scroll.screenshot({ path: resolve(output, `table-${width}-${theme}.png`) });
     }
-    await expect(table.getByRole("link", { name: "来源：示例资料", exact: true })).toHaveAttribute("href", "https://example.com/reference");
+    const link = table.getByRole("link", { name: "示例资料", exact: true });
+    await expect(link).toHaveAttribute("href", "https://example.com/reference");
+    await expect(link).not.toHaveClass(/md-citation/);
   });
 }
