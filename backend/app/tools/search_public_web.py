@@ -15,7 +15,7 @@ from ..config import Settings, get_settings
 from ..domain import ToolDefinition, ToolError, ToolResult
 from ..research.options import SearchRequest
 from ..research.search import PublicSearchClient, build_public_search_client, validate_search_options
-from ..research.web import WebResearchError, build_evidence_bundle
+from ..research.web import WebResearchError, build_evidence_bundle, deduplicate_sources
 from ..search_options import normalize_web_search_options
 from .base import ToolContext
 from .errors import invalid_arguments
@@ -231,7 +231,7 @@ class SearchPublicWebTool:
                     ),
                 )
 
-        sources = response.sources
+        sources = deduplicate_sources(response.sources)
         if not sources:
             message = "没有找到可安全读取的公开网页，请换一个更具体的搜索问题"
             return ToolResult(

@@ -60,7 +60,7 @@ def validate_plan(
                 title=(raw_step.title or spec.title)[:100],
                 expected_result=(raw_step.expected_result or raw_step.title[:240]) if review_task else "",
                 depends_on=raw_step.depends_on if review_task else [],
-                search_query=raw_step.search_query if review_task else "",
+                search_query=raw_step.search_query if tool_name in {"search_public_web", "search_library"} else "",
                 tool_name=tool_name,
                 risk=spec.risk,
                 status=raw_step.status,

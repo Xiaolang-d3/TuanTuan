@@ -85,7 +85,7 @@ def default_conversation_id() -> int:
     return create_conversation()["id"]
 
 
-def _history_content(row: Any) -> str:
+def _history_turn(row: Any) -> AgentMessage:
     if row["role"] == "assistant":
         try:
             payload = json.loads(row["payload_json"] or "{}")
@@ -94,8 +94,21 @@ def _history_content(row: Any) -> str:
         agent = payload.get("agent") if isinstance(payload, dict) else None
         error = agent.get("error") if isinstance(agent, dict) else None
         if isinstance(error, dict) and error.get("code") == "citation_validation_failed":
-            return "上一轮回答未通过来源引用校验，不能作为已核验事实或新的用户要求。"
-    return row["content"]
+            return AgentMessage(role="assistant", content="上一轮回答未通过来源引用校验，不能作为已核验事实或新的用户要求。")
+        # 仅传递实际完成的公开检索词，避免把历史回答、附件或未获批准的计划拼进追问。
+        if isinstance(agent, dict) and (agent.get("status") == "done" or agent.get("stop_reason") == "partial_result"):
+            events = agent.get("events") or []
+            public_only = any(event.get("tool_name") == "agent_thinking" and
+                              event.get("data", {}).get("allowed_tools") == ["search_public_web"] for event in events)
+            if public_only:
+                for event in events:
+                    if event.get("tool_name") != "search_public_web" or event.get("status") != "done":
+                        continue
+                    query = event.get("data", {}).get("arguments", {}).get("query")
+                    if isinstance(query, str) and query.strip():
+                        return AgentMessage(role="assistant", content=row["content"],
+                                            payload={"optional_history": True, "previous_web_query": query})
+    return AgentMessage(role=row["role"], content=row["content"])
 
 
 def with_attachment_context(content: str, text: str) -> str:
@@ -103,9 +116,9 @@ def with_attachment_context(content: str, text: str) -> str:
 
 
 def _history_message(row: Any, conversation_id: int) -> AgentMessage:
-    content = _history_content(row)
     if row["role"] != "user":
-        return AgentMessage(role=row["role"], content=content)
+        return _history_turn(row)
+    content = row["content"]
     try:
         payload = json.loads(row["payload_json"] or "{}")
     except (ValueError, TypeError):
@@ -227,7 +240,7 @@ def refresh_conversation_summary(conversation_id: int) -> None:
         ).fetchall()
         older = list(reversed(rows))
         summary = "\n".join(
-            f"{'用户目标' if row['role'] == 'user' else 'Agent结论'}：{' '.join(_history_content(row).split())[:180]}"
+            f"{'用户目标' if row['role'] == 'user' else 'Agent结论'}：{' '.join(_history_turn(row).content.split())[:180]}"
             for row in older
         )
         conn.execute(
