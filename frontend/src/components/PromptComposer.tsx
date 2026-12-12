@@ -1,0 +1,438 @@
+import {
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  type Ref,
+  type RefObject,
+} from "react";
+import { ArrowUp, Globe, LoaderCircle, Mic, Plus, Square } from "lucide-react";
+import { CHAT_ATTACHMENT_ACCEPT } from "../features/chat/attachment-formats";
+import { ComposerSlashMenu, filterSlashCommands, matchSlashQuery } from "./chat-workspace/ComposerSlashMenu";
+import "./PromptComposer.css";
+
+export const MAX_COMPOSER_TEXT_LENGTH = 200_000;
+export const COMPOSER_CHAR_COUNT_THRESHOLD = 180_000;
+
+const CLIPBOARD_FILE_PATTERN = /\.(png|jpe?g|webp|pdf|docx|txt|md)$/;
+
+function extractSupportedClipboardFiles(clipboardFiles: File[]): File[] {
+  return clipboardFiles.flatMap((clipboardFile, index) => {
+    const filename = clipboardFile.name.toLowerCase();
+    const accepted = clipboardFile.type.startsWith("image/") || CLIPBOARD_FILE_PATTERN.test(filename);
+    if (!accepted) return [];
+    if (clipboardFile.name) return [clipboardFile];
+    const extension = clipboardFile.type.split("/")[1] || "png";
+    const suffix = clipboardFiles.length > 1 ? `-${index + 1}` : "";
+    return [new File([clipboardFile], `粘贴的图片${suffix}.${extension}`, { type: clipboardFile.type })];
+  });
+}
+
+export type PromptComposerWebSearch = {
+  enabled: boolean;
+  available: boolean;
+  disabled?: boolean;
+  title?: string;
+  onChange: (enabled: boolean) => void;
+};
+
+export type PromptComposerVoice = {
+  listening: boolean;
+  disabled?: boolean;
+  error?: string;
+  title?: string;
+  iconRef?: Ref<HTMLSpanElement>;
+  onToggle: () => void;
+};
+
+export type PromptComposerSubmit =
+  | {
+      mode: "cancel";
+      disabled?: boolean;
+      label: string;
+      title?: string;
+      onCancel: () => void;
+    }
+  | {
+      mode: "send";
+      disabled?: boolean;
+      loading?: boolean;
+      label: string;
+      title?: string;
+    };
+
+export type PromptComposerProps = {
+  value: string;
+  onChange: (value: string) => void;
+  onSubmit: () => void;
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
+  ariaLabel: string;
+  placeholder: string;
+  maxLength?: number;
+  hintId?: string;
+  slashEnabled?: boolean;
+  slashPlacement?: "top" | "bottom";
+  onSelectFiles?: (files: File[]) => void;
+  dropDisabled?: boolean;
+  fileAccept?: string;
+  fileInputAriaLabel?: string;
+  fileInputRef?: RefObject<HTMLInputElement | null>;
+  attachmentDisabled?: boolean;
+  header?: ReactNode;
+  children?: ReactNode;
+  leadingTools?: ReactNode;
+  extraTools?: ReactNode;
+  webSearch?: PromptComposerWebSearch;
+  modelPicker?: ReactNode;
+  voice?: PromptComposerVoice;
+  submit: PromptComposerSubmit;
+  keepHintVisible?: boolean;
+  footerTools?: ReactNode;
+};
+
+/** 首页与对话页共用的输入组件：统一处理自适应高度、键盘发送、斜杠指令、拖拽与粘贴上传。 */
+export function PromptComposer({
+  value,
+  onChange,
+  onSubmit,
+  inputRef,
+  ariaLabel,
+  placeholder,
+  maxLength = MAX_COMPOSER_TEXT_LENGTH,
+  hintId,
+  slashEnabled = true,
+  slashPlacement = "top",
+  onSelectFiles,
+  dropDisabled = false,
+  fileAccept = CHAT_ATTACHMENT_ACCEPT,
+  fileInputAriaLabel = "选择对话附件",
+  fileInputRef,
+  attachmentDisabled = false,
+  header,
+  children,
+  leadingTools,
+  extraTools,
+  webSearch,
+  modelPicker,
+  voice,
+  submit,
+  keepHintVisible = false,
+  footerTools,
+}: PromptComposerProps) {
+  const internalInputRef = useRef<HTMLTextAreaElement>(null);
+  const internalFileInputRef = useRef<HTMLInputElement>(null);
+  const resolvedInputRef = inputRef ?? internalInputRef;
+  const resolvedFileInputRef = fileInputRef ?? internalFileInputRef;
+  const generatedHintId = useId();
+  const resolvedHintId = hintId ?? generatedHintId;
+
+  const [focused, setFocused] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
+  const [slashActiveIndex, setSlashActiveIndex] = useState(0);
+
+  const slashQuery = slashEnabled ? matchSlashQuery(value) : null;
+  const matchedSlashCommands = slashQuery !== null ? filterSlashCommands(slashQuery) : [];
+  const slashOpen = slashQuery !== null && slashDismissedFor !== value && matchedSlashCommands.length > 0;
+  const activeSlashIndex = Math.min(slashActiveIndex, Math.max(0, matchedSlashCommands.length - 1));
+  const showDragging = isDragging && Boolean(onSelectFiles) && !dropDisabled;
+  const showHint = focused || keepHintVisible || value.length >= COMPOSER_CHAR_COUNT_THRESHOLD;
+  const webSearchActive = webSearch ? webSearch.available && webSearch.enabled : false;
+
+  const resizeInput = useCallback(() => {
+    const input = resolvedInputRef.current;
+    if (!input) return;
+    const style = window.getComputedStyle(input);
+    const min = Number.parseFloat(style.minHeight) || 40;
+    const max = Number.parseFloat(style.maxHeight) || Math.min(240, window.innerHeight * 0.3);
+    input.style.height = "0px";
+    const height = Math.max(min, input.scrollHeight);
+    input.style.height = `${Math.min(max, height)}px`;
+    input.style.overflowY = height > max ? "auto" : "hidden";
+  }, [resolvedInputRef]);
+
+  useLayoutEffect(() => {
+    const input = resolvedInputRef.current;
+    if (!input) return;
+    resizeInput();
+    let width = input.getBoundingClientRect().width;
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      const next = input.getBoundingClientRect().width;
+      if (next !== width) {
+        width = next;
+        resizeInput();
+      }
+    });
+    observer?.observe(input);
+    window.addEventListener("resize", resizeInput);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", resizeInput);
+    };
+  }, [resolvedInputRef, resizeInput]);
+
+  useLayoutEffect(() => {
+    resizeInput();
+  }, [value, resizeInput]);
+
+  function applySlashTemplate(template: string) {
+    onChange(template);
+    setSlashDismissedFor(null);
+    setSlashActiveIndex(0);
+    requestAnimationFrame(() => {
+      const input = resolvedInputRef.current;
+      if (!input) return;
+      input.focus();
+      const cursor = template.length;
+      input.setSelectionRange(cursor, cursor);
+    });
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (slashOpen) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setSlashActiveIndex((activeSlashIndex + 1) % matchedSlashCommands.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setSlashActiveIndex((activeSlashIndex - 1 + matchedSlashCommands.length) % matchedSlashCommands.length);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setSlashDismissedFor(value);
+        return;
+      }
+      if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+        event.preventDefault();
+        const picked = matchedSlashCommands[activeSlashIndex];
+        if (picked) applySlashTemplate(picked.template);
+        return;
+      }
+    }
+    if (event.key !== "Enter") return;
+    if (
+      event.shiftKey
+      || event.ctrlKey
+      || event.metaKey
+      || event.altKey
+      || event.nativeEvent.isComposing
+      || event.keyCode === 229
+      || window.matchMedia?.("(pointer: coarse)").matches
+    ) {
+      return;
+    }
+    event.preventDefault();
+    if (submit.mode === "send" && !submit.disabled) onSubmit();
+  }
+
+  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    if (!onSelectFiles || dropDisabled) return;
+    const supported = extractSupportedClipboardFiles(Array.from(event.clipboardData?.files ?? []));
+    if (!supported.length) return;
+    event.preventDefault();
+    onSelectFiles(supported);
+  }
+
+  function handleDragOver(event: DragEvent<HTMLDivElement>) {
+    if (!onSelectFiles) return;
+    event.preventDefault();
+    if (!dropDisabled) setIsDragging(true);
+  }
+
+  function handleDragLeave(event: DragEvent<HTMLDivElement>) {
+    if (event.currentTarget === event.target) setIsDragging(false);
+  }
+
+  function handleDrop(event: DragEvent<HTMLDivElement>) {
+    if (!onSelectFiles) return;
+    event.preventDefault();
+    setIsDragging(false);
+    if (dropDisabled) return;
+    const dropped = Array.from(event.dataTransfer?.files ?? []);
+    if (dropped.length) onSelectFiles(dropped);
+  }
+
+  const hintBar = (
+    <div className={`composer-input-hint${showHint ? " is-active" : ""}`} aria-hidden={!showHint}>
+      <span className="composer-keyboard-hint" aria-hidden="true">
+        <kbd>Enter</kbd><span>发送</span><span className="composer-hint-divider">·</span>
+        <kbd>Shift</kbd><span>+</span><kbd>Enter</kbd><span>换行</span>
+      </span>
+      <span className="composer-touch-hint" aria-hidden="true">
+        回车换行 · 点击 <ArrowUp size={12} /> 发送
+      </span>
+      {value.length >= COMPOSER_CHAR_COUNT_THRESHOLD && (
+        <span className="composer-character-count" role="status">
+          {value.length.toLocaleString()} / {maxLength.toLocaleString()} 字
+        </span>
+      )}
+    </div>
+  );
+
+  return (
+    <div
+      className={`composer-dropzone${showDragging ? " is-dragging" : ""}`}
+      onDragEnter={handleDragOver}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {onSelectFiles && (
+        <input
+          ref={resolvedFileInputRef}
+          className="composer-file-input"
+          type="file"
+          hidden
+          multiple
+          accept={fileAccept}
+          aria-label={fileInputAriaLabel}
+          onChange={(event) => {
+            const selected = Array.from(event.currentTarget.files ?? []);
+            if (selected.length) onSelectFiles(selected);
+            event.currentTarget.value = "";
+          }}
+        />
+      )}
+      {header}
+      <div className="composer-slash-anchor" data-slash-placement={slashPlacement}>
+        {slashOpen ? (
+          <ComposerSlashMenu
+            commands={matchedSlashCommands}
+            activeIndex={activeSlashIndex}
+            onHoverIndex={setSlashActiveIndex}
+            onSelect={(command) => applySlashTemplate(command.template)}
+          />
+        ) : null}
+        <form
+          className="creation-entry-form creation-prompt-surface"
+          onFocusCapture={() => setFocused(true)}
+          onBlurCapture={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+          }}
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (submit.mode === "send" && !submit.disabled) onSubmit();
+          }}
+        >
+          <textarea
+            ref={resolvedInputRef}
+            aria-label={ariaLabel}
+            aria-describedby={resolvedHintId}
+            rows={2}
+            maxLength={maxLength}
+            value={value}
+            placeholder={placeholder}
+            onChange={(event) => onChange(event.target.value)}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+          />
+          {children}
+          <div className="creation-entry-footer">
+            <div className="creation-entry-tools" role="group" aria-label="输入选项">
+              {leadingTools !== undefined ? leadingTools : onSelectFiles ? (
+                <button
+                  className="creation-file-button"
+                  type="button"
+                  aria-label="添加资料"
+                  title="添加资料"
+                  disabled={attachmentDisabled}
+                  onClick={() => resolvedFileInputRef.current?.click()}
+                >
+                  <Plus size={16} aria-hidden="true" />
+                </button>
+              ) : null}
+              {webSearch ? (
+                <button
+                  className="creation-web-search-button"
+                  type="button"
+                  aria-label="联网搜索"
+                  aria-pressed={webSearchActive}
+                  disabled={webSearch.disabled || !webSearch.available}
+                  title={webSearch.title ?? (webSearch.available ? "允许按需联网搜索" : "联网搜索服务未启用")}
+                  onClick={() => webSearch.onChange(!webSearchActive)}
+                >
+                  <Globe size={16} aria-hidden="true" />
+                  <span>联网搜索</span>
+                </button>
+              ) : null}
+              {extraTools}
+            </div>
+            <div className="creation-entry-actions">
+              {modelPicker && <div className="creation-entry-model">{modelPicker}</div>}
+              {voice ? (
+                <button
+                  className="creation-voice-button"
+                  type="button"
+                  disabled={voice.disabled}
+                  aria-pressed={voice.listening}
+                  aria-label={voice.listening ? "停止语音输入" : "语音输入"}
+                  title={voice.title}
+                  aria-description={voice.error || undefined}
+                  onClick={voice.onToggle}
+                >
+                  <span className="composer-voice-icon" ref={voice.iconRef} aria-hidden="true">
+                    <Mic size={17} />
+                    {voice.listening ? (
+                      <svg className="composer-voice-wave" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round">
+                        <line x1="10.5" x2="10.5" y1="6" y2="10" />
+                        <line x1="12" x2="12" y1="4.5" y2="11.5" />
+                        <line x1="13.5" x2="13.5" y1="5.5" y2="10.5" />
+                      </svg>
+                    ) : null}
+                  </span>
+                </button>
+              ) : null}
+              {submit.mode === "cancel" ? (
+                <button
+                  className="creation-submit"
+                  type="button"
+                  disabled={submit.disabled}
+                  aria-label={submit.label}
+                  title={submit.title ?? submit.label}
+                  onClick={submit.onCancel}
+                >
+                  <Square size={14} fill="currentColor" aria-hidden="true" />
+                </button>
+              ) : (
+                <span title={submit.title ?? submit.label}>
+                  <button
+                    className="creation-submit"
+                    type="submit"
+                    disabled={submit.disabled}
+                    aria-label={submit.label}
+                    title={submit.title ?? submit.label}
+                  >
+                    {submit.loading
+                      ? <LoaderCircle className="spinning" size={17} aria-hidden="true" />
+                      : <ArrowUp size={17} aria-hidden="true" />}
+                  </button>
+                </span>
+              )}
+            </div>
+          </div>
+        </form>
+      </div>
+      <span id={resolvedHintId} className="sr-only">
+        <span className="composer-keyboard-hint">Enter 发送 · Shift + Enter 换行</span>
+        <span className="composer-touch-hint">回车换行，点击发送按钮发送</span>
+      </span>
+      {footerTools ? (
+        <div className="composer-footer">
+          <div className="composer-tools-bar" role="group" aria-label="技能与外部工具">
+            {footerTools}
+          </div>
+          {hintBar}
+        </div>
+      ) : hintBar}
+      {showDragging ? <div className="composer-drop-hint" aria-live="polite">松开即可添加图片或文档</div> : null}
+    </div>
+  );
+}
