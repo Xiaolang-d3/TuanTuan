@@ -1,0 +1,67 @@
+// @ts-expect-error Node types are intentionally not part of the production frontend.
+import { readFileSync } from "node:fs";
+// @ts-expect-error Node types are intentionally not part of the production frontend.
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const workingDirectory = (globalThis as typeof globalThis & { process: { cwd(): string } }).process.cwd();
+const styles = readFileSync(resolve(workingDirectory, "src/features/home/CreationEntry.css"), "utf8");
+const foundations = readFileSync(resolve(workingDirectory, "src/styles/foundations.css"), "utf8");
+const scope = ':root[data-theme="light"] .home-page--creation';
+const portal = ':root[data-theme="light"] body:has(.home-page--creation .creation-entry-model .model-pill.is-open) > .model-menu';
+
+function declarations(selector: string) {
+  const start = styles.indexOf(selector + " {");
+  expect(start).toBeGreaterThanOrEqual(0);
+  return styles.slice(start + selector.length + 2, styles.indexOf("}", start));
+}
+
+function color(stylesheet: string, property: string) {
+  const value = stylesheet.match(new RegExp(property + ":\\s*#([0-9a-f]{6})\\b", "i"))?.[1];
+  expect(value).toBeDefined();
+  return [0, 2, 4].map(index => parseInt(value!.slice(index, index + 2), 16));
+}
+
+function mix(foreground: number[], background: number[], opacity: number) {
+  return foreground.map((channel, index) => channel * opacity + background[index] * (1 - opacity));
+}
+
+function luminance(rgb: number[]) {
+  return rgb.map(channel => {
+    const c = channel / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  }).reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0);
+}
+
+function contrast(foreground: number[], background: number[]) {
+  const a = luminance(foreground);
+  const b = luminance(background);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+describe("home light-mode contrast styles", () => {
+  it("keeps muted text readable on home and model-menu surfaces", () => {
+    const home = declarations(scope);
+    const muted = color(home, "--color-text-muted");
+    const bg = color(foundations, "--color-bg");
+    const surface = color(foundations, "--color-surface");
+    const mixed = mix(color(foundations, "--color-text"), bg, 0.03);
+    const selected = mix(color(foundations, "--color-brand"), surface, 0.09);
+    const menuMuted = color(declarations(portal), "--color-text-muted");
+
+    expect(home).toContain("--home-text-3: var(--color-text-muted)");
+    for (const background of [bg, surface, mixed, color(foundations, "--color-surface-subtle"), color(foundations, "--color-surface-emphasis")]) {
+      expect(contrast(muted, background)).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(contrast(menuMuted, selected)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(color(home, "--home-warn-text"), color(foundations, "--color-warning-soft"))).toBeGreaterThanOrEqual(4.5);
+    expect(contrast([255, 255, 255], color(declarations(scope + " .creation-entry-model .model-pill-badge"), "background"))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("preserves enabled icon contrast and the outer focus ring only on the light home", () => {
+    expect(declarations(scope + " .creation-inspiration-card:not(.is-visual) :is(.creation-inspiration-send, .creation-inspiration-delete):not(:disabled)")).toContain("opacity: 1");
+    expect(declarations(scope + " .creation-entry-model .model-pill:not(:disabled) .model-pill-caret")).toContain("opacity: 1");
+    expect(declarations(scope + " .creation-entry-form:focus-within")).toContain("outline: 2px solid var(--creation-accent)");
+    expect(declarations(scope + " .home-sync-dot:not(.stale)")).toContain("background: var(--color-success)");
+  });
+});
