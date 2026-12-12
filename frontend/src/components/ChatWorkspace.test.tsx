@@ -2241,6 +2241,69 @@ describe("ChatWorkspace", () => {
     expect(screen.getByRole("status")).toHaveTextContent("正在分析");
   });
 
+  it("只显示已引用商品的直链，对比可展开，查价保留草稿", async () => {
+    const sources = [
+      { title: "未引用款", url: "https://item.jd.com/987.html" },
+      { title: "A1", url: "https://item.jd.com/123.html", snippet: "3L，支持双电源" },
+      { title: "B2", url: "https://detail.tmall.com/item.htm?id=456&skuId=7", snippet: "4L，可拆洗" },
+      { title: "使用评测", url: "https://review.example/test" },
+    ];
+    const { onSend } = renderChat([message, {
+      ...assistantMessage("优先考虑 A1 [来源](<https://item.jd.com/123.html>) 和 B2 [来源](<https://detail.tmall.com/item.htm?id=456&amp;skuId=7>)。参考[实测](https://review.example/test)"),
+      payload: { agent: { provider: "test", platform: "local", rounds: 1, status: "done", events: [
+        { round: 1, tool_call_id: "web", tool_name: "search_public_web", status: "done", message: "ok", data: { sources } },
+      ] } },
+    }]);
+    expect(within(screen.getByRole("region", { name: "思考与执行过程" })).getByRole("status")).toHaveTextContent("4 个来源");
+    const links = within(screen.getByRole("region", { name: "商品链接" }));
+    expect(links.queryByText("未引用款")).toBeNull();
+    expect(links.queryByText("使用评测")).toBeNull();
+    expect(links.getByRole("link", { name: "A1 京东" })).toHaveAttribute("href", sources[1].url);
+    expect(links.getByRole("link", { name: "B2 天猫" })).toHaveAttribute("href", sources[2].url);
+    expect(links.queryByRole("checkbox")).toBeNull();
+    const comparison = links.getByText("对比 2 个商品").closest("details")!;
+    expect(comparison.open).toBe(false);
+    fireEvent.click(within(comparison).getByText("对比 2 个商品"));
+    expect(links.getByRole("table")).toHaveTextContent("4L，可拆洗");
+    expect(links.getByRole("columnheader", { name: "B2" })).toBeVisible();
+    const answer = within(screen.getByRole("region", { name: "输出结果" }));
+    fireEvent.click(answer.getByRole("link", { name: "来源 2：A1" }));
+    expect(within(screen.getByRole("complementary", { name: "来源详情" })).getByRole("link", { name: "A1" }).closest(".research-source-item")).toHaveClass("is-active");
+    fireEvent.click(within(screen.getByRole("complementary", { name: "来源详情" })).getByRole("button", { name: "关闭来源详情" }));
+    const input = screen.getByRole("textbox", { name: "输入消息" });
+    fireEvent.change(input, { target: { value: "限京东" } });
+    fireEvent.click(screen.getByRole("button", { name: "核实同款价格" }));
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(input).toHaveValue("限京东\n继续核实同款价格和购买链接");
+    expect(screen.queryByRole("button", { name: "只看京东" })).toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("把商品回答的关键差异放进单独对比区，并保留规格旁的来源", () => {
+    const a = "https://item.jd.com/123.html";
+    const b = "https://detail.tmall.com/item.htm?id=456";
+    const content = [
+      `**在意断电，先看 A1**，支持备用电池 [来源](<${a}>)。`,
+      `更在意容量，看看 B2 [来源](<${b}>)。两款售价待核实。`,
+      "| 比较项 | A1 | B2 |\n| --- | --- | --- |\n"
+        + `| 备用电池 | 支持 [来源](<${a}>) | 未核实 |\n| 容量 | 未核实 | 4 L [来源](<${b}>) |`,
+    ].join("\n\n");
+    renderChat([message, { ...assistantMessage(content), payload: { agent: {
+      provider: "test", platform: "local", rounds: 1, status: "done", events: [{
+        round: 1, tool_call_id: "web", tool_name: "search_public_web", status: "done", message: "ok",
+        data: { sources: [{ title: "A1", url: a }, { title: "B2", url: b }] },
+      }],
+    } } }]);
+    const answer = within(screen.getByRole("region", { name: "输出结果" }));
+    expect(answer.getByText("在意断电，先看 A1")).toBeVisible();
+    const comparison = answer.getByText("比较关键差异").closest("details")!;
+    expect(comparison.open).toBe(false);
+    fireEvent.click(within(comparison).getByText("比较关键差异"));
+    const table = within(comparison).getByRole("table");
+    expect(within(table).getByText("备用电池")).toBeInTheDocument();
+    expect(within(table).getByRole("link", { name: "来源 2：B2" })).toHaveAttribute("href", b);
+  });
+
   it("renders in-text source links as numbered citation previews", async () => {
     renderChat([
       message,
@@ -2295,6 +2358,55 @@ describe("ChatWorkspace", () => {
     fireEvent.click(within(screen.getByRole("complementary", { name: "来源详情" })).getByRole("button", { name: "关闭来源详情" }));
     await waitFor(() => expect(citation).toHaveFocus());
     await waitFor(() => expect(viewport.scrollTop).toBe(217));
+  });
+
+  it.each([false, true])("only shows the planned answer during a marked stream (%s)", (streamingAnswer) => {
+    const conclusion = "已有公开资料支持这个选购建议。";
+    renderChat([message, {
+      id: -1, role: "assistant", content: conclusion, created_at: "2026-08-11T00:01:00Z",
+      payload: { agent: { provider: "test", platform: "local", rounds: 1, status: "done",
+        plan: { goal: "根据公开资料推荐", route: "web_search", requires_confirmation: false,
+          steps: [{ id: "web", title: "检索公开网页", tool_name: "search_public_web", status: "done", risk: "external_read" }] },
+        events: [{ round: 0, tool_call_id: "model-execute", tool_name: "agent_run_state", status: "running",
+          message: "正在组织回答", data: { stage: "execute", streaming_answer: streamingAnswer } }],
+      } }
+    }], { chatBusy: true });
+
+    if (streamingAnswer) {
+      expect(screen.getByText(conclusion)).toBeVisible();
+      return;
+    }
+    expect(screen.queryByText(conclusion)).not.toBeInTheDocument();
+  });
+
+  it("opens a source excerpt at the matching source and restores keyboard focus", async () => {
+    const first = { title: "厂商手册", url: "https://manual.example/guide", domain: "manual.example" };
+    const second = { title: "实测记录", url: "https://review.example/item", domain: "review.example" };
+    const content = "```cards\n" + JSON.stringify({
+      title: "来源摘录", layout: "sources", items: [
+        { title: first.title, sourceUrl: first.url, summary: "支持定时投喂。" },
+        { title: second.title, sourceUrl: second.url, summary: "低电量时会提醒。" },
+        { title: "未知来源", sourceUrl: "https://unknown.example/item", summary: "未收录。" },
+      ]
+    }) + "\n```";
+    renderChat([message, {
+      id: 12, role: "assistant", content, created_at: "2026-08-11T00:01:00Z",
+      payload: { agent: { provider: "test", platform: "local", rounds: 1, status: "failed", stop_reason: "partial_result",
+        events: [{ round: 1, tool_call_id: "web-1", tool_name: "search_public_web", status: "done", message: "ok",
+          data: { sources: [first, second] } }]
+      } }
+    }]);
+
+    const list = screen.getByRole("region", { name: "来源摘录" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(3);
+    expect(within(list).queryByRole("button", { name: /未知来源/ })).not.toBeInTheDocument();
+    expect(within(list).queryByRole("link", { name: /未知来源/ })).not.toBeInTheDocument();
+    const row = within(list).getByRole("button", { name: /实测记录/ });
+    fireEvent.click(row);
+    const panel = screen.getByRole("complementary", { name: "来源详情" });
+    expect(within(panel).getByRole("link", { name: "实测记录" })).toHaveAttribute("href", second.url);
+    fireEvent.click(within(panel).getByRole("button", { name: "关闭来源详情" }));
+    await waitFor(() => expect(row).toHaveFocus());
   });
 
   it("opens source evidence from a message and closes it without a header source toggle", async () => {
