@@ -14,6 +14,7 @@ type CreationForm = {
   draft: string;
   webSearch: boolean;
   modelProfileId: string | null;
+  skillId: string | null;
 };
 
 function restoreHomeConversations(scope: string): number[] {
@@ -35,7 +36,7 @@ type ConversationHandoff = {
 };
 
 function restoreCreationForm(scope: string): CreationForm {
-  const form: CreationForm = { scope, draft: "", webSearch: false, modelProfileId: null };
+  const form: CreationForm = { scope, draft: "", webSearch: false, modelProfileId: null, skillId: null };
   try {
     const saved = JSON.parse(readStorageItem(`tuantuan-home-draft:${scope}`, "sessionStorage") ?? "null");
     // 兼容旧版按“对话/图片”分开保存的草稿：取上次所在模式的内容。
@@ -44,6 +45,7 @@ function restoreCreationForm(scope: string): CreationForm {
     if (typeof draft === "string") form.draft = draft.slice(0, MAX_CREATION_DRAFT_LENGTH);
     form.webSearch = saved?.webSearch === true;
     if (typeof saved?.modelProfileId === "string" && saved.modelProfileId.length <= 120) form.modelProfileId = saved.modelProfileId || null;
+    if (typeof saved?.skillId === "string" && saved.skillId.length <= 120) form.skillId = saved.skillId || null;
   } catch { /* Invalid saved drafts are ignored. */ }
   return form;
 }
@@ -86,9 +88,15 @@ export function useHomeCreation({
   const savedCreationDraft = activeCreationForm.draft;
   const savedWebSearch = activeCreationForm.webSearch;
   const savedModelProfileId = activeCreationForm.modelProfileId;
+  const savedSkillId = activeCreationForm.skillId;
   useEffect(() => {
-    writeStorageItem(`tuantuan-home-draft:${creationScope}`, JSON.stringify({ draft: savedCreationDraft, webSearch: savedWebSearch, modelProfileId: savedModelProfileId }), "sessionStorage");
-  }, [creationScope, savedCreationDraft, savedWebSearch, savedModelProfileId]);
+    writeStorageItem(`tuantuan-home-draft:${creationScope}`, JSON.stringify({
+      draft: savedCreationDraft,
+      webSearch: savedWebSearch,
+      modelProfileId: savedModelProfileId,
+      skillId: savedSkillId,
+    }), "sessionStorage");
+  }, [creationScope, savedCreationDraft, savedWebSearch, savedModelProfileId, savedSkillId]);
   const [homeComposerDraft, setHomeComposerDraft] = useState<(ChatComposerDraft & { scope: string; autoSend?: boolean; webSearch?: boolean }) | null>(null);
   const [homeFiles, setHomeFiles] = useState<{ scope: string; files: File[] } | null>(null);
   const [conversationFiles, setConversationFiles] = useState<{ scope: string; drafts: Map<number, File[]> } | null>(null);
@@ -198,12 +206,16 @@ export function useHomeCreation({
     const sendNow = Boolean(content.trim()) && !activeHomeFiles.length;
     if (sendNow) void import("@ag-ui/client").catch(() => {});
     const notice = sendNow ? "" : activeHomeFiles.length ? "对话草稿已准备，编辑后发送" : "已新建对话";
-    void openNewChatDraft(content, notice, undefined, activeHomeFiles, {
+    const chosenSkillId = activeCreationForm.skillId;
+    void openNewChatDraft(content, notice, chosenSkillId ?? undefined, activeHomeFiles, {
       autoSend: sendNow,
       fromHome: true,
       modelProfileId: activeCreationForm.modelProfileId ?? undefined,
       webSearch: webSearchAvailable && activeCreationForm.webSearch,
-      onOpened: () => { if (sendNow) clearCreationDraft(content); },
+      onOpened: () => {
+        if (sendNow) clearCreationDraft(content);
+        if (chosenSkillId) updateCreationForm(form => form.skillId === chosenSkillId ? { ...form, skillId: null } : form);
+      },
     }).catch((error: unknown) => {
       if (!(error instanceof DOMException && error.name === "AbortError")) setErrorMessage(error instanceof Error ? error.message : "打开对话工作区失败");
     });

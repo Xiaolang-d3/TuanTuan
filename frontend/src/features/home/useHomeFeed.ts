@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { FetchJson, HomeFeedResponse, HomeItemState, HomePreferences } from "./types";
 
 const POLL_INTERVAL_MS = 2_000;
+const feedCache = new WeakMap<FetchJson, HomeFeedResponse>();
 
 type FeedRequest = {
   path: string;
@@ -36,8 +37,8 @@ function errorMessage(reason: unknown) {
 
 /** 拉取首页资讯并在存在后台任务时按可见状态轮询更新。 */
 export function useHomeFeed(fetchJson: FetchJson, enabled = true) {
-  const [feed, setFeed] = useState<HomeFeedResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [feed, setFeed] = useState<HomeFeedResponse | null>(() => feedCache.get(fetchJson) ?? null);
+  const [loading, setLoading] = useState(() => !feedCache.has(fetchJson));
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -45,12 +46,13 @@ export function useHomeFeed(fetchJson: FetchJson, enabled = true) {
   const enabledRef = useRef(enabled);
 
   useEffect(() => {
+    const cached = feedCache.get(fetchJson) ?? null;
     const session: FeedSession = {
       active: true,
-      backgroundRefreshing: false,
-      digestGenerating: false,
-      curationGenerating: false,
-      curationAvailable: false,
+      backgroundRefreshing: cached?.refreshing ?? false,
+      digestGenerating: cached?.digest?.status === "generating",
+      curationGenerating: cached?.curation?.status === "generating",
+      curationAvailable: cached?.preferences.curation_enabled === true && Boolean(cached?.preferences.digest_profile_id),
       queue: Promise.resolve(),
       timer: null,
       controller: null,
@@ -62,11 +64,11 @@ export function useHomeFeed(fetchJson: FetchJson, enabled = true) {
       syncPoll: () => undefined
     };
     sessionRef.current = session;
-    setFeed(null);
-    setLoading(true);
+    setFeed(cached);
+    setLoading(!cached);
     setError(null);
     setNotice(null);
-    setRefreshing(false);
+    setRefreshing(cached?.refreshing ?? false);
 
     const clearPoll = () => {
       if (session.timer !== null) window.clearTimeout(session.timer);
@@ -112,6 +114,7 @@ export function useHomeFeed(fetchJson: FetchJson, enabled = true) {
           }
           const snapshot = await fetchJson<HomeFeedResponse>(path, { ...options, signal: controller.signal });
           if (!session.active) return;
+          feedCache.set(fetchJson, snapshot);
           session.backgroundRefreshing = snapshot.refreshing;
           session.digestGenerating = snapshot.digest?.status === "generating";
           session.curationGenerating = snapshot.curation?.status === "generating";

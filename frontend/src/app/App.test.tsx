@@ -120,9 +120,9 @@ vi.mock("../components/ChatWorkspace", () => ({
   }
 }));
 vi.mock("../features/home/HomePage", () => ({
-  HomePage: ({ active, creationEntry }: { active?: boolean; creationEntry?: { props?: { onOpen?: (content: string) => void } } }) => {
+  HomePage: ({ active, creationEntry }: { active?: boolean; creationEntry?: (workspace: null) => { props: { onOpen: (content: string) => void } } }) => {
     state.homeActiveProps.push(active);
-    state.homeCreationOnOpen = creationEntry?.props?.onOpen;
+    state.homeCreationOnOpen = creationEntry?.(null).props.onOpen;
     return (
       <section data-testid="mock-home-page" data-active={String(active)}>
         <h2>测试首页</h2>
@@ -271,5 +271,13 @@ describe("App performance gates", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "关闭公告" }));
     expect(screen.queryByText("维护通知")).not.toBeInTheDocument();
+  });
+
+  it("does not hijack '/' keydown to navigate into chat while the dashboard is active", async () => {
+    renderApp();
+    expect(await screen.findByTestId("mock-home-page")).toHaveAttribute("data-active", "true");
+    fireEvent.keyDown(document.body, { key: "/" });
+    expect(screen.queryByTestId("mock-chat-workspace")).not.toBeInTheDocument();
+    expect(screen.getByTestId("mock-home-page")).toHaveAttribute("data-active", "true");
   });
 });
