@@ -1,3 +1,5 @@
+import { mkdir } from "node:fs/promises";
+import { resolve } from "node:path";
 import { expect, seedFirstRunDone, test } from "./test-fixtures";
 import type { ChatMessage } from "../src/features/chat/types";
 
@@ -66,5 +68,9 @@ for (const [theme, width] of [["dark", 375], ["light", 1100]] as const) {
     await expect(close).toBeFocused();
     await close.press("Enter");
     await expect(target).toBeFocused();
+
+    const output = resolve(import.meta.dirname, "../../output/playwright");
+    await mkdir(output, { recursive: true });
+    await excerpts.screenshot({ path: resolve(output, `chat-source-excerpts-${theme}-${width}.png`), animations: "disabled" });
   });
 }
