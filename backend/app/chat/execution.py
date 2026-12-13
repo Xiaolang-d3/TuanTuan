@@ -27,6 +27,7 @@ from ..agent.runtime import AgentRuntime
 from ..agent.model_binding import internal_model_selection, is_bound_selection, is_legacy_selection
 from ..agent.kernels.base import KernelRuntime, KernelUnavailable, normalize_kernel, resolve_kernel_runtime, validate_kernel_selection
 from ..agent.kernels.builtin import BuiltinKernelRuntime
+from ..observability.first_token import current_timing, measure_stage
 from ..observability.model_context import public_model_selection
 from ..secret_store import SecretStoreUnavailable
 from ..search_options import WebSearchOptions, legacy_web_search_mode, normalize_web_search_options
@@ -606,6 +607,16 @@ async def _execute_run(
     model_selection = context.model_selection
     partial_content = ""
     streamed_events: dict[str, ToolEvent] = {}
+    timing = current_timing.get()
+
+    def publish_text(delta: str) -> None:
+        nonlocal timing
+        # 在正文入队时冻结快照，排除 SSE 消费者等待和后续工具轮次。
+        if timing is not None and delta.strip():
+            queue.put_nowait(("first_token_timing", timing.snapshot(run_id, has_text=True)))
+            timing = None
+        queue.put_nowait(("text_delta", {"delta": delta}))
+
     current_task = asyncio.current_task()
     try:
         run = run_store.get_run(run_id)
@@ -621,7 +632,7 @@ async def _execute_run(
             result = cached["result"] if cached is not None else recovery.persisted_run["result"]
             await queue.put(("text_reset", {}))
             if result.content:
-                await queue.put(("text_delta", {"delta": result.content}))
+                publish_text(result.content)
             if cached is not None:
                 completed = {"user_message": cached["user_message"], "assistant_message": cached["assistant_message"]}
             else:
@@ -645,7 +656,7 @@ async def _execute_run(
 
         if context.local_result is not None:
             if context.local_result.content:
-                await queue.put(("text_delta", {"delta": context.local_result.content}))
+                publish_text(context.local_result.content)
             for event in context.local_result.events:
                 await queue.put(("agent_event", {"event": event.model_dump(mode="json")}))
             await _publish_completed(context, queue, context.local_result)
@@ -667,7 +678,7 @@ async def _execute_run(
             progress = run_store.record_image_progress(run_id, 'delivering')
             if progress:
                 queue.put_nowait(('progress', progress))
-            await queue.put(('text_delta', {'delta': result.content}))
+            publish_text(result.content)
             await _publish_run_result(context, queue, result)
             return
 
@@ -715,7 +726,7 @@ async def _execute_run(
         ):
             if stream_event.type == "text_delta":
                 partial_content += stream_event.delta
-                await queue.put(("text_delta", {"delta": stream_event.delta}))
+                publish_text(stream_event.delta)
             elif stream_event.type == "reasoning_delta":
                 if stream_event.delta:
                     await queue.put(("reasoning_delta", {"delta": stream_event.delta}))
@@ -839,7 +850,8 @@ async def stream_chat_response(
     allow_chatgpt_subscription: bool = False,
 ) -> StreamingResponse:
     """准备并启动聊天运行，将结果事件封装为 AG-UI SSE 响应。"""
-    context = await asyncio.to_thread(_prepare_run, payload, ag_ui_input.run_id, allow_chatgpt_subscription)
+    with measure_stage("session_ms"):
+        context = await asyncio.to_thread(_prepare_run, payload, ag_ui_input.run_id, allow_chatgpt_subscription)
     run_key = _chat_run_key(context.conversation_id)
     active = _active_chat_runs.get(run_key)
     if active is not None and not active.done():
@@ -849,7 +861,7 @@ async def stream_chat_response(
     _active_chat_runs[run_key] = worker
 
     return StreamingResponse(
-        event_stream(queue, worker, ag_ui_input, accept),
+        event_stream(queue, worker, ag_ui_input, accept, timing=current_timing.get()),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

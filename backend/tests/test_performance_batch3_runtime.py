@@ -32,6 +32,7 @@ from app.domain import (
     ToolError,
     ToolResult,
 )
+from app.observability.first_token import FirstTokenTiming, current_timing
 from app.models import ModelProviderRegistry
 from app.tooling import TOOL_SPECS, ToolSpec
 from app.tools import AskUserTool, ToolContext, ToolRegistry
@@ -165,6 +166,8 @@ def test_memory_context_messages_runs_off_event_loop() -> None:
         model = ScriptedModel([ModelResponse(content="你好！")])
         runtime = runtime_for(model)
 
+        timing = FirstTokenTiming()
+        current_timing.set(timing)
         with patch("app.agent.memory.context.memory_context_messages", side_effect=slow_memory_context):
             tick_task = asyncio.create_task(ticker())
             result = await runtime.run("你好")
@@ -173,6 +176,10 @@ def test_memory_context_messages_runs_off_event_loop() -> None:
         assert result.status == "done"
         assert observed_threads and observed_threads[0][0] != observed_threads[0][1]
         assert ticks == 5
+        value = timing.snapshot("memory", has_text=False)
+        assert 0 <= value["memory_ms"] <= value["model_request_ms"]
+        assert value["retrieval_ms"] is None
+        assert value["parallel"] == []
 
     asyncio.run(scenario())
 
@@ -182,9 +189,11 @@ def test_parallel_read_only_tool_batch_concurrency_and_ordered_backfill() -> Non
         call1_started = asyncio.Event()
         release_call1 = asyncio.Event()
         completion_order: list[str] = []
+        clock = 100.0
         attempts: dict[str, int] = {"call-1": 0, "call-2": 0}
 
         async def handler(arguments: dict, context: ToolContext) -> ToolResult:
+            nonlocal clock
             tag = arguments["tag"]
             attempts[tag] += 1
             if tag == "call-1":
@@ -202,6 +211,8 @@ def test_parallel_read_only_tool_batch_concurrency_and_ordered_backfill() -> Non
 
             # 等待 call-1 进入执行后再返回，证明并发启动而非串行等待。
             await asyncio.wait_for(call1_started.wait(), timeout=2.0)
+            # 两次检索共同经过这 500 毫秒，耗时应只统计一次。
+            clock += 0.5
             completion_order.append(tag)
             release_call1.set()
             return ToolResult(ok=True, status="done", message="结果二", data={"tag": tag})
@@ -230,7 +241,14 @@ def test_parallel_read_only_tool_batch_concurrency_and_ordered_backfill() -> Non
             ]
         )
         specs = {spec.name: spec for spec in tools.specs()}
-        terminal, round_error, retries = await runtime._run_tool_batch(ctx, response, 1, specs, 0)
+        timing = FirstTokenTiming()
+        current_timing.set(timing)
+        with patch("app.observability.first_token.perf_counter", side_effect=lambda: clock):
+            terminal, round_error, retries = await runtime._run_tool_batch(ctx, response, 1, specs, 0)
+        value = timing.snapshot("read", has_text=False)
+        assert value["retrieval_ms"] == 500
+        assert value["parallel"] == ["retrieval_ms"]
+        assert value["model_request_ms"] is None
 
         assert terminal is None and round_error is None and retries == 0
         # call-2 严格先于 call-1 完成，但消息与事件按原始调用顺序回填。

@@ -31,6 +31,9 @@ import { BookMarked, List, SlidersHorizontal, Star } from "lucide-react";
 import "./chat-reading.css";
 import "./approval-card.css";
 
+import { useAssistantMessage } from "./assistantStream";
+import { useFirstTextFrame } from "./first-text-timing";
+
 function resultOnlyContent(content: string, hasThoughtSummary: boolean): string {
   if (!hasThoughtSummary) return content;
   const answerMarker = content.indexOf("可以。");
@@ -703,6 +706,7 @@ function SearchMetadataContent({ metadata }: { metadata: SearchMetadata[] }) {
   </span>)}</>;
 }
 
+
 const EMPTY_LOCAL_EVIDENCE: LocalEvidence[] = [];
 
 type ThreadMessageState = Parameters<Exclude<ComponentProps<typeof ThreadPrimitive.Messages>["children"], undefined>>[0]["message"];
@@ -886,8 +890,9 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
   const deleteTurn = useContext(DeleteTurnContext);
   const openAttachment = useContext(AttachmentPreviewContext);
   const openResult = useContext(ResultActionsContext);
-  const source = state.metadata.custom.source as ChatMessage | undefined;
+  const source = useAssistantMessage(state.metadata.custom.source as ChatMessage | undefined);
   const messageContentRef = useRef<HTMLDivElement>(null);
+  useFirstTextFrame(state.metadata.custom.source as ChatMessage | undefined, messageContentRef, source?.content);
   const [selectionPopover, setSelectionPopover] = useState<{ text: string; rect: SelectionAnchorRect } | null>(null);
   const [proposalResult, setProposalResult] = useState<{ requestId: string; assets: ChatAttachment[]; durationMs: number | null }>();
   const [readyImageIds, setReadyImageIds] = useState(() => new Set<string>());

@@ -150,6 +150,24 @@ it("keeps completed blocks memoized and skips per-line code spans while streamin
   expect(codeView.container.querySelectorAll(".chat-code-line")).toHaveLength(2);
 });
 
+it("keeps loose lists together while the next marker is incomplete", () => {
+  const view = render(<MarkdownContent streaming>{"- 第一项\n\n-"}</MarkdownContent>);
+  expect(view.container.querySelectorAll("ul")).toHaveLength(1);
+  view.rerender(<MarkdownContent streaming>{"- 第一项\n\n- 第二项\n\n  续段"}</MarkdownContent>);
+  expect(view.container.querySelector("ul")?.children).toHaveLength(2);
+  expect(view.container.querySelector("li:last-child p:last-child")).toHaveTextContent("续段");
+});
+
+it("resolves late nested definitions and invalidates cached blocks on rewrites", () => {
+  const prefix = "[参考][id]\n\n一段说明\n\n> [id]";
+  const view = render(<MarkdownContent streaming>{prefix}</MarkdownContent>);
+  view.rerender(<MarkdownContent streaming>{`${prefix}: https://example.org`}</MarkdownContent>);
+  expect(screen.getByRole("link", { name: "参考" })).toHaveAttribute("href", "https://example.org");
+  view.rerender(<MarkdownContent streaming>{"改写\n\n正文"}</MarkdownContent>);
+  expect(screen.queryByRole("link")).toBeNull();
+  expect(view.container.querySelector("p")).toHaveTextContent("改写");
+});
+
 it("renders chart, cards, and choices fences as rich blocks without code chrome", () => {
   const { container } = render(
     <MarkdownContent>

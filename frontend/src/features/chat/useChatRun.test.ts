@@ -23,7 +23,7 @@ function setup(selectedSkillId?: string | null, webSearchEnabled = false) {
   const hook = renderHook(() => useChatRun({
     apiBase: "/test-api", accessToken: "test-only-session",
     fetchJson: fetchJson as ReturnType<typeof createApiClient>,
-    currentConversationId: 1, currentConversationIdRef,
+    currentConversationId: currentConversationIdRef.current, currentConversationIdRef,
     selectedSkillId, webSearchEnabled,
     setErrorMessage, setNoticeMessage,
     refreshConversations: vi.fn().mockResolvedValue([]),
@@ -93,6 +93,35 @@ describe("attachment original loading", () => {
 });
 
 describe("useChatRun stream reconciliation", () => {
+  it("records only the first non-blank answer and its own server timing without message data", async () => {
+    const { result } = setup();
+    const measure = vi.fn();
+    const now = vi.fn(() => 10);
+    vi.stubGlobal("performance", { now, measure, clearMeasures: vi.fn() });
+    client.runAgent.mockImplementationOnce(async ({ runId }: { runId: string }) => {
+      const value = { run_id: runId, session_ms: 12, context_ms: 5, memory_ms: 15, retrieval_ms: null,
+        parallel: [], model_request_ms: 30, first_token_ms: 60, private_text: "不要记录" };
+      const emitTiming = (run_id: string) => emit("onCustomEvent", { event: { name: "tuantuan.first_token_timing", value: { ...value, run_id } } });
+      emitTiming("foreign");
+      emit("onCustomEvent", { event: { name: "tuantuan.first_token_timing", value: null } });
+      emit("onCustomEvent", { event: { name: "tuantuan.first_token_timing", value: { ...value, parallel: ["不要记录"] } } });
+      emit("onTextMessageContentEvent", { event: { delta: "  " } });
+      expect(measure).not.toHaveBeenCalled();
+      emitTiming(runId);
+      now.mockReturnValue(110);
+      emit("onTextMessageContentEvent", { event: { delta: "测试回答" } });
+      now.mockReturnValue(120);
+      emit("onTextMessageContentEvent", { event: { delta: "后续" } });
+      emit("onStateSnapshotEvent", { event: { snapshot } });
+    });
+    await act(() => result.current.sendChatMessage("测试问题"));
+    expect(measure).toHaveBeenCalledExactlyOnceWith("tuantuan.first-text", {
+      start: 10, end: 110, detail: expect.objectContaining({
+        run_id: client.runAgent.mock.calls[0][0].runId, session_ms: 12, retrieval_ms: null, model_to_text_ms: 30
+      })
+    });
+    expect(JSON.stringify(measure.mock.calls)).not.toMatch(/不要记录|测试回答|测试问题/);
+  });
   it("keeps the latest progress when stale or foreign snapshots arrive", async () => {
     const { result, finish } = setup("imagegen");
     let sending!: Promise<unknown>;
@@ -471,6 +500,97 @@ it("preserves current and legacy plan risks in streamed events and the final sna
 });
 
 describe("useChatRun rAF delta batching", () => {
+  it("adapts to slow frames, pauses while hidden and catches up on return", async () => {
+    const frames = new Map<number, FrameRequestCallback>();
+    let next = 0;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frames.set(++next, callback);
+      return next;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+    const step = (time: number) => act(() => {
+      for (const [id, cb] of [...frames]) {
+        frames.delete(id);
+        cb(time);
+      }
+    });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const { result, finish } = setup();
+    act(() => { void result.current.sendChatMessage("测试"); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+    const messages = result.current.chatMessages;
+    const text = "🌈".repeat(1803);
+    act(() => emit("onTextMessageContentEvent", { event: { delta: text } }));
+    step(16);
+    const first = result.current.chatMessages[1].content;
+    expect(first.length).toBeGreaterThan(0);
+    expect(first.length % 2).toBe(0);
+    step(80);
+    expect(result.current.chatMessages[1].content.length).toBeGreaterThan(2 * first.length);
+    hidden.mockReturnValue(true);
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    act(() => emit("onTextMessageContentEvent", { event: { delta: "后台" } }));
+    expect(frames.size).toBe(0);
+    hidden.mockReturnValue(false);
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    hidden.mockRestore();
+    expect(result.current.chatMessages).toBe(messages);
+    expect(messages[1].content).toBe(text + "后台");
+    expect(frames.size).toBe(0);
+    await act(async () => { emit("onStateSnapshotEvent", { event: { snapshot } }); finish(); });
+  });
+
+  it.each([100, 1000, 5000])("keeps %i history entries in one array during a 10k answer", async count => {
+    const request = vi.fn<(callback: FrameRequestCallback) => number>().mockReturnValue(1);
+    vi.stubGlobal("requestAnimationFrame", request);
+    const { result, finish } = setup();
+    act(() => result.current.setChatMessages(Array.from({ length: count }, (_, i) => ({ ...userMessage, id: i + 10 }))));
+    act(() => { void result.current.sendChatMessage("测试"); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+    const messages = result.current.chatMessages;
+    expect(messages).toHaveLength(count + 2);
+    const paragraph = "字".repeat(98) + "\n\n";
+    for (let i = 0; i < 1000; i++) {
+      const delta = paragraph.slice(i % 10 * 10, i % 10 * 10 + 10);
+      act(() => {
+        emit("onTextMessageContentEvent", { event: { delta } });
+        request.mock.calls[i][0]((i + 1) * 16);
+      });
+      expect(result.current.chatMessages).toBe(messages);
+    }
+    expect(messages.at(-1)?.content).toBe(paragraph.repeat(100));
+    await act(async () => { emit("onStateSnapshotEvent", { event: { snapshot } }); finish(); });
+  });
+
+  it("publishes the full burst on the first frame with reduced motion", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    const request = vi.fn<(callback: FrameRequestCallback) => number>().mockReturnValue(1);
+    vi.stubGlobal("requestAnimationFrame", request);
+    const { result, finish } = setup();
+    act(() => { void result.current.sendChatMessage("测试"); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+    const delta = "减少动态效果".repeat(1000);
+    act(() => emit("onTextMessageContentEvent", { event: { delta } }));
+    act(() => request.mock.calls[0][0](16));
+    expect(result.current.chatMessages[1].content).toBe(delta);
+    expect(request).toHaveBeenCalledOnce();
+    await act(async () => { emit("onStateSnapshotEvent", { event: { snapshot } }); finish(); });
+  });
+
+  it("drops pending updates and blocks late events after leaving and returning", async () => {
+    const { result, currentConversationIdRef, rerender, finish } = setup();
+    act(() => { void result.current.sendChatMessage("测试"); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+    act(() => emit("onTextMessageContentEvent", { event: { delta: "旧正文" } }));
+    currentConversationIdRef.current = 2;
+    rerender();
+    act(() => result.current.setChatMessages([]));
+    currentConversationIdRef.current = 1;
+    rerender();
+    await act(async () => { emit("onStateSnapshotEvent", { event: { snapshot } }); finish(); });
+    expect(result.current.chatMessages).toEqual([]);
+  });
+
   it("coalesces multiple text and reasoning deltas into a single rAF update", async () => {
     let nextRafId = 1;
     const rafCallbacks = new Map<number, FrameRequestCallback>();
@@ -495,6 +615,7 @@ describe("useChatRun rAF delta batching", () => {
       emit("onTextMessageStartEvent", { event: { messageId: "answer-1" } });
     });
     requestAnimationFrameMock.mockClear();
+    const original = result.current;
 
     act(() => {
       emit("onTextMessageContentEvent", { event: { messageId: "answer-1", delta: "第一段" } });
@@ -514,6 +635,7 @@ describe("useChatRun rAF delta batching", () => {
       }
     });
 
+    expect(result.current).toBe(original);
     expect(result.current.chatMessages[1].content).toBe("第一段第二段");
     expect(result.current.chatMessages[1].payload?.agent?.events[0]).toMatchObject({
       tool_call_id: "think-1",

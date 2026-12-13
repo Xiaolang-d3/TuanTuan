@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createAssistantStream } from "./assistantStream";
 import { AssistantRuntimeProvider, ThreadPrimitive, useExternalStoreRuntime, type ThreadMessageLike } from "@assistant-ui/react";
 import { useCallback, type ComponentProps } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -111,12 +112,9 @@ it("skips re-rendering historical ChatTurn during active streaming and wrapper-o
     content: "继续",
     created_at: "2026-10-08T00:00:01Z"
   };
-  const streamingTurn: ChatMessage = {
-    id: -1,
-    role: "assistant",
-    content: "第一段",
-    created_at: "2026-10-08T00:00:02Z"
-  };
+  const stream = createAssistantStream(-1, "2026-10-08T00:00:02Z");
+  stream.text.publish("第一段");
+  const streamingTurn = stream.message;
 
   function ThreadHarness({ messages, chatBusy, imageProposals }: {
     messages: ChatMessage[];
@@ -158,6 +156,12 @@ it("skips re-rendering historical ChatTurn during active streaming and wrapper-o
 
   turnSpy.markdownCalls = [];
   turnSpy.proposalCalls = [];
+
+  act(() => stream.text.publish("第一段续写"));
+  expect(screen.getByText("第一段续写")).toBeVisible();
+  expect(turnSpy.markdownCalls).toEqual(["第一段续写"]);
+  expect(turnSpy.proposalCalls).toEqual([]);
+  turnSpy.markdownCalls = [];
 
   view.rerender(
     <ThreadHarness

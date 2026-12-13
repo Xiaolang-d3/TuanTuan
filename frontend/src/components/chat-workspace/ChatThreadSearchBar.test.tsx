@@ -4,6 +4,20 @@ import { ChatThreadSearchBar } from "./ChatThreadSearchBar";
 
 afterEach(() => cleanup());
 
+it("屏外列表逐项匹配，跨行代码只计一次，行内格式不打断搜索", () => {
+  const content = document.createElement("div");
+  const messages = [{ id: 1, role: "assistant" as const, created_at: "",
+    content: "- 预算甲\n- 预算乙\n- 预算丙\n\n~~~js\n预算\n\n预算\n~~~\n\n预**算**明细" }];
+  const reveal = vi.fn();
+  render(<ChatThreadSearchBar open contentRef={{ current: content }} messages={messages}
+    messageCount={1} reveal={reveal} onClose={vi.fn()} />);
+  const input = screen.getByRole("searchbox");
+  fireEvent.change(input, { target: { value: "预算" } });
+  expect(screen.getByText("1 / 5")).toBeVisible();
+  fireEvent.change(input, { target: { value: "预算明细" } });
+  expect(screen.getByText("1 / 1")).toBeVisible();
+});
+
 it("finds matches across messages, navigates next/prev, and cleans highlight on close", () => {
   const content = document.createElement("div");
   content.innerHTML = [

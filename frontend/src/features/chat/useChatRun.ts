@@ -7,26 +7,10 @@ import { interruptedRunRetryDraft, type DurableAgentRunSummary } from "../../dur
 import type { ChatContextOptions, AgentRunResult, ChatAttachment, ChatMessage, ChatRetryDraft, RunProgress, WebSearchSourcePreference, WebSearchTopic } from "../../features/chat/types";
 import { webSearchOptionsFromMessage, webSearchConfigurationIssue } from "./webSearchOptions";
 import { chatAttachmentKind } from "./attachment-formats";
+import { startFirstTextTiming } from "./first-text-timing";
 import type { AgentCapabilities } from "../../types";
 import type { RefObject } from "react";
-
-function createStreamingAssistant(id: number): ChatMessage {
-  return {
-    id,
-    role: "assistant",
-    content: "",
-    created_at: new Date().toISOString(),
-    payload: {
-      agent: {
-        provider: "openai",
-        platform: "manual",
-        rounds: 0,
-        status: "done",
-        events: []
-      }
-    }
-  };
-}
+import { createAssistantStream } from "./assistantStream";
 
 function mergeAgentEvent(
   agent: AgentRunResult,
@@ -52,46 +36,10 @@ function mergeAgentEvent(
   return { ...agent, events };
 }
 
-function applyPendingDeltas(
-  messages: ChatMessage[],
-  assistantId: number,
-  textDelta: string,
-  reasoningEntries: Array<[string, { round: number; message: string }]>,
-): ChatMessage[] {
-  let found = false;
-  const applyToMessage = (message: ChatMessage): ChatMessage => {
-    let next = textDelta ? { ...message, content: message.content + textDelta } : message;
-    if (reasoningEntries.length) {
-      let agent: AgentRunResult = next.payload?.agent ?? {
-        provider: "openai",
-        platform: "manual",
-        rounds: 0,
-        status: "done",
-        events: []
-      };
-      for (const [toolCallId, entry] of reasoningEntries) {
-        agent = mergeAgentEvent(agent, {
-          round: entry.round,
-          tool_call_id: toolCallId,
-          tool_name: "agent_thinking",
-          status: "running",
-          message: entry.message
-        });
-      }
-      next = { ...next, payload: { ...next.payload, agent } };
-    }
-    return next;
-  };
-  const nextMessages = messages.map((message) => {
-    if (message.id !== assistantId) return message;
-    found = true;
-    return applyToMessage(message);
-  });
-  return found ? nextMessages : [...nextMessages, applyToMessage(createStreamingAssistant(assistantId))];
-}
 
 type Options = { apiBase: string; accessToken: string; fetchJson: ReturnType<typeof createApiClient>; currentConversationId: number | null; currentConversationIdRef: RefObject<number | null>; modelProfileId?: string | null; preserveSendErrorOnConversationChange?: boolean; setErrorMessage: (message: string) => void; setNoticeMessage: (message: string) => void; refreshConversations: () => Promise<unknown>; onLibraryChanged: () => Promise<void> };
 
+/** 管理当前会话的历史记录、流式发送、重试及取消操作。 */
 export function useChatRun({ apiBase, accessToken, fetchJson, currentConversationId, currentConversationIdRef, modelProfileId, selectedSkillId, webSearchEnabled = false, preserveSendErrorOnConversationChange = false, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged }: Options & { selectedSkillId?: string | null; webSearchEnabled?: boolean }) {
   const [preferences, setPreferences] = useState<Record<number, ChatContextOptions>>({});
   const contextOptions = currentConversationId ? preferences[currentConversationId] : undefined;
@@ -122,31 +70,58 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
   const pendingTextDeltaRef = useRef("");
   const pendingReasoningRef = useRef(new Map<string, { round: number; message: string }>());
   const rafIdRef = useRef<number | null>(null);
-  const activeAssistantIdRef = useRef<number | null>(null);
+  const activeStream = useRef<ReturnType<typeof createAssistantStream> | null>(null);
+  const lastFrame = useRef<number | null>(null);
 
-  function flushPendingDeltas(apply = false, smooth = false) {
+  function flushPendingDeltas(apply = false, frameTime?: number) {
     if (rafIdRef.current !== null) {
       window.cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = null;
     }
+    const stream = activeStream.current;
+    if (!apply || !stream) {
+      pendingTextDeltaRef.current = "";
+      pendingReasoningRef.current.clear();
+      lastFrame.current = null;
+      return;
+    }
     const pending = pendingTextDeltaRef.current;
-    // 大块输出分帧更新，按剩余量逐帧追赶。不要切断 UTF-16 代理对。
-    const end = Math.max(48, Math.ceil(pending.length / 6));
-    const textDelta = smooth && pending.length > end && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
-      ? pending.slice(0, end + (/[\uD800-\uDBFF]/.test(pending[end - 1]) ? 1 : 0)) : pending;
-    const reasoningEntries = pendingReasoningRef.current.size
-      ? [...pendingReasoningRef.current.entries()]
-      : [];
-    pendingTextDeltaRef.current = pending.slice(textDelta.length);
+    // 以约 96ms 为追赶窗口，慢帧一次消费更多积压，快速帧合并小片段。
+    const elapsed = frameTime === undefined || lastFrame.current === null ? 16 : frameTime - lastFrame.current;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (frameTime !== undefined && !reduced && elapsed < 14 && pending.length < 1024) return;
+    const end = Math.max(48, Math.ceil(pending.length * elapsed / 96));
+    const count = frameTime === undefined || reduced ? pending.length
+      : end + (/[\uD800-\uDBFF]/.test(pending[end - 1]) ? 1 : 0);
+    lastFrame.current = frameTime ?? null;
+    pendingTextDeltaRef.current = pending.slice(count);
+    if (pending) stream.text.publish(stream.text.get() + pending.slice(0, count));
+    let agent = stream.agent.get();
+    for (const [toolCallId, entry] of pendingReasoningRef.current) {
+      agent = mergeAgentEvent(agent, {
+        ...entry, tool_call_id: toolCallId, tool_name: "agent_thinking", status: "running"
+      });
+    }
     pendingReasoningRef.current.clear();
-    const assistantId = activeAssistantIdRef.current;
-    if (!apply || assistantId === null || (!textDelta && !reasoningEntries.length)) return;
-    setChatMessages((current) => applyPendingDeltas(current, assistantId, textDelta, reasoningEntries));
+    stream.agent.publish(agent);
   }
 
   useEffect(() => {
-    flushPendingDeltas(false);
-    activeAssistantIdRef.current = null;
+    const onVisibilityChange = () => {
+      if (!activeStream.current || currentConversationId !== currentConversationIdRef.current) return;
+      if (!document.hidden) return flushPendingDeltas(true);
+      if (rafIdRef.current !== null) window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      flushPendingDeltas(false);
+      activeStream.current = null;
+    };
+  }, [currentConversationId, currentConversationIdRef]);
+
+  useEffect(() => {
     if (!preserveSendErrorOnConversationChange) setSendError(null);
   }, [currentConversationId, preserveSendErrorOnConversationChange]);
 
@@ -157,7 +132,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       fetchJson<{ run: DurableAgentRunSummary | null }>(`/agent/runs/current?conversation_id=${conversationId}`)
     ]);
     if (shouldApply && !shouldApply()) return messages;
-    if (conversationId === currentConversationIdRef.current) flushPendingDeltas(false);
+    if (conversationId !== currentConversationIdRef.current || activeStream.current) return messages;
     setChatMessages(messages);
     const interruptedDraft = interruptedRunRetryDraft(durableRunResponse.run, messages);
     if (interruptedDraft) {
@@ -243,6 +218,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     expectedWebSearchProvider?: string,
     historyOverride?: ChatMessage[],
   ) {
+    const submittedAt = performance.now();
     const content = contentOverride.trim();
     const targetConversationId = conversationIdOverride ?? currentConversationId;
     const selectedModelProfileId = modelProfileIdOverride === undefined ? modelProfileId ?? null : modelProfileIdOverride;
@@ -275,8 +251,9 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     const { HttpAgent } = await import("@ag-ui/client");
     const conversationId = targetConversationId;
     const executionRunId = runIdOverride ?? createClientId();
+    const timing = startFirstTextTiming(submittedAt, executionRunId);
     flushPendingDeltas(false);
-    activeAssistantIdRef.current = null;
+    activeStream.current = null;
     chatAgentRef.current?.abortRun();
     const optimisticId = -Date.now();
     const optimisticAssistantId = optimisticId - 1;
@@ -291,39 +268,22 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     setRetryChatDraft(null);
     setErrorMessage("");
     setNoticeMessage("");
-    const optimisticAssistant: ChatMessage = {
-      id: optimisticAssistantId,
-      role: "assistant",
-      content: "",
-      created_at: optimisticMessage.created_at,
-      payload: {
-        agent: { provider: "openai", platform: "manual", rounds: 0, status: "done", events: [] }
-      }
-    };
+    const stream = createAssistantStream(optimisticAssistantId, optimisticMessage.created_at);
+    const optimisticAssistant = stream.message;
     setChatMessages((current) => [...(historyOverride ?? current), optimisticMessage, optimisticAssistant]);
+    timing.attach(optimisticAssistant);
     let terminalReceived = false;
     let streamError: string | null = null;
-    const isCurrentRun = () => chatAgentRef.current === agent && currentConversationIdRef.current === conversationId;
+    const isCurrentRun = () => activeStream.current === stream && chatAgentRef.current === agent && currentConversationIdRef.current === conversationId;
     const acceptsStreamEvents = () => !terminalReceived && isCurrentRun();
 
-    const ensureStreamingAssistant = () => {
-      if (!acceptsStreamEvents()) return;
-      setChatMessages((current) => current.some((message) => message.id === optimisticAssistantId)
-        ? current
-        : [...current, createStreamingAssistant(optimisticAssistantId)]);
-    };
-
     const scheduleDeltaFlush = () => {
-      if (rafIdRef.current !== null) return;
-      rafIdRef.current = window.requestAnimationFrame(() => {
+      if (document.hidden || rafIdRef.current !== null) return;
+      rafIdRef.current = window.requestAnimationFrame(time => {
+        if (!acceptsStreamEvents()) return;
         rafIdRef.current = null;
-        if (!acceptsStreamEvents()) {
-          pendingTextDeltaRef.current = "";
-          pendingReasoningRef.current.clear();
-          return;
-        }
-        flushPendingDeltas(true, true);
-        if (pendingTextDeltaRef.current) scheduleDeltaFlush();
+        flushPendingDeltas(true, time);
+        if (pendingTextDeltaRef.current || pendingReasoningRef.current.size) scheduleDeltaFlush();
       });
     };
 
@@ -335,18 +295,9 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
         window.cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
-      ensureStreamingAssistant();
-      setChatMessages((current) => current.map((message) => {
-        if (message.id !== optimisticAssistantId) return message;
-        const agent = message.payload?.agent ?? {
-          provider: "openai",
-          platform: "manual",
-          rounds: 0,
-          status: "done" as const,
-          events: []
-        };
-        return { ...message, payload: { ...message.payload, agent: mergeAgentEvent(agent, agentEvent) } };
-      }));
+      const next = mergeAgentEvent(stream.agent.get(), agentEvent);
+      stream.agent.publish(next);
+      if (agentEvent.tool_name !== "agent_thinking") stream.activity.publish(next);
     };
 
     const handleTerminal = (snapshot: {
@@ -360,8 +311,12 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       terminalReceived = true;
       if (!isCurrentRun()) return;
       flushPendingDeltas(false);
-      activeAssistantIdRef.current = null;
+      activeStream.current = null;
       const { userMessage, assistantMessage } = snapshot.tuantuan;
+      if (snapshot.tuantuan.status === "done" || snapshot.tuantuan.status === "waiting_user") {
+        timing.receive(assistantMessage.content);
+        timing.attach(assistantMessage);
+      }
       if (currentConversationIdRef.current === conversationId) {
         setChatMessages((current) => [
           ...current.filter((message) => ![
@@ -390,7 +345,10 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
 
     const agent = new HttpAgent({
       url: `${apiBase}/ag-ui`,
-      fetch: (url, requestInit) => fetchWithTimeout(url, requestInit, 600_000),
+      fetch: (url, requestInit) => {
+        timing.sending();
+        return fetchWithTimeout(url, requestInit, 600_000);
+      },
       headers: sessionHeaders(apiBase, accessToken),
       agentId: "tuantuan",
       threadId: String(conversationId),
@@ -405,19 +363,20 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       initialState: { conversationId }
     });
     chatAgentRef.current = agent;
-    activeAssistantIdRef.current = optimisticAssistantId;
+    activeStream.current = stream;
 
     const subscriber: AgentSubscriber = {
       onCustomEvent: ({ event }) => {
         if (!acceptsStreamEvents()) return;
+        if (event.name === "tuantuan.first_token_timing") {
+          timing.serverTiming(event.value);
+          return;
+        }
         if (event.name === "tuantuan.progress") {
           const progress = event.value as RunProgress;
           if (progress?.version !== 1 || progress.run_id !== executionRunId) return;
-          setChatMessages((current) => current.map((message) => {
-            const agent = message.payload?.agent;
-            if (message.id !== optimisticAssistantId || !agent || (agent.progress?.revision ?? 0) >= progress.revision) return message;
-            return { ...message, payload: { ...message.payload, agent: { ...agent, progress } } };
-          }));
+          const agent = stream.agent.get();
+          if ((agent.progress?.revision ?? 0) < progress.revision) stream.agent.publish({ ...agent, progress });
           return;
         }
         if (event.name === "tuantuan.user_message") {
@@ -454,28 +413,18 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
           const timing = event.value as { run_id?: string; started_at?: string };
           if (timing.run_id !== executionRunId || typeof timing.started_at !== "string"
             || !Number.isFinite(Date.parse(timing.started_at))) return;
-          ensureStreamingAssistant();
-          setChatMessages((current) => current.map((message) => {
-            if (message.id !== optimisticAssistantId || !message.payload?.agent) return message;
-            return { ...message, payload: { ...message.payload, agent: { ...message.payload.agent, started_at: timing.started_at } } };
-          }));
+          stream.agent.publish({ ...stream.agent.get(), started_at: timing.started_at });
         }
       },
       onTextMessageStartEvent: () => {
         if (!acceptsStreamEvents()) return;
         pendingTextDeltaRef.current = "";
-        if (pendingReasoningRef.current.size > 0) flushPendingDeltas(true);
-        else if (rafIdRef.current !== null) {
-          window.cancelAnimationFrame(rafIdRef.current);
-          rafIdRef.current = null;
-        }
-        ensureStreamingAssistant();
-        setChatMessages((current) => current.map((message) =>
-          message.id === optimisticAssistantId ? { ...message, content: "" } : message
-        ));
+        if (!document.hidden) flushPendingDeltas(true);
+        stream.text.publish("");
       },
       onTextMessageContentEvent: ({ event }) => {
         if (!acceptsStreamEvents()) return;
+        timing.receive(event.delta);
         pendingTextDeltaRef.current += event.delta;
         scheduleDeltaFlush();
       },
@@ -498,7 +447,6 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       },
       onReasoningMessageEndEvent: ({ event, reasoningMessageBuffer }) => {
         const toolCallId = event.messageId.replace(/^reasoning:/, "");
-        pendingReasoningRef.current.delete(toolCallId);
         updateAgentEvent({
           round: 0,
           tool_call_id: toolCallId,
@@ -564,7 +512,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     } catch (error) {
       if (!isCurrentRun() || terminalReceived) return;
       flushPendingDeltas(false);
-      activeAssistantIdRef.current = null;
+      activeStream.current = null;
       if (currentConversationIdRef.current === conversationId) {
         setChatMessages((current) => current.filter((message) => ![optimisticId, optimisticAssistantId].includes(message.id)));
       }
@@ -587,7 +535,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     } finally {
       if (chatAgentRef.current === agent) {
         flushPendingDeltas(false);
-        activeAssistantIdRef.current = null;
+        activeStream.current = null;
         chatAgentRef.current = null;
         setChatBusy(false);
       }
@@ -681,8 +629,6 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     }
   }
   useEffect(() => () => {
-    flushPendingDeltas(false);
-    activeAssistantIdRef.current = null;
     chatAgentRef.current?.abortRun();
   }, []);
   return { contextOptions, onContextChange, chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, setSendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, setTaskCancelBusy, chatAttachmentBusy, setChatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, stopChatGeneration, rewindChatToUserMessage, editChatMessage, regenerateChatMessage, deleteChatTurn, cancelCurrentTask };

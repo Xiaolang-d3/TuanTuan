@@ -114,6 +114,83 @@ function assistantMessage(content: string, id = 12): ChatMessage {
 }
 
 
+it("长对话仅挂载窗口内消息，查找和目录能跳到未挂载的轮次", async () => {
+  const messages = Array.from({ length: 50 }, (_, i) => [
+    { ...message, id: i * 2 + 1, content: `提问-${i}` },
+    assistantMessage(`## 章节-${i}\n\n正文-${i}`, i * 2 + 2)
+  ]).flat();
+  const { view } = renderChat(messages, { density: "page" });
+  const log = screen.getByRole("log");
+  const mounted = () => log.querySelectorAll("[data-message-id]").length;
+  expect(mounted()).toBeLessThan(30);
+  expect(within(log).getByText("正文-49")).toBeInTheDocument();
+  expect(within(log).queryByText("正文-0")).toBeNull();
+  fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+  const search = screen.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "正文-" } });
+  expect(screen.getByText("1 / 50")).toBeInTheDocument();
+  await waitFor(() => expect(within(log).getByText("正文-0").closest("p")).toHaveClass("is-search-match-active"));
+  expect(mounted()).toBeLessThan(30);
+  fireEvent.keyDown(search, { key: "Escape" });
+  fireEvent.click(view.container.querySelector<HTMLButtonElement>('.chat-outline-item[title="提问-25"]')!);
+  await waitFor(() => expect(within(log).getByText("提问-25").closest(".message")).toHaveFocus());
+  expect(mounted()).toBeLessThan(30);
+});
+
+it("长对话拖到顶部后加载更早消息时使用新窗口的锚点", () => {
+  const messages = Array.from({ length: 80 }, (_, i) => assistantMessage(`段落-${i}`, i + 2));
+  const { view, ...props } = renderChat(messages, { density: "page" });
+  const log = screen.getByRole("log");
+  Object.defineProperty(log, "scrollHeight", { value: 15000 });
+  Object.defineProperty(log, "clientHeight", { value: 300 });
+  fireEvent.scroll(log);
+  const anchor = within(log).getByText("段落-0").closest(".message")!;
+  vi.spyOn(anchor, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 120, 400, 90));
+  view.rerender(<ChatWorkspace {...props} messages={[assistantMessage("更早", 1), ...messages]} />);
+  expect(log.scrollTop).toBe(120);
+});
+
+it("长对话跨消息选择时保留选中内容，清除选区后卸载旧窗口", () => {
+  const messages = Array.from({ length: 5000 }, (_, i) => assistantMessage(`段落-${i}`, i + 1));
+  renderChat(messages, { density: "page" });
+  const log = screen.getByRole("log");
+  fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+  const search = screen.getByRole("searchbox");
+  const range = document.createRange();
+  range.setStartBefore(within(log).getByText("段落-4991"));
+  range.setEndAfter(within(log).getByText("段落-4993"));
+  const selection = window.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  fireEvent(document, new Event("selectionchange"));
+  fireEvent.change(search, { target: { value: "段落-0" } });
+  expect(within(log).getByText("段落-0")).toBeInTheDocument();
+  expect(selection.toString()).toContain("段落-4992");
+  expect(log.querySelectorAll("[data-message-id]").length).toBeLessThan(30);
+  selection.removeAllRanges();
+  fireEvent(document, new Event("selectionchange"));
+  expect(within(log).queryByText("段落-4992")).toBeNull();
+});
+
+it("长对话在滚动卸载后保留代码展开和复制能力", async () => {
+  const code = "示例代码\n".repeat(30);
+  const messages = Array.from({ length: 80 }, (_, i) => assistantMessage(i === 0 ? `~~~txt\n${code}~~~` : `文本-${i}`, i + 1));
+  renderChat(messages, { density: "page" });
+  fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+  const search = screen.getByRole("searchbox");
+  const find = (value: string) => fireEvent.change(search, { target: { value } });
+  find("示例代码");
+  fireEvent.click(screen.getByRole("button", { name: /展开完整代码/ }));
+  find("文本-45");
+  expect(document.querySelector(".chat-code-scroll")).toBeNull();
+  find("示例代码");
+  expect(screen.getByRole("button", { name: "收起代码" })).toHaveAttribute("aria-expanded", "true");
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  fireEvent.click(within(document.querySelector<HTMLElement>(".chat-code-block")!).getByRole("button", { name: "复制" }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(code));
+});
+
 function fencedMermaid(source: string): string {
   return ["```mermaid", source, "```"].join("\n");
 }

@@ -14,6 +14,7 @@ from ..attachments.service import get_attachment, prepare_attachment_vision_url
 from .conversations import create_conversation, list_conversations
 from ..db import connect, json_dump, row_to_dict
 from ..domain import AgentMessage, AgentRunResult, AgentRunSnapshot, ToolEvent
+from ..observability.first_token import measure_stage
 from ..observability.model_context import public_model_selection
 from .contracts import ContextOptions
 
@@ -163,6 +164,7 @@ def restore_snapshot_attachment_text(conversation_id: int, snapshot: AgentRunSna
     return snapshot.model_copy(update={"messages": messages})
 
 
+@measure_stage("context_ms")
 def agent_history(
     conversation_id: int,
     before_message_id: int,

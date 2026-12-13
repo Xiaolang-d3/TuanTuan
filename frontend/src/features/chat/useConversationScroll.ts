@@ -1,3 +1,4 @@
+import { subscribeAssistantText } from "./assistantStream";
 import { PageMemory } from "../../app/pageMemory";
 import { useContext, useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { ChatMessage } from "./types";
@@ -12,6 +13,12 @@ export function useConversationScroll(conversationId: number | null, messages: C
   const following = useRef(true);
   type Position = { top: number; id?: string; offset: number };
   const pending = useRef<Position | undefined>(undefined);
+  const windowRef = useRef<((id: number, ready: (row: HTMLElement) => void) => void) | null>(null);
+  const reveal = useCallback((id: number, ready: (row: HTMLElement) => void) => {
+    if (windowRef.current) return windowRef.current(id, ready);
+    const row = contentRef.current?.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+    if (row) ready(row);
+  }, []);
   const previous = useRef<{
     conversationId: number | null;
     firstId: number | undefined;
@@ -21,6 +28,10 @@ export function useConversationScroll(conversationId: number | null, messages: C
   }>({ conversationId, firstId: messages[0]?.id, count: 0, height: 0, items: [] });
   const [away, setAway] = useState(false);
   const [unread, setUnread] = useState(false);
+  const tail = messages.at(-1);
+  useLayoutEffect(() => subscribeAssistantText(tail, () => {
+    if (!following.current) setUnread(true);
+  }), [tail]);
   const followOutput = useCallback(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
@@ -33,7 +44,7 @@ export function useConversationScroll(conversationId: number | null, messages: C
   }, [conversationId, positions, key]);
   const jumpToLatest = useCallback(() => {
     const viewport = viewportRef.current;
-    if (!viewport || !window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches || !viewport.scrollTo) {
+    if (windowRef.current || !viewport || !window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches || !viewport.scrollTo) {
       followOutput();
       return;
     }
@@ -45,6 +56,7 @@ export function useConversationScroll(conversationId: number | null, messages: C
     // ThreadPrimitive 在父组件布局完成后才插入历史消息，等待内容真正撑开。
     if (viewport.scrollHeight <= viewport.clientHeight && !viewport.querySelector("[data-message-id]")) return;
     const anchor = saved.id && viewport.querySelector<HTMLElement>('[data-message-id="' + Number(saved.id) + '"]');
+    if (!anchor && saved.id && windowRef.current && pending.current) return;
     viewport.scrollTop = anchor
       ? viewport.scrollTop + anchor.getBoundingClientRect().top - viewport.getBoundingClientRect().top - saved.offset
       : saved.top;
@@ -65,7 +77,7 @@ export function useConversationScroll(conversationId: number | null, messages: C
         // 延迟排版、分屏宽度变化时像素距离不再可靠，同时记录视口内的消息与相对位置。
         const rect = viewport.getBoundingClientRect();
         // 用户气泡仅占右侧，命中测试可能点到空白。按纵坐标二分定位，不遍历整段对话。
-        const rows = contentRef.current!.children;
+        const rows = contentRef.current!.querySelectorAll<HTMLElement>("[data-message-id]");
         const y = rect.top + rect.height / 2;
         let low = 0;
         let high = rows.length;
@@ -75,7 +87,7 @@ export function useConversationScroll(conversationId: number | null, messages: C
           low = before ? mid + 1 : low;
           high = before ? high : mid;
         }
-        const anchor = rows[low]?.closest<HTMLElement>("[data-message-id]");
+        const anchor = rows[low];
         positions.set(key, { top: viewport.scrollTop, id: anchor?.dataset.messageId, offset: anchor ? anchor.getBoundingClientRect().top - rect.top : 0 });
       }
     }
@@ -94,9 +106,16 @@ export function useConversationScroll(conversationId: number | null, messages: C
       pending.current = conversationId ? positions.get(key) as Position | undefined : undefined;
       following.current = !pending.current;
       if (!pending.current) followOutput();
-      if (messages.length && pending.current) restoreAnchor(viewport, pending.current);
+      if (messages.length && pending.current) {
+        if (!messages.some(message => String(message.id) === pending.current?.id)) pending.current.id = undefined;
+        restoreAnchor(viewport, pending.current);
+      }
     }
-    if (prepended) viewport.scrollTop += viewport.scrollHeight - old.height;
+    if (prepended) {
+      const saved = positions.get(key) as Position | undefined;
+      if (saved?.id) restoreAnchor(viewport, saved);
+      if (!saved?.id) viewport.scrollTop += viewport.scrollHeight - old.height;
+    }
     if (!initial && !prepended) {
       if (following.current && !suspended) followOutput();
       if (!following.current && (old.items.length !== messages.length
@@ -136,5 +155,7 @@ export function useConversationScroll(conversationId: number | null, messages: C
     if (viewportRef.current) viewportRef.current.scrollTop = top;
     onScroll();
   }, [onScroll]);
-  return { viewportRef, contentRef, away, unread, onScroll, jumpToLatest, restorePosition };
+  const saved = positions.get(key) as Position | undefined;
+  return { viewportRef, contentRef, away, unread, onScroll, jumpToLatest, restorePosition,
+    reveal, windowRef, anchorId: saved?.id, following };
 }

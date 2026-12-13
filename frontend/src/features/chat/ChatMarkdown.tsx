@@ -5,6 +5,7 @@ import { Check, ChevronDown, ChevronRight, ChevronUp, Code2, Copy, Download, Ext
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { webSourceLabel } from "./webSourceLabel";
+import { scanMarkdown } from "./streaming-markdown";
 import { remarkLocalCitations } from "./remark-local-citations";
 import { remarkMathExpressions } from "./remark-math-expressions";
 import { LocalCitation, LocalCitationContext } from "./LocalCitation";
@@ -396,8 +397,10 @@ function MarkdownPreRenderer({
   const richBlock = RICH_CODE_LANGUAGES.has(codeLanguage(child?.props.className));
   const source = childrenToText(child?.props.children ?? children);
   const language = child?.props.className?.match(/language-([^\s]+)/)?.[1] ?? "代码";
-  const [expanded, setExpanded] = useState(false);
-  const [wrapped, setWrapped] = useState(false);
+  const memory = useContext(CodeBlockMemory);
+  const offset = node?.position?.start.offset ?? 0;
+  const [expanded, setExpanded] = useState(() => memory?.get(offset)?.expanded ?? false);
+  const [wrapped, setWrapped] = useState(() => memory?.get(offset)?.wrapped ?? false);
   const [previewMode, setPreviewMode] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState("");
   const copyRequest = useRef(0);
@@ -468,7 +471,7 @@ function MarkdownPreRenderer({
           </button>
         ) : null}
         {!showPreview ? (
-          <button type="button" aria-pressed={wrapped} onClick={() => setWrapped((v) => !v)}>
+          <button type="button" aria-pressed={wrapped} onClick={() => { memory?.set(offset, { expanded, wrapped: !wrapped }); setWrapped(!wrapped); }}>
             <WrapText size={14} aria-hidden="true" />
             <span>{wrapped ? "取消换行" : "自动换行"}</span>
           </button>
@@ -516,7 +519,7 @@ function MarkdownPreRenderer({
             );
           })}</code>
         </pre>
-        {long && !streaming ? <button className="chat-code-expand" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}{expanded ? "收起代码" : `展开完整代码（${lines.length} 行）`}</button> : null}
+        {long && !streaming ? <button className="chat-code-expand" type="button" aria-expanded={expanded} onClick={() => { memory?.set(offset, { expanded: !expanded, wrapped }); setExpanded(!expanded); }}>{expanded ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}{expanded ? "收起代码" : `展开完整代码（${lines.length} 行）`}</button> : null}
       </>
     )}
     <span className="sr-only" role="status">{copyFeedback}</span>
@@ -610,56 +613,9 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
 const EMPTY_SOURCES: WebSource[] = [];
 const EMPTY_EVIDENCE: LocalEvidence[] = [];
 const REMARK_PLUGINS = [remarkGfm, remarkLocalCitations, remarkMathExpressions];
-const REFERENCE_LINK_PATTERN = /^ {0,3}\[[^\]]+\]:/m;
-const FENCE_OPEN_PATTERN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const FENCE_CLOSE_PATTERN = /^ {0,3}(`{3,}|~{3,})\s*$/;
-const BLOCK_CONTINUATION_PATTERN = /^(?: {2,}|\t| {0,3}(?:[-*+]|\d+[.)])\s| {0,3}>)/;
 
-/**
- * 在流式输出时将已封口的顶层 Markdown 段落拆成独立块，避免每帧对前文重复解析。
- */
-function splitStreamingMarkdownBlocks(source: string): string[] {
-  if (!source.trim() || REFERENCE_LINK_PATTERN.test(source)) return [source];
-  const lines = source.split("\n");
-  const blocks: string[] = [];
-  let start = 0;
-  let hasContent = false;
-  let fenceChar = "";
-  let fenceLength = 0;
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
-    if (fenceChar) {
-      hasContent = true;
-      const close = FENCE_CLOSE_PATTERN.exec(line);
-      if (close && close[1][0] === fenceChar && close[1].length >= fenceLength) {
-        fenceChar = "";
-        fenceLength = 0;
-      }
-      continue;
-    }
-    const open = FENCE_OPEN_PATTERN.exec(line);
-    if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
-      hasContent = true;
-      fenceChar = open[1][0];
-      fenceLength = open[1].length;
-      continue;
-    }
-    if (line.trim() !== "") {
-      hasContent = true;
-      continue;
-    }
-    if (!hasContent) continue;
-    let nextNonBlank = index + 1;
-    while (nextNonBlank < lines.length && lines[nextNonBlank].trim() === "") nextNonBlank++;
-    if (nextNonBlank >= lines.length || BLOCK_CONTINUATION_PATTERN.test(lines[nextNonBlank])) continue;
-    blocks.push(lines.slice(start, nextNonBlank).join("\n"));
-    start = nextNonBlank;
-    hasContent = false;
-    index = nextNonBlank - 1;
-  }
-  blocks.push(lines.slice(start).join("\n"));
-  return blocks;
-}
+/** 按当前消息内的源码位置保留离开虚拟窗口的代码块显示设置。 */
+export const CodeBlockMemory = createContext<Map<number, { expanded: boolean; wrapped: boolean }> | null>(null);
 
 /** 仅历史回答延后解析；查找、跳转和最新回复使用完整正文。 */
 export const DeferHistory = createContext<"full" | "headings" | "defer">("full");
@@ -717,13 +673,21 @@ export const MarkdownContent = memo(function MarkdownContent({
     () => ({ sources, localEvidence, streaming, onOpenSource, imageLoader, allowRemoteImages, shopping }),
     [sources, localEvidence, streaming, onOpenSource, imageLoader, allowRemoteImages, shopping]
   );
-  const blocks = useMemo(() => (streaming ? splitStreamingMarkdownBlocks(children) : [children]), [children, streaming]);
+  const previous = useRef<ReturnType<typeof scanMarkdown> | undefined>(undefined);
+  const snapshot = useMemo(() => streaming ? scanMarkdown(children, previous.current) : undefined, [children, streaming]);
+  // 只缓存已经提交的帧，并在流结束时释放分块状态。
+  useEffect(() => { previous.current = snapshot; }, [snapshot]);
+  const stable = snapshot?.stable;
+  const completed = useMemo(() => stable?.map((content, index) => (
+    <MarkdownBlock key={index} content={content} />
+  )) ?? [], [stable]);
+  const tail = snapshot ? children.slice(snapshot.tailStart) : children;
   return (
     <div ref={root} className={shopping ? "message-markdown shopping-answer" : "message-markdown"}>
       <MarkdownRenderContext.Provider value={renderContext}>
-        {!ready && defer ? <div className="history-text">{children}</div> : blocks.map((block, index) => (
-          <MarkdownBlock key={index} content={block} />
-        ))}
+        {!ready && defer ? <div className="history-text">{children}</div> : (
+          completed.concat(<MarkdownBlock key={completed.length} content={tail} />)
+        )}
       </MarkdownRenderContext.Provider>
     </div>
   );

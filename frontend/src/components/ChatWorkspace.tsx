@@ -1,3 +1,5 @@
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { toString } from "mdast-util-to-string";
 import { ChatCommands } from "../features/chat/ChatCommands";
 import { readStorageItem, writeStorageItem } from "../storage";
 import { Command } from "lucide-react";
@@ -76,7 +78,11 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
   const scope = JSON.stringify([props.readingScope, conversationId]);
   const enabled = props.density === "page" && !!conversationId;
   const [commands, setCommands] = useState(false);
-  const [headings, setHeadings] = useState<HTMLElement[]>([]);
+  const headings = useMemo(() => !commands ? [] : props.messages.flatMap(message => {
+    if (message.role !== "assistant" || !/^ {0,3}(?:#{1,4}\s|(?:=+|-+)\s*$)/m.test(message.content)) return [];
+    return fromMarkdown(message.content).children.filter(node => node.type === "heading").filter(node => node.depth <= 4)
+      .map((node, index) => ({ id: message.id, label: toString(node), index }));
+  }), [commands, props.messages]);
   const [dense, setDense] = useState(() => readStorageItem("tuantuan:compact-chat") === "1");
   const [closed, setClosed] = useState<{ scope: string; tabs: WorkItem[] }>();
   const recent = closed?.scope === scope ? closed.tabs : [];
@@ -195,10 +201,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
     void onSendRef.current(text, [], [], webSearchActiveRef.current);
   }, []);
   const { getText, setText } = composer;
-  // 面板打开后再读取标题，让屏外回答先完成 Markdown 排版。
-  useLayoutEffect(() => {
-    setHeadings(commands ? Array.from(scrolling.contentRef.current?.querySelectorAll<HTMLElement>(".message.assistant .message-markdown :is(h1,h2,h3,h4)") ?? []) : []);
-  }, [commands, scrolling.contentRef]);
+
   const draftFollowUp = useCallback((text: string) => {
     const current = getText();
     if (!current.split("\n").includes(text)) setText(current ? `${current}\n${text}` : text);
@@ -472,9 +475,13 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           { label: "打开对话笔记", run: () => openWorkbench(documentItem(0, "")) },
           ...recent.slice(0, 1).map(t => ({ label: "恢复关闭的标签 · " + t.title, run: () => openWorkbench(t) })),
           ...headings.map(node => ({
-            label: "跳到章节 · " + node.textContent, run: () => {
+            label: "跳到章节 · " + node.label, run: () => {
               if (active) setDesk({ ...active, visible: false });
-              requestAnimationFrame(() => node.scrollIntoView({ block: "start" }));
+              requestAnimationFrame(() => scrolling.reveal(node.id, row => {
+                row.focus({ preventScroll: true });
+                const heading = row.querySelectorAll(".message-markdown :is(h1,h2,h3,h4)")[node.index];
+                (heading ?? row).scrollIntoView({ block: "start" });
+              }));
             }
           })),
           ...(active?.items ?? []).map(t => ({ label: "切换标签 · " + t.title, run: () => openWorkbench(t) }))
