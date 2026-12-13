@@ -1,3 +1,4 @@
+import { usePageState } from "../../app/pageMemory";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ProjectTree } from "./ProjectTree";
 import { FolderTree, Archive, FilePlus2, Pencil, Trash2, Check, X, FileCode2 } from "lucide-react";
@@ -56,10 +57,11 @@ export function CodeProject({ storageKey, title, original, visible, children }: 
 }) {
   const [files, setFiles] = useState(() => openProject(storageKey, title, original));
   const [tree, setTree] = useState(false);
-  const [visited, setVisited] = useState(new Set([""]));
+  const [fileId, setActive] = usePageState("desk.file." + storageKey, "");
+  const active = files.some(file => file.id === fileId) ? fileId : "";
+  const [visited, setVisited] = useState(new Set([active]));
   const folders = files[0].folders ?? [];
   const root = useRef<HTMLDivElement>(null);
-  const [active, setActive] = useState("");
   const [mode, setMode] = useState("edit");
   const [directory, setDirectory] = useState("");
   const [action, setAction] = useState("");

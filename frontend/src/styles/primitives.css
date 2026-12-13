@@ -25,7 +25,9 @@
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: border-color .16s ease, background-color .16s ease, color .16s ease, box-shadow .16s ease, transform .16s ease;
+  transition-property: border-color, background-color, color, box-shadow, transform;
+  transition-duration: var(--motion-hover);
+  transition-timing-function: var(--motion-ease);
 }
 
 .ui-button > span {
@@ -213,4 +215,22 @@
     align-items: start;
   }
   .topbar .ui-section-actions { width: auto; }
+}
+
+/* 共享弹层保留定位库的 transform，使用独立的 scale 和 translate 做入退场。 */
+@media (prefers-reduced-motion: no-preference) {
+  .ui-dialog-viewport > [data-slot="dialog-content"],
+  .ui-popover-positioner > *, .ui-dropdown-positioner > * { transform-origin: var(--transform-origin, center); }
+  .ui-dialog-viewport > [data-slot="dialog-content"],
+  .ui-popover-positioner > *, .ui-dropdown-positioner > * {
+    transition: opacity var(--motion-popup), scale var(--motion-popup) var(--motion-ease), translate var(--motion-popup) var(--motion-ease);
+  }
+  :is(.ui-popover-positioner,.ui-dropdown-positioner) > :is([data-starting-style],[data-ending-style]) {
+    opacity: 0; scale: .985; translate: 0 -3px;
+  }
+  .ui-dialog-viewport > [data-slot="dialog-content"]:is([data-starting-style],[data-ending-style]) {
+    opacity: 0; scale: .985; translate: 0 5px;
+  }
+  [data-slot="dialog-overlay"] { transition: opacity var(--motion-popup) ease; }
+  [data-slot="dialog-overlay"]:is([data-starting-style],[data-ending-style]) { opacity: 0; }
 }

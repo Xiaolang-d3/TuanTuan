@@ -60,20 +60,14 @@
 .table-fullscreen .chat-table-scroll { max-height: calc(100dvh - 145px); }
 .table-fullscreen .chat-table-scroll th { position: sticky; top: 0; }
 .chat-workspace .composer-footer { background: transparent; }
-/* 保留技能菜单在表单外，支持锚点定位的浏览器将其并入工具栏。 */
-@supports (position-anchor: --chat-skill) {
-  .chat-composer { anchor-scope: --chat-skill; }
-  .chat-skill-slot { anchor-name: --chat-skill; width: 76px; height: 36px; }
-  .chat-workspace .composer-tools-bar .extension-skill-picker {
-    position: absolute; position-anchor: --chat-skill; left: anchor(left); top: anchor(center);
-    translate: 0 -50%; max-width: 76px; z-index: 2;
-  }
-  .chat-workspace .composer-tools-bar .extension-skill-picker .composer-tool { max-width: 100%; }
-  @media (max-width:759px) {
-    .chat-skill-slot { width: 36px; }
-    .chat-workspace .composer-tools-bar .extension-skill-picker .composer-tool > span { display: none; }
-    .chat-workspace .composer-tools-bar .extension-skill-picker .composer-tool { width: 36px; height: 44px; }
-  }
+/* 技能与外部连接留在表单外的同一行，避免覆盖流光边框。 */
+.chat-workspace .composer-tools-bar .composer-tool {
+  border-radius: var(--radius-sm);
+  transition: color var(--motion-hover), background-color var(--motion-hover);
+}
+@media (max-width: 759px) {
+  .chat-workspace .composer-tools-bar .extension-skill-picker .composer-tool > span { display: none; }
+  .chat-workspace .composer-tools-bar .composer-tool { min-width: 36px; min-height: 40px; }
 }
 .chat-workspace .chat-context-trigger {
   position: relative; color: var(--reading-accent, var(--color-text-secondary)); gap: 5px; font-size: 12px;
@@ -241,7 +235,6 @@
   .chat-workspace .chat-thread .message.is-latest { animation: message-arrival .18s ease-out; }
   .chat-workspace .message-icon-action, .chat-workspace .followup-action { transition: background-color .14s, color .14s; }
   .chat-workspace .pending-prompts, .reference-menu, .chat-context-popup { animation: reader-reveal .16s ease-out; }
-  .chat-workspace .chat-composer textarea { transition: min-height .16s ease; }
 }
 @keyframes message-arrival { from { opacity: .35; translate: 0 3px; } }
 @media(max-width:600px) {
@@ -345,3 +338,5 @@
   .chat-workspace .chat-thread .message-icon-action:active { transform: scale(.93); }
 }
 @keyframes chat-reveal { from { opacity: 0; transform: translateY(4px); } }
+
+.chat-thread-content[data-long] .history-text { white-space: pre-wrap; overflow-wrap: anywhere; }

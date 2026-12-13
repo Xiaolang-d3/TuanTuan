@@ -231,3 +231,33 @@ a.nav-item {
   user-select: none;
   -webkit-user-drag: none;
 }
+
+.rail-grip { display: none; }
+@media (min-width: 821px) {
+  .app-shell.has-chat-dock .sidebar.context-navigation[data-floating] {
+    z-index: 70; box-shadow: var(--shadow-md);
+  }
+  .app-shell.has-chat-dock .sidebar[data-floating] + .content { margin-left: 72px; }
+  .app-shell.chat-focused:has(.sidebar[data-floating]) .chat-dock.assistant-page { left: 72px; }
+  .app-shell.has-chat-dock:has(.sidebar[data-resizing]) :is(.sidebar.context-navigation,.content,.chat-dock.assistant-page) {
+    transition: none; user-select: none;
+  }
+  .sidebar .nav-desktop { position: relative; isolation: isolate; }
+  .sidebar .nav-desktop[data-indicator]::before {
+    content: ""; position: absolute; z-index: -1; top: 0; inset-inline: 0;
+    height: var(--indicator-h); translate: 0 var(--indicator-y);
+    border-radius: var(--radius-md); background: var(--color-brand-soft);
+    transition: translate var(--motion-page) var(--motion-ease), height var(--motion-hover);
+  }
+  .sidebar.collapsed .nav-desktop[data-indicator]::before { width: 44px; margin: auto; }
+  .app-shell.has-chat-dock .sidebar.shell-light .nav-desktop[data-indicator] .nav-item.active { background: transparent; }
+  .rail-grip {
+    display: grid; place-items: center; position: absolute; inset: 0 0 0 auto;
+    width: 7px; touch-action: none; cursor: col-resize; z-index: 1;
+  }
+  .rail-grip::after {
+    content: ""; width: 3px; height: 36px; border-radius: 4px; background: var(--color-border);
+    transition: height var(--motion-popup), background-color var(--motion-hover);
+  }
+  .rail-grip:is(:hover,:focus-visible,:active)::after { height: 64px; background: var(--focus-color); }
+}

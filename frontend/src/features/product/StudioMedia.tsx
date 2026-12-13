@@ -34,12 +34,22 @@ export function StudioThumb({ id, load, width, height, showPlaceholderText = tru
 export function StudioOriginal({image,name}:{image:ReturnType<typeof useStudioBlob>;name:string}) {
   return <div className="studio-original">{image.error?<div><p role="alert">{image.error}</p><button onClick={image.retry}>重新加载图片</button></div>:image.file?<img src={image.file.url} alt={name} onError={image.invalid}/>:<p role="status">正在读取原图…</p>}</div>;
 }
+/** 打开原生作品详情，从触发卡片过渡并在关闭时恢复焦点。 */
 export function StudioDialog({title,children,onClose,editing=false}:{title:string;children:ReactNode;onClose:()=>void;editing?:boolean}) {
   const ref=useRef<HTMLDialogElement>(null);
   const closeRef=useRef(onClose);closeRef.current=onClose;
   useEffect(()=>{
     const d=ref.current!;const opener=document.activeElement as HTMLElement|null;
     if(typeof d.showModal==="function")d.showModal();else d.setAttribute("open","");
+    const card = opener?.closest(".studio-card");
+    if (card && window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) {
+      const start = card.getBoundingClientRect();
+      const end = d.getBoundingClientRect();
+      const x = start.left + start.width / 2 - end.left - end.width / 2;
+      const y = start.top + start.height / 2 - end.top - end.height / 2;
+      d.animate([{ translate: `${x}px ${y}px`, scale: ".65", opacity: 0 }, { translate: "0", scale: "1", opacity: 1 }],
+        { duration: 220, easing: "cubic-bezier(.2,.72,.2,1)" });
+    }
     d.querySelector<HTMLButtonElement>("button")?.focus();
     return ()=>{if(d.open&&typeof d.close==="function")d.close();if(opener?.isConnected)opener.focus({preventScroll:true});};
   },[]);

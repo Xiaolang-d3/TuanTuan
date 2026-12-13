@@ -2,6 +2,8 @@ import type { ReactElement } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LibrarySource, LibrarySourceDetail } from "../../types";
+import { Toast } from "@base-ui/react/toast";
+import { Feedback, FeedbackViewport } from "../../components/ui/Feedback";
 import { LibraryPage } from "./LibraryPage";
 import type { DocumentReviewService } from "../chat/document-review-service";
 
@@ -404,6 +406,23 @@ describe("file library (MyFilesView)", () => {
     await waitFor(() => expect(p.onCreateText).toHaveBeenCalledWith("会议纪要", "检索评测", "redacted", 3));
   });
 
+  it("undoes a completed trash operation from the shared notification without deleting files", async () => {
+    const p = props();
+    const manager = Toast.createToastManager<object>();
+    renderWithTools(<Feedback.Provider value={manager}>
+      <LibraryPage {...p} />
+      <Toast.Provider toastManager={manager}><FeedbackViewport /></Toast.Provider>
+    </Feedback.Provider>);
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 读书笔记" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多文件操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除" }));
+    fireEvent.click(screen.getByRole("button", { name: "移入回收站" }));
+    fireEvent.click(await screen.findByRole("button", { name: "撤销" }));
+    await screen.findByText("文件已恢复");
+    expect(p.onOrganizeSource.mock.calls).toEqual([[7, { trashed: true }], [7, { trashed: false }]]);
+    expect(p.onDeleteSource).not.toHaveBeenCalled();
+  });
+
   it("trashes reversibly with knowledge removal notice and keeps permanent delete open on failure", async () => {
     const p = props();
     let failDeletion!: (error: Error) => void;
@@ -482,9 +501,10 @@ describe("file library (MyFilesView)", () => {
       .mockResolvedValue([]);
     renderWithTools(<LibraryPage {...props()} onSearchSources={search} />);
     fireEvent.change(screen.getByLabelText("搜索文件名或内容"), { target: { value: "正文" } });
-    await waitFor(() => expect(search).toHaveBeenCalledWith("正文"));
+    await waitFor(() => expect(search).toHaveBeenCalledWith("正文", expect.any(AbortSignal)));
     fireEvent.change(screen.getByLabelText("搜索文件名或内容"), { target: { value: "不存在" } });
-    await waitFor(() => expect(search).toHaveBeenCalledWith("不存在"));
+    await waitFor(() => expect(search).toHaveBeenCalledWith("不存在", expect.any(AbortSignal)));
+    expect(search.mock.calls[0][1].aborted).toBe(true);
     complete([source]);
     await waitFor(() => expect(screen.queryByRole("table")).not.toBeInTheDocument());
   });
@@ -528,7 +548,7 @@ describe("file library (MyFilesView)", () => {
     fireEvent.click(screen.getByRole("button", { name: "筛选" }));
     fireEvent.change(screen.getByLabelText("筛选来源"), { target: { value: "chat" } });
     fireEvent.change(screen.getByLabelText("搜索文件名或内容"), { target: { value: "正文关键词" } });
-    await waitFor(() => expect(search).toHaveBeenCalledWith("正文关键词"));
+    await waitFor(() => expect(search).toHaveBeenCalledWith("正文关键词", expect.any(AbortSignal)));
     expect(await screen.findByText("对话纪要")).toBeInTheDocument();
     expect(screen.queryByText("读书笔记")).not.toBeInTheDocument();
     expect(screen.queryByText("其他目录")).not.toBeInTheDocument();

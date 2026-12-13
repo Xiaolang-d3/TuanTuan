@@ -83,7 +83,7 @@ export function ChatThreadSearchBar({
     const target = matches[activeIndex];
     target.classList.add("is-search-match-active");
     activeElementRef.current = target;
-    target.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    target.scrollIntoView?.({ behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "center" });
     return () => {
       target.classList.remove("is-search-match-active");
       if (activeElementRef.current === target) activeElementRef.current = null;

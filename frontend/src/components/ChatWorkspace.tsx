@@ -6,7 +6,8 @@ import { documentItem, WorkbenchContext, type WorkItem } from "../features/chat/
 import { RevisionContext } from "../features/chat/AnswerVersions";
 import { AssistantRuntimeProvider, ThreadPrimitive, type ThreadMessageLike, useExternalStoreRuntime } from "@assistant-ui/react";
 import { CheckCircle2, Download, History, PanelsTopLeft, Pencil, Plus, TriangleAlert, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PageMemory } from "../app/pageMemory";
+import { useContext, useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AttachmentPreviewContext, AttachmentPreviewDialog } from "../features/chat/AttachmentPreviewDialog";
 import { DocumentReviewPanel } from "../features/chat/DocumentReviewPanel";
 import { AssetOriginalContext, LatestGeneratedImageContext, ProposalGalleryContext } from "../features/chat/GeneratedImage";
@@ -75,11 +76,42 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
   const scope = JSON.stringify([props.readingScope, conversationId]);
   const enabled = props.density === "page" && !!conversationId;
   const [commands, setCommands] = useState(false);
+  const [headings, setHeadings] = useState<HTMLElement[]>([]);
   const [dense, setDense] = useState(() => readStorageItem("tuantuan:compact-chat") === "1");
   const [closed, setClosed] = useState<{ scope: string; tabs: WorkItem[] }>();
   const recent = closed?.scope === scope ? closed.tabs : [];
-  const [desk, setDesk] = useState<{ scope: string; item: WorkItem; items: WorkItem[]; visible: boolean }>();
+  type Desk = { scope: string; item: WorkItem; items: WorkItem[]; visible: boolean };
+  const memory = useContext(PageMemory);
+  const liveKey = "live.desk." + scope;
+  const tabsKey = "desk.tabs." + scope;
+  function restoreDesk() {
+    const live = memory?.get(liveKey) as Desk | undefined;
+    if (live) return live;
+    const saved = memory?.get(tabsKey) as { items: WorkItem[]; current: string; visible: boolean } | undefined;
+    if (!Array.isArray(saved?.items)) return;
+    const items = saved.items.filter(t => t && typeof t === "object" && "text" in t && typeof t.id === "string" && typeof t.title === "string" && typeof t.text === "string" && ["code", "document", "table"].includes(t.kind));
+    const item = items.find(t => t.id === saved.current) ?? items[0];
+    if (item) return { scope, items, item, visible: saved.visible };
+  }
+  const [desk, setDesk] = useState<Desk | undefined>(restoreDesk);
+  const [loadedScope, setLoadedScope] = useState(scope);
+  if (scope !== loadedScope) {
+    setLoadedScope(scope);
+    setDesk(restoreDesk());
+  }
   const active = desk?.scope === scope ? desk : undefined;
+  useLayoutEffect(() => {
+    if (!memory || !enabled) return;
+    if (!active) {
+      memory.delete(liveKey);
+      memory.delete(tabsKey);
+      return;
+    }
+    memory.set(liveKey, active);
+    // 媒体地址和服务对象仅在本次运行期间保留。刷新时只重建可编辑副本。
+    const items = active.items.filter(t => "text" in t);
+    memory.set(tabsKey, { items, current: active.item.id, visible: active.visible && "text" in active.item });
+  }, [memory, liveKey, tabsKey, active, enabled]);
   const showDesk = enabled && active?.visible;
   const openWorkbench = useCallback((item: WorkItem) => {
     setClosed(previous => previous?.scope === scope ? { scope, tabs: previous.tabs.filter(t => t.id !== item.id) } : undefined);
@@ -163,6 +195,10 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
     void onSendRef.current(text, [], [], webSearchActiveRef.current);
   }, []);
   const { getText, setText } = composer;
+  // 面板打开后再读取标题，让屏外回答先完成 Markdown 排版。
+  useLayoutEffect(() => {
+    setHeadings(commands ? Array.from(scrolling.contentRef.current?.querySelectorAll<HTMLElement>(".message.assistant .message-markdown :is(h1,h2,h3,h4)") ?? []) : []);
+  }, [commands, scrolling.contentRef]);
   const draftFollowUp = useCallback((text: string) => {
     const current = getText();
     if (!current.split("\n").includes(text)) setText(current ? `${current}\n${text}` : text);
@@ -185,7 +221,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       return target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable;
     }
     function onWindowKeyDown(event: KeyboardEvent) {
-      if (enabled && !event.isComposing && (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k" && !document.querySelector('[role="dialog"]')) {
+      if (enabled && !event.isComposing && (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k" && !event.defaultPrevented && !document.querySelector('dialog[open], [aria-modal="true"]')) {
         event.preventDefault();
         setCommands(true);
         return;
@@ -364,6 +400,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           scrolling={scrolling}
           modelFeedback={hasConversationContent ? modelFeedback : null}
           searchOpen={threadSearchOpen}
+          commandsOpen={commands}
           onCloseSearch={() => setThreadSearchOpen(false)}
           imageProposals={props.imageProposals}
         >
@@ -434,7 +471,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           { label: dense ? "切换为舒适布局" : "切换为紧凑布局", run: () => { setDense(!dense); writeStorageItem("tuantuan:compact-chat", dense ? "0" : "1"); } },
           { label: "打开对话笔记", run: () => openWorkbench(documentItem(0, "")) },
           ...recent.slice(0, 1).map(t => ({ label: "恢复关闭的标签 · " + t.title, run: () => openWorkbench(t) })),
-          ...Array.from(scrolling.contentRef.current?.querySelectorAll<HTMLElement>(".message.assistant .message-markdown :is(h1,h2,h3,h4)") ?? []).map(node => ({
+          ...headings.map(node => ({
             label: "跳到章节 · " + node.textContent, run: () => {
               if (active) setDesk({ ...active, visible: false });
               requestAnimationFrame(() => node.scrollIntoView({ block: "start" }));

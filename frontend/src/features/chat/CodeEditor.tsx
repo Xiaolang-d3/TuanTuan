@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { PageMemory } from "../../app/pageMemory";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { syntaxHighlighting } from "@codemirror/language";
 import { classHighlighter } from "@lezer/highlight";
 import { basicSetup } from "codemirror";
@@ -23,9 +24,11 @@ function syntax(ext: string) {
 
 /** 由 CodeMirror 管理键入和撤销，切换版本或审阅状态时重新挂载。 */
 export default function CodeEditor(props: {
-  text: string; ext: string; readOnly: boolean; jump: Studio["jump"];
+  storageKey?: string; text: string; ext: string; readOnly: boolean; jump: Studio["jump"];
   edit: (value: string) => void; select: (range: readonly [number, number]) => void; save: () => void;
 }) {
+  const memory = useContext(PageMemory);
+  const key = "desk.code." + props.storageKey;
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView>(null);
   const current = useRef(props);
@@ -43,6 +46,7 @@ export default function CodeEditor(props: {
         EditorView.updateListener.of(update => {
           if (!update.docChanged && !update.selectionSet) return;
           const { from, to, head } = update.state.selection.main;
+          if (!props.readOnly) memory?.set(key, { anchor: update.state.selection.main.anchor, head });
           const line = update.state.doc.lineAt(head);
           setPosition(line.number + ":" + (head - line.from + 1));
           if (update.docChanged) return current.current.edit(update.state.doc.toString());
@@ -51,7 +55,17 @@ export default function CodeEditor(props: {
       ]
     });
     editor.current = view;
-    return () => view.destroy();
+    const saved = memory?.get(key) as { anchor: number; head: number } | undefined;
+    if (!props.readOnly && saved && Math.max(saved.anchor, saved.head) <= props.text.length) view.dispatch({ selection: saved });
+    const save = () => memory?.set(key + ".scroll", view.scrollDOM.scrollTop);
+    if (!props.readOnly) {
+      view.scrollDOM.scrollTop = Number(memory?.get(key + ".scroll") ?? 0);
+      view.scrollDOM.addEventListener("scroll", save);
+    }
+    return () => {
+      view.scrollDOM.removeEventListener("scroll", save);
+      view.destroy();
+    };
   }, []);
   useLayoutEffect(() => {
     if (!props.jump) return;

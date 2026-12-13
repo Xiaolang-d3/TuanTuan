@@ -304,3 +304,26 @@
   .creation-entry-model { max-width: 96px; }
   .creation-entry-model .model-pill { height: 44px; gap: 3px; font-size: 12px; }
 }
+
+.creation-prompt-surface { container: prompt / inline-size; }
+@container prompt (max-width: 460px) {
+  .creation-prompt-surface .creation-entry-footer { gap: 4px; }
+  .creation-prompt-surface .creation-entry-tools { flex: none; gap: 2px; }
+  .creation-prompt-surface .creation-entry-actions { gap: 0; }
+  .creation-prompt-surface .creation-entry-model { min-width: 0; }
+  .creation-prompt-surface .creation-entry-model .model-pill-name { max-width: 6em; overflow: hidden; text-overflow: ellipsis; }
+  .creation-prompt-surface .creation-web-search-button > span { display: none; }
+}
+.composer-dropzone .extension-skill-picker [data-selected="true"] { color: var(--focus-color); background: var(--color-brand-soft); }
+@media (prefers-reduced-motion: no-preference) {
+  .composer-attachments > article, .composer-dropzone.is-dragging .composer-drop-hint {
+    animation: composer-item-enter var(--motion-popup) var(--motion-ease);
+  }
+  .composer-dropzone :is(.composer-attachment-remove,.creation-file-button,.model-pill,.composer-tool) {
+    transition: background-color var(--motion-hover), color var(--motion-hover), scale var(--motion-press);
+  }
+  .composer-dropzone :is(.composer-attachment-remove,.creation-file-button,.model-pill,.composer-tool):enabled:active { scale: .94; }
+  .composer-dropzone .model-pill svg:last-child { transition: rotate var(--motion-popup) var(--motion-ease); }
+  .composer-dropzone .model-pill.is-open svg:last-child { rotate: 180deg; }
+  @keyframes composer-item-enter { from { opacity: 0; translate: 0 4px; } }
+}

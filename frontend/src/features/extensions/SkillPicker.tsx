@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { Feedback } from "../../components/ui/Feedback";
+import { useContext, useState } from "react";
 import { ArrowUpRight, BookOpen } from "lucide-react";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { useExtensionPreview } from "./ExtensionPreviewContext";
 import "./extensions.css";
 
+/** 选择或取消当前技能，并向工作区提示生效的选择。 */
 export function SkillPicker({
   selectedSkillId,
   onSelectSkill,
@@ -16,6 +18,7 @@ export function SkillPicker({
   disabled?: boolean;
 }) {
   const preview = useExtensionPreview();
+  const feedback = useContext(Feedback);
   const [open, setOpen] = useState(false);
   const selected = preview.items.find((item) => item.id === selectedSkillId);
   const skills = preview.isPreview ? [] : preview.items.filter((item) => item.kind === "skill" && item.enabled && item.user_invocable !== false);
@@ -30,7 +33,12 @@ export function SkillPicker({
         {preview.loading ? <p role="status" className="extension-skill-state">正在读取技能…</p> : null}
         {preview.error ? <p className="extension-error" role="alert">{preview.error}</p> : null}
         <ul className="extension-skill-list" aria-label="可选技能">
-          {skills.map((item) => <li key={item.id}><Popover.Close className="extension-skill-option" title={item.description} aria-pressed={selectedSkillId === item.id} onClick={() => onSelectSkill?.(selectedSkillId === item.id ? null : item.id)}>
+          {skills.map((item) => <li key={item.id}><Popover.Close className="extension-skill-option" title={item.description} aria-pressed={selectedSkillId === item.id} onClick={() => {
+            if (!onSelectSkill) return;
+            const clear = selectedSkillId === item.id;
+            onSelectSkill(clear ? null : item.id);
+            feedback?.add({ id: "skill-choice", title: clear ? "已取消技能" : "已选择技能 · " + item.name, timeout: 2600 });
+          }}>
             <span className="extension-skill-option-icon" aria-hidden="true"><BookOpen size={16} /></span><span className="extension-skill-option-name">{item.name}</span>
           </Popover.Close></li>)}
         </ul>

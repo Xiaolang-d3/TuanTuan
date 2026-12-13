@@ -1,5 +1,7 @@
+import { Feedback } from "../../components/ui/Feedback";
+import { usePageState } from "../../app/pageMemory";
 import { readStorageItem } from "../../storage";
-import { lazy, Suspense, useEffect, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
+import { lazy, Suspense, useContext, useEffect, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
 import { Bookmark, ChevronDown, ChevronRight, Github, Layers, LayoutGrid, LayoutList, List, Package, RefreshCw, Search, SlidersHorizontal, Sparkles, Star, TriangleAlert, Wrench, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { FetchJson, HomeArticle, HomeReadableItem } from "./types";
@@ -72,20 +74,22 @@ export function HomePage({ fetchJson, active = true, accountName, accountKey, on
   const minuteRef = useRef(Math.floor(now.getTime() / 60_000));
   const [mode, setMode] = useState<"info" | "compact">(() => readDisplayPreference(`tuantuan-home-mode:${accountKey}`, creationEntry ? "compact" : "info") === "compact" ? "compact" : "info");
   const [productUpdatesOpen, setProductUpdatesOpen] = useState(false);
-  const [newsFilter, setNewsFilter] = useState("all");
-  const [newsPublisher, setNewsPublisher] = useState("all");
-  const [repoFilter, setRepoFilter] = useState("all");
-  const [practiceFilter, setPracticeFilter] = useState("all");
-  const [releaseFilter, setReleaseFilter] = useState("all");
-  const [feedQuery, setFeedQuery] = useState("");
-  const [period, setPeriod] = useState<"day" | "week">("day");
-  const [expandedNews, setExpandedNews] = useState(false);
-  const [expandedRepos, setExpandedRepos] = useState(false);
-  const [expandedPractices, setExpandedPractices] = useState(false);
+  const [newsFilter, setNewsFilter] = usePageState("home.newsFilter", "all");
+  const [newsPublisher, setNewsPublisher] = usePageState("home.newsPublisher", "all");
+  const [repoFilter, setRepoFilter] = usePageState("home.repoFilter", "all");
+  const [practiceFilter, setPracticeFilter] = usePageState("home.practiceFilter", "all");
+  const [releaseFilter, setReleaseFilter] = usePageState("home.releaseFilter", "all");
+  const [feedQuery, setFeedQuery] = usePageState("home.feedQuery", "");
+  const [period, setPeriod] = usePageState<"day" | "week">("home.period", "day");
+  const [expandedNews, setExpandedNews] = usePageState("home.expandedNews", false);
+  const [expandedRepos, setExpandedRepos] = usePageState("home.expandedRepos", false);
+  const [expandedPractices, setExpandedPractices] = usePageState("home.expandedPractices", false);
   const [interestTrigger, setInterestTrigger] = useState<HTMLButtonElement | null>(null);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [librarySave, setLibrarySave] = useState<{ item: HomeReadableItem; trigger: HTMLButtonElement | null } | null>(null);
   const [busyItems, setBusyItems] = useState<Set<string>>(() => new Set());
+  const feedback = useContext(Feedback);
+  useEffect(() => () => { feedback?.close("home-hidden"); }, [feedback]);
   const [undoItem, setUndoItem] = useState<string | null>(null);
   const bookmarksButton = useRef<HTMLButtonElement>(null);
   const interestButton = useRef<HTMLButtonElement>(null);
@@ -194,7 +198,19 @@ export function HomePage({ fetchJson, active = true, accountName, accountKey, on
   async function changeState(id: string, patch: { bookmarked?: boolean; hidden?: boolean }) {
     if (busyItems.has(id)) return;
     setBusyItems((current) => new Set(current).add(id));
-    try { await setItemState(id, patch); if (patch.hidden === true) setUndoItem(id); if (patch.hidden === false || patch.bookmarked !== undefined) setUndoItem(null); }
+    try {
+      await setItemState(id, patch);
+      if (patch.hidden && feedback) {
+        setNotice(null);
+        feedback.add({ id: "home-hidden", title: "已隐藏这条信息", timeout: 7000,
+          actionProps: { children: "撤销", onClick: () => {
+            feedback.close("home-hidden");
+            void changeState(id, { hidden: false });
+          } } });
+        return;
+      }
+      setUndoItem(patch.hidden ? id : null);
+    }
     catch (cause) { setNotice(cause instanceof Error ? cause.message : "操作失败，请重试"); }
     finally { setBusyItems((current) => { const next = new Set(current); next.delete(id); return next; }); }
   }

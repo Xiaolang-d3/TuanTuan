@@ -17,3 +17,10 @@
 .fl-dialog-backdrop + .ui-dialog-viewport {
   z-index: 100;
 }
+
+[data-slot="dialog-overlay"] { background-color: rgb(15 23 42 / 34%); }
+:root[data-theme="dark"] [data-slot="dialog-overlay"] { background-color: rgb(0 0 0 / 58%); }
+@media (prefers-reduced-motion: no-preference) {
+  [data-slot="dialog-overlay"] { backdrop-filter: blur(3px); }
+  .ui-dialog-viewport > [data-slot="dialog-content"] { transform-origin: 50% 45%; }
+}

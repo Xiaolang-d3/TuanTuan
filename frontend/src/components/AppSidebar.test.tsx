@@ -143,6 +143,10 @@ describe("AppSidebar", () => {
     const navigation = within(screen.getByRole("navigation", { name: "主导航" }));
     fireEvent.mouseEnter(navigation.getByRole("link", { name: "对话" }));
     fireEvent.mouseEnter(within(document.querySelector(".sidebar-identity-slot")!).getByRole("link", { name: "设置" }));
+    fireEvent.focus(navigation.getByRole("link", { name: "我的作品" }));
+    fireEvent.mouseEnter(navigation.getByRole("link", { name: "技能中心" }));
+    expect(props.onPrefetchPage).toHaveBeenCalledWith("works");
+    expect(props.onPrefetchPage).toHaveBeenCalledWith("skills");
     expect(props.onPrefetchPage).toHaveBeenCalledWith("chat");
     expect(props.onPrefetchPage).toHaveBeenCalledWith("settings");
   });

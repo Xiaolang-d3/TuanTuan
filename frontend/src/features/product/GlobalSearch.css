@@ -1,19 +1,54 @@
-.global-search-backdrop { position: fixed; inset: 0; z-index: 89; background: rgb(0 0 0 / 36%); }
+.global-search-backdrop { position: fixed; inset: 0; z-index: 89; }
 .global-search {
-  display: grid; gap: 14px; box-sizing: border-box; width: min(100%, 620px); max-height: 100%;
-  overflow: auto; overscroll-behavior: contain; padding: clamp(14px, 4vw, 24px);
-  border: 1px solid var(--color-border); border-radius: 16px;
+  display: flex; flex-direction: column; box-sizing: border-box; width: min(100%, 600px);
+  max-height: min(76dvh, 590px); min-width: 0; overflow: hidden;
+  border: 1px solid var(--color-border); border-radius: 20px;
   background: var(--color-surface); color: var(--color-text);
+  box-shadow: 0 18px 70px rgb(0 0 0 / 16%), 0 3px 12px rgb(0 0 0 / 6%);
 }
-.global-search > header, .global-search > nav { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.global-search :is(h2, p) { margin: 0; }
-.global-search h2 { margin-bottom: 4px; font-size: 20px; }
-.global-search :is(p, small) { color: var(--color-text-muted); font-size: 13px; line-height: 1.5; }
-.global-search form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
-.global-search form label { display: grid; gap: 4px; min-width: 0; font-size: 13px; }
-.global-search form label:first-child { flex: 1 0 min(100%, 200px); }
-.global-search form :is(input, select) { min-width: 0; min-height: 36px; border: 1px solid var(--color-border); border-radius: 8px; padding: 4px 8px; background: var(--color-surface); color: inherit; font: inherit; }
-.global-search ul { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
-.global-search li button { width: 100%; min-height: 44px; height: auto; justify-content: space-between; gap: 8px; text-align: left; white-space: normal; overflow-wrap: anywhere; }
-.global-search li small, .global-search header button { flex-shrink: 0; }
-.global-search > nav { align-items: center; }
+.global-search :is(header,footer,nav,.command-field,.command-option) { display: flex; align-items: center; gap: 10px; }
+.global-search header { padding: 13px 16px 9px 22px; }
+.global-search :is(h2,h3,p) { margin: 0; font-size: 13px; }
+.global-search h2 { font-size: 15px; font-weight: 600; }
+.global-search :is(h3,p,small,footer,svg) { color: var(--color-text-muted); }
+.global-search :is(header button,.command-option) { background: none; border: none; color: inherit; cursor: pointer; border-radius: 10px; }
+.global-search header button { display: grid; place-items: center; margin-left: auto; width: 32px; height: 32px; }
+.global-search .command-field {
+  padding: 0 10px 0 14px; min-height: 46px; margin: 0 16px 9px;
+  background: var(--color-surface-subtle); border: 1px solid transparent; border-radius: 12px;
+}
+.global-search .command-field:focus-within { border-color: var(--color-border-strong); }
+.command-field :is(input,select) { color: inherit; font: inherit; font-size: 15px; border: none; min-width: 0; background: transparent; }
+.global-search .command-field input { flex: 1; outline: none; box-shadow: none; }
+.command-field select { border-left: 1px solid var(--color-border); padding-left: 10px; font-size: 13px; }
+.command-field option { color: var(--color-text); background: var(--color-surface); }
+.command-list { overflow-y: auto; overscroll-behavior: contain; padding: 0 12px 12px; scrollbar-width: thin; }
+.command-list h3 { margin: 12px 12px 5px; font-size: 12px; font-weight: 500; }
+.command-list .command-option { width: 100%; min-height: 42px; padding: 8px 12px; text-align: left; font: inherit; font-size: 14px; }
+.command-option span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.command-option small { font-size: 12px; }
+.command-list :is([data-group="当前对话"],[data-group="最近访问"]) .command-option > svg:first-child,
+.global-search header > svg { color: var(--reading-accent, #5389e5); }
+.command-list .command-option:focus-visible { background: color-mix(in srgb, #5389e5 11%, var(--color-surface)); }
+.global-search-backdrop + .ui-dialog-viewport { align-items: start; padding-top: max(16px, calc(50dvh - 295px)); }
+.command-option svg:last-child { opacity: .5; }
+.global-search :is(header button,.command-option):is(:hover,:focus-visible) { background-color: var(--color-surface-subtle); }
+.global-search .command-option:focus-visible { outline: 1px solid var(--color-border-strong); outline-offset: -1px; }
+.command-list nav { justify-content: space-between; font-size: 13px; }
+.command-list p { padding: 22px 8px; text-align: center; }
+.global-search footer { padding: 12px 22px; gap: 5px; font-size: 12px; border-top: 1px solid var(--color-border); }
+.global-search footer span { margin-left: auto; }
+.global-search kbd { display: inline-grid; place-items: center; min-width: 18px; height: 20px; padding: 0 3px; font: inherit; border: 1px solid var(--color-border); border-radius: 5px; }
+@media (max-width: 540px) {
+  .global-search { max-height: 84dvh; border-radius: 16px; }
+  .global-search-backdrop + .ui-dialog-viewport { padding-top: 8dvh; }
+  .global-search .command-field { margin-inline: 10px; padding-left: 9px; gap: 6px; }
+  .global-search .command-field input { font-size: 16px; }
+  .command-list .command-option { min-height: 46px; }
+  .global-search > footer:last-child { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .command-option { transition: background-color .14s; }
+  .command-option svg:last-child { transition: transform .14s; }
+  .command-option:is(:hover,:focus-visible) svg:last-child { transform: translate(2px,-2px); opacity: 1; }
+}

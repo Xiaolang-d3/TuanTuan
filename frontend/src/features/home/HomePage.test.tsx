@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PageMemory } from "../../app/pageMemory";
 import { HomePage } from "./HomePage";
 import { formatPublished } from "./HomeFeedCards";
 import { homeInboxItems } from "./home-metrics";
@@ -387,6 +388,28 @@ describe("developer HomePage", () => {
     page.render();
     expect(await screen.findByRole("button", { name: "团团动态" })).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByRole("button", { name: "简洁" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("restores the search and expanded feed only inside the current session", async () => {
+    const page = setup();
+    const memory = new Map<string, unknown>();
+    const visit = (store: Map<string, unknown>) => render(
+      <PageMemory.Provider value={store}><HomePage {...page} /></PageMemory.Provider>
+    );
+    const first = visit(memory);
+    await load();
+    fireEvent.change(screen.getByLabelText("搜索资讯、热榜与实践"), { target: { value: "测试" } });
+    fireEvent.click(screen.getByRole("button", { name: "查看全部动态" }));
+    first.unmount();
+    const back = visit(memory);
+    await load();
+    expect(screen.getByLabelText("搜索资讯、热榜与实践")).toHaveValue("测试");
+    expect(screen.getByRole("link", { name: "测试 Agent 更新 9" })).toBeInTheDocument();
+    back.unmount();
+    visit(new Map());
+    await load();
+    expect(screen.getByLabelText("搜索资讯、热榜与实践")).toHaveValue("");
+    expect(screen.queryByRole("link", { name: "测试 Agent 更新 9" })).not.toBeInTheDocument();
   });
 
   it("filters news, resets an empty selection, and expands then collapses the real list", async () => {

@@ -6,7 +6,8 @@ import {
   LayoutDashboard,
   Settings
 } from "lucide-react";
-import { memo, type MouseEvent, type ReactNode, useEffect, useRef } from "react";
+import { memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useState, useRef } from "react";
+import { readStorageItem, writeStorageItem } from "../storage";
 import { sidebarHighlightForView, type SidebarHighlight } from "../constants";
 import type { ViewKey } from "../types";
 import { appRouteHash, type SettingsPage } from "../routing";
@@ -17,7 +18,7 @@ import type { WeixinBotState } from '../features/chat/useWeixinBot';
 /** 主导航项的键值定义，保持简洁的一级导航结构。 */
 export type ProductNavKey = "dashboard" | "chat" | "works" | "skills" | "settings";
 
-type PrefetchPage = "chat" | "library" | "dashboard" | "settings";
+type PrefetchPage = ProductNavKey | "library";
 
 type SidebarItem = {
   key: ProductNavKey;
@@ -33,6 +34,7 @@ type SidebarItem = {
 };
 
 type AppSidebarProps = {
+  widthKey?: string;
   collapsed: boolean;
   activeView: ViewKey;
   onToggle: () => void;
@@ -46,7 +48,9 @@ type AppSidebarProps = {
   onOpenWeixin?: () => void;
 };
 
+/** 主导航按账号记住桌面宽度，临时展开时保持正文位置不动。 */
 export const AppSidebar = memo(function AppSidebar({
+  widthKey,
   collapsed,
   activeView,
   onToggle,
@@ -70,12 +74,75 @@ export const AppSidebar = memo(function AppSidebar({
     current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [highlighted, weixinActive]);
 
+  const rail = useRef<HTMLElement>(null);
+  const dragOffset = useRef(0);
+  const hoverTimer = useRef<number>(0);
+  const [preview, setPreview] = useState(false);
+  const [width, setWidth] = useState(176);
+  const folded = collapsed && !preview;
+  const stopPreview = () => {
+    window.clearTimeout(hoverTimer.current);
+    setPreview(false);
+  };
+
+  useLayoutEffect(() => {
+    if (!widthKey) return;
+    const saved = Number(readStorageItem(widthKey));
+    const initial = saved >= 176 && saved <= 320 ? saved : 176;
+    setWidth(initial);
+    const shell = rail.current!.parentElement!;
+    shell.style.setProperty("--sidebar-width", initial + "px");
+    return () => { shell.style.removeProperty("--sidebar-width"); };
+  }, [widthKey]);
+
+  useEffect(() => {
+    stopPreview();
+    return () => window.clearTimeout(hoverTimer.current);
+  }, [collapsed, activeView]);
+
+  useEffect(() => {
+    if (!preview) return;
+    // 悬停展开时焦点可能仍在正文，Escape 也应收起浮层。
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPreview(false);
+    };
+    document.addEventListener("keydown", dismiss);
+    return () => document.removeEventListener("keydown", dismiss);
+  }, [preview]);
+
+  // 拖动期间仅更新尺寸变量，结束后再保存，避免整个工作区随指针重渲染。
+  function resize(next: number, commit: boolean) {
+    const value = Math.round(Math.max(176, Math.min(320, next)));
+    rail.current!.parentElement!.style.setProperty("--sidebar-width", value + "px");
+    if (!commit) return;
+    setWidth(value);
+    if (widthKey) writeStorageItem(widthKey, String(value));
+  }
+
+  useLayoutEffect(() => {
+    const nav = rail.current!.querySelector<HTMLElement>(".nav-desktop")!;
+    const active = nav.querySelector<HTMLElement>(".active");
+    if (!active) {
+      nav.removeAttribute("data-indicator");
+      return;
+    }
+    const position = () => {
+      nav.style.setProperty("--indicator-y", active.offsetTop + "px");
+      nav.style.setProperty("--indicator-h", active.offsetHeight + "px");
+      nav.setAttribute("data-indicator", "");
+    };
+    position();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(position);
+    observer?.observe(nav);
+    return () => observer?.disconnect();
+  }, [highlighted, folded, collapsed, weixinActive]);
+
   const inChat = isActive("chat") && !weixinActive;
   const primaryItems: SidebarItem[] = [
     { key: "dashboard", label: "工作台", mobileLabel: "工作台", icon: <LayoutDashboard size={18} />, href: appRouteHash({ section: "dashboard" }), active: isActive("dashboard"), current: isActive("dashboard") ? "page" : undefined, prefetch: "dashboard", onClick: () => onSelectNav("dashboard") },
     { key: "chat", label: "对话", icon: <MessageCircle size={18} />, href: appRouteHash({ section: "chat" }), active: inChat, current: inChat ? "page" : undefined, prefetch: "chat", onClick: () => onSelectNav("chat") },
-    { key: "works", label: "我的作品", mobileLabel: "作品", icon: <GalleryThumbnails size={18} />, href: appRouteHash({ section: "works" }), active: isActive("works"), current: isActive("works") ? "page" : undefined, onClick: () => onSelectNav("works") },
-    { key: "skills", label: "技能中心", mobileLabel: "技能", icon: <BookOpen size={18} />, href: appRouteHash({ section: "skills" }), active: isActive("skills"), current: isActive("skills") ? "page" : undefined, onClick: () => onSelectNav("skills") },
+    { key: "works", label: "我的作品", mobileLabel: "作品", icon: <GalleryThumbnails size={18} />, href: appRouteHash({ section: "works" }), active: isActive("works"), current: isActive("works") ? "page" : undefined, prefetch: "works", onClick: () => onSelectNav("works") },
+    { key: "skills", label: "技能中心", mobileLabel: "技能", icon: <BookOpen size={18} />, href: appRouteHash({ section: "skills" }), active: isActive("skills"), current: isActive("skills") ? "page" : undefined, prefetch: "skills", onClick: () => onSelectNav("skills") },
     { key: "settings", label: "设置", icon: <Settings size={18} />, href: appRouteHash({ section: "settings", page: "overview" }), active: isActive("settings"), current: isActive("settings") ? "page" : undefined, prefetch: "settings", onClick: () => onSelectNav("settings") }
   ];
   const [dashboard, chat, works, skills, settings] = primaryItems;
@@ -95,12 +162,12 @@ export const AppSidebar = memo(function AppSidebar({
         className={`nav-item ${item.active ? "active" : ""} ${extraClass}`.trim()}
         key={item.key}
         href={item.href}
-        onClick={(event) => followInApp(event, item.onClick)}
+        onClick={(event) => { stopPreview(); followInApp(event, item.onClick); }}
         onMouseEnter={() => item.prefetch && onPrefetchPage(item.prefetch)}
         onFocus={() => item.prefetch && onPrefetchPage(item.prefetch)}
         aria-current={item.current}
         aria-label={item.label}
-        title={collapsed ? item.label : undefined}
+        title={folded ? item.label : undefined}
         draggable={false}
       >
         {item.icon}<span>{extraClass === "mobile-nav-item" ? item.mobileLabel ?? item.label : item.label}</span>
@@ -109,7 +176,36 @@ export const AppSidebar = memo(function AppSidebar({
   }
 
   return (
-    <aside className={`sidebar context-navigation shell-light ${collapsed ? "collapsed" : ""}`}>
+    <aside ref={rail} className={`sidebar context-navigation shell-light${folded ? " collapsed" : ""}`}
+      data-floating={collapsed && preview || undefined}
+      onMouseLeave={event => {
+        if (!event.currentTarget.querySelector(".nav-desktop :focus-visible")) stopPreview();
+      }}
+      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) stopPreview(); }}>
+      {widthKey && !collapsed && <div role="separator" className="rail-grip" aria-label="侧边栏宽度" aria-orientation="vertical"
+        aria-valuenow={width} aria-valuemin={176} aria-valuemax={320} tabIndex={0} title="拖动调整宽度，双击恢复默认"
+        onDoubleClick={() => resize(176, true)}
+        onKeyDown={event => {
+          const values: Record<string, number> = { ArrowLeft: width - 8, ArrowRight: width + 8, Home: 176, End: 320 };
+          if (!(event.key in values)) return;
+          event.preventDefault();
+          resize(values[event.key], true);
+        }}
+        onPointerDown={event => {
+          if (event.button !== 0) return;
+          dragOffset.current = event.clientX - width;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          rail.current!.dataset.resizing = "";
+        }}
+        onPointerMove={event => {
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) resize(event.clientX - dragOffset.current, false);
+        }}
+        onPointerUp={event => {
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) resize(event.clientX - dragOffset.current, true);
+        }}
+        onPointerCancel={() => resize(width, false)}
+        onLostPointerCapture={() => { delete rail.current!.dataset.resizing; }}
+      />}
       <div className="brand">
         <button className="brand-home" type="button" onClick={onGoHome} aria-label="返回首页" title="返回首页">
           <span className="brand-mark" aria-hidden="true">
@@ -124,12 +220,12 @@ export const AppSidebar = memo(function AppSidebar({
           className="sidebar-toggle sidebar-header-toggle"
           type="button"
           onClick={onToggle}
-          title={collapsed ? "展开侧边栏" : "收起侧边栏"}
-          aria-label={collapsed ? "展开侧边栏" : "收起侧边栏"}
-          aria-expanded={!collapsed}
+          title={preview ? "固定侧边栏" : collapsed ? "展开侧边栏" : "收起侧边栏"}
+          aria-label={preview ? "固定侧边栏" : collapsed ? "展开侧边栏" : "收起侧边栏"}
+          aria-expanded={!folded}
           aria-controls="app-primary-navigation"
         >
-          {collapsed ? (
+          {folded ? (
             <span className="sidebar-toggle-logo" aria-hidden="true">
               <img src="/tuantuan-mark.svg" alt="" />
             </span>
@@ -138,7 +234,12 @@ export const AppSidebar = memo(function AppSidebar({
         </button>
       </div>
 
-      <nav className="nav nav-desktop" id="app-primary-navigation" aria-label="主导航">
+      <nav className="nav nav-desktop" id="app-primary-navigation" aria-label="主导航"
+        onMouseEnter={() => {
+          if (folded && window.matchMedia("(hover: hover)").matches) hoverTimer.current = window.setTimeout(() => setPreview(true), 240);
+        }}
+        onMouseLeave={() => window.clearTimeout(hoverTimer.current)}
+        onFocus={event => { if (collapsed && event.target.matches(":focus-visible")) setPreview(true); }}>
         {desktopItems.map((item) => renderItem(item))}
         {collapsed && renderItem(settings)}
       </nav>

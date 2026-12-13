@@ -42,6 +42,87 @@ for (const width of [1280, 390]) {
     return { responses, agent, time };
   }
 
+  test("长对话按需排版、刷新定位和查找 " + width, async ({ page, baseURL }) => {
+    const { responses, time } = await prepare(page, baseURL);
+    responses["/chat/messages"] = Array.from({ length: 60 }, (_, index) => ({
+      id: index + 1, created_at: time, role: index % 2 ? "assistant" : "user",
+      content: index % 2 ? "## 景点编号 " + (index + 1) + "\n\n" + "预留一小时散步。\n\n".repeat(9) + "~~~js\nlet price = 10;\n~~~" : "规划第 " + index + " 天"
+    }));
+    await page.goto("/#/chat/1");
+    const thread = page.locator(".chat-thread");
+    for (let count = 24; count <= 60; count += 12) {
+      await thread.locator(".load-history-button").click();
+      await expect(thread.locator(".message")).toHaveCount(count);
+    }
+    await expect.poll(() => thread.locator(".history-text").count()).toBeGreaterThan(0);
+    const target = thread.locator('[data-message-id="15"]');
+    await target.evaluate(el => el.scrollIntoView({ block: "center" }));
+    await expect(target).toBeInViewport();
+    await expect(thread.locator('[data-message-id="16"] .chat-code-block')).toHaveCount(1);
+    await page.reload();
+    await expect(thread.locator(".message")).toHaveCount(60);
+    await expect(target).toBeInViewport();
+    await page.keyboard.press("Control+f");
+    await page.getByLabel("在当前对话中查找").fill("景点编号 52");
+    await expect(thread.locator('[data-message-id="52"]')).toBeInViewport();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "回到最新", exact: true }).click();
+    await expect(thread.locator('[data-message-id="60"]')).toBeInViewport();
+  });
+
+  test("跨页命令、编辑选区和清除恢复记录 " + width, async ({ page, baseURL }) => {
+    const { responses } = await prepare(page, baseURL);
+    responses["/library/sources"] = [{ id: 1, title: "沿湖路线.pdf" }];
+    responses["/extensions"] = {
+      extensions: [
+        { kind: "skill", id: "travel", name: "行程助手", enabled: true },
+        { kind: "skill", id: "disabled", name: "未启用技能", enabled: false }
+      ], connections: [], execution: { available: true, reason: "" }
+    };
+    await page.goto("/#/chat/1");
+    const input = page.getByLabel("输入消息", { exact: true });
+    await input.fill("保留这个草稿");
+    await page.keyboard.press("Control+k");
+    const keyword = page.getByRole("textbox", { name: "关键词" });
+    await keyword.fill("打开对话笔记");
+    await keyword.press("Enter");
+    const note = page.locator("aside.desk textarea");
+    await note.fill("西湖散步路线");
+    await note.press("Home");
+    await note.press("ArrowRight");
+    await page.keyboard.press("Control+k");
+    await keyword.fill("打开我的作品");
+    await keyword.press("ArrowDown");
+    await expect(page.getByRole("button", { name: /打开我的作品/ })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/#\/works/);
+    await page.reload();
+    await expect(page.getByLabel("全局搜索").first()).toBeVisible();
+    await page.keyboard.press("Control+k");
+    await expect(keyword).toBeFocused();
+    const type = page.getByLabel("搜索类型");
+    await type.selectOption("skill");
+    await expect(page.getByRole("button", { name: /行程助手/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /未启用技能/ })).toHaveCount(0);
+    await type.selectOption("");
+    await keyword.fill("沿湖");
+    await expect(page.getByRole("button", { name: /沿湖路线.pdf/ })).toBeVisible();
+    await expect(page.getByText("部分内容暂时无法搜索。")).toBeVisible();
+    await keyword.fill("");
+    await page.getByRole("button", { name: /阅读测试 继续/ }).click();
+    await expect(note).toHaveValue("西湖散步路线");
+    await expect.poll(() => note.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe(1);
+    await page.getByLabel("返回对话").click();
+    await expect(input).toHaveValue("保留这个草稿");
+    await page.keyboard.press("Control+k");
+    await keyword.fill("清除工作状态恢复记录");
+    await keyword.press("Enter");
+    await expect(keyword).toHaveCount(0);
+    await page.reload();
+    await expect(page.locator("aside.desk")).toHaveCount(0);
+    await expect(input).toHaveValue("保留这个草稿");
+  });
+
   test("聊天阅读、追问与导航 " + width, async ({ page, baseURL }) => {
     const { agent, responses, time } = await prepare(page, baseURL);
     const branch = { id: 2, title: "阅读测试 · 分支", status: "active", message_count: 0, updated_at: time };
@@ -194,6 +275,11 @@ for (const width of [1280, 390]) {
     await expect(page.getByRole("button", { name: "重命名对话：阅读测试" })).toBeVisible();
     const header = page.getByLabel("对话操作栏");
     expect(await header.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const skill = page.getByRole("group", { name: "技能与外部工具" }).getByRole("button", { name: "技能", exact: true });
+    await expect(skill).toBeInViewport();
+    const skillBox = (await skill.boundingBox())!;
+    const formBox = (await form.boundingBox())!;
+    expect(skillBox.y).toBeGreaterThanOrEqual(formBox.y + formBox.height - 1);
     await input.press("ArrowUp");
     await expect(input).toHaveValue("补充预算");
     expect(await glow()).toEqual(["creation-border-glow", "6s"]);
@@ -370,6 +456,8 @@ for (const width of [1280, 390]) {
     await expect(openDesk).toBeFocused();
     await page.reload();
     await openDesk.click();
+    await expect(desk.getByRole("heading", { name: "旅行笔记" })).toBeVisible();
+    await desk.getByRole("tab", { name: "源码" }).click();
     await expect(editor).toHaveValue("## 旅行笔记\n\n第一版");
     await desk.getByLabel("返回对话").click();
     await page.locator(".chat-main .chat-table-wrap").hover();
@@ -456,8 +544,7 @@ for (const width of [1280, 390]) {
     expect(strFromU8(files["main.js"])).toContain("演示错误");
     expect(strFromU8(files["site.css"])).toContain("color: red");
     await page.reload();
-    await open();
-    await button("main.js").click();
+    await expect(button("main.js")).toHaveAttribute("aria-pressed", "true");
     await expect(editor).toContainText("演示错误");
     await button("删除文件").click();
     await button("确认删除").click();

@@ -476,8 +476,8 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
     setNoticeMessage(action === "add" ? "文档已加入知识主题" : "文档已移出知识主题，原文件仍保留");
   }
 
-  async function searchLibrarySources(query: string) {
-    return fetchJson<LibrarySource[]>(`/library/sources?q=${encodeURIComponent(query)}`);
+  async function searchLibrarySources(query: string, signal: AbortSignal) {
+    return fetchJson<LibrarySource[]>(`/library/sources?q=${encodeURIComponent(query)}`, { signal });
   }
 
   async function deleteLibrarySource(sourceId: number) {
