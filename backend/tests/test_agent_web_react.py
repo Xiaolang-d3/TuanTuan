@@ -340,7 +340,8 @@ def test_delivery_review_strips_plain_fence_and_cleans_fallback_excerpt():
         "帮我联网搜索迪士尼攻略", web_search_options=WebSearchOptions(enabled=True),
     ))
     assert result.status == "failed" and result.stop_reason == "partial_result"
-    assert "**上海迪士尼攻略**：01 景区概览 常规日门票约 475 元起。" in result.content
+    assert '"title": "上海迪士尼攻略"' in result.content
+    assert '"summary": "01 景区概览 常规日门票约 475 元起。"' in result.content
     assert "Title:" not in result.content
     assert "###" not in result.content
 
@@ -391,6 +392,173 @@ def test_multi_source_fallback_renders_structured_cards_with_citations():
     ))
     assert result.status == "failed" and result.stop_reason == "partial_result"
     assert "```cards" in result.content
-    assert "已核对来源摘要" in result.content
-    assert "https://example.com/tickets" in result.content
-    assert "https://example.com/zootopia" in result.content
+    payload = json.loads(result.content.split("```cards\n")[1].split("\n```")[0])
+    assert payload["title"] == "来源摘录" and payload["layout"] == "sources"
+    assert [item["sourceUrl"] for item in payload["items"]] == [
+        "https://example.com/tickets", "https://example.com/zootopia",
+    ]
+    assert "来源链接" not in result.content
+
+
+@pytest.mark.parametrize("draft", [
+    "首份文档说明可从描述生成示例模型。[W1]",
+    "首份文档说明可从描述生成示例模型。[官方说明](https://example.com/source-1)",
+])
+def test_delivery_citation_normalizes_bracket_variants_and_direct_source_links(draft):
+    model = ScriptedModel([
+        WEB_PLAN,
+        ModelResponse(tool_calls=[ToolCall(id="first", name="search_public_web", arguments={"query": FIRST_QUERY})]),
+        web_evidence_ready(QUOTES[0]),
+        ModelResponse(content=draft),
+        FINAL_EVIDENCE_VERIFIED,
+    ])
+    result = asyncio.run(runtime_for(model, WebTool()).run(GOAL, web_search_options=WebSearchOptions(enabled=True)))
+    assert result.status == "done"
+    assert "https://example.com/source-1" in result.content
+
+
+def test_delivery_citation_repairs_missing_citation_once_before_review():
+    draft = "首份文档说明可从描述生成示例模型。"
+    patch = json.dumps({
+        "verified": True,
+        "patches": [{"action": "cite_after", "target": draft, "source_id": "C1", "quote": QUOTES[0]}],
+    }, ensure_ascii=False)
+    model = ScriptedModel([
+        WEB_PLAN,
+        ModelResponse(tool_calls=[ToolCall(id="first", name="search_public_web", arguments={"query": FIRST_QUERY})]),
+        web_evidence_ready(QUOTES[0]),
+        ModelResponse(content=draft),
+        ModelResponse(content=patch),
+        FINAL_EVIDENCE_VERIFIED,
+    ])
+    result = asyncio.run(runtime_for(model, WebTool()).run(GOAL, web_search_options=WebSearchOptions(enabled=True)))
+    assert result.status == "done"
+    assert draft in result.content
+    assert "https://example.com/source-1" in result.content
+    assert len(model.requests) == 6
+
+
+def test_delivery_review_distinguishes_incomplete_and_timeout_from_unsupported_fact():
+    # 1. incomplete：剥离未核实段落并保留已核实结论与缺口提示。
+    incomplete_verdict = json.dumps({
+        "verified": False,
+        "reason": "incomplete",
+        "gap": "未核实具体售价",
+        "verified_blocks": [1],
+    }, ensure_ascii=False)
+    draft = "首份文档说明可从描述生成示例模型。[[web:W1]]\n\n目前官方活动价为 199 元。"
+    model_incomplete = ScriptedModel([
+        WEB_PLAN,
+        ModelResponse(tool_calls=[ToolCall(id="first", name="search_public_web", arguments={"query": FIRST_QUERY})]),
+        web_evidence_ready(QUOTES[0]),
+        ModelResponse(content=draft),
+        ModelResponse(content=incomplete_verdict),
+    ])
+    res_incomplete = asyncio.run(runtime_for(model_incomplete, WebTool()).run(
+        GOAL, web_search_options=WebSearchOptions(enabled=True),
+    ))
+    assert res_incomplete.status == "failed" and res_incomplete.stop_reason == "partial_result"
+    assert "首份文档说明可从描述生成示例模型" in res_incomplete.content
+    assert "199 元" not in res_incomplete.content
+    assert "仍待核实：未核实具体售价" in res_incomplete.content
+
+    # 2. 超时只能回到可追溯的来源摘录。
+    model_timeout = ScriptedModel([
+        WEB_PLAN,
+        ModelResponse(tool_calls=[ToolCall(id="first", name="search_public_web", arguments={"query": FIRST_QUERY})]),
+        web_evidence_ready(QUOTES[0]),
+        ModelResponse(content="签收人是张三。[[web:W1]]\n\n没有引用的猜测段落。"),
+        TimeoutError("delivery review timeout"),
+    ])
+    res_timeout = asyncio.run(runtime_for(model_timeout, WebTool()).run(
+        GOAL, web_search_options=WebSearchOptions(enabled=True),
+    ))
+    assert res_timeout.status == "failed" and res_timeout.stop_reason == "partial_result"
+    assert QUOTES[0] in res_timeout.content
+    assert "张三" not in res_timeout.content
+    assert "没有引用的猜测段落" not in res_timeout.content
+    assert "核验超时" in res_timeout.content
+
+    # 3. unsupported_fact：明确编造继续坚决拦截并回退为原文摘录。
+    fabricated = json.dumps({
+        "verified": False,
+        "reason": "unsupported_fact",
+        "gap": "虚构签收人张三",
+    }, ensure_ascii=False)
+    model_fabricated = ScriptedModel([
+        WEB_PLAN,
+        ModelResponse(tool_calls=[ToolCall(id="first", name="search_public_web", arguments={"query": FIRST_QUERY})]),
+        web_evidence_ready(QUOTES[0]),
+        ModelResponse(content="签收人是张三。[[web:W1]]"),
+        ModelResponse(content=fabricated),
+    ])
+    res_fabricated = asyncio.run(runtime_for(model_fabricated, WebTool()).run(
+        GOAL, web_search_options=WebSearchOptions(enabled=True),
+    ))
+    assert res_fabricated.status == "failed" and res_fabricated.stop_reason == "partial_result"
+    assert "张三" not in res_fabricated.content
+    assert QUOTES[0] in res_fabricated.content
+
+
+def test_streaming_web_citation_buffer_resolves_split_tokens_and_preserves_code():
+    from app.agent.citations import StreamingWebCitationBuffer
+
+    sources = {"W1": "https://example.com/a", "W2": "https://example.com/b"}
+    buf = StreamingWebCitationBuffer(sources)
+    chunks = [
+        "推荐方案[[web:",
+        "W1]]，补充[W",
+        "2]与[保留](https://example.com/a)，",
+        "以及\n```\ncode [W1]\n```\n结束",
+    ]
+    out = "".join(buf.push(chunk) for chunk in chunks) + buf.flush()
+    assert out == (
+        "推荐方案[来源](<https://example.com/a>)，补充[来源](<https://example.com/b>)与[保留](https://example.com/a)，"
+        "以及\n```\ncode [W1]\n```\n结束"
+    )
+
+
+def test_streaming_web_links_are_filtered_in_every_chunk():
+    from app.agent.citations import StreamingWebCitationBuffer, render_light_web_answer
+
+    sources = {"W1": "https://example.com/guide?x=1&y=2"}
+    text = (
+        "已找到公开资料。[[web:W1]]\n\n"
+        "[伪造官网](https://fake.example/guide) <https://fake.example/other>\n\n"
+        "裸地址 https://fake.example/bare 和 www.fake.example\n\n"
+        "[参考][fake]\n\n[fake]: https://fake.example/reference\n\n"
+        "[其他站点](//fake.example/relative) [https://fake.example/label](https://fake.example/target)\n\n"
+        "[实体链接](\nhttps&#58;&#47;&#47;fake.example/entity\n)\n\n"
+        "[真实页面](https://example.com/guide?x=1&amp;y=2)"
+    )
+    buffer = StreamingWebCitationBuffer(sources)
+    fragments = [buffer.push(char) for char in text]
+    fragments.append(buffer.flush())
+    emitted = "".join(fragments)
+    assert "fake.example" not in emitted
+    assert any("已找到公开资料" in fragment for fragment in fragments[:-1])
+    assert "伪造官网" in emitted
+    assert "[来源](<https://example.com/guide?x=1&amp;y=2>)" in emitted
+    assert emitted == render_light_web_answer(text, sources)
+
+
+@pytest.mark.parametrize("goal", [
+    "帮我推荐一款便携喂食器，同时查准今天的到手价",
+    "推荐一家上市公司，给我最新财报的营收数据",
+    "推荐办理方案，列出最新政策和生效日期",
+])
+def test_strict_evidence_signals_override_light_classification(goal):
+    classified = ModelResponse(content=json.dumps({
+        "kind": "web_search", "sources": ["public_web"], "web_verify_mode": "light",
+        "search_query": FIRST_QUERY,
+    }))
+    model = ScriptedModel([
+        classified, web_evidence_ready(QUOTES[0]),
+        ModelResponse(content=f"{QUOTES[0]}[[web:W1]]"), FINAL_EVIDENCE_VERIFIED,
+    ])
+    search = WebTool()
+    result = asyncio.run(runtime_for(model, search).run(goal, web_search_options=WebSearchOptions(enabled=True)))
+    assert result.status == "done"
+    assert search.queries == [FIRST_QUERY]
+    assert any(event.tool_name == "web_evidence_check" for event in result.events)
+    assert any(event.tool_name == "agent_delivery_review" and event.status == "done" for event in result.events)

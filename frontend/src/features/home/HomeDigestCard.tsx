@@ -1,7 +1,7 @@
 import { useState, type MouseEventHandler } from "react";
-import { ChevronDown, ChevronUp, Newspaper, RefreshCw, SlidersHorizontal, TriangleAlert } from "lucide-react";
+import { ChevronDown, ChevronUp, Newspaper, RefreshCw, SlidersHorizontal, Sparkles, TriangleAlert } from "lucide-react";
 import { formatPublished } from "./HomeFeedCards";
-import type { HomeDigest } from "./types";
+import type { HomeDigest, HomeReadableItem } from "./types";
 
 type HomeDigestCardProps = {
   digest?: HomeDigest;
@@ -9,13 +9,14 @@ type HomeDigestCardProps = {
   now: Date;
   onRegenerate: () => void;
   onOpenInterest: MouseEventHandler<HTMLButtonElement>;
+  onAnalyze?: (item: HomeReadableItem) => void;
 };
 
 function DigestSkeleton({ lines = 3 }: { lines?: number }) {
   return <div className="home-skeleton-list" role="status" aria-label="日报生成中">{Array.from({ length: lines }, (_, index) => <div className="home-skeleton-card" key={index}><div className="home-skeleton home-skeleton-line" /><div className="home-skeleton home-skeleton-line short" /></div>)}</div>;
 }
 
-export function HomeDigestCard({ digest, loading, now, onRegenerate, onOpenInterest }: HomeDigestCardProps) {
+export function HomeDigestCard({ digest, loading, now, onRegenerate, onOpenInterest, onAnalyze }: HomeDigestCardProps) {
   const [open, setOpen] = useState(true);
   if (loading && !digest) return <section className="home-module home-digest" aria-label="今日 AI 日报"><DigestSkeleton /></section>;
   if (!digest) return null;
@@ -23,6 +24,20 @@ export function HomeDigestCard({ digest, loading, now, onRegenerate, onOpenInter
   const generating = value.status === "generating";
   const hasContent = Boolean(value.overview);
   const statusOnly = !hasContent;
+
+  function analyzeDigest() {
+    if (!onAnalyze) return;
+    const sectionText = value.sections.map((section) => `${section.label}：${section.points.map((point) => point.text).join("；")}`).join("\n");
+    onAnalyze({
+      id: `digest:${value.date || "today"}`,
+      kind: "article",
+      title: `今日 AI 日报${value.date ? `（${value.date}）` : ""}`,
+      summary: [value.overview, sectionText].filter(Boolean).join("\n\n"),
+      url: "",
+      source: value.model_name ? `AI 日报 · ${value.model_name}` : "AI 日报",
+      published_at: value.generated_at,
+    });
+  }
 
   function body() {
     if (generating) return <><DigestSkeleton lines={2} /><p className="home-digest-status" role="status">{hasContent ? "内容有更新，正在重新生成今日日报…" : "正在生成今日日报，已有内容可继续阅读。"}</p></>;
@@ -42,6 +57,7 @@ export function HomeDigestCard({ digest, loading, now, onRegenerate, onOpenInter
     <div className="home-module-head">
       <h2 className="home-module-title" id="home-digest-title"><span className="home-module-icon"><Newspaper size={15} /></span>今日 AI 日报{value.date && <span className="home-count">{value.date}</span>}</h2>
       <div className="home-digest-tools">
+        {hasContent && onAnalyze && <button className="home-btn" type="button" onClick={analyzeDigest}><Sparkles size={14} />AI 深聊</button>}
         {hasContent && <button className="home-more-link" type="button" aria-expanded={open} onClick={() => setOpen((current) => !current)}>{open ? "收起要点" : "展开要点"}{open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}</button>}
         {value.status !== "unconfigured" && <button className="home-btn" type="button" disabled={generating} onClick={onRegenerate}><RefreshCw size={14} className={generating ? "home-spin" : undefined} />{generating ? "生成中…" : "重新生成"}</button>}
       </div>

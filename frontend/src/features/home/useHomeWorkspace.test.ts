@@ -109,4 +109,30 @@ describe("useHomeWorkspace", () => {
     await settle();
     expect(client).toHaveBeenCalledTimes(1);
   });
+
+  it("debounces rapid focus events and pauses polling when inactive or hidden", async () => {
+    const client = vi.fn(async () => fixtureWorkspace(1)) as unknown as FetchJson;
+    const { rerender } = renderHook(({ enabled }) => useHomeWorkspace(client, enabled), { initialProps: { enabled: true } });
+    await settle();
+    expect(client).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    await settle();
+    expect(client).toHaveBeenCalledTimes(2);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_500); });
+    rerender({ enabled: false });
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    await settle();
+    expect(client).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(client).toHaveBeenCalledTimes(2);
+
+    rerender({ enabled: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(client).toHaveBeenCalledTimes(3);
+  });
 });

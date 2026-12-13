@@ -29,7 +29,9 @@ export type ChoicesSpec = {
   promptPrefix?: string;
 };
 
+/** 提供发送选项及插入可编辑追问草稿的会话操作。 */
 export type QuickReplyContextValue = {
+  draft?: (text: string) => void;
   send: (text: string) => void;
   busy: boolean;
 };

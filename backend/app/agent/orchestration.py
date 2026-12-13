@@ -205,11 +205,13 @@ def classifier_prompt(content: str) -> str:
     lanes = "\n".join(f"- {kind}: {label}" for kind, label in ROUTE_LABELS.items())
     today = datetime.now(timezone.utc).date().isoformat()
     return f"""分析用户当前要完成的任务及所需的信息来源。当前 UTC 日期：{today}。
-只返回 JSON：{{"kind":"车道名","goal":"结合上下文还原的当前完整目标","sources":["private_library","public_web"],"needs_planning":false,"search_query":"","expects_draft":false,"image_request":"none"}}
+只返回 JSON：{{"kind":"车道名","goal":"结合上下文还原的当前完整目标","sources":["private_library","public_web"],"needs_planning":false,"search_query":"","web_verify_mode":"strict","expects_draft":false,"image_request":"none"}}
 允许的车道：
 {lanes}
 规则：kind 描述任务类型，sources 独立描述必要的信息来源，可以为空数组。
 goal 应保留用户要求的主题、范围和交付物；“继续”“第二个”等短回复须结合最近用户请求还原，不得把历史助手的推测当作用户目标。
+同一话题的追问须在 goal 和 search_query 同步保留对象、预算、平台、用途、必需项与偏好，最新要求覆盖冲突条件，取消的限制不再沿用。换话题时清空旧条件。仅用适合公开的关键词，禁止带入私人资料、附件和历史原文。
+例如先问300元以内的猫咪自动喂食器，再说只看京东的、最好有摄像头，最后说那预算提高到400，检索词应为“猫咪自动喂食器 京东 400元以内 摄像头”，摄像头仍为偏好。
 private_library 仅用于用户要求基于已保存的私人资料；总结、写作、研究本身不意味着要读取私人资料。
 public_web 用于需要核实的近期情况、市场行情、公众讨论或用户要求的公开检索。一般知识问答、改写用户已提供文本不需要搜索。
 “大家的讨论”可能指公开平台，也可能指用户已有聊天记录。优先使用当前消息或上下文已给出的材料；若仍无法确定且会改变取材方式，将 sources 留空，执行阶段只在无法继续时澄清。
@@ -217,8 +219,9 @@ public_web 用于需要核实的近期情况、市场行情、公众讨论或用
 library_search 仅用于检索私人资料。不要因为历史中出现简历就选私人来源。
 只选一个车道；不确定则 kind 为 conversation；不要输出工具名；不要解释。来源需求不等于联网授权，程序会另行检查许可。
 image_request 描述用户当前是否要求实际生成或修改图片，须结合最近请求理解“再来一张”“按上面的描述出图”等指代：要求实际出图为 generate，沿用此前描述重新出图为 regenerate，要求修改已有图片为 edit；讨论、提问、只要提示词或文字、要求先不执行、对图片做文字分析均为 none。
-研究、比较、综合行情与多来源讨论需要 needs_planning=true；单个事实查询、一般问答和简单改写为 false。
+研究、多维度深挖、财报/行情交叉核证与多来源复杂讨论需要 needs_planning=true；单个事实查询、一般问答、简单改写，以及只需单次检索即可综合回答的开放产品推荐、选型对比和旅游/生活攻略为 needs_planning=false。
 当 needs_planning=false 且只需单步公开搜索（public_web）或知识库检索（private_library）时，在 search_query 中填写可直接检索的简洁查询词；需要多步规划、存在歧义或无需检索时留空。
+当使用 public_web 时，给出 web_verify_mode：开放式推荐、选型对比、攻略、经验汇总、通用教程设为 "light"；明确要求核实查证、具体日期/价格数据/政策法规/财报/人物事件核对或 needs_planning=true 设为 "strict"。不需要 public_web 时留空或设为 "strict"。
 用户要求实际起草、修改、提炼成简历条目、文案、文章等成果时，expects_draft=true；仅询问写法、提供材料的方式、一般知识或调研时为 false。已有写作目标后补充材料仍为 true，除非用户明确改了目标。
 用户消息：
 {content}"""
@@ -231,6 +234,7 @@ class TaskUnderstanding(BaseModel):
     sources: list[Literal["private_library", "public_web"]] | None = Field(default=None, max_length=2)
     needs_planning: bool = Field(default=False, strict=True)
     search_query: str = Field(default="", max_length=500)
+    web_verify_mode: Literal["light", "strict"] | None = None
     expects_draft: bool | None = Field(default=None, strict=True)
     # 缺省表示旧分类器未输出该字段。
     image_request: Literal["none", "generate", "edit", "regenerate"] | None = None
@@ -247,6 +251,51 @@ def parse_task_understanding(response: ModelResponse) -> TaskUnderstanding | Non
         return TaskUnderstanding.model_validate_json(raw)
     except (ValidationError, ValueError):
         return None
+
+
+_OPEN_RECOMMENDATION_CUE = re.compile(
+    r"预算|哪款|哪个好|选购|性价比|怎么选|买什么|值得买|避坑|推荐(?:一下|几款|几个|购买|入手|基础款|入门款|型号|品牌)"
+)
+_STRICT_EVIDENCE_CUE = re.compile(
+    r"财报|营收|利润|政策|法规|条例|国家标准|行业标准|公告|统计|增长率|日期|截止|签署|签收|真假"
+    r"|(?:今天|今日|当前|实时|最新|现在|查准|准确)[^，。！？；\n]{0,14}(?:到手价|售价|票价|价格|报价|库存|是否有货)"
+    r"|\b(?:earnings report|financial statement|effective date|current price|live price)\b",
+    re.IGNORECASE,
+)
+
+
+def requires_strict_web_evidence(content: str) -> bool:
+    """识别应优先进入严格联网核验的事实或时效要求。"""
+    return bool(_STRICT_EVIDENCE_CUE.search(content))
+
+
+def is_open_web_recommendation(content: str) -> bool:
+    """识别开放式消费推荐或选型问题。"""
+    return bool(_OPEN_RECOMMENDATION_CUE.search(content))
+
+
+# 只补全明确的增量筛选和指代追问，完整新问题按本轮分类结果检索。
+_WEB_REFINEMENT = re.compile(r"^(?:那就?|再)?(?:只看|只要看|最好还?有|继续(?:对比这|核实同款|查找官方资料|核对这些|核实上次))")
+_BUDGET_CHANGE = re.compile(r"(?:那就?)?预算\s*(?:提高|增加|降|调|改|放宽)?(?:到|至|为)?\s*(\d+(?:\.\d+)?)\s*元?(?:以内|以下)?[呢吧？?。！!]*")
+_MARKETPLACE = re.compile(r"京东|淘宝|天猫|拼多多")
+_BUDGET_AMOUNT = re.compile(r"\d+(?:\.\d+)?\s*元(?:以内|以下)?|\d+(?=以内|以下)")
+
+
+def refine_web_query(content: str, query: str, previous: str) -> str:
+    """在单步检索词中补齐上次已公开的筛选条件，返回不超过工具上限的查询。"""
+    budget = _BUDGET_CHANGE.fullmatch(content.strip())
+    if not previous or len(query) < 2 or not (budget or _WEB_REFINEMENT.match(content.strip())):
+        return query
+    if budget:
+        previous = _BUDGET_AMOUNT.sub(" ", previous)
+        query = _BUDGET_AMOUNT.sub(" ", query) + f" {budget[1]}元以内"
+    platform = re.search(rf"只(?:要)?看\s*({_MARKETPLACE.pattern})(?=的|[，。！？,!?]|$)", content)
+    if platform:
+        previous = _MARKETPLACE.sub(" ", previous)
+        query = _MARKETPLACE.sub(" ", query) + f" {platform[1]}"
+    missing = [term for term in previous.split() if term not in query]
+    combined = " ".join((*missing, *query.split()))
+    return combined if len(combined) <= 500 else query.strip()[:500]
 
 
 def parse_classified_kind(response: ModelResponse) -> str | None:

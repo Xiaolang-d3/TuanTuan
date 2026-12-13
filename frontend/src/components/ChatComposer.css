@@ -41,10 +41,6 @@
 .chat-workspace .chat-composer .composer-input.composer-input--enhanced .composer-tool.active { color: var(--color-brand-strong); background: var(--composer-tool-highlight, var(--color-brand-soft)); }
 .chat-workspace .chat-composer .composer-input.composer-input--enhanced .composer-web-search-tool { white-space: nowrap; }
 .chat-workspace .chat-composer .composer-input.composer-input--enhanced .composer-web-search-tool:disabled { opacity: .5; cursor: not-allowed; color: var(--color-text-secondary); background: transparent; }
-.chat-workspace .composer-voice-icon { position: relative; display: inline-flex; width: 16px; height: 16px; flex: none; color: inherit; }
-.chat-workspace .composer-voice-wave { position: absolute; inset: 0; pointer-events: none; }
-.chat-workspace .composer-voice-wave line { transform-box: fill-box; transform-origin: center; transform: scaleY(calc(.06 + var(--voice-level, 0) * .94)); transition: transform 80ms linear; }
-@media (prefers-reduced-motion: reduce) { .chat-workspace .composer-voice-wave line { transition: none; } }
 .composer-resources { flex: none; }
 .chat-workspace .chat-composer .composer-input.composer-input--enhanced .composer-attachment-tool {
   width: auto;
@@ -102,17 +98,10 @@
 .chat-workspace .composer-input.composer-input--enhanced .model-pill:disabled { opacity: .8; cursor: default; }
 .chat-workspace .chat-composer .composer-input.composer-input--enhanced .send-button.stop-button { border: 1px solid var(--color-border); color: var(--color-text-secondary); background: var(--color-surface-subtle); }
 .chat-workspace .chat-composer .composer-input.composer-input--enhanced .send-button.stop-button:hover:not(:disabled) { color: var(--color-text); background: var(--color-border); }
-.composer-input-hint { display: flex; align-items: center; justify-content: flex-end; gap: 12px; min-height: 18px; padding: 6px 4px 0; color: var(--color-text-muted); font-size: 12px; line-height: 18px; opacity: 0; visibility: hidden; transition: opacity .15s ease; }
-.composer-input-hint.is-active { opacity: 1; visibility: visible; }
 .composer-ppt-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 0 4px 8px; color: var(--color-text-secondary); font-size: 13px; line-height: 1.55; }
 .composer-ppt-status strong { color: var(--color-text); white-space: nowrap; }
 .composer-ppt-status button { padding: 2px 5px; border: 0; border-radius: 4px; background: transparent; color: var(--color-brand-strong); text-decoration: underline; text-underline-offset: 2px; }
 .composer-ppt-status p { width: 100%; margin: 0; color: var(--color-danger); }
-.composer-input-hint .composer-keyboard-hint { display: inline-flex; align-items: center; gap: 5px; }
-.composer-input-hint kbd { padding: 0; border: 0; background: transparent; font: inherit; line-height: 14px; }
-.composer-hint-divider { padding: 0 3px; }
-.composer-character-count { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.composer-touch-hint { display: none; }
 /* The inset secondary row stays visually lighter than the editor. */
 .chat-workspace .chat-composer .composer-dropzone {
   border-radius: 16px;
@@ -144,8 +133,6 @@
 .chat-workspace .composer-tools-bar .composer-connections-tool { flex: none; white-space: nowrap; }
 .chat-workspace .composer-footer .composer-input-hint { margin-left: auto; padding: 0; color: var(--color-text-secondary); font-size: 13px; }
 @media (pointer: coarse) {
-  .chat-workspace .composer-keyboard-hint { display: none; }
-  .composer-touch-hint { display: inline-flex; align-items: center; gap: 3px; }
   .chat-workspace .chat-composer .composer-input.composer-input--enhanced .composer-tool { min-height: 40px; }
   .chat-workspace .composer-input.composer-input--enhanced .web-search-category { min-height: 40px; }
   .chat-workspace .chat-composer .composer-input.composer-input--enhanced { --composer-action-size: 40px; }
@@ -153,9 +140,7 @@
 @media (max-width: 600px) {
   .chat-workspace .chat-composer .composer-input.composer-input--enhanced { padding: 8px !important; --composer-action-size: 40px; }
   .chat-workspace .chat-composer .composer-input.composer-input--enhanced textarea { font-size: 16px !important; }
-  .composer-input-hint { flex-wrap: wrap; gap: 4px 8px; }
 }
-@media (prefers-reduced-motion: reduce) { .composer-input-hint { transition: none; } }
 
 @property --composer-glow-angle {
   syntax: "<angle>";
@@ -346,88 +331,6 @@
 @media (max-width: 540px) {
   .chat-workspace .composer-footer .composer-input-hint,
   .chat-workspace .composer-connections-tool > span { display: none; }
-}
-
-.composer-slash-anchor {
-  position: relative;
-}
-
-.composer-slash-menu {
-  position: absolute;
-  inset-block-end: calc(100% + 8px);
-  inset-inline-start: 0;
-  z-index: 30;
-  display: grid;
-  gap: 2px;
-  width: min(340px, 100%);
-  padding: 6px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: 14px;
-  background: var(--color-surface);
-  box-shadow: var(--shadow-md);
-}
-
-.composer-slash-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 44px;
-  padding: 6px 10px;
-  border: 0;
-  border-radius: 10px;
-  color: var(--color-text);
-  background: transparent;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.composer-slash-item:hover,
-.composer-slash-item.is-active {
-  background: var(--color-brand-soft);
-}
-
-.composer-slash-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  color: var(--color-brand-strong);
-  background: var(--color-surface-subtle);
-}
-
-.composer-slash-item.is-active .composer-slash-icon {
-  background: var(--color-surface);
-}
-
-.composer-slash-copy {
-  display: grid;
-  gap: 1px;
-  min-width: 0;
-}
-
-.composer-slash-copy strong {
-  font-size: 13px;
-  font-weight: 620;
-}
-
-.composer-slash-copy small {
-  color: var(--color-text-secondary);
-  font-size: 11.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.composer-slash-hint {
-  padding: 4px 10px 2px;
-  border-top: 1px solid var(--color-border);
-  margin-top: 2px;
-  color: var(--color-text-muted);
-  font-size: 11px;
 }
 
 .chat-welcome-starters {

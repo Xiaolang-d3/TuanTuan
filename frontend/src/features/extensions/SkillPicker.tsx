@@ -4,7 +4,17 @@ import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { useExtensionPreview } from "./ExtensionPreviewContext";
 import "./extensions.css";
 
-export function SkillPicker({ selectedSkillId, onSelectSkill }: { selectedSkillId?: string | null; onSelectSkill?: (id: string | null) => void }) {
+export function SkillPicker({
+  selectedSkillId,
+  onSelectSkill,
+  side = "top",
+  disabled = false,
+}: {
+  selectedSkillId?: string | null;
+  onSelectSkill?: (id: string | null) => void;
+  side?: "top" | "bottom";
+  disabled?: boolean;
+}) {
   const preview = useExtensionPreview();
   const [open, setOpen] = useState(false);
   const selected = preview.items.find((item) => item.id === selectedSkillId);
@@ -15,8 +25,8 @@ export function SkillPicker({ selectedSkillId, onSelectSkill }: { selectedSkillI
       if (next) void preview.refresh().catch(() => undefined);
       setOpen(next);
     }}>
-      <Popover.Trigger className="composer-tool" aria-label="技能" title={selected ? `当前技能：${selected.name}` : "选择技能"}><BookOpen size={17} /><span>{selected?.name || "技能"}</span></Popover.Trigger>
-      <PopoverContent className="extension-skill-popover" aria-label="可用技能" side="top" sideOffset={14}>
+      <Popover.Trigger className="composer-tool" aria-label="技能" disabled={disabled} data-selected={selected ? "true" : undefined} title={selected ? `当前技能：${selected.name}` : "选择技能"}><BookOpen size={17} /><span>{selected?.name || "技能"}</span></Popover.Trigger>
+      <PopoverContent className="extension-skill-popover" aria-label="可用技能" side={side} sideOffset={14}>
         {preview.loading ? <p role="status" className="extension-skill-state">正在读取技能…</p> : null}
         {preview.error ? <p className="extension-error" role="alert">{preview.error}</p> : null}
         <ul className="extension-skill-list" aria-label="可选技能">

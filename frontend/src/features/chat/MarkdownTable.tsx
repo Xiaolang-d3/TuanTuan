@@ -34,7 +34,7 @@ export function tableRowsToCsv(rows: string[][]): string {
 }
 
 function elements(children: ReactNode) {
-  return Children.toArray(children).filter(node => isValidElement<{ children?: ReactNode; "aria-sort"?: "ascending" | "descending" | "none" }>(node));
+  return Children.toArray(children).filter(node => isValidElement<{ children?: ReactNode; "aria-label"?: string; "aria-sort"?: "ascending" | "descending" | "none" }>(node));
 }
 
 function cellText(node: ReactNode): string {
@@ -129,7 +129,7 @@ export function MarkdownTable({
       cloneElement(row, {}, elements(row.props.children).map((cell, column) => {
         const active = sort?.column === column;
         const direction = active && sort.direction === 1 ? "ascending" : active ? "descending" : "none";
-        return cloneElement(cell, { "aria-sort": direction },
+        return cloneElement(cell, { "aria-sort": direction, "aria-label": cellText(cell.props.children) },
           <>{cell.props.children}<button type="button" className="table-sort" aria-label={"排序：" + cellText(cell.props.children)}
             onClick={() => setSort(active && sort.direction === -1 ? undefined : { column, direction: active ? -1 : 1 })}>
             {active ? sort.direction === 1 ? "↑" : "↓" : "↕"}

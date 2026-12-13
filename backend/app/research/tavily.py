@@ -12,7 +12,7 @@ import httpx
 
 from ..version import USER_AGENT
 from .options import SearchRequest, SearchResponse, TECHNICAL_DOMAINS, legacy_search_request
-from .web import AgentSearchClient, WebResearchError, filter_public_source_urls
+from .web import AgentSearchClient, WebResearchError, deduplicate_sources, filter_public_source_urls
 
 
 _POOL_MAX_PER_LOOP = 16
@@ -98,10 +98,8 @@ class TavilySearchClient:
         public_urls = await filter_public_source_urls(item["url"] for item in candidates if item["url"])
         self._verified_urls.update(public_urls)
         sources: list[dict[str, Any]] = []
-        seen: set[str] = set()
         for item in candidates:
-            url = item["url"]
-            if url not in public_urls or url in seen:
+            if item["url"] not in public_urls:
                 continue
             try:
                 normalized = AgentSearchClient._normalize_result(item, check_url=False)
@@ -109,10 +107,8 @@ class TavilySearchClient:
                 continue
             if normalized is None:
                 continue
-            seen.add(normalized["url"])
             sources.append(normalized)
-            if len(sources) >= limit:
-                break
+        sources = deduplicate_sources(sources)[:limit]
         if legacy:
             return sources
         returned_parameters = payload.get("auto_parameters")

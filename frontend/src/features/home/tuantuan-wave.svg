@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 112" width="1024" height="896" role="img" aria-label="团团，眨眼挥手的小团子">
+<defs>
+<linearGradient id="rice" x1="30%" y1="14%" x2="65%" y2="100%"><stop stop-color="#FFFFFF"/><stop offset=".54" stop-color="#F0F8FF"/><stop offset="1" stop-color="#B4D5FF"/></linearGradient>
+<linearGradient id="wave" x1="40%" y1="10%" x2="60%" y2="100%"><stop stop-color="#F9FDFF"/><stop offset="1" stop-color="#A3CBFF"/></linearGradient>
+</defs>
+<g stroke-linecap="round" stroke-linejoin="round">
+<path fill="#B8D8FF" stroke="#6297E0" stroke-width="2.5" d="M24 58 C13 54 5 59 5 67 C5 76 15 81 26 80 Z"/>
+<path fill="url(#rice)" stroke="#76A6E7" stroke-width="2.6" d="M14 68 C14 50 22 37 38 28 C48 22 53 13 68 11 C72 10.4 74 13 72 16 C70 19 69 21 69 23 C91 26 105 43 106 64 C108 88 92 101 61 102 C32 103 14 92 14 68 Z"/>
+<path fill="#98C3FC" d="M17 73 C23 87 41 93 59 93 C83 93 97 85 104 68 C103 89 88 100 61 100.5 C37 101 20 93 17 73Z"/>
+<path fill="none" stroke="#D5E9FF" stroke-width="4.5" d="M28 46 Q31 40 39 36"/>
+<path fill="url(#wave)" stroke="#6297E0" stroke-width="2.7" d="M91 68 C86 61 87 50 94 49 C98 48 101 52 102 55 C107 44 114 41 119 46 C128 54 116 75 100 76"/>
+<path fill="none" stroke="#FFFFFF" stroke-width="3.1" d="M110 52 Q114 47 116 50"/>
+<path fill="#172F54" d="M36 58 C36 48 46 48 46 58 C46 68 36 68 36 58Z"/>
+<path fill="#FFFFFF" d="M38.5 55.5 A1.7 1.7 0 1 0 41.9 55.5 A1.7 1.7 0 1 0 38.5 55.5Z"/>
+<path fill="none" stroke="#172F54" stroke-width="4.7" d="M66 57 Q71 49 78 55"/>
+<path fill="none" stroke="#172F54" stroke-width="4.2" d="M50 65 C52 72 61 72 64 64"/>
+<path fill="#FF9E99" d="M27 68 C27 63 40 62 40 67 C40 72 27 73 27 68Z M73 65 C73 60 86 59 86 64 C86 69 73 70 73 65Z"/>
+<path fill="#7FB8FF" d="M102 6 Q103.5 6 104 9 C105.5 17 109 20 117 21.5 Q121 23 117 24.5 C109 26 105.5 29 104 37 Q102.5 41 101 37 C99.5 29 96 26 88 24.5 Q84 23 88 21.5 C96 20 99.5 17 101 9 Q101 6 102 6Z"/>
+</g></svg>

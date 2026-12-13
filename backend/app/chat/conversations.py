@@ -71,32 +71,42 @@ def _is_dsh_profile(conn: Any, profile_id: str) -> bool:
     )
 
 
-def list_conversations(db_path: str | Path | None = None, *, query: str | None = None) -> list[dict]:
+def list_conversations(
+    db_path: str | Path | None = None,
+    *,
+    query: str | None = None,
+    limit: int | None = None,
+    include_project_context: bool = True,
+) -> list[dict]:
     needle = (query or "").strip().casefold()[:200]
+    sql = """
+        SELECT c.*,
+               COUNT(m.id) AS message_count,
+               MAX(m.created_at) AS last_message_at,
+               COALESCE((
+                   SELECT status FROM conversation_tasks t
+                   WHERE t.conversation_id = c.id
+                   ORDER BY t.id DESC LIMIT 1
+               ), 'active') AS task_status
+        FROM conversations c
+        LEFT JOIN chat_messages m ON m.conversation_id = c.id
+        GROUP BY c.id
+        ORDER BY CASE WHEN c.status = 'active' THEN 0 ELSE 1 END,
+                 COALESCE(MAX(m.created_at), c.updated_at) DESC,
+                 c.id DESC
+    """
+    params: tuple[Any, ...] = ()
+    if limit is not None and not needle:
+        sql += "\nLIMIT ?"
+        params = (max(0, int(limit)),)
     with connect(db_path) as conn:
-        rows = conn.execute(
-            """
-            SELECT c.*,
-                   COUNT(m.id) AS message_count,
-                   MAX(m.created_at) AS last_message_at,
-                   COALESCE((
-                       SELECT status FROM conversation_tasks t
-                       WHERE t.conversation_id = c.id
-                       ORDER BY t.id DESC LIMIT 1
-                   ), 'active') AS task_status
-            FROM conversations c
-            LEFT JOIN chat_messages m ON m.conversation_id = c.id
-            GROUP BY c.id
-            ORDER BY CASE WHEN c.status = 'active' THEN 0 ELSE 1 END,
-                     COALESCE(MAX(m.created_at), c.updated_at) DESC,
-                     c.id DESC
-            """
-        ).fetchall()
+        rows = conn.execute(sql, params).fetchall()
         conversations = rows_to_dicts(rows)
-        scoped_ids = {row[0] for row in conn.execute("SELECT conversation_id FROM conversation_project_scopes WHERE project_id IS NOT NULL")}
-        for conversation in conversations:
-            if conversation["id"] in scoped_ids:
-                conversation["project_context"] = project_context(conn, conversation["id"])
+        if include_project_context:
+            scoped_ids = {row[0] for row in conn.execute("SELECT conversation_id FROM conversation_project_scopes WHERE project_id IS NOT NULL")}
+            for conversation in conversations:
+                if conversation["id"] in scoped_ids:
+                    conversation["project_context"] = project_context(conn, conversation["id"])
         if not needle:
             return conversations
         matched_ids = {

@@ -14,9 +14,10 @@ type HomeInfoTabsProps = {
   accountKey: string;
   tabs: HomeInfoTabDef[];
   panels: Record<HomeInfoTabId, ReactNode>;
+  toolbarExtra?: ReactNode;
 };
 
-export function HomeInfoTabs({ accountKey, tabs, panels }: HomeInfoTabsProps) {
+export function HomeInfoTabs({ accountKey, tabs, panels, toolbarExtra }: HomeInfoTabsProps) {
   const storageKey = `tuantuan-home-tab:${accountKey}`;
   const [activeId, setActiveId] = useState<HomeInfoTabId>(() => {
     try {
@@ -35,9 +36,12 @@ export function HomeInfoTabs({ accountKey, tabs, panels }: HomeInfoTabsProps) {
     setRenderedIds((current) => (current.has(next.id) ? current : new Set(current).add(next.id)));
     try { window.localStorage.setItem(storageKey, next.id); } catch { /* Tabs keep working when storage is unavailable. */ }
   }}>
-    <TabsList className="home-tablist" aria-label="信息流分类" activateOnFocus loopFocus>
-      {tabs.map((tab) => <TabsTrigger key={tab.id} value={tab.id} className="home-tab"><span>{tab.title}</span>{tab.count && <span className="home-count">{tab.count}</span>}</TabsTrigger>)}
-    </TabsList>
+    <div className="home-tabs-bar">
+      <TabsList className="home-tablist" aria-label="信息流分类" activateOnFocus loopFocus>
+        {tabs.map((tab) => <TabsTrigger key={tab.id} value={tab.id} className="home-tab"><span>{tab.title}</span>{tab.count && <span className="home-count">{tab.count}</span>}</TabsTrigger>)}
+      </TabsList>
+      {toolbarExtra && <div className="home-tabs-extra">{toolbarExtra}</div>}
+    </div>
     {tabs.map((tab) => <TabsContent key={tab.id} value={tab.id} className="home-tabpanel" keepMounted>{renderedIds.has(tab.id) ? panels[tab.id] : null}</TabsContent>)}
   </Tabs>;
 }

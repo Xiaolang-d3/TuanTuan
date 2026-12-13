@@ -162,14 +162,15 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
   const handleQuickReply = useCallback((text: string) => {
     void onSendRef.current(text, [], [], webSearchActiveRef.current);
   }, []);
-  const insertSuggestion = useCallback((text: string) => {
-    const current = composer.getText();
-    if (!current.split("\n").includes(text)) composer.setText(current ? current + "\n" + text : text);
+  const { getText, setText } = composer;
+  const draftFollowUp = useCallback((text: string) => {
+    const current = getText();
+    if (!current.split("\n").includes(text)) setText(current ? `${current}\n${text}` : text);
     props.chatInputRef.current?.focus();
-  }, [composer.getText, composer.setText, props.chatInputRef]);
+  }, [getText, setText, props.chatInputRef]);
   const quickReplyValue = useMemo(
-    () => ({ send: handleQuickReply, busy: props.chatBusy }),
-    [handleQuickReply, props.chatBusy]
+    () => ({ send: handleQuickReply, draft: draftFollowUp, busy: props.chatBusy }),
+    [handleQuickReply, draftFollowUp, props.chatBusy]
   );
   const closeConversationList = useCallback(() => { setConversationListOpen(false); }, []);
   useEffect(() => {
@@ -288,10 +289,12 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       <QuickReplyContext.Provider value={quickReplyValue}>
       <WorkbenchContext.Provider value={enabled ? openWorkbench : null}>
       <ThreadPrimitive.Root className="chat-main"
-        onDragEnter={attachmentInput.handleDragOver}
-        onDragOver={attachmentInput.handleDragOver}
-        onDragLeave={attachmentInput.handleDragLeave}
-        onDrop={event => { if (!event.defaultPrevented && event.dataTransfer.files.length) attachmentInput.handleDrop(event); }}>
+        onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+        onDrop={event => {
+          if (event.defaultPrevented || !event.dataTransfer.files.length) return;
+          event.preventDefault();
+          if (!props.attachmentBusy) void attachmentInput.selectAttachments(Array.from(event.dataTransfer.files));
+        }}>
         <header className="chat-session-header" aria-label="对话操作栏">
           {enabled && currentConversation && !projectContext && <button type="button" className="chat-name"
             title={currentConversation.title + " · 重命名"} aria-label={"重命名对话：" + currentConversation.title}
@@ -350,7 +353,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
         </header>
         <ChatThread
           conversationId={conversationId}
-          onFollowUp={quickMode ? null : insertSuggestion}
+          onFollowUp={quickMode ? null : draftFollowUp}
           messages={props.messages}
           chatBusy={props.chatBusy}
           taskCancelBusy={props.taskCancelBusy}
@@ -425,7 +428,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       </ThreadPrimitive.Root>
       </WorkbenchContext.Provider>
       {enabled && commands && <ChatCommands messages={props.messages} close={() => setCommands(false)}
-        insert={value => { if (active) setDesk({ ...active, visible: false }); insertSuggestion(value); }}
+        insert={value => { if (active) setDesk({ ...active, visible: false }); draftFollowUp(value); }}
         commands={[
           { label: "查找对话内容", run: () => { if (active) setDesk({ ...active, visible: false }); setThreadSearchOpen(true); } },
           { label: dense ? "切换为舒适布局" : "切换为紧凑布局", run: () => { setDense(!dense); writeStorageItem("tuantuan:compact-chat", dense ? "0" : "1"); } },
@@ -447,7 +450,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           const item = active.item.id === id ? items[Math.min(index, items.length - 1)] : active.item;
           setDesk(item ? { ...active, items, item } : undefined);
         }}
-        onClose={() => setDesk({ ...active, visible: false })} onOpen={openWorkbench} services={props} insert={insertSuggestion} />}
+        onClose={() => setDesk({ ...active, visible: false })} onOpen={openWorkbench} services={props} insert={draftFollowUp} />}
       </QuickReplyContext.Provider>
       <ResearchPanel
         open={researchPanelOpen}

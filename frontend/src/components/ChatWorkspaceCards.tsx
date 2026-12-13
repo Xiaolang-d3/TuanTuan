@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import "./ChatWorkspaceCards.css";
 import "./chat-rich-skeleton.css";
 
@@ -7,11 +7,13 @@ export type InfoCardItem = {
   badge?: string;
   value?: string;
   summary?: string;
+  sourceUrl?: string;
   points: string[];
 };
 
 export type InfoCardsSpec = {
   title?: string;
+  layout?: "sources";
   items: InfoCardItem[];
 };
 
@@ -53,6 +55,7 @@ export function parseInfoCardsSpec(raw: string): InfoCardsSpec | null {
       ? (parsed as Record<string, unknown>)
       : null;
   if (!record || !Array.isArray(record.items)) return null;
+  const layout = "layout" in record && record.layout === "sources" ? "sources" : undefined;
   const items = record.items.flatMap((entry): InfoCardItem[] => {
     if (!entry || typeof entry !== "object") return [];
     const item = entry as Record<string, unknown>;
@@ -61,29 +64,33 @@ export function parseInfoCardsSpec(raw: string): InfoCardsSpec | null {
     const badge = asTrimmedString(item.badge ?? item.tag);
     const value = asTrimmedString(item.value ?? item.price ?? item.metric);
     const summary = asTrimmedString(item.summary ?? item.description);
+    const sourceUrl = layout === "sources" ? asTrimmedString(item.sourceUrl) : "";
     const rawPoints = Array.isArray(item.points) ? item.points : Array.isArray(item.highlights) ? item.highlights : [];
     const points = rawPoints.map(asTrimmedString).filter(Boolean);
-    if (!badge && !value && !summary && !points.length) return [];
+    if (!badge && !value && !summary && !sourceUrl && !points.length) return [];
     return [{
       title,
       ...(badge ? { badge } : {}),
       ...(value ? { value } : {}),
       ...(summary ? { summary } : {}),
+      ...(/^https?:\/\//i.test(sourceUrl) ? { sourceUrl } : {}),
       points
     }];
   });
   if (!items.length) return null;
   const title = asTrimmedString(record.title);
-  return title ? { title, items } : { items };
+  return { ...(title ? { title } : {}), ...(layout ? { layout } : {}), items };
 }
 
-/** 渲染结构化要点/对比卡片网格。 */
+/** 渲染要点卡片或来源摘录，可由调用方接入来源详情。 */
 export function ChatWorkspaceCards({
   source,
-  streaming = false
+  streaming = false,
+  renderSourceTitle
 }: {
   source: string;
   streaming?: boolean;
+  renderSourceTitle?: (item: InfoCardItem) => ReactNode;
 }) {
   const [copied, setCopied] = useState(false);
   const trimmed = source.endsWith("\n") ? source.slice(0, -1) : source;
@@ -134,6 +141,23 @@ export function ChatWorkspaceCards({
           <pre><code>{trimmed}</code></pre>
         </div>
       </div>
+    );
+  }
+
+  if (spec.layout === "sources") {
+    const title = spec.title || "来源摘录";
+    return (
+      <section className="chat-cards is-ready" data-testid="chat-cards" aria-label={title}>
+        <header className="chat-cards-header"><strong>{title}</strong></header>
+        <ul className="chat-source-excerpts">
+          {spec.items.map((item, index) => (
+            <li key={`${item.sourceUrl ?? item.title}-${index}`}>
+              {renderSourceTitle?.(item) ?? <strong>{item.title}</strong>}
+              {item.summary ? <p>{item.summary}</p> : null}
+            </li>
+          ))}
+        </ul>
+      </section>
     );
   }
 

@@ -13,7 +13,8 @@ function formatCardsText(body: string): string | null {
     const meta = [item.badge, item.value].filter(Boolean).join(" · ");
     const heading = meta ? `${item.title}（${meta}）` : item.title;
     const details = [item.summary, ...item.points].filter(Boolean).join("；");
-    lines.push(details ? `- ${heading}：${details}` : `- ${heading}`);
+    const line = details ? `- ${heading}：${details}` : `- ${heading}`;
+    lines.push(item.sourceUrl ? `${line} (${item.sourceUrl})` : line);
   }
   return lines.join("\n");
 }

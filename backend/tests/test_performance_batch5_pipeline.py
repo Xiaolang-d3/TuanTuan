@@ -18,6 +18,7 @@ from app.agent.orchestration import route_task, should_classify_kind
 from app.agent.run_store import AgentRunStore
 from app.agent.tool_executor import ToolExecutor
 from app.chat import execution
+from app.chat.service import _history_message
 from app.chat.contracts import ChatMessageIn
 from app.chat.conversations import create_conversation
 from app.domain import AgentRunResult, ModelResponse, ToolCall, ToolDefinition, ToolResult
@@ -34,6 +35,7 @@ from test_agent_runtime import (
     WEB_PLAN,
     CountingTool,
     ScriptedModel,
+    evidence_review,
     runtime_for,
     web_evidence_ready,
 )
@@ -309,3 +311,150 @@ def test_get_agent_runtime_versioned_hot_path_cache_and_platform_quota(tmp_path:
     finally:
         platform_ops.reset_runtime_state()
         bootstrap.reload_agent_components()
+
+
+def test_light_web_recommendation_skips_heavy_reviews_streams_and_sanitizes_unknown_links() -> None:
+    from app.domain import ModelStreamEvent
+
+    class StreamingLightModel(ScriptedModel):
+        async def stream(self, request):
+            response = await self.generate(request)
+            if response.content:
+                mid = response.content.find("W1")
+                yield ModelStreamEvent(type="text_delta", delta=response.content[:mid])
+                yield ModelStreamEvent(type="text_delta", delta=response.content[mid:])
+            yield ModelStreamEvent(type="completed", response=response)
+
+    goal = "预算 300 元以内，帮我推荐基础款猫粮自动喂食器"
+    search = CountingTool("search_public_web")
+    classified = ModelResponse(content=json.dumps({
+        "kind": "web_search",
+        "goal": "推荐 300 元以内的基础款猫粮自动喂食器",
+        "sources": ["public_web"],
+        "needs_planning": False,
+        "search_query": "300元以内 猫粮自动喂食器 推荐",
+        "web_verify_mode": "light",
+        "expects_draft": False,
+    }))
+    answer = ModelResponse(content="推荐米家基础款，双路供电更稳。[[web:W1]] 避开[假官网](https://evil.example/fake)。")
+    model = StreamingLightModel([classified, answer])
+    deltas: list[str] = []
+    event_names: list[str] = []
+    synthesis = []
+
+    async def capture(event) -> None:
+        if event.type == "text_delta":
+            deltas.append(event.delta)
+        elif event.type == "agent_event" and event.event is not None:
+            event_names.append(event.event.tool_name)
+            if event.event.data.get("streaming_answer"):
+                synthesis.append(event.event)
+
+    result = asyncio.run(runtime_for(model, search).run(
+        goal, event_callback=capture, web_search_options=WebSearchOptions(enabled=True),
+    ))
+
+    assert result.status == "done"
+    assert search.calls == 1
+    assert len(model.requests) == 2
+    assert [event.status for event in synthesis] == ["running", "done"]
+    assert synthesis[0].data["source_count"] == 1
+    assert synthesis[0].message == "正在整理 1 个来源"
+    prompt = "\n".join(message.content for message in model.requests[-1].messages if message.role == "system")
+    assert "结论先行" in prompt and "Markdown 对比表" in prompt
+    assert "比较项" in prompt and "单元格内用 [[web:W1]]" in prompt
+    assert "不得断言符合预算" in prompt
+    assert "web_evidence_check" not in event_names
+    assert "agent_delivery_review" not in event_names
+    assert "https://example.com/source" in result.content
+    assert "https://evil.example/fake" not in result.content
+    assert "假官网" in result.content
+    assert "商品详情页为准" in result.content
+    # 流式过程中不会出现原始 [[web:W1]] 占位符，且最终已把未核实外链清理为文本。
+    assert not any("[[web:" in item for item in deltas)
+    assert deltas[-1] == result.content
+
+
+@pytest.mark.parametrize("allowed, expected", [(["search_public_web"], "公开产品"), (["search_public_web", "search_library"], None)])
+def test_partial_history_only_reuses_completed_public_search(allowed, expected) -> None:
+    events = [
+        {"tool_name": "agent_thinking", "data": {"allowed_tools": allowed}},
+        {"tool_name": "search_public_web", "status": "done"},
+        {"tool_name": "search_public_web", "status": "blocked", "data": {"arguments": {"query": "待批准"}}},
+        {"tool_name": "search_public_web", "status": "done", "data": {"arguments": {"query": "公开产品"}}},
+    ]
+    row = {"role": "assistant", "content": "未确认", "payload_json": json.dumps({
+        "agent": {"status": "failed", "stop_reason": "partial_result", "events": events},
+    })}
+    assert _history_message(row, 1).payload.get("previous_web_query") == expected
+
+
+def test_web_followup_reuses_public_query_and_overrides_budget_without_extra_calls() -> None:
+    history = []
+    search = CountingTool("search_public_web")
+    for text, query, expected, forbidden in [
+        ("推荐300元以内猫咪自动喂食器", "猫咪自动喂食器 300元以内", ["猫咪自动喂食器", "300"], "京东"),
+        ("只看京东的，最好还有摄像头", "淘宝 摄像头", ["猫咪自动喂食器", "300", "京东", "摄像头"], "淘宝"),
+        ("那预算提高到400", "400元以内", ["猫咪自动喂食器", "400", "京东", "摄像头"], "300"),
+        ("预算200元推荐一款儿童书包", "儿童书包 200元 推荐", ["儿童书包", "200"], "喂食器"),
+    ]:
+        model = ScriptedModel([
+            ModelResponse(content=json.dumps({"kind": "web_search", "sources": ["public_web"],
+                                              "web_verify_mode": "light", "search_query": query})),
+            ModelResponse(content="推荐示例款。[[web:W1]]"),
+        ])
+        result = asyncio.run(runtime_for(model, search).run(
+            text, history=history, web_search_options=WebSearchOptions(enabled=True),
+        ))
+        assert result.status == "done" and len(model.requests) == 2
+        sent = next(event.data["arguments"]["query"] for event in result.events if event.tool_name == "search_public_web")
+        assert all(term in sent for term in expected) and forbidden not in sent, sent
+        history.extend([
+            _history_message({"role": "user", "content": text, "payload_json": "{}"}, 1),
+            _history_message({"role": "assistant", "content": result.content,
+                              "payload_json": json.dumps({"agent": result.model_dump(mode="json")})}, 1),
+        ])
+    checked = ScriptedModel([
+        ModelResponse(content=json.dumps({"kind": "web_search", "sources": ["public_web"],
+                                          "web_verify_mode": "light", "search_query": "价格 购买链接"})),
+        ModelResponse(content="示例信息。[来源](https://example.com/source)"), evidence_review(),
+    ])
+    verified = asyncio.run(runtime_for(checked, search).run(
+        "继续核实同款价格和购买链接", history=history, web_search_options=WebSearchOptions(enabled=True),
+    ))
+    assert verified.status == "done", verified.error
+    assert any(event.tool_name == "citation_validator" and event.status == "done" for event in verified.events)
+    assert "儿童书包" in next(event.data["arguments"]["query"] for event in verified.events if event.tool_name == "search_public_web")
+    offline = ScriptedModel([ModelResponse(content='{"kind":"web_search","sources":["public_web"],"search_query":"京东"}'),
+                             ModelResponse(content="当前没有联网。")])
+    asyncio.run(runtime_for(offline, search).run(
+        "只看京东的", history=history, web_search_options=WebSearchOptions(enabled=False),
+    ))
+    assert search.calls == 5
+
+
+def test_needs_planning_true_keeps_strict_web_verification_even_if_classifier_says_light() -> None:
+    goal = "帮我对比一下三款主流笔记软件的离线能力与导出格式"
+    search = CountingTool("search_public_web")
+    classified = ModelResponse(content=json.dumps({
+        "kind": "web_search",
+        "goal": goal,
+        "sources": ["public_web"],
+        "needs_planning": True,
+        "web_verify_mode": "light",
+        "expects_draft": False,
+    }))
+    model = ScriptedModel([
+        classified,
+        WEB_PLAN,
+        ModelResponse(tool_calls=[ToolCall(id="w1", name="search_public_web", arguments={"query": "笔记软件 离线能力 对比"})]),
+        web_evidence_ready(),
+        ModelResponse(content="对比结果如下。[[web:W1]]"),
+        FINAL_EVIDENCE_VERIFIED,
+    ])
+    result = asyncio.run(runtime_for(model, search).run(goal, web_search_options=WebSearchOptions(enabled=True)))
+
+    assert result.status == "done"
+    assert len(model.requests) == 6
+    assert any(event.tool_name == "web_evidence_check" for event in result.events)
+    assert any(event.tool_name == "agent_delivery_review" and event.status == "done" for event in result.events)

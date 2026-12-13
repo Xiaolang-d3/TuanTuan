@@ -97,4 +97,68 @@ describe("official model Data API display", () => {
     expect(screen.getByRole("button", { name: /查看模型：Atlas 1/ })).toBeVisible();
     expect(screen.getByText(/采集于/)).toBeVisible();
   });
+
+  it("supports switching scatter Y-axis dimensions, legend filtering, table column sorting, and side-by-side comparison", () => {
+    const models = [
+      model(1, { name: "Alpha", creator: "Lab A", intelligence: 60, coding: 92, agentic: 70, task_cost: 2.0 }),
+      model(2, { name: "Beta", creator: "Lab B", intelligence: 80, coding: null, agentic: 88, task_cost: 1.0 }),
+      model(3, { name: "Gamma", creator: "Lab C", intelligence: 70, coding: 85, agentic: 60, task_cost: 3.0 }),
+      model(4, { name: "Delta", creator: "Lab D", intelligence: 65, coding: 75, agentic: 55, task_cost: 4.0 }),
+    ];
+    render(<HomeModelBenchmarks data={snapshot(models)} />);
+
+    const dims = screen.getByRole("group", { name: "能力维度" });
+    fireEvent.click(within(dims).getByRole("button", { name: "编程能力" }));
+    const chart = screen.getByRole("group", { name: "模型能力与成本散点图" });
+    expect(chart).toHaveTextContent("编程能力指数");
+    expect(within(chart).getAllByRole("button")).toHaveLength(3);
+
+    fireEvent.click(screen.getByText(/图例 ·/));
+    fireEvent.click(screen.getByRole("button", { name: "Lab A" }));
+    expect(within(chart).getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Lab A" }));
+    expect(within(chart).getAllByRole("button")).toHaveLength(3);
+
+    fireEvent.click(screen.getByRole("button", { name: "全部模型明细" }));
+    const table = screen.getByRole("table");
+    fireEvent.click(within(table).getByRole("button", { name: "编程指数" }));
+    let bodyRows = within(table).getAllByRole("row").slice(1);
+    expect(bodyRows[0]).toHaveTextContent("Alpha");
+    expect(bodyRows[3]).toHaveTextContent("Beta");
+    fireEvent.click(within(table).getByRole("button", { name: "编程指数" }));
+    bodyRows = within(table).getAllByRole("row").slice(1);
+    expect(bodyRows[0]).toHaveTextContent("Delta");
+    expect(bodyRows[3]).toHaveTextContent("Beta");
+
+    const compareButtons = within(table).getAllByRole("button", { name: "对比" });
+    fireEvent.click(compareButtons[0]);
+    fireEvent.click(compareButtons[1]);
+    fireEvent.click(compareButtons[2]);
+    expect(compareButtons[3]).toBeDisabled();
+    const compareRegion = screen.getByRole("region", { name: "模型指标对比" });
+    expect(compareRegion).toHaveTextContent("模型并排对比（3/3）");
+    fireEvent.click(within(compareRegion).getByRole("button", { name: "清空对比" }));
+    expect(screen.queryByRole("region", { name: "模型指标对比" })).not.toBeInTheDocument();
+  });
+
+  it("sends side-by-side comparison metrics to agent advisor when requested", () => {
+    const onAnalyze = vi.fn();
+    const models = [
+      model(1, { name: "Alpha", creator: "Lab A", intelligence: 82, coding: 90, agentic: 78, task_cost: 1.2 }),
+      model(2, { name: "Beta", creator: "Lab B", intelligence: 85, coding: 86, agentic: 84, task_cost: 2.1 }),
+    ];
+    render(<HomeModelBenchmarks data={snapshot(models)} onAnalyze={onAnalyze} />);
+    fireEvent.click(screen.getByRole("button", { name: "全部模型明细" }));
+    const compareButtons = within(screen.getByRole("table")).getAllByRole("button", { name: "对比" });
+    fireEvent.click(compareButtons[0]);
+    fireEvent.click(compareButtons[1]);
+
+    const compareRegion = screen.getByRole("region", { name: "模型指标对比" });
+    fireEvent.click(within(compareRegion).getByRole("button", { name: "交给团团做选型建议" }));
+    expect(onAnalyze).toHaveBeenCalledWith(expect.objectContaining({
+      title: "模型选型对比建议：Alpha vs Beta",
+      summary: expect.stringContaining("Alpha（Lab A）"),
+      source: "Artificial Analysis 模型评测",
+    }));
+  });
 });

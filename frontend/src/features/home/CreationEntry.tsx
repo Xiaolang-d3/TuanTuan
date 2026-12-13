@@ -1,52 +1,73 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { HomeDraftStore } from "../../app/homeDraftStore";
 import { flushSync } from "react-dom";
-import { ArrowUp, Bot, Globe, Mic, Plus, Square, Video } from "lucide-react";
+import { Bot, GalleryThumbnails, Library, Presentation, Video } from "lucide-react";
 import { useVoiceAnswer } from "../../hooks/useVoiceAnswer";
-import { CHAT_ATTACHMENT_ACCEPT, chatAttachmentKind, MAX_CHAT_ATTACHMENTS } from "../chat/attachment-formats";
+import { chatAttachmentKind, MAX_CHAT_ATTACHMENTS } from "../chat/attachment-formats";
 import { VoiceDraftEditor } from "../chat/voiceDraft";
 import type { VoiceInputService } from "../chat/voiceInput";
+import mascot from "./tuantuan-wave.svg";
 import { CreationInspiration } from "./CreationInspiration";
-import { CreationPromptLayout } from "../../components/CreationPromptLayout";
+import { draftFileKey, HomeDraftAttachments } from "./HomeDraftAttachments";
+import { MAX_COMPOSER_TEXT_LENGTH, PromptComposer } from "../../components/PromptComposer";
 
 export type CreationMode = "chat" | "images";
 export type CreationDrafts = Record<CreationMode, string>;
 
-export const MAX_CREATION_DRAFT_LENGTH = 4000;
+export const MAX_CREATION_DRAFT_LENGTH = MAX_COMPOSER_TEXT_LENGTH;
 
 const PLACEHOLDER = "说说你想做什么，或描述想要的画面…";
+const PPT_SHORTCUT_PROMPT = "帮我制作一份演示文稿（PPT），主题是：";
 
 type CreationEntryProps = {
+  workspace?: ReactNode;
+  accountKey?: string;
   draft: string;
   files: File[];
   onFiles: (files: File[]) => void;
   onDraft: (text: string) => void;
+  onDraftCommit?: () => void;
   onOpen: (text: string) => void;
   webSearchEnabled: boolean;
   webSearchAvailable: boolean;
   onWebSearchChange: (enabled: boolean) => void;
+  skillPicker?: ReactNode;
   modelPicker?: ReactNode;
   modelIssue?: string;
   onOpenVideo: () => void;
   onOpenSkills: () => void;
+  onOpenWorks?: () => void;
+  onOpenLibrary?: () => void;
   voiceInput: VoiceInputService;
   ready: boolean;
   busy: boolean;
 };
 
 /**
- * 工作台唯一输入框：对话和生图共用，发送后进入对话，由团团判断是否生成图片。
+ * 工作台唯一输入框：复用共用 PromptComposer，对话和生图共用入口，发送后进入对话。
  * @param props 草稿、附件、语音输入与发送回调。
  */
+export function StoredCreationEntry({ draftStore, ...props }: Omit<CreationEntryProps, "draft" | "onDraft" | "onDraftCommit"> & { draftStore: HomeDraftStore }) {
+  const draft = useSyncExternalStore(draftStore.subscribe, draftStore.getDraft, draftStore.getDraft);
+  return <CreationEntry {...props} draft={draft} onDraft={draftStore.setDraft} onDraftCommit={draftStore.flush} />;
+}
+
 export function CreationEntry({
-  draft, files, onFiles, onDraft, onOpen, onOpenVideo, onOpenSkills, voiceInput, ready, busy,
+  workspace, accountKey, draft, files, onFiles, onDraft, onDraftCommit, onOpen, onOpenVideo, onOpenSkills, onOpenWorks, onOpenLibrary, voiceInput, ready, busy,
   webSearchEnabled, webSearchAvailable, onWebSearchChange,
-  modelPicker, modelIssue,
+  skillPicker, modelPicker, modelIssue,
 }: CreationEntryProps) {
-  const fileInput = useRef<HTMLInputElement>(null);
   const draftInput = useRef<HTMLTextAreaElement>(null);
+  const voiceIconRef = useRef<HTMLSpanElement>(null);
   const [fileIssue, setFileIssue] = useState("");
   const [draftIssue, setDraftIssue] = useState("");
+  const [pendingTemplate, setPendingTemplate] = useState<{ title: string; prompt: string } | null>(null);
   const voiceDraft = useRef(new VoiceDraftEditor());
+
+  const updateVoiceLevel = useCallback((level: number) => {
+    voiceIconRef.current?.style.setProperty("--voice-level", String(level));
+  }, []);
+
   const voice = useVoiceAnswer(update => {
     const input = draftInput.current;
     if (!input) return;
@@ -57,23 +78,43 @@ export function CreationEntry({
     if (!change) return;
     flushSync(() => onDraft(change.text));
     input.setSelectionRange(change.selection.start, change.selection.end);
-  }, voiceInput);
+  }, voiceInput, updateVoiceLevel);
   const { cancelListening } = voice;
   useLayoutEffect(() => { cancelListening(); }, [ready, busy, voiceInput, cancelListening]);
+
+  // 页面非输入态下按 `/` 键，快速将焦点定位到工作台草稿框。
+  useEffect(() => {
+    const onGlobalKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return;
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && (active.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName))) return;
+      if (document.querySelector('[role="dialog"]')) return;
+      const input = draftInput.current;
+      if (!input) return;
+      event.preventDefault();
+      event.stopPropagation();
+      input.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    };
+    // 捕获阶段优先拦截首页 `/` 快捷键，避免触发全局 App 跳转到对话页。
+    window.addEventListener("keydown", onGlobalKeyDown, true);
+    return () => window.removeEventListener("keydown", onGlobalKeyDown, true);
+  }, []);
+
   const finishingVoice = voice.status === "finishing";
   const action = busy ? "正在打开…" : "发送";
   const voiceLabel = voice.listening ? "停止语音输入" : "语音输入";
   const controlsDisabled = !ready || busy || finishingVoice;
-  const webSearchActive = webSearchAvailable && webSearchEnabled;
 
-  function toggleVoice() {
+  const toggleVoice = useCallback(() => {
     if (voice.listening) {
       void voice.finishListening();
       return;
     }
     voiceDraft.current = new VoiceDraftEditor();
     void voice.startListening();
-  }
+  }, [voice.listening, voice.finishListening, voice.startListening]);
 
   async function openWorkspace() {
     const input = draftInput.current;
@@ -88,80 +129,151 @@ export function CreationEntry({
 
   function addFiles(selectedFiles: File[]) {
     const supported = selectedFiles.filter(file => chatAttachmentKind(file.name));
+    const seen = new Set(files.map(draftFileKey));
+    const unique = supported.filter(file => {
+      const key = draftFileKey(file);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
     const room = Math.max(0, MAX_CHAT_ATTACHMENTS - files.length);
     setFileIssue([
       supported.length < selectedFiles.length ? "不支持的文件未添加。" : "",
-      supported.length > room ? `最多添加 ${MAX_CHAT_ATTACHMENTS} 个文件，多出的未添加。` : "",
+      unique.length < supported.length ? "重复文件未添加。" : "",
+      unique.length > room ? `最多添加 ${MAX_CHAT_ATTACHMENTS} 个文件，多出的未添加。` : "",
     ].filter(Boolean).join(" "));
-    const accepted = supported.slice(0, room);
-    onFiles([...files, ...accepted]);
+    const accepted = unique.slice(0, room);
+    if (accepted.length) onFiles([...files, ...accepted]);
   }
 
-  function useInspiration(prompt: string) {
+  const focusEnd = useCallback((text: string) => {
+    requestAnimationFrame(() => {
+      const input = draftInput.current;
+      if (!input) return;
+      input.focus();
+      input.setSelectionRange(text.length, text.length);
+    });
+  }, []);
+
+  const getCurrentDraft = useCallback(() => draftInput.current?.value ?? "", []);
+  const hasDraft = /\S/.test(draft);
+  const useInspiration = useCallback((prompt: string, title = "创作模板") => {
+    const draft = getCurrentDraft();
     if (finishingVoice) return;
-    if (draft.trim() && draft !== prompt && !window.confirm("用此灵感替换当前草稿？")) return;
+    if (draft.trim() && draft.trim() !== prompt.trim()) {
+      setPendingTemplate({ title, prompt });
+      return;
+    }
+    setPendingTemplate(null);
     cancelListening();
     onDraft(prompt);
-    draftInput.current?.focus();
-  }
+    focusEnd(prompt);
+  }, [finishingVoice, getCurrentDraft, cancelListening, onDraft, focusEnd]);
+  const quickSend = useCallback((prompt: string) => {
+    if (controlsDisabled) return;
+    cancelListening();
+    setPendingTemplate(null);
+    onOpen(prompt);
+  }, [controlsDisabled, cancelListening, onOpen]);
+  const removeFile = useCallback((file: File) => {
+    setFileIssue("");
+    onFiles(files.filter(item => item !== file));
+  }, [files, onFiles]);
+  const filesHeader = useMemo(() => <HomeDraftAttachments files={files} disabled={controlsDisabled} onRemove={removeFile} />, [files, controlsDisabled, removeFile]);
+  const inspiration = useMemo(() => <CreationInspiration accountKey={accountKey} hasDraft={hasDraft} getCurrentDraft={getCurrentDraft} onChoose={useInspiration} onQuickSend={quickSend} quickSendDisabled={controlsDisabled} />, [accountKey, hasDraft, getCurrentDraft, useInspiration, quickSend, controlsDisabled]);
+  const webSearch = useMemo(() => ({
+    enabled: webSearchEnabled, available: webSearchAvailable, disabled: controlsDisabled,
+    title: webSearchAvailable ? "允许新对话按需联网搜索" : "联网搜索服务未启用",
+    onChange: onWebSearchChange,
+  }), [webSearchEnabled, webSearchAvailable, controlsDisabled, onWebSearchChange]);
+  const voiceControls = useMemo(() => ({
+    listening: voice.listening, disabled: controlsDisabled, title: voiceLabel,
+    iconRef: voiceIconRef, onToggle: toggleVoice,
+  }), [voice.listening, controlsDisabled, voiceLabel, toggleVoice]);
+  const submit = useMemo(() => ({ mode: "send" as const, disabled: controlsDisabled, label: action, title: action }), [controlsDisabled, action]);
 
   return (
     <section className="creation-entry" aria-label="工作台">
       <header className="creation-hero">
-        <h1>让想法成为现实</h1>
+        <h1>让想法成为现实<img src={mascot} alt="" width={128} height={112} /></h1>
         <p>理解你的想法，帮你把事情做好。</p>
       </header>
-      <form className="creation-entry-form creation-prompt-surface" onSubmit={event => {
-        event.preventDefault();
-        void openWorkspace();
-      }}>
-        <input ref={fileInput} type="file" hidden multiple accept={CHAT_ATTACHMENT_ACCEPT} aria-label="选择对话附件"
-          onChange={event => { addFiles(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ""; }} />
-        <CreationPromptLayout input={<textarea ref={draftInput} aria-label="工作台草稿" rows={2} maxLength={MAX_CREATION_DRAFT_LENGTH} value={draft}
-          placeholder={PLACEHOLDER} onChange={event => { if (draftIssue) setDraftIssue(""); onDraft(event.target.value); }} />}
-          tools={<>
-            <button className="creation-file-button" type="button" aria-label="添加资料" title="添加资料"
-              disabled={controlsDisabled} onClick={() => fileInput.current?.click()}>
-              <Plus size={16} aria-hidden="true" />
-            </button>
-            <button className="creation-web-search-button" type="button" aria-label="联网搜索"
-              aria-pressed={webSearchActive} disabled={controlsDisabled || !webSearchAvailable}
-              title={webSearchAvailable ? "允许新对话按需联网搜索" : "联网搜索服务未启用"}
-              onClick={() => onWebSearchChange(!webSearchActive)}>
-              <Globe size={16} aria-hidden="true" /><span>联网搜索</span>
-            </button>
-          </>}
-          modelPicker={modelPicker}
-          actions={<>
-            <button className="creation-voice-button" type="button" disabled={controlsDisabled}
-              aria-pressed={voice.listening} aria-label={voiceLabel} title={voiceLabel} onClick={toggleVoice}>
-              {voice.listening ? <Square size={15} aria-hidden="true" /> : <Mic size={17} aria-hidden="true" />}
-            </button>
-            <button className="creation-submit" type="submit" disabled={controlsDisabled} aria-label={action} title={action}>
-              <ArrowUp size={17} aria-hidden="true" />
-            </button>
-          </>}>
+      <PromptComposer
+        value={draft}
+        onChange={text => {
+          if (draftIssue) setDraftIssue("");
+          if (pendingTemplate) setPendingTemplate(null);
+          onDraft(text);
+        }}
+        onSubmit={() => { void openWorkspace(); }}
+        inputRef={draftInput}
+        onInputBlur={onDraftCommit}
+        ariaLabel="工作台草稿"
+        placeholder={PLACEHOLDER}
+        slashEnabled={!controlsDisabled}
+        slashPlacement="bottom"
+        onSelectFiles={addFiles}
+        dropDisabled={controlsDisabled}
+        attachmentDisabled={controlsDisabled}
+        fileInputAriaLabel="选择对话附件"
+        header={filesHeader}
+        headerInside
+        webSearch={webSearch}
+        extraTools={skillPicker}
+        modelPicker={modelPicker}
+        voice={voiceControls}
+        submit={submit}
+      >
         {modelIssue && <p role="alert">{modelIssue}</p>}
         {draftIssue && <p role="alert">{draftIssue}</p>}
         {fileIssue && <p role="alert">{fileIssue}</p>}
-        {files.length > 0 && <ul className="creation-entry-files" aria-label="对话草稿附件">
-          {files.map((file, index) => <li key={index}>
-            <span>{file.name}</span>
-            <button type="button" disabled={busy} onClick={() => { setFileIssue(""); onFiles(files.filter((_, itemIndex) => itemIndex !== index)); }}
-              aria-label={`移除 ${file.name}`}>移除</button>
-          </li>)}
-        </ul>}
         {voice.error && <p role="alert">{voice.error}</p>}
         {finishingVoice && <p role="status">正在完成转写…</p>}
-        </CreationPromptLayout>
-      </form>
+        {pendingTemplate && (
+          <div className="creation-draft-confirm" role="status">
+            <span>已有草稿，是否使用「{pendingTemplate.title}」？</span>
+            <div className="creation-draft-confirm-actions">
+              <button
+                type="button"
+                className="is-primary"
+                onClick={() => {
+                  const next = pendingTemplate.prompt;
+                  setPendingTemplate(null);
+                  cancelListening();
+                  onDraft(next);
+                  focusEnd(next);
+                }}
+              >
+                替换草稿
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = `${draft.trimEnd()}\n\n${pendingTemplate.prompt}`;
+                  setPendingTemplate(null);
+                  cancelListening();
+                  onDraft(next);
+                  focusEnd(next);
+                }}
+              >
+                追加到末尾
+              </button>
+              <button type="button" onClick={() => setPendingTemplate(null)}>取消</button>
+            </div>
+          </div>
+        )}
+      </PromptComposer>
       <div className="creation-entry-modes">
         <div className="creation-mode-shortcuts" role="group" aria-label="创作快捷入口">
+          <button type="button" onClick={() => useInspiration(PPT_SHORTCUT_PROMPT, "做 PPT")}><Presentation size={15} aria-hidden="true" />做 PPT</button>
           <button type="button" aria-label="查看视频工作区" onClick={onOpenVideo}><Video size={15} aria-hidden="true" />视频</button>
           <button type="button" onClick={onOpenSkills}><Bot size={15} aria-hidden="true" />智能体</button>
+          {onOpenWorks && <button type="button" onClick={onOpenWorks}><GalleryThumbnails size={15} aria-hidden="true" />我的作品</button>}
+          {onOpenLibrary && <button type="button" onClick={onOpenLibrary}><Library size={15} aria-hidden="true" />资料库</button>}
         </div>
       </div>
-      <CreationInspiration onChoose={useInspiration} />
+      {workspace}
+      {inspiration}
     </section>
   );
 }

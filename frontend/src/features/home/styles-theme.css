@@ -46,10 +46,13 @@
 .home-mode-switch button[aria-pressed="true"] { color: var(--home-on-accent); background: var(--home-accent-button); }
 .home-icon-btn { color: var(--home-text-3) !important; background: transparent !important; }
 .home-icon-btn:hover { background: var(--home-hover-2) !important; color: var(--home-text) !important; }
+.home-icon-badge { background: var(--home-accent); color: var(--home-on-accent); }
 .home-link-btn, .home-more-link { color: var(--home-text-2) !important; background: transparent !important; }
 .home-link-btn:hover { background: var(--home-hover-2) !important; color: var(--home-text) !important; }
 .home-btn { border-color: var(--home-line); background: var(--home-panel) !important; color: var(--home-text-2) !important; }
 .home-btn:hover { background: var(--home-hover) !important; border-color: var(--home-line-strong); color: var(--home-text) !important; }
+.home-btn.home-btn-ai { border-color: color-mix(in srgb, var(--home-accent) 28%, transparent); background: var(--home-accent-soft) !important; color: var(--home-accent-text) !important; }
+.home-btn.home-btn-ai:hover { background: color-mix(in srgb, var(--home-accent) 20%, transparent) !important; }
 .home-btn.home-btn-primary { border-color: transparent; background: var(--home-accent-button) !important; color: var(--home-on-accent) !important; }
 .home-btn.home-btn-primary:hover { background: var(--home-accent-hover) !important; }
 .home-chip { border-color: var(--home-line); color: var(--home-text-2) !important; background: var(--home-panel) !important; }
@@ -76,6 +79,8 @@
 .home-source-icon { color: var(--home-accent); }
 .home-act { color: var(--home-text-3) !important; background: transparent !important; }
 .home-act:hover, .home-act.open { background: var(--home-hover-2) !important; color: var(--home-text) !important; }
+.home-news-summary-item .home-analyze { color: var(--home-accent-text) !important; background: var(--home-accent-soft) !important; }
+.home-news-summary-item .home-analyze:hover { background: color-mix(in srgb, var(--home-accent) 22%, transparent) !important; }
 .home-bookmark.on { color: var(--home-accent) !important; }
 .home-bookmark.on svg { fill: currentColor; }
 .home-repo, .home-stack-row { border-color: var(--home-line-2); }
@@ -135,8 +140,20 @@
 @media (max-width: 820px) { .app-shell.has-chat-dock.developer-home-shell .home-content { min-height: calc(100dvh - 62px); padding: 24px 16px 32px; } }
 
 /* Workspace bar, product updates and info tabs follow the home palette. */
-.home-workspace-card, .home-updates-card { background: var(--home-panel); border-color: var(--home-line); }
-.home-workspace-title, .home-updates-title { color: var(--home-text); }
+.home-creation-greeting { color: var(--home-text-3); }
+.home-signal-pill { border-color: var(--home-line); background: var(--home-accent-soft) !important; color: var(--home-accent-text) !important; }
+.home-signal-pill:hover { border-color: var(--home-accent); }
+.home-signal-pill.is-warning { border-color: var(--home-warn-line); background: var(--home-warn-bg) !important; color: var(--home-warn-text) !important; }
+.home-workspace-card, .home-updates-card, .home-weixin-inline { background: var(--home-panel); border-color: var(--home-line); }
+.home-workspace-title, .home-updates-title, .home-overview-title { color: var(--home-text); }
+.home-weixin-inline p { color: var(--home-text-3); }
+.home-news-brief { background: var(--home-panel-2); color: var(--home-text-2); }
+.home-news-brief-tag { color: var(--home-accent-text); background: var(--home-accent-soft); }
+.home-feed-search { background: var(--home-panel); color: var(--home-text-2); }
+.home-feed-search:focus-within { border-color: var(--home-accent); }
+.home-feed-search button { color: var(--home-text-3); }
+.home-feed-search button:hover { color: var(--home-text); }
+.home-bookmark-tabs button[aria-pressed="true"] { color: var(--home-text); background: var(--home-panel); box-shadow: 0 1px 2px rgba(0, 0, 0, .08), 0 0 0 1px var(--home-line); }
 .home-workspace-row { color: var(--home-text-2); }
 .home-workspace-row:hover { background: var(--home-hover); color: var(--home-text); }
 .home-workspace-row time, .home-workspace-chip, .home-workspace-group, .home-workspace-empty p, .home-workspace-block-error { color: var(--home-text-3); }

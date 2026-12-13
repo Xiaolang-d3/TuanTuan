@@ -201,6 +201,8 @@ export type HomeWorkspaceConversation = {
   title: string;
   last_message_at: string | null;
   task_status: string;
+  message_count?: number;
+  summary?: string;
 };
 
 export type HomeJobBrief = {
@@ -218,9 +220,11 @@ export type HomeChangelogItem = {
 };
 
 export type HomeSkillItem = {
+  id?: string;
   name: string;
   summary: string;
   source: string;
+  user_invocable?: boolean;
 };
 
 export type HomeLibraryRecentItem = {
