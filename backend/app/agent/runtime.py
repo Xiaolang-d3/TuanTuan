@@ -38,6 +38,7 @@ from ..models import ModelProviderError, ModelProviderRegistry
 from ..tooling import ToolSpec
 from ..search_options import WebSearchOptions, legacy_web_search_mode, web_search_options_from_payload
 from ..tools import ToolContext, ToolRegistry
+from ..observability.first_token import current_timing, measure_stage
 from ..observability.model_context import model_call_scope
 from ..workspace import current_user_id
 from .model_binding import internal_model_selection, is_bound_selection, is_legacy_selection, selection_identity
@@ -663,13 +664,18 @@ class AgentRuntime:
         memory_task: asyncio.Task[list[AgentMessage]] | None = None
         memory_filter = {"excluded_memories": excluded_memories} if excluded_memories else {}
         memory_messages: list[AgentMessage] = []
+
+        async def load_memory() -> list[AgentMessage]:
+            with measure_stage("memory_ms", parallel=needs_classify):
+                return await asyncio.to_thread(
+                    memory_context_messages, user_content, db_path=self._document_db_path, **memory_filter
+                )
+
         try:
             if needs_classify:
                 if not pause_memory and attachment_scope is None:
                     # 记忆检索与意图分类无数据依赖，在线程池并行启动以隐藏 SQLite/向量延迟。
-                    memory_task = asyncio.create_task(
-                        asyncio.to_thread(memory_context_messages, user_content, db_path=self._document_db_path, **memory_filter)
-                    )
+                    memory_task = asyncio.create_task(load_memory())
                 try:
                     classified = await self._generate_for_stage(
                         provider, "classify",
@@ -787,9 +793,7 @@ class AgentRuntime:
                         memory_task = None
                         memory_messages = await task
                     if not needs_classify:
-                        memory_messages = await asyncio.to_thread(
-                            memory_context_messages, user_content, db_path=self._document_db_path, **memory_filter
-                        )
+                        memory_messages = await load_memory()
                 except (TypeError, ValueError):
                     memory_messages = []
         finally:
@@ -3929,6 +3933,10 @@ class AgentRuntime:
     ) -> ModelResponse:
         self._record_local_evidence(request)
         stream = getattr(provider, "stream", None)
+        # 只标记首次执行模型调用，不把前置分类或规划算作正文请求。
+        timing = current_timing.get()
+        if timing is not None and timing.model_request_ms is None:
+            timing.model_request_ms = timing.elapsed_ms()
         if event_callback is None or not callable(stream):
             response = await provider.generate(request)
             if stream_text and event_callback is not None and response.content and not request.image_generation:

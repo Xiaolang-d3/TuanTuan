@@ -371,6 +371,7 @@ class ChatStreamingApiTest(unittest.TestCase):
 
         class Runtime:
             async def run_stream(self, *args, **kwargs):
+                yield AgentStreamEvent(type="reasoning_delta", delta="思考中")
                 yield AgentStreamEvent(type="text_delta", delta="基于本地资料")
                 yield AgentStreamEvent(type="text_delta", delta="完成回答。")
                 yield AgentStreamEvent(type="completed", result=AgentRunResult(
@@ -386,6 +387,18 @@ class ChatStreamingApiTest(unittest.TestCase):
         self.assertEqual(types[-1], "RUN_FINISHED")
         text = "".join(event["delta"] for event in events if event["type"] == "TEXT_MESSAGE_CONTENT")
         self.assertEqual(text, "基于本地资料完成回答。")
+        timing, = [event for event in events if event.get("name") == "tuantuan.first_token_timing"]
+        self.assertLess(types.index("REASONING_MESSAGE_CONTENT"), events.index(timing))
+        self.assertLess(events.index(timing), types.index("TEXT_MESSAGE_CONTENT"))
+        value = timing["value"]
+        self.assertEqual(value, {
+            "run_id": "run-lifecycle", "received_ms": 0, "session_ms": value["session_ms"],
+            "context_ms": value["context_ms"], "memory_ms": None, "retrieval_ms": None,
+            "model_request_ms": None, "first_token_ms": value["first_token_ms"], "parallel": [],
+        })
+        self.assertGreaterEqual(value["first_token_ms"], value["session_ms"])
+        self.assertGreaterEqual(value["session_ms"], value["context_ms"])
+        self.assertGreaterEqual(value["context_ms"], 0)
         messages = self.client.get(f"/chat/messages?conversation_id={conversation['id']}").json()
         self.assertEqual([message["role"] for message in messages], ["user", "assistant"])
 
@@ -416,8 +429,35 @@ class ChatStreamingApiTest(unittest.TestCase):
         self.assertEqual(messages[-1]["payload"]["agent"]["duration_ms"], 389000)
 
         second = self.run_ag_ui(conversation["id"], "计时", "run-timing")
+        timing, = [event["value"] for event in second if event.get("name") == "tuantuan.first_token_timing"]
+        self.assertIsNone(timing["context_ms"])
+        self.assertIsNone(timing["model_request_ms"])
+        self.assertIsNotNone(timing["first_token_ms"])
         replay = next(event["snapshot"] for event in second if event["type"] == "STATE_SNAPSHOT")
         self.assertEqual(replay["tuantuan"]["assistantMessage"]["payload"]["agent"]["duration_ms"], 389000)
+
+    def test_first_text_time_excludes_sse_queue_delay(self) -> None:
+        from app.observability.first_token import current_timing
+
+        conversation = self.client.post("/conversations", json={"title": "正文排队"}).json()
+        clock = 100.0
+
+        class Runtime:
+            async def run_stream(self, *args, **kwargs):
+                nonlocal clock
+                yield AgentStreamEvent(type="text_delta", delta=" ")
+                clock += 0.5
+                yield AgentStreamEvent(type="text_delta", delta="正文")
+                clock += 2
+                yield AgentStreamEvent(type="completed", result=AgentRunResult(
+                    content="正文", provider="test", platform="manual", rounds=1,
+                ))
+
+        with patch("app.observability.first_token.perf_counter", side_effect=lambda: clock):
+            events = self.with_runtime(Runtime(), lambda: self.run_ag_ui(conversation["id"], "问", "queue-delay"))
+        timing, = [event for event in events if event.get("name") == "tuantuan.first_token_timing"]
+        self.assertEqual(timing["value"]["first_token_ms"], 500)
+        self.assertIsNone(current_timing.get())
 
     def test_ag_ui_requires_user_text(self) -> None:
         conversation = self.client.post("/conversations", json={"title": "空输入"}).json()
@@ -440,6 +480,9 @@ class ChatStreamingApiTest(unittest.TestCase):
         events = self.with_runtime(Runtime(), lambda: self.run_ag_ui(conversation["id"], "请回答", "run-failed"))
         error = next(event for event in events if event["type"] == "RUN_ERROR")
         self.assertEqual(error["code"], "authentication_failed")
+        timing, = [event for event in events if event.get("name") == "tuantuan.first_token_timing"]
+        self.assertIsNone(timing["value"]["first_token_ms"])
+        self.assertLess(events.index(timing), events.index(error))
         self.assertNotIn("RUN_FINISHED", [event["type"] for event in events])
 
     def test_waiting_user_is_reported_in_state_snapshot(self) -> None:

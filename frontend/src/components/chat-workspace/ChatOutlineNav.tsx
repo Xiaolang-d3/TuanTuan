@@ -1,5 +1,7 @@
 import { createPortal } from "react-dom";
-import { useContext, useEffect, useRef, useState, type RefObject } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import type { ChatMessage } from "../../features/chat/types";
+import type { useConversationScroll } from "../../features/chat/useConversationScroll";
 import { ReadingScope } from "../../features/chat/MessagePresentation";
 import { readIdList } from "../../features/chat/localChatPreferences";
 import { writeStorageItem } from "../../storage";
@@ -11,7 +13,9 @@ type OutlineEntry = {
   id: string;
   label: string;
   level: "turn" | "h1" | "h2" | "h3" | "block";
-  element: HTMLElement;
+  element?: HTMLElement;
+  messageId?: number;
+  messageIndex?: number;
   date?: string;
   stage?: string;
 };
@@ -74,6 +78,8 @@ export function ChatOutlineNav({
   viewportRef,
   contentRef,
   messageCount,
+  messages,
+  reveal,
   busy,
   onLoadMore,
   hidden = false
@@ -81,6 +87,8 @@ export function ChatOutlineNav({
   viewportRef: RefObject<HTMLDivElement | null>;
   contentRef: RefObject<HTMLDivElement | null>;
   messageCount: number;
+  messages?: ChatMessage[];
+  reveal?: ReturnType<typeof useConversationScroll>["reveal"];
   busy: boolean;
   hidden?: boolean;
   onLoadMore?: () => void;
@@ -88,10 +96,29 @@ export function ChatOutlineNav({
   const storage = "tuantuan-turn-stars:" + useContext(ReadingScope);
   const [stars, setStars] = useState(() => readIdList(storage));
   const [group, setGroup] = useState("date");
-  const [returnTop, setReturnTop] = useState<number>();
+  const [returnTop, setReturnTop] = useState<{ top: number; id?: number; offset?: number }>();
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [preview, setPreview] = useState("");
   const [outline, setOutline] = useState<OutlineEntry[]>([]);
-  const [turns, setTurns] = useState<OutlineEntry[]>([]);
+  const [mountedTurns, setTurns] = useState<OutlineEntry[]>([]);
+  const turns = useMemo<OutlineEntry[]>(() => {
+    if (!messages) return mountedTurns;
+    if (hidden || busy) return [];
+    return messages.flatMap((message, i) => {
+      if (message.role !== "user") return [];
+      const reply = messages[i + 1]?.payload;
+      const agent = reply?.agent;
+      const route = agent?.plan?.route;
+      const kind = agent?.assets?.length || reply?.image_proposal ? "图片"
+        : agent?.events.some(e => e.tool_name === "create_presentation" && e.status === "done") ? "演示文稿"
+        : message.payload?.attachments?.length ? "附件" : "";
+      return [{ id: `turn-${message.id}`, messageId: message.id, messageIndex: i, level: "turn" as const,
+        label: (kind ? kind + " · " : "") + (message.content.trim().slice(0, 100) || "上传资料"),
+        date: new Date(message.created_at).toLocaleDateString("zh-CN"),
+        stage: kind || (route === "web_search" ? "联网检索" : route === "library_search" ? "资料检索" : route === "content_creation" ? "内容创作" : "对话") }];
+    });
+  }, [messages, mountedTurns, hidden, busy]);
   const [showOutline, setShowOutline] = useState(false);
   const [open, setOpen] = useState(false);
   const hasHistory = turns.length > 1 || Boolean(onLoadMore);
@@ -111,7 +138,7 @@ export function ChatOutlineNav({
 
     const syncOutline = () => {
       const next = collectOutlineEntries(contentRef.current);
-      setTurns(collectTurns(contentRef.current));
+      if (!messages) setTurns(collectTurns(contentRef.current));
       setOutline((prev) => {
         if (prev.length === next.length && prev.every((item, idx) => item.label === next[idx].label && item.element === next[idx].element)) {
           return prev;
@@ -140,7 +167,7 @@ export function ChatOutlineNav({
         rafRef.current = null;
       }
     };
-  }, [busy, contentRef, hidden, messageCount]);
+  }, [busy, contentRef, hidden, messageCount, messages]);
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -150,11 +177,16 @@ export function ChatOutlineNav({
       if (!viewport) return;
       const topThreshold = viewport.getBoundingClientRect().top + 120;
       // 节点按正文顺序排列，二分查找当前位置，长对话无需逐项读取布局。
+      const firstVisible = messages ? Number(viewport.querySelector("[data-first]")?.getAttribute("data-first")) : 0;
       let low = 0;
       let high = entries.length;
       while (low < high) {
         const mid = Math.floor((low + high) / 2);
-        if (entries[mid].element.getBoundingClientRect().top <= topThreshold) {
+        const entry = entries[mid];
+        const node = entry.element ?? viewport.querySelector(`[data-row="${entry.messageId}"]`);
+        const before = node ? node.getBoundingClientRect().top <= topThreshold
+          : entry.messageIndex! < firstVisible;
+        if (before) {
           low = mid + 1;
           continue;
         }
@@ -168,27 +200,42 @@ export function ChatOutlineNav({
     updateActive();
     viewport.addEventListener("scroll", updateActive, { passive: true });
     return () => viewport.removeEventListener("scroll", updateActive);
-  }, [entries, viewportRef]);
+  }, [entries, viewportRef, messages]);
 
   if (hidden || busy || (!hasHistory && !outline.length)) return null;
 
   const toolbar = viewportRef.current?.closest(".chat-workspace.is-page")?.querySelector(".chat-session-tools");
   const label = (entry: OutlineEntry) => group === "date" ? entry.date : entry.stage;
   const selected = group === "star" && !showingOutline
-    ? entries.filter(entry => stars.includes(Number(entry.element.dataset.messageId))) : entries;
+    ? entries.filter(entry => stars.includes(entry.messageId ?? Number(entry.element?.dataset.messageId))) : entries;
   const behavior = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
   function jump(index: number) {
-    setReturnTop(viewportRef.current?.scrollTop);
+    const viewport = viewportRef.current!;
+    const top = viewport.getBoundingClientRect().top;
+    const anchor = messages && Array.from(viewport.querySelectorAll<HTMLElement>("[data-message-id]"))
+      .find(row => row.getBoundingClientRect().bottom >= top);
+    setReturnTop({ top: viewport.scrollTop, id: anchor && Number(anchor.dataset.messageId), offset: anchor && anchor.getBoundingClientRect().top - top });
     setOpen(false);
     setPreview("");
     setActiveIndex(index);
-    const target = entries[index].element;
+    const { element: target, messageId } = entries[index];
+    if (messageId !== undefined) {
+      reveal!(messageId, row => {
+        row.focus({ preventScroll: true });
+        row.scrollIntoView?.({ behavior: "instant", block: "start" });
+      });
+      return;
+    }
+    if (!target) return;
     // 桌面导航失焦后随鼠标移出收起，键盘用户也能从目标消息继续阅读。
     if (!open) target.closest<HTMLElement>(".message")?.focus({ preventScroll: true });
     target.scrollIntoView({ behavior, block: "start" });
   }
 
-  const panel = (
+  // 大量历史轮次仅在实际打开目录时生成按钮，侧栏刻度保留当前位置附近的部分。
+  const railStart = messages ? Math.max(0, Math.min(activeIndex - 16, entries.length - 32)) : 0;
+  const lazy = !!messages && entries.length > 64;
+  const panel = lazy && !hovered && !open && !focused ? null : (
     <>
       <div className="chat-outline-title">
         {hasHistory && <button type="button" aria-pressed={!showingOutline} onClick={() => setShowOutline(false)}>对话历程</button>}
@@ -207,7 +254,7 @@ export function ChatOutlineNav({
         {selected.map((entry, position) => {
           const index = selected === entries ? position : entries.indexOf(entry);
           const active = index === activeIndex;
-          const id = Number(entry.element.dataset.messageId);
+          const id = entry.messageId ?? Number(entry.element?.dataset.messageId);
           const starred = stars.includes(id);
           return (
             <li key={entry.id}>
@@ -243,19 +290,26 @@ export function ChatOutlineNav({
     <>
     {returnTop !== undefined && <div className="turn-return">
       <button type="button" onClick={() => {
-        viewportRef.current?.scrollTo({ top: returnTop, behavior });
+        const viewport = viewportRef.current!;
+        if (returnTop.id !== undefined) reveal!(returnTop.id, row => {
+          viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - returnTop.offset!;
+        });
+        if (returnTop.id === undefined) viewport.scrollTo({ top: returnTop.top, behavior });
         setReturnTop(undefined);
       }}><Undo2 size={15} />回到原处</button>
       <button type="button" aria-label="关闭返回提示" onClick={() => setReturnTop(undefined)}><X size={14} /></button>
     </div>}
-    <nav className="chat-outline-nav" onMouseLeave={() => setPreview("")} aria-label={hasHistory ? "对话导航" : "回答大纲"}>
+    <nav className="chat-outline-nav" onMouseEnter={() => setHovered(true)} onMouseLeave={() => { setPreview(""); setHovered(false); }}
+      tabIndex={lazy ? 0 : undefined} onFocus={() => setFocused(true)} onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+      }} aria-label={hasHistory ? "对话导航" : "回答大纲"}>
       <div className="chat-outline-rail" aria-hidden="true">
-        {entries.map((entry, index) => (
+        {entries.slice(railStart, messages ? railStart + 32 : undefined).map((entry, index) => (
           <span
             key={entry.id}
             onMouseEnter={() => setPreview(entry.label)}
-            onClick={() => jump(index)}
-            className={`chat-outline-tick is-${entry.level}${index === activeIndex ? " is-active" : ""}`}
+            onClick={() => jump(index + railStart)}
+            className={`chat-outline-tick is-${entry.level}${index + railStart === activeIndex ? " is-active" : ""}`}
           />
         ))}
       </div>

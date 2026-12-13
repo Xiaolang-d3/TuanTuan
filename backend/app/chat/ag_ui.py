@@ -25,8 +25,12 @@ from ag_ui.core import (
 )
 from ag_ui.encoder import EventEncoder
 
+from ..observability.first_token import FirstTokenTiming
 
-async def event_stream(queue, worker, ag_ui_input: RunAgentInput, accept: str | None):
+
+async def event_stream(queue, worker, ag_ui_input: RunAgentInput, accept: str | None,
+                       *, timing: FirstTokenTiming | None = None):
+    """编码 AG-UI 事件，提供计时时在首个正文或无正文终态前发送一次。"""
     encoder = EventEncoder(accept=accept)
     thread_id = ag_ui_input.thread_id
     run_id = ag_ui_input.run_id
@@ -80,6 +84,15 @@ async def event_stream(queue, worker, ag_ui_input: RunAgentInput, accept: str | 
             # event ends the current reasoning message.
             for chunk in close_reasoning():
                 yield chunk
+            if event_name == "first_token_timing":
+                yield encode(CustomEvent(name="tuantuan.first_token_timing", value=data))
+                timing = None
+                continue
+            if timing is not None and event_name in {
+                "completed", "cancelled", "error", "run_claim_conflict", "result_persist_failed",
+            }:
+                yield encode(CustomEvent(name="tuantuan.first_token_timing", value=timing.snapshot(run_id, has_text=False)))
+                timing = None
             if event_name == "run_started":
                 yield encode(RunStartedEvent(threadId=thread_id, runId=run_id))
                 yield encode(CustomEvent(name="tuantuan.user_message", value=data["user_message"]))

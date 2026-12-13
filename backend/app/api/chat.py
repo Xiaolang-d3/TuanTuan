@@ -20,6 +20,7 @@ from ..chat.service import (
 from fastapi import APIRouter
 from ..chat import execution
 from ..chat.execution import stream_chat_response, is_chat_running
+from ..observability.first_token import FirstTokenTiming, current_timing
 from ..chat.artifacts import ArtifactConflict, SaveArtifactIn, message_artifacts, save_artifact
 from ..chat.image_assets import with_generation_prompts
 
@@ -344,6 +345,7 @@ def _ag_ui_web_search_fields(payload: RunAgentInput) -> dict[str, Any]:
 @router.post("/ag-ui")
 async def run_ag_ui(payload: dict[str, Any], request: Request) -> StreamingResponse:
     """AG-UI standard HTTP/SSE endpoint."""
+    timing = FirstTokenTiming()
     try:
         ag_ui_input = RunAgentInput.model_validate(payload)
     except ValidationError as exc:
@@ -376,12 +378,17 @@ async def run_ag_ui(payload: dict[str, Any], request: Request) -> StreamingRespo
         )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors(include_url=False)) from exc
-    return await stream_chat_response(
-        chat_input,
-        ag_ui_input=ag_ui_input,
-        accept=request.headers.get("accept"),
-        allow_chatgpt_subscription=True,
-    )
+    # 新建的执行任务会继承请求上下文，响应迭代器在返回后独立运行。
+    token = current_timing.set(timing)
+    try:
+        return await stream_chat_response(
+            chat_input,
+            ag_ui_input=ag_ui_input,
+            accept=request.headers.get("accept"),
+            allow_chatgpt_subscription=True,
+        )
+    finally:
+        current_timing.reset(token)
 
 
 @router.post("/agent/tasks/current/cancel")

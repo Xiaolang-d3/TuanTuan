@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from time import perf_counter
 
 from pydantic import ValidationError
 
 from ..domain import ToolCall, ToolError, ToolResult
+from ..observability.first_token import measure_stage
 from ..observability.tool_call_audit import record_tool_call_event
 from ..tools import ToolContext, ToolRegistry
 from ..tools.errors import invalid_arguments
@@ -14,6 +16,7 @@ from ..tools.library import knowledge_proposal_receipts
 from ..tools.limits import govern_tool_result
 from .egress_policy import SEARCH_TOOL_NAME
 from .run_cancellation import await_with_cancellation
+from .web_react import LOCAL_READ_TOOLS
 from .run_store import SAFE_RETRY_RISKS, AgentRunStore, RunClaimConflict
 
 
@@ -122,10 +125,11 @@ class ToolExecutor:
         else:
             try:
                 handler = self._tools.get(tool_call.name)
-                result = await asyncio.wait_for(
-                    handler.execute(arguments, context),
-                    timeout=timeout,
-                )
+                with measure_stage("retrieval_ms") if tool_call.name in LOCAL_READ_TOOLS else nullcontext():
+                    result = await asyncio.wait_for(
+                        handler.execute(arguments, context),
+                        timeout=timeout,
+                    )
             except asyncio.TimeoutError:
                 message = f"工具 {tool_call.name} 执行超时"
                 result = self._uncertain_result(tool_call.name, spec.risk) or ToolResult(

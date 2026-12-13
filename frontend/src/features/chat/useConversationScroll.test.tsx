@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createAssistantStream } from "./assistantStream";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useConversationScroll } from "./useConversationScroll";
 import type { ChatMessage } from "./types";
@@ -9,6 +10,18 @@ function Harness({ id = 1, messages }: { id?: number; messages: ChatMessage[] })
 }
 beforeEach(() => vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+it("离开底部时流式正文不改变消息引用也会显示未读", () => {
+  const stream = createAssistantStream(-1, "2026-10-08T00:00:00Z");
+  render(<Harness messages={[stream.message]} />);
+  const viewport = screen.getByTestId("viewport");
+  Object.defineProperties(viewport, { scrollHeight: { value: 1000 }, clientHeight: { value: 200 } });
+  viewport.scrollTop = 120;
+  fireEvent.scroll(viewport);
+  act(() => stream.text.publish("新内容"));
+  expect(screen.getByText("有新内容")).toBeVisible();
+  expect(viewport.scrollTop).toBe(120);
+});
+
 it("preserves reading during streaming, marks updates, then resumes following", () => {
   const view = render(<Harness messages={[message(1)]} />);
   const viewport = screen.getByTestId("viewport");

@@ -6,6 +6,7 @@ import { ChatTurn, EditMessageComposer, RunProcess } from "../../features/chat/M
 import type { ChatWorkspaceProps } from "../../features/chat/types";
 import type { useConversationScroll } from "../../features/chat/useConversationScroll";
 import { FollowUpContext } from "../ChatWorkspaceChoices";
+import { VirtualMessages } from "./VirtualMessages";
 import { ChatOutlineNav } from "./ChatOutlineNav";
 import { ChatThreadSearchBar } from "./ChatThreadSearchBar";
 
@@ -29,22 +30,21 @@ export function ChatThread({ scrolling, modelFeedback, children, ...props }: Cha
   const suggestionId = !props.chatBusy && last?.role === "assistant" && last.id > 0 &&
     !last.payload?.image_edit_pending && (!last.payload?.agent || last.payload.agent.status === "done")
     ? String(last.id) : null;
-  const history = props.messages.length <= 24 || props.searchOpen ? "full" : props.commandsOpen ? "headings" : "defer";
+  const virtual = props.messages.length > 24;
+  const history = props.searchOpen ? "full" : props.commandsOpen ? "headings" : null;
   const renderMessage = useCallback(({ message }: Parameters<Exclude<ComponentProps<typeof ThreadPrimitive.Messages>["children"], undefined>>[0]) => (
     message.composer.isEditing
       ? <EditMessageComposer />
       : <FollowUpContext.Provider value={message.id === suggestionId ? props.onFollowUp : null}>
-          <DeferHistory.Provider value={message.role === "assistant" && !message.isLast ? history : "full"}>
-            <ChatTurn state={message} chatBusy={props.chatBusy} stopping={props.taskCancelBusy} imageProposals={props.imageProposals} />
-          </DeferHistory.Provider>
+          <ChatTurn state={message} chatBusy={props.chatBusy} stopping={props.taskCancelBusy} imageProposals={props.imageProposals} />
         </FollowUpContext.Provider>
-  ), [history, props.chatBusy, props.taskCancelBusy, props.imageProposals, props.onFollowUp, suggestionId]);
+  ), [props.chatBusy, props.taskCancelBusy, props.imageProposals, props.onFollowUp, suggestionId]);
 
   return (
     <>
       <div className="chat-thread-surface">
         <ThreadPrimitive.Viewport ref={scrolling.viewportRef} onScroll={scrolling.onScroll} autoScroll={false} scrollToBottomOnInitialize={false} scrollToBottomOnThreadSwitch={false} scrollToBottomOnRunStart={false} className="chat-thread" role="log" aria-live="polite" aria-relevant="additions">
-          <div ref={scrolling.contentRef} className="chat-thread-content" data-long={props.messages.length > 24 || undefined}>
+          <div ref={scrolling.contentRef} className="chat-thread-content" data-long={virtual || undefined} data-message-count={props.messages.length}>
             {props.messages.length === 0 && props.density === "dock" ? (
               <div className="chat-welcome"><span className="assistant-welcome-mark" aria-hidden="true">✦</span><h2>有什么可以帮你？</h2><p>提问、整理资料，或一起完成一段创作。</p></div>
             ) : null}
@@ -53,7 +53,13 @@ export function ChatThread({ scrolling, modelFeedback, children, ...props }: Cha
                 查看更早消息 · 还有 {props.hiddenMessageCount} 条
               </button>
             ) : null}
-            {props.messages.length === 0 ? null : (
+            {virtual ? (
+              <DeferHistory.Provider value={history ?? "defer"}>
+                <VirtualMessages key={props.conversationId} messages={props.messages} scrolling={scrolling}>
+                  {renderMessage}
+                </VirtualMessages>
+              </DeferHistory.Provider>
+            ) : props.messages.length === 0 ? null : (
               <ThreadPrimitive.Messages key={props.conversationId}>
                 {renderMessage}
               </ThreadPrimitive.Messages>
@@ -72,6 +78,8 @@ export function ChatThread({ scrolling, modelFeedback, children, ...props }: Cha
           viewportRef={scrolling.viewportRef}
           contentRef={scrolling.contentRef}
           messageCount={props.messages.length}
+          messages={virtual ? props.messages : undefined}
+          reveal={scrolling.reveal}
           busy={props.chatBusy}
           hidden={props.density === "dock" || props.searchOpen}
         />
@@ -79,6 +87,8 @@ export function ChatThread({ scrolling, modelFeedback, children, ...props }: Cha
           open={props.searchOpen}
           contentRef={scrolling.contentRef}
           messageCount={props.messages.length}
+          messages={virtual ? props.messages : undefined}
+          reveal={scrolling.reveal}
           onClose={props.onCloseSearch}
         />
       </div>

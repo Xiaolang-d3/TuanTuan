@@ -15,6 +15,7 @@ import { PageLoading } from "../components/PageLoading";
 import { downloadConversationMarkdown } from "../features/chat/conversationActions";
 import { useImageEdits } from "../features/chat/useImageEdits";
 import { useChatRun } from "../features/chat/useChatRun";
+import { useAssistantActivity } from "../features/chat/assistantStream";
 import { useConversationWebSearch } from "../features/chat/useConversationWebSearch";
 import { createImageStudioApi } from "../features/product/imageStudioApi";
 import { useLibrary } from "../features/library/useLibrary";
@@ -468,12 +469,13 @@ export function App({
   const hiddenMessageCount = Math.max(0, displayedChatMessages.length - visibleMessageCount);
   const visibleChatMessages = useMemo(() => hiddenMessageCount ? displayedChatMessages.slice(hiddenMessageCount) : displayedChatMessages,
     [displayedChatMessages, hiddenMessageCount]);
-  const latestAgent = useMemo(() => {
+  const latestAssistant = useMemo(() => {
     for (let i = chatMessages.length - 1; i >= 0; i--) {
       const message = chatMessages[i];
-      if (message.role === "assistant" && message.payload?.agent) return message.payload.agent;
+      if (message.role === "assistant" && message.payload?.agent) return message;
     }
   }, [chatMessages]);
+  const latestAgent = useAssistantActivity(latestAssistant);
   const waitingForUser = latestAgent?.status === "waiting_user";
 
   async function refreshAttachmentConfig() {

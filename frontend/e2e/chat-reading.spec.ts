@@ -52,15 +52,21 @@ for (const width of [1280, 390]) {
     const thread = page.locator(".chat-thread");
     for (let count = 24; count <= 60; count += 12) {
       await thread.locator(".load-history-button").click();
-      await expect(thread.locator(".message")).toHaveCount(count);
+      await expect(thread.locator(".chat-thread-content")).toHaveAttribute("data-message-count", String(count));
+      if (count === 24) await expect(thread.locator(".message")).toHaveCount(count);
+      if (count > 24) await expect.poll(() => thread.locator(".message").count()).toBeLessThan(30);
     }
     await expect.poll(() => thread.locator(".history-text").count()).toBeGreaterThan(0);
     const target = thread.locator('[data-message-id="15"]');
-    await target.evaluate(el => el.scrollIntoView({ block: "center" }));
+    await page.keyboard.press("Control+f");
+    await page.getByLabel("在当前对话中查找").fill("规划第 14 天");
+    await expect(target).toBeInViewport();
+    await page.keyboard.press("Escape");
     await expect(target).toBeInViewport();
     await expect(thread.locator('[data-message-id="16"] .chat-code-block')).toHaveCount(1);
     await page.reload();
-    await expect(thread.locator(".message")).toHaveCount(60);
+    await expect(thread.locator(".chat-thread-content")).toHaveAttribute("data-message-count", "60");
+    await expect.poll(() => thread.locator(".message").count()).toBeLessThan(30);
     await expect(target).toBeInViewport();
     await page.keyboard.press("Control+f");
     await page.getByLabel("在当前对话中查找").fill("景点编号 52");
