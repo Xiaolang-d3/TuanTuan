@@ -58,3 +58,21 @@ it("renders outline entries for tall structured replies and scrolls smoothly on 
   expect(ticks[1]).toHaveClass("is-active");
   expect(ticks[0]).not.toHaveClass("is-active");
 });
+
+it("列出历史问题、图片节点并按需加载更早消息", () => {
+  const viewport = document.createElement("div");
+  const content = document.createElement("div");
+  content.innerHTML = [
+    '<div class="message user"><p class="message-dialog">项目目标</p></div><div class="message assistant"></div>',
+    '<div class="message user"><p class="message-dialog">画一张图</p></div><div class="message assistant" data-turn-kind="图片"></div>'
+  ].join("");
+  const target = content.querySelectorAll<HTMLElement>(".message.user")[1];
+  target.scrollIntoView = vi.fn();
+  const more = vi.fn();
+  render(<ChatOutlineNav viewportRef={{ current: viewport }} contentRef={{ current: content }}
+    messageCount={4} busy={false} onLoadMore={more} />);
+  fireEvent.click(screen.getByRole("button", { name: "加载更早的提问" }));
+  expect(more).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "图片 · 画一张图" }));
+  expect(target.scrollIntoView).toHaveBeenCalledOnce();
+});

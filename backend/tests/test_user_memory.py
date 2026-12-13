@@ -449,6 +449,11 @@ def test_context_injects_matching_memory_and_rules() -> None:
         )
         assert len(messages) == 1
         assert messages[0].role == "system"
+        assert len(set(messages[0].memory_ids)) == 2
+        first, second = messages[0].memory_ids
+        filtered = context.memory_context_messages("我住在杭州，今天想喝咖啡", db_path=path, excluded_memories=(first,))
+        assert filtered[0].memory_ids == [second]
+        assert "回答时保持简洁" in filtered[0].content
         content = messages[0].content
         assert "[记忆] 用户住在杭州" in content
         assert "[记忆] 用户喜欢喝咖啡" in content

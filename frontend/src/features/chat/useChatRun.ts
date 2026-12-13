@@ -4,7 +4,7 @@ import { createApiClient, fetchWithTimeout } from "../../api/client";
 import { sessionHeaders } from "../../api/sessionHeaders";
 import { createClientId } from "../../api/clientId";
 import { interruptedRunRetryDraft, type DurableAgentRunSummary } from "../../durable-agent-run";
-import type { AgentRunResult, ChatAttachment, ChatMessage, ChatRetryDraft, RunProgress, WebSearchSourcePreference, WebSearchTopic } from "../../features/chat/types";
+import type { ChatContextOptions, AgentRunResult, ChatAttachment, ChatMessage, ChatRetryDraft, RunProgress, WebSearchSourcePreference, WebSearchTopic } from "../../features/chat/types";
 import { webSearchOptionsFromMessage, webSearchConfigurationIssue } from "./webSearchOptions";
 import { chatAttachmentKind } from "./attachment-formats";
 import type { AgentCapabilities } from "../../types";
@@ -93,6 +93,11 @@ function applyPendingDeltas(
 type Options = { apiBase: string; accessToken: string; fetchJson: ReturnType<typeof createApiClient>; currentConversationId: number | null; currentConversationIdRef: RefObject<number | null>; modelProfileId?: string | null; preserveSendErrorOnConversationChange?: boolean; setErrorMessage: (message: string) => void; setNoticeMessage: (message: string) => void; refreshConversations: () => Promise<unknown>; onLibraryChanged: () => Promise<void> };
 
 export function useChatRun({ apiBase, accessToken, fetchJson, currentConversationId, currentConversationIdRef, modelProfileId, selectedSkillId, webSearchEnabled = false, preserveSendErrorOnConversationChange = false, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged }: Options & { selectedSkillId?: string | null; webSearchEnabled?: boolean }) {
+  const [preferences, setPreferences] = useState<Record<number, ChatContextOptions>>({});
+  const contextOptions = currentConversationId ? preferences[currentConversationId] : undefined;
+  const onContextChange = (options: ChatContextOptions) => {
+    if (currentConversationId) setPreferences(current => ({ ...current, [currentConversationId]: options }));
+  };
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
 
   const [chatBusy, setChatBusy] = useState(false);
@@ -119,16 +124,20 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
   const rafIdRef = useRef<number | null>(null);
   const activeAssistantIdRef = useRef<number | null>(null);
 
-  function flushPendingDeltas(apply = false) {
+  function flushPendingDeltas(apply = false, smooth = false) {
     if (rafIdRef.current !== null) {
       window.cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = null;
     }
-    const textDelta = pendingTextDeltaRef.current;
+    const pending = pendingTextDeltaRef.current;
+    // 大块输出分帧更新，按剩余量逐帧追赶。不要切断 UTF-16 代理对。
+    const end = Math.max(48, Math.ceil(pending.length / 6));
+    const textDelta = smooth && pending.length > end && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+      ? pending.slice(0, end + (/[\uD800-\uDBFF]/.test(pending[end - 1]) ? 1 : 0)) : pending;
     const reasoningEntries = pendingReasoningRef.current.size
       ? [...pendingReasoningRef.current.entries()]
       : [];
-    pendingTextDeltaRef.current = "";
+    pendingTextDeltaRef.current = pending.slice(textDelta.length);
     pendingReasoningRef.current.clear();
     const assistantId = activeAssistantIdRef.current;
     if (!apply || assistantId === null || (!textDelta && !reasoningEntries.length)) return;
@@ -313,7 +322,8 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
           pendingReasoningRef.current.clear();
           return;
         }
-        flushPendingDeltas(true);
+        flushPendingDeltas(true, true);
+        if (pendingTextDeltaRef.current) scheduleDeltaFlush();
       });
     };
 
@@ -537,6 +547,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
           tools: [],
           context: [],
           forwardedProps: { conversationId, modelProfileId: selectedModelProfileId, client: "tuantuan-web", attachmentIds, visionAttachmentIds,
+            ...(preferences[conversationId] ? { contextOptions: preferences[conversationId] } : {}),
             ...(selectedSkillId === undefined ? {} : { skillId: selectedSkillId }),
             webSearch,
             ...(webSearchTopic === undefined ? {} : { webSearchTopic }),
@@ -674,5 +685,5 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     activeAssistantIdRef.current = null;
     chatAgentRef.current?.abortRun();
   }, []);
-  return { chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, setSendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, setTaskCancelBusy, chatAttachmentBusy, setChatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, stopChatGeneration, rewindChatToUserMessage, editChatMessage, regenerateChatMessage, deleteChatTurn, cancelCurrentTask };
+  return { contextOptions, onContextChange, chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, setSendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, setTaskCancelBusy, chatAttachmentBusy, setChatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, stopChatGeneration, rewindChatToUserMessage, editChatMessage, regenerateChatMessage, deleteChatTurn, cancelCurrentTask };
 }

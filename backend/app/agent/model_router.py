@@ -227,6 +227,11 @@ class ModelRouter:
         self._providers = dict(providers)
         self._strict = strict_capabilities
 
+    @property
+    def execution_context_limit(self) -> int | None:
+        """返回执行模型配置的上下文上限，未配置时返回 None。"""
+        return self._connections["execute"].get("context_limit")
+
     def select(self, stage: str, request: ModelRequest, *, streaming: bool = False) -> tuple[Any, dict[str, Any]]:
         provider, selection, _ = self._select(stage, request, streaming=streaming, compact=False)
         return provider, selection

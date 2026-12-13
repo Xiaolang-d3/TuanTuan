@@ -1,6 +1,7 @@
+import { WorkbenchContext, fingerprint } from "./workbench";
 import { Children, createContext, isValidElement, memo, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, ChevronRight, ChevronUp, Code2, Copy, Download, ExternalLink, Eye, GitCompareArrows, WrapText } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ChevronUp, Code2, Copy, Download, ExternalLink, Eye, GitCompareArrows, WrapText, PanelRightOpen } from "lucide-react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { webSourceLabel } from "./webSourceLabel";
@@ -369,7 +370,8 @@ function diffLineKinds(lines: string[], language: string): (DiffLineKind | undef
   });
 }
 
-function buildSandboxSrcDoc(source: string, lang: string): string {
+/** 将网页或 SVG 源码包装为隔离预览的页面内容。 */
+export function buildSandboxSrcDoc(source: string, lang: string): string {
   if (lang === "svg") {
     return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:12px;min-height:100%;box-sizing:border-box;display:grid;place-items:center;background:#fff;}svg{max-width:100%;height:auto;}</style></head><body>${source}</body></html>`;
   }
@@ -379,13 +381,18 @@ function buildSandboxSrcDoc(source: string, lang: string): string {
 
 function MarkdownPreRenderer({
   children,
-  node: _node,
+  node,
   ...props
 }: ComponentPropsWithoutRef<"pre"> & ExtraProps) {
+  const openDesk = useContext(WorkbenchContext);
   const renderedChildren = Children.toArray(children);
   const child = renderedChildren.length === 1 && isValidElement<{ className?: string; children?: ReactNode }>(renderedChildren[0])
     ? renderedChildren[0]
     : null;
+  const code = node?.children[0];
+  const meta = code?.type === "element" ? code.data?.meta : undefined;
+  // 只读取围栏明确给出的文件名，不从代码内容猜测。
+  const filename = typeof meta === "string" ? meta.match(/(?:^|\s)filename=["']?([^"'\s]+)/)?.[1] : undefined;
   const richBlock = RICH_CODE_LANGUAGES.has(codeLanguage(child?.props.className));
   const source = childrenToText(child?.props.children ?? children);
   const language = child?.props.className?.match(/language-([^\s]+)/)?.[1] ?? "代码";
@@ -428,6 +435,7 @@ function MarkdownPreRenderer({
   if (streaming) {
     return <div className="chat-code-block">
       <div className="chat-code-toolbar">
+        {filename && <strong className="code-filename">{filename}</strong>}
         <span className="chat-code-language"><Code2 size={15} aria-hidden="true" />{language}</span>
         <div className="chat-code-actions">
           <button type="button" disabled onClick={() => downloadText(source, codeFilename(language), "text/plain")}><Download size={14} aria-hidden="true" />下载代码</button>
@@ -450,6 +458,7 @@ function MarkdownPreRenderer({
   const long = lines.length > 24;
   return <div className={`chat-code-block${showPreview ? " is-previewing" : ""}`}>
     <div className="chat-code-toolbar">
+      {filename && <strong className="code-filename">{filename}</strong>}
       <span className="chat-code-language">{kinds.length ? <GitCompareArrows size={15} aria-hidden="true" /> : <Code2 size={15} aria-hidden="true" />}{language === "代码" && kinds.length ? "diff" : language}</span>
       <div className="chat-code-actions">
         {isPreviewable ? (
@@ -464,6 +473,10 @@ function MarkdownPreRenderer({
             <span>{wrapped ? "取消换行" : "自动换行"}</span>
           </button>
         ) : null}
+        {openDesk && !streaming && <button type="button" aria-label="分屏编辑代码" onClick={e => openDesk({
+          id: "code-" + e.currentTarget.closest(".message")?.getAttribute("data-message-id") + fingerprint(source),
+          title: filename?.split(/[\\/]/).pop() || (language === "svg" ? "代码.svg" : codeFilename(language)), language, kind: "code", text: source
+        })}><PanelRightOpen size={14} />编辑</button>}
         <button type="button" disabled={streaming} onClick={() => downloadText(source, codeFilename(language), "text/plain")}><Download size={14} aria-hidden="true" />下载代码</button>
         <button type="button" onClick={() => void copyCode()}>{copyFeedback === "已复制" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}{copyFeedback || "复制"}</button>
       </div>
@@ -525,6 +538,9 @@ function MarkdownTableRenderer({ node: _node, ...props }: ComponentPropsWithoutR
 }
 
 const MARKDOWN_COMPONENTS: Components = {
+  blockquote: ({ node: _node, children, ...props }) => (
+    <blockquote {...props} className={/^核心结论/.test(childrenToText(children).trim()) ? "answer-takeaway" : undefined}>{children}</blockquote>
+  ),
   p: ({ node: _node, children, ...props }) => (
     <p {...props}>
       {/* 翻译工具可能替换文本节点。段落更新时让 React 移除外层元素。 */}
@@ -542,12 +558,12 @@ const MARKDOWN_COMPONENTS: Components = {
 function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   const [failed, setFailed] = useState(false);
   const [localUrl, setLocalUrl] = useState("");
-  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
   const { imageLoader, allowRemoteImages = true } = useContext(MarkdownRenderContext);
   const local = Boolean(src && /^(?:assets|resources)\/[a-f0-9]{32}\.(png|jpg|webp)$/.test(src));
   useEffect(() => {
     setFailed(false);
-    setLightboxOpen(false);
+    setTrigger(null);
   }, [src]);
   useEffect(() => {
     setLocalUrl("");
@@ -565,10 +581,10 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
     if (!localUrl) return <span role="status">正在读取图片…</span>;
     return (
       <>
-        <button type="button" className="chat-markdown-image" title="点击放大预览" onClick={() => setLightboxOpen(true)}>
+        <button type="button" className="chat-markdown-image" title="点击放大预览" onClick={event => setTrigger(event.currentTarget)}>
           <img src={localUrl} alt={alt || "生成图片"} />
         </button>
-        {lightboxOpen ? <MarkdownImageLightbox src={localUrl} alt={alt || "生成图片"} onClose={() => setLightboxOpen(false)} /> : null}
+        {trigger ? <MarkdownImageLightbox trigger={trigger} onClose={() => setTrigger(null)} /> : null}
       </>
     );
   }
@@ -583,10 +599,10 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   }
   return (
     <>
-      <button type="button" className="chat-markdown-image" title="点击放大预览" onClick={() => setLightboxOpen(true)}>
+      <button type="button" className="chat-markdown-image" title="点击放大预览" onClick={event => setTrigger(event.currentTarget)}>
         <img src={src} alt={alt || "图片"} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
       </button>
-      {lightboxOpen ? <MarkdownImageLightbox src={src} alt={alt || "图片"} onClose={() => setLightboxOpen(false)} /> : null}
+      {trigger ? <MarkdownImageLightbox trigger={trigger} onClose={() => setTrigger(null)} /> : null}
     </>
   );
 }

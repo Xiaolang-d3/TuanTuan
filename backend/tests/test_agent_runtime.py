@@ -174,6 +174,36 @@ def runtime_for(model, *handlers, max_rounds: int = 5) -> AgentRuntime:
     )
 
 
+def test_answer_context_tracks_input_without_persisting_memory_text():
+    from app.domain.agent import ModelUsage
+
+    model = ScriptedModel([ModelResponse(content="回答", usage=ModelUsage(input_tokens=123))])
+    memory = AgentMessage(role="system", content="仅供本轮参考", memory_ids=[42])
+    async def run_in_child_task(operation, run_id):
+        return await asyncio.create_task(operation)
+
+    runtime = runtime_for(model)
+    with patch("app.agent.memory.context.memory_context_messages", return_value=[memory]), patch.object(
+        runtime, "_await_with_cancellation", run_in_child_task,
+    ):
+        result = asyncio.run(runtime.run("你好", history=[
+            AgentMessage(role="user", content="早安"), AgentMessage(role="assistant", content="早上好"),
+        ]))
+    assert result.answer_context.model_dump() == {
+        "input_tokens": 123, "context_limit": None, "history_count": 2, "memory_ids": [42],
+    }
+    assert "memory_ids" not in memory.model_dump()
+    assert memory.content not in result.model_dump_json()
+
+
+def test_pause_memory_does_not_start_retrieval():
+    model = ScriptedModel([ModelResponse(content="回答")])
+    with patch("app.agent.memory.context.memory_context_messages") as retrieve:
+        result = asyncio.run(runtime_for(model).run("你好", pause_memory=True))
+    retrieve.assert_not_called()
+    assert result.answer_context.memory_ids == []
+
+
 class CurrentRoutePolicyTest(unittest.TestCase):
     def test_five_routes_expose_only_current_tools(self) -> None:
         available = {

@@ -1323,6 +1323,44 @@ describe("ChatWorkspace", () => {
     expect(screen.getByRole("textbox", { name: "输入消息" })).toHaveValue("离开工作区再回来");
   });
 
+  it("opens rename for the displayed conversation from its title", () => {
+    const props = renderChat([message], { density: "page" });
+    fireEvent.click(screen.getByRole("button", { name: "重命名对话：" + conversation.title }));
+    expect(props.onRenameConversation).toHaveBeenCalledWith(conversation);
+  });
+
+  it("recalls only the latest submitted question into an empty composer", () => {
+    const props = renderChat([message, assistantMessage("答复"), { ...message, id: 13, content: "下一问" }]);
+    const input = screen.getByRole("textbox", { name: "输入消息" });
+    fireEvent.keyDown(input, { key: "ArrowUp", isComposing: true });
+    fireEvent.keyDown(input, { key: "ArrowUp", shiftKey: true });
+    expect(input).toHaveValue("");
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(input).toHaveValue("下一问");
+    fireEvent.change(input, { target: { value: "我的草稿" } });
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(input).toHaveValue("我的草稿");
+    expect(props.onSend).not.toHaveBeenCalled();
+  });
+
+  it("does not recall a question during generation", () => {
+    renderChat([message], { chatBusy: true });
+    const input = screen.getByRole("textbox", { name: "输入消息" });
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(input).toHaveValue("");
+  });
+
+  it("shows the file hint only for files and clears it on exit", () => {
+    renderChat();
+    const input = screen.getByRole("textbox", { name: "输入消息" });
+    fireEvent.dragOver(input, { dataTransfer: { types: ["text/plain"] } });
+    expect(screen.queryByText("松开添加图片或文档")).toBeNull();
+    fireEvent.dragEnter(input, { dataTransfer: { types: ["Files"] } });
+    expect(screen.getByText("松开添加图片或文档")).toBeVisible();
+    fireEvent.dragLeave(input);
+    expect(screen.queryByText("松开添加图片或文档")).toBeNull();
+  });
+
   it("grows and shrinks the editor, scrolls tall content, and preserves long code input", async () => {
     renderChat();
     const input = screen.getByRole("textbox", { name: "输入消息" });
@@ -2667,4 +2705,130 @@ it("supports global shortcuts, thread search bar, and shortcut cheatsheet modal"
   view.rerender(<ChatWorkspace {...props} chatBusy />);
   fireEvent.keyDown(window, { key: "Escape" });
   expect(props.onStop).toHaveBeenCalledTimes(1);
+});
+
+const followUpAnswer = "产品方案\n\n~~~choices\n" + JSON.stringify({
+  title: "接下来可以", items: ["估算开发成本", "比较落地方案", "估算开发成本"]
+}) + "\n~~~";
+
+it("仅最新回答提供去重的追问，保留草稿且不自动发送", async () => {
+  const chat = renderChat([message, assistantMessage(followUpAnswer), { ...message, id: 13 }, assistantMessage(followUpAnswer, 14)]);
+  const input = screen.getByLabelText("输入消息");
+  fireEvent.change(input, { target: { value: "补充要求" } });
+  fireEvent.click(screen.getByRole("button", { name: "估算开发成本" }));
+  await waitFor(() => expect(input).toHaveValue("补充要求\n估算开发成本"));
+  expect(input).toHaveFocus();
+  expect(chat.onSend).not.toHaveBeenCalled();
+});
+
+it("生成中隐藏后续建议", () => {
+  renderChat([message, assistantMessage(followUpAnswer)], { chatBusy: true });
+  expect(screen.queryByRole("button", { name: "估算开发成本" })).toBeNull();
+});
+
+it("沉浸阅读保留 Markdown，字号可调整且 Esc 退出", async () => {
+  renderChat([message, assistantMessage("## 项目方案\n正文")]);
+  fireEvent.click(screen.getByRole("button", { name: "沉浸阅读" }));
+  const dialog = await screen.findByRole("dialog", { name: "沉浸阅读" });
+  expect(within(dialog).getByRole("heading", { name: "项目方案" })).toBeVisible();
+  fireEvent.click(within(dialog).getByLabelText("增大字号"));
+  expect(within(dialog).getByRole("article")).toHaveStyle({ fontSize: "20px" });
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "沉浸阅读" })).toBeNull());
+  expect(screen.getByRole("heading", { name: "项目方案" })).toBeVisible();
+});
+
+it("上下文仅展示服务端记录的占用，接近上限时给出提示", async () => {
+  const agent: AgentRunResult = {
+    status: "done", events: [], rounds: 1, provider: "test", platform: "test",
+    answer_context: { input_tokens: 900, context_limit: 1000, history_count: 6, memory_ids: [7] }
+  };
+  renderChat([message, { ...assistantMessage("回答"), payload: { agent } }]);
+  fireEvent.click(screen.getByLabelText("查看回答上下文"));
+  const panel = await screen.findByRole("dialog", { name: "回答上下文" });
+  expect(panel).toHaveTextContent("90%");
+  expect(panel).toHaveTextContent("可压缩历史消息 · 6");
+  expect(panel).toHaveTextContent("相关记忆 · 1");
+  expect(panel).toHaveTextContent("已接近上下文上限");
+});
+
+it("切换会话后清除上一条回答的阅读视图和追问", async () => {
+  const chat = renderChat([message, assistantMessage(followUpAnswer)]);
+  fireEvent.click(screen.getByRole("button", { name: "沉浸阅读" }));
+  await screen.findByRole("dialog", { name: "沉浸阅读" });
+  chat.view.rerender(<ChatWorkspace {...chat} currentConversationId={99} messages={[{ ...message, id: 98 }, assistantMessage("其他回答", 99)]} />);
+  expect(screen.queryByRole("dialog", { name: "沉浸阅读" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "估算开发成本" })).toBeNull();
+  expect(await screen.findByText("其他回答")).toBeVisible();
+});
+
+it("未上报用量时不推算占比，也不展示不完整的建议", async () => {
+  const agent: AgentRunResult = { status: "done", events: [], rounds: 1, provider: "test", platform: "test" };
+  renderChat([message, { ...assistantMessage('正文\n\n~~~choices\n{"title":"接下来可以","items":[\n~~~'), payload: { agent } }]);
+  expect(screen.queryByText("暂时无法显示快捷选项")).toBeNull();
+  fireEvent.click(screen.getByLabelText("查看回答上下文"));
+  const panel = await screen.findByRole("dialog", { name: "回答上下文" });
+  expect(panel).toHaveTextContent("未知 / 上限未知");
+  expect(panel).not.toHaveTextContent("%");
+});
+
+it("可切换与隐藏建议，快捷键仅发送一次", () => {
+  const chat = renderChat([message, assistantMessage(followUpAnswer)]);
+  expect(document.querySelector(".chat-composer")).toHaveAttribute("data-glow", "idle");
+  fireEvent.click(screen.getByLabelText("换一组建议"));
+  fireEvent.click(screen.getByLabelText("隐藏追问建议"));
+  expect(screen.queryByLabelText("换一组建议")).toBeNull();
+  fireEvent.click(screen.getByText("显示追问建议"));
+  const button = screen.getByRole("button", { name: "分析可行性与风险：估算开发成本" });
+  fireEvent.keyDown(button, { key: "Enter", ctrlKey: true });
+  fireEvent.keyDown(button, { key: "Enter", ctrlKey: true, repeat: true });
+  expect(chat.onSend).toHaveBeenCalledTimes(1);
+  expect(chat.onSend).toHaveBeenCalledWith("分析可行性与风险：估算开发成本", [], [], false);
+});
+
+it("生成期间可以排队并撤回到草稿，不打断本轮", () => {
+  const chat = renderChat([message], { chatBusy: true });
+  const input = screen.getByLabelText("输入消息");
+  fireEvent.change(input, { target: { value: "追加一张表" } });
+  fireEvent.click(screen.getByLabelText("加入发送队列"));
+  expect(input).toHaveValue("");
+  fireEvent.click(within(screen.getByLabelText("待发消息")).getByText("编辑"));
+  expect(input).toHaveValue("追加一张表");
+  expect(chat.onSend).not.toHaveBeenCalled();
+});
+
+it("仅成功结束后发送排队文字，保留另写的草稿", async () => {
+  const agent: AgentRunResult = { status: "done", events: [], rounds: 1, provider: "test", platform: "test" };
+  const chat = renderChat([message], { chatBusy: true });
+  chat.onSend.mockResolvedValue(undefined);
+  const input = screen.getByLabelText("输入消息");
+  fireEvent.change(input, { target: { value: "继续对比" } });
+  fireEvent.click(screen.getByLabelText("加入发送队列"));
+  fireEvent.change(input, { target: { value: "稍后再发" } });
+  chat.view.rerender(<ChatWorkspace {...chat} chatBusy={false} latestAgent={agent} messages={[message, { ...assistantMessage("完成"), payload: { agent } }]} />);
+  await waitFor(() => expect(chat.onSend).toHaveBeenCalledWith("继续对比", [], [], false));
+  expect(input).toHaveValue("稍后再发");
+  expect(chat.onSend).toHaveBeenCalledTimes(1);
+});
+
+it("取消排队可以撤销，生成失败不会自动发送", () => {
+  const chat = renderChat([message], { chatBusy: true });
+  fireEvent.change(screen.getByLabelText("输入消息"), { target: { value: "补充数据" } });
+  fireEvent.click(screen.getByLabelText("加入发送队列"));
+  fireEvent.click(screen.getByText("取消排队"));
+  fireEvent.click(screen.getByText("撤销"));
+  chat.view.rerender(<ChatWorkspace {...chat} chatBusy={false} sendError="连接中断" />);
+  expect(screen.getByLabelText("待发消息")).toHaveTextContent("补充数据");
+  expect(chat.onSend).not.toHaveBeenCalled();
+});
+
+it("切换对话不会将待发文字带入新会话", () => {
+  const chat = renderChat([message], { chatBusy: true });
+  fireEvent.change(screen.getByLabelText("输入消息"), { target: { value: "原会话排队问题" } });
+  fireEvent.click(screen.getByLabelText("加入发送队列"));
+  const agent: AgentRunResult = { status: "done", events: [], rounds: 1, provider: "test", platform: "test" };
+  chat.view.rerender(<ChatWorkspace {...chat} currentConversationId={71} chatBusy={false}
+    messages={[message, { ...assistantMessage("另一个会话"), payload: { agent } }]} />);
+  expect(chat.onSend).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText("待发消息")).toBeNull();
 });

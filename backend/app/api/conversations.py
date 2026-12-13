@@ -54,13 +54,14 @@ def conversations_fork(
     if not is_kernel_available(payload.kernel):
         raise HTTPException(status_code=400, detail="所选内核当前不可用")
     active_run = AgentRunStore().latest_for_conversation(conversation_id)
-    exclude_from_message_id = None
+    exclude_from_message_id = payload.before_message_id
     if (
         active_run is not None
         and active_run.get("status") not in TERMINAL_RUN_STATUSES
         and active_run.get("user_message_id")
     ):
-        exclude_from_message_id = int(active_run["user_message_id"])
+        active_id = int(active_run["user_message_id"])
+        exclude_from_message_id = min(active_id, exclude_from_message_id or active_id)
     try:
         return fork_conversation(
             conversation_id,

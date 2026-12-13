@@ -44,6 +44,12 @@ export type RunProgress = {
 };
 
 export type AgentRunResult = {
+  answer_context?: {
+    input_tokens: number | null;
+    context_limit: number | null;
+    history_count: number;
+    memory_ids: number[];
+  } | null;
   progress?: RunProgress;
   evidence?: import("./local-evidence").LocalEvidence[];
   citations?: Array<{ citation_id: string; status: "verified" | "unverified" }>;
@@ -205,7 +211,25 @@ export type ServiceModelCatalog = {
   discoveredAt?: string;
 };
 
+/** 按会话管理发送给本地内核的历史和记忆偏好。 */
+export type ChatContextOptions = {
+  pause_memory: boolean;
+  compact: boolean;
+  pinned_turns?: number[];
+  excluded_memories?: number[];
+  excluded_turns: number[];
+  excluded_attachments: string[];
+};
+
 export type ChatWorkspaceProps = ResultServices & {
+  readingScope?: string;
+  revisions?: import("./AnswerVersions").RevisionActions;
+  libraryReferences?: { id: number; title: string }[];
+  loadReference?: (id: number) => Promise<string>;
+  otherConversations?: { id: number; title: string }[];
+  contextOptions?: ChatContextOptions;
+  onContextChange?: (options: ChatContextOptions) => void;
+  onLoadMemory?: () => Promise<import("../../types").MemoryOverview>;
   workspaceActions?: ReactNode;
   imageProposals?: ChatImageProposalServices;
   documentReviewService?: import("./document-review-service").DocumentReviewService;

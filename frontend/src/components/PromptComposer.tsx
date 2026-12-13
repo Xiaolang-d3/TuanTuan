@@ -93,6 +93,12 @@ export type PromptComposerProps = {
   extraTools?: ReactNode;
   webSearch?: PromptComposerWebSearch;
   modelPicker?: ReactNode;
+  expanded?: boolean;
+  inputMenu?: ReactNode;
+  actionTools?: ReactNode;
+  dropHint?: string;
+  convertLongPaste?: boolean;
+  onInputKeyDownCapture?: React.KeyboardEventHandler<HTMLTextAreaElement>;
   voice?: PromptComposerVoice;
   submit: PromptComposerSubmit;
   keepHintVisible?: boolean;
@@ -124,7 +130,7 @@ export function PromptComposer({
   leadingTools,
   extraTools,
   webSearch,
-  modelPicker,
+  modelPicker, expanded, inputMenu, actionTools, dropHint, convertLongPaste, onInputKeyDownCapture,
   voice,
   submit,
   keepHintVisible = false,
@@ -195,7 +201,7 @@ export function PromptComposer({
 
   useLayoutEffect(() => {
     scheduleResize();
-  }, [value, scheduleResize]);
+  }, [value, expanded, scheduleResize]);
 
   function applySlashTemplate(template: string) {
     onChange(template);
@@ -253,19 +259,27 @@ export function PromptComposer({
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
     if (!onSelectFiles || dropDisabled) return;
     const supported = extractSupportedClipboardFiles(Array.from(event.clipboardData?.files ?? []));
+    if (!supported.length && convertLongPaste && !event.clipboardData.files?.length) {
+      const text = event.clipboardData.getData?.("text/plain");
+      if (text && text.length >= 4000) {
+        event.preventDefault();
+        onSelectFiles([new File([text], "粘贴文本.txt", { type: "text/plain" })]);
+      }
+      return;
+    }
     if (!supported.length) return;
     event.preventDefault();
     onSelectFiles(supported);
   }
 
   function handleDragOver(event: DragEvent<HTMLDivElement>) {
-    if (!onSelectFiles) return;
+    if (!onSelectFiles || (dropHint && !Array.from(event.dataTransfer?.types ?? []).includes("Files"))) return;
     event.preventDefault();
     if (!dropDisabled) setIsDragging(true);
   }
 
   function handleDragLeave(event: DragEvent<HTMLDivElement>) {
-    if (event.currentTarget === event.target) setIsDragging(false);
+    if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setIsDragging(false);
   }
 
   function handleDrop(event: DragEvent<HTMLDivElement>) {
@@ -310,6 +324,7 @@ export function PromptComposer({
         {extraTools}
       </div>
       <div className="creation-entry-actions">
+        {actionTools}
         {modelPicker && <div className="creation-entry-model">{modelPicker}</div>}
         {voice ? (
           <button
@@ -362,7 +377,7 @@ export function PromptComposer({
         )}
       </div>
     </div>
-  ), [leadingTools, hasFileAction, attachmentDisabled, resolvedFileInputRef, webSearch, webSearchActive, extraTools, modelPicker, voice, submit]);
+  ), [leadingTools, hasFileAction, attachmentDisabled, resolvedFileInputRef, webSearch, webSearchActive, extraTools, actionTools, modelPicker, voice, submit]);
 
   const hintBar = (
     <div className={`composer-input-hint${showHint ? " is-active" : ""}`} aria-hidden={!showHint}>
@@ -407,6 +422,7 @@ export function PromptComposer({
       )}
       {headerInside ? null : header}
       <div className="composer-slash-anchor" data-slash-placement={slashPlacement}>
+        {inputMenu}
         {slashOpen ? (
           <ComposerSlashMenu
             commands={matchedSlashCommands}
@@ -438,11 +454,13 @@ export function PromptComposer({
             placeholder={placeholder}
             onChange={(event) => onChange(event.target.value)}
             onBlur={onInputBlur}
+            onKeyDownCapture={onInputKeyDownCapture}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
           />
           {children}
           {toolbar}
+          {showDragging && dropHint && <div className="composer-drop-hint" aria-live="polite">{dropHint}</div>}
         </form>
       </div>
       <span id={resolvedHintId} className="sr-only">
@@ -457,7 +475,7 @@ export function PromptComposer({
           {hintBar}
         </div>
       ) : hintBar}
-      {showDragging ? <div className="composer-drop-hint" aria-live="polite">松开即可添加图片或文档</div> : null}
+      {showDragging && !dropHint ? <div className="composer-drop-hint" aria-live="polite">松开即可添加图片或文档</div> : null}
     </div>
   );
 }

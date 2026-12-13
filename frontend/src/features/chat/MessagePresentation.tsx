@@ -1,3 +1,5 @@
+import { WorkbenchContext, documentItem } from "./workbench";
+import { AnswerVersions, RevisionContext } from "./AnswerVersions";
 import "./run-process.css";
 import "./research-sources.css";
 import { WebAnswerLinks, citedWebLinks } from "./WebAnswerLinks";
@@ -21,7 +23,12 @@ import { formatRichBlocksForCopy } from "./rich-copy";
 import { SelectionQuoteToolbar, type SelectionAnchorRect } from "./SelectionQuoteToolbar";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { ActionBarPrimitive, ComposerPrimitive, MessagePrimitive, type AppendMessage, type ThreadPrimitive } from "@assistant-ui/react";
-import { ArrowUp, BookOpen, Check, CheckCircle2, ChevronRight, Circle, CircleAlert, CircleHelp, Copy, FolderPlus, LoaderCircle, Minus, Pencil, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { ArrowUp, BookOpen, Check, CheckCircle2, ChevronRight, Circle, CircleAlert, CircleHelp, Copy, FolderPlus, LoaderCircle, Minus, Pencil, RefreshCw, Search, Trash2, X, PanelRightOpen } from "lucide-react";
+import { FollowUpContext } from "../../components/ChatWorkspaceChoices";
+import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "../../components/ui/Dialog";
+import { readStorageItem, writeStorageItem } from "../../storage";
+import { BookMarked, List, SlidersHorizontal, Star } from "lucide-react";
+import "./chat-reading.css";
 import "./approval-card.css";
 
 function resultOnlyContent(content: string, hasThoughtSummary: boolean): string {
@@ -94,7 +101,10 @@ type ResearchPanelActions = {
 };
 
 export const ResearchPanelActionsContext = createContext<ResearchPanelActions | null>(null);
-export const QuoteSelectionContext = createContext<((quote: string) => void) | null>(null);
+/** 每个账号和会话使用独立的本地阅读位置及收藏记录。 */
+export const ReadingScope = createContext("local");
+/** 引用选区，按需附加用户选择的编辑指令。 */
+export const QuoteSelectionContext = createContext<((quote: string, action?: string) => void) | null>(null);
 export const DeleteTurnContext = createContext<((userMessageId: number) => Promise<void>) | null>(null);
 
 /** 渲染历史消息的行内编辑框，使用当前消息的编辑会话处理取消与发送。 */
@@ -445,6 +455,8 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
       <TraceCollapsible open={expanded} onOpenChange={open => setDisclosure(open ? phase : null)}>
         <div className="run-trace-summary">
           <RunTraceLine title={title} status={status} elapsed={elapsed} summary />
+          {streaming && <LiveDuration />}
+          {steps.length > 0 && <small className="step-meter">步骤 {steps.filter(step => step.status === "done").length} / {steps.length}</small>}
           {hasDetails && <TraceCollapsibleTrigger aria-label={`${expanded ? "收起" : "展开"}思考与执行过程`} />}
         </div>
         {hasDetails && <TraceCollapsibleContent>
@@ -716,8 +728,160 @@ function areChatTurnPropsEqual(prev: ChatTurnProps, next: ChatTurnProps): boolea
   return true;
 }
 
+function AnswerReader({ id, content, sources, evidence, onOpenSource, assets }: {
+  id: number;
+  assets: ChatAttachment[];
+  content: string;
+  sources: WebSource[];
+  evidence: LocalEvidence[];
+  onOpenSource: (index: number) => void;
+}) {
+  const scope = useContext(ReadingScope);
+  const quote = useContext(QuoteSelectionContext);
+  const preferences = "tuantuan-reading-settings:" + scope;
+  const key = "tuantuan-reader:" + scope + ":" + id;
+  const [size, setSize] = useState(18);
+  const [line, setLine] = useState(1.9);
+  const [width, setWidth] = useState(42);
+  const [theme, setTheme] = useState("auto");
+  const [open, setOpen] = useState(false);
+  const [panel, setPanel] = useState<"outline" | "settings" | "saved" | null>(null);
+  const [headings, setHeadings] = useState<HTMLElement[]>([]);
+  const [selected, setSelected] = useState("");
+  const [saved, setSaved] = useState<string[]>([]);
+  const [progress, setProgress] = useState(0);
+  const [root, setRoot] = useState<HTMLElement | null>(null);
+  const [storageError, setStorageError] = useState(false);
+
+  useLayoutEffect(() => {
+    if (!open || !root) return;
+    const text = root.querySelector(".message-markdown");
+    setHeadings(Array.from(root.querySelectorAll<HTMLElement>("h1,h2,h3")));
+    setSaved(readStorageItem(key + ":clips")?.split("\u0000").filter(Boolean) ?? []);
+    root.scrollTop = Number(readStorageItem(key) ?? 0);
+    const update = () => {
+      const extent = root.scrollHeight - root.clientHeight;
+      setProgress(extent > 0 ? Math.min(100, root.scrollTop / extent * 100) : 100);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(root);
+    if (text) observer.observe(text);
+    root.addEventListener("scroll", update);
+    return () => {
+      writeStorageItem(key, String(root.scrollTop));
+      observer.disconnect();
+      root.removeEventListener("scroll", update);
+    };
+  }, [key, open, root]);
+
+  useEffect(() => {
+    if (!open) return;
+    // 拖动滑块时不阻塞主线程，在设置稳定或退出阅读时落盘。
+    const save = () => writeStorageItem(preferences, [theme, size, line, width].join("|"));
+    const timer = window.setTimeout(save, 250);
+    return () => window.clearTimeout(timer);
+  }, [open, preferences, theme, size, line, width]);
+
+  function saveClips(next: string[]) {
+    setStorageError(!writeStorageItem(key + ":clips", next.join("\u0000")));
+    setSaved(next);
+    setSelected("");
+    setPanel("saved");
+  }
+
+  function captureText() {
+    const selection = window.getSelection();
+    setSelected(selection && root?.contains(selection.anchorNode) && root.contains(selection.focusNode)
+      ? selection.toString().trim().slice(0, 2000) : "");
+  }
+  return (
+    <Dialog open={open} onOpenChange={value => {
+      if (value) {
+        const [paper, font, spacing, measure] = (readStorageItem(preferences) ?? "").split("|");
+        setTheme(["warm", "white", "dark"].includes(paper) ? paper : "auto");
+        setSize(Number(font) >= 14 && Number(font) <= 26 ? Number(font) : 18);
+        setLine(Number(spacing) >= 1.4 && Number(spacing) <= 2.4 ? Number(spacing) : 1.9);
+        setWidth(Number(measure) >= 26 && Number(measure) <= 58 ? Number(measure) : 42);
+      }
+      if (!value) writeStorageItem(preferences, [theme, size, line, width].join("|"));
+      setOpen(value);
+      setSelected("");
+      setPanel(null);
+    }}>
+      <DialogTrigger className="message-icon-action" aria-label="沉浸阅读" title="沉浸阅读">
+        <BookOpen size={15} aria-hidden="true" />
+      </DialogTrigger>
+      <DialogContent className="chat-reader" data-paper={theme} backdropClassName="chat-reading-backdrop">
+        <header>
+          <DialogClose aria-label="返回对话"><X size={18} /> 返回对话</DialogClose>
+          <DialogTitle>沉浸阅读 <span aria-hidden="true" className="reader-percent">{Math.round(progress)}%</span></DialogTitle>
+          <button type="button" aria-label="文章大纲" aria-pressed={panel === "outline"} onClick={() => setPanel(panel === "outline" ? null : "outline")}><List size={17} /></button>
+          <button type="button" aria-label="阅读收藏" aria-pressed={panel === "saved"} onClick={() => setPanel(panel === "saved" ? null : "saved")}><BookMarked size={17} /></button>
+          <button type="button" aria-label="阅读设置" aria-pressed={panel === "settings"} onClick={() => setPanel(panel === "settings" ? null : "settings")}><SlidersHorizontal size={17} /></button>
+          <button type="button" aria-label="减小字号" disabled={size === 14} onClick={() => setSize(size - 2)}>A−</button>
+          <button type="button" aria-label="增大字号" disabled={size === 26} onClick={() => setSize(size + 2)}>A+</button>
+          <MessageCopyButton content={formatRichBlocksForCopy(content)} label="复制阅读内容" />
+        </header>
+        <progress className="reader-progress" aria-label="阅读进度" value={progress} max={100} />
+        <div className="reader-layout">
+          {panel && <aside className="reader-panel">
+            <button type="button" className="reader-panel-close" aria-label="收起阅读面板" onClick={() => setPanel(null)}><X size={16} /></button>
+            {panel === "outline" && <>
+              <strong>文章大纲</strong>
+              {!headings.length && <p>这条回答没有章节标题。</p>}
+              {headings.map((heading, index) => <button key={index} type="button" className={heading.tagName} onClick={() => {
+                heading.scrollIntoView({ block: "start" });
+                if (window.innerWidth < 760) setPanel(null);
+              }}>{heading.textContent}</button>)}
+            </>}
+            {panel === "settings" && <>
+              <strong>阅读设置</strong>
+              <div className="reader-sample" style={{ fontSize: size, lineHeight: line }}>团团 · 阅读预览 <small>{size}px</small></div>
+              <label>纸张<select value={theme} onChange={event => setTheme(event.target.value)}>
+                <option value="auto">跟随应用</option><option value="white">白色</option><option value="warm">暖纸色</option><option value="dark">深色</option>
+              </select></label>
+              <label>行距 {line.toFixed(1)}<input type="range" min="1.4" max="2.4" step="0.1" value={line} onChange={event => setLine(event.target.valueAsNumber)} /></label>
+              <label>阅读宽度 {width} 字<input type="range" min="26" max="58" value={width} onChange={event => setWidth(event.target.valueAsNumber)} /></label>
+              <button type="button" className="reader-reset" onClick={() => {
+                setSize(18); setLine(1.9); setWidth(42); setTheme("auto");
+              }}>恢复默认排版</button>
+            </>}
+            {panel === "saved" && <>
+              <strong>阅读收藏</strong><p>选中文本后可收藏到本机。</p>
+              {storageError && <p role="alert">当前浏览器不允许保存，收藏仅本次可见。</p>}
+              {saved.filter(Boolean).map(clip => <section key={clip}>
+                <p>{clip}</p>
+                <button type="button" onClick={() => { setOpen(false); quote?.(clip); }}>引用追问</button>
+                <button type="button" onClick={() => saveClips(saved.filter(item => item !== clip))}>移除收藏</button>
+              </section>)}
+            </>}
+          </aside>}
+        <article ref={setRoot} tabIndex={0} onMouseUp={captureText} onKeyUp={captureText} onTouchEnd={captureText}
+          className="chat-result-body" style={{ fontSize: size, lineHeight: line, "--reader-width": width + "em" } as React.CSSProperties}>
+          <FollowUpContext.Provider value={null}>
+            <MarkdownContent sources={sources} localEvidence={evidence} onOpenSource={index => {
+              setOpen(false);
+              onOpenSource(index);
+            }}>{content}</MarkdownContent>
+            {assets.map(asset => <GeneratedImage key={asset.id} asset={asset} />)}
+          </FollowUpContext.Provider>
+        </article>
+        </div>
+        {selected && <div className="reader-selection" role="toolbar" aria-label="阅读选区操作" onMouseDown={event => event.preventDefault()}>
+          <button type="button" onClick={() => { setOpen(false); quote?.(selected); }}>追问这段</button>
+          <MessageCopyButton content={selected} label="复制选中" />
+          <button type="button" onClick={() => saveClips([...new Set([...saved, selected])])}><Star size={15} /> 收藏选中</button>
+        </div>}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** 渲染当前消息的正文、引用、执行状态及操作栏。 */
 export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = false, imageProposals }: ChatTurnProps) {
   const researchPanel = useContext(ResearchPanelActionsContext);
+  const revisions = useContext(RevisionContext);
   const quoteSelection = useContext(QuoteSelectionContext);
   const deleteTurn = useContext(DeleteTurnContext);
   const openAttachment = useContext(AttachmentPreviewContext);
@@ -748,6 +912,7 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
     document.addEventListener("selectionchange", onSelectionChange);
     return () => document.removeEventListener("selectionchange", onSelectionChange);
   }, [selectionPopover]);
+  const openDesk = useContext(WorkbenchContext);
   if (!source) return null;
   const attachments = source.payload?.attachments ?? [];
   const modelSelection = source.payload?.agent?.model_selection ?? source.payload?.model_selection;
@@ -776,6 +941,7 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
   const streamingAnswer = agent?.events.some(event => event.tool_name === "agent_run_state" && event.data?.streaming_answer === true);
   const draftPending = isActiveAssistant && !streamingAnswer && planStepsFromAgent(agent, true).length > 0;
   const assets = source.payload?.agent?.assets ?? [];
+  const presentation = agent?.events.some(event => event.tool_name === "create_presentation" && event.status === "done");
   const imagePending = isImagePending(agent, isActiveAssistant, stopping);
   const imageDeliveryPending = Boolean(proposal && !proposalAssets.length) || Boolean(loadThumbnail &&
     [...assets, ...proposalAssets].some(asset => asset.kind === "image" && !readyImageIds.has(asset.id)));
@@ -828,6 +994,10 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
 
   return (
     <MessagePrimitive.Root
+      data-message-id={source.id}
+      data-turn-date={source.created_at}
+      data-stage={agent?.plan?.route}
+      data-turn-kind={assets.length || proposal ? "图片" : presentation ? "演示文稿" : attachments.length ? "附件" : undefined}
       className={`message ${source.role}${state.isLast ? " is-latest" : ""}`}
       tabIndex={-1}
       onPointerDown={(event) => {
@@ -860,10 +1030,17 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
             ) : null}
             {!isActiveAssistant ? <div className="message-footer">
               <div className="message-footer-tools">
+                {revisions && !chatBusy && <AnswerVersions actions={revisions} answer={source.id} />}
                 <WebSourcesPanel sources={webSources} onOpen={() => openResearch()} />
                 <ActionBarPrimitive.Root className="message-actions" hideWhenRunning>
+                  {openDesk && !failed && resultContent.trim() && <button type="button" className="message-icon-action" title="在工作台编辑" aria-label="在工作台编辑"
+                    onClick={() => openDesk(documentItem(source.id, resultContent))}><PanelRightOpen size={15} /></button>}
+                  {openDesk && (assets.length ? assets : proposalAssets).filter(a => a.kind === "image").map((asset, i) =>
+                    <button key={asset.id} type="button" className="message-icon-action" title={asset.original_filename} aria-label={"分屏查看图片 " + (i + 1)}
+                      onClick={() => openDesk({ id: "image-" + asset.id, kind: "image", title: asset.original_filename, asset })}><PanelRightOpen size={15} /></button>)}
                   {!assets.length && !proposalAssets.length && resultContent.trim() ? <MessageCopyButton content={formatRichBlocksForCopy(resultContent)} label="复制回答" /> : null}
-                  {mayRegenerate && <ActionBarPrimitive.Reload className="message-icon-action" aria-label={failed ? "重试回答" : "重新生成回答"} title={failed ? "重试回答，将替换本轮及后续消息" : "重新生成，将替换本轮及后续消息"} aria-describedby={`regenerate-impact-${source.id}`}>
+                  {resultContent.trim() && !failed ? <AnswerReader key={source.id} id={source.id} assets={assets.length ? assets : proposalAssets} content={resultContent} sources={webSources} evidence={localEvidence} onOpenSource={openResearch} /> : null}
+                  {mayRegenerate && <ActionBarPrimitive.Reload className="message-icon-action" aria-label={failed ? "重试回答" : "重新生成回答"} title={revisions ? "在新分支生成，保留原回答" : failed ? "重试回答，将替换本轮及后续消息" : "重新生成，将替换本轮及后续消息"} aria-describedby={`regenerate-impact-${source.id}`}>
                     <RefreshCw size={14} aria-hidden="true" />
                   </ActionBarPrimitive.Reload>}
                   <GeneratedImageActions assets={assets.length ? assets : proposalAssets} messageId={source.id} />
@@ -871,13 +1048,15 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
               </div>
               {answerModelName ? <span className="message-answer-model" aria-label={`回答模型：${answerModelName}`} title={answerModelName}>{answerModelName}</span> : null}
             </div> : <WebSourcesPanel sources={webSources} onOpen={() => openResearch()} />}
-            {mayRegenerate && <span className="message-action-hint sr-only" id={`regenerate-impact-${source.id}`}>重新生成将替换本轮及后续消息</span>}
+            {mayRegenerate && <span className="message-action-hint sr-only" id={`regenerate-impact-${source.id}`}>{revisions ? "将在新分支生成，原对话保持不变。附件需重新添加。" : "重新生成将替换本轮及后续消息"}</span>}
             {selectionPopover && quoteSelection && !isActiveAssistant ? (
               <SelectionQuoteToolbar
                 text={selectionPopover.text}
                 rect={selectionPopover.rect}
-                onAsk={(selected) => {
-                  quoteSelection(selected);
+                onSave={revisions?.save}
+                onBranch={revisions ? text => revisions.branch(source.id + 1, "> " + text + "\n\n") : undefined}
+                onAsk={(selected, action) => {
+                  quoteSelection(selected, action);
                   window.getSelection()?.removeAllRanges();
                   setSelectionPopover(null);
                 }}
@@ -916,3 +1095,13 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
     </MessagePrimitive.Root>
   );
 }, areChatTurnPropsEqual);
+
+function LiveDuration() {
+  const [started] = useState(Date.now);
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, [started]);
+  return <small className="step-meter" title="本次查看已等待时间">{seconds} 秒</small>;
+}

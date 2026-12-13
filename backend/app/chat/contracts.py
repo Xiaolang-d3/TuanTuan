@@ -5,7 +5,21 @@ from pydantic import BaseModel, Field, StrictBool
 from ..search_options import WebSearchProvider, WebSearchSourcePreference, WebSearchTopic
 
 
+class ContextOptions(BaseModel):
+    """当前会话的输入偏好，仅作用于新一轮上下文，不改原始消息。"""
+
+    pause_memory: StrictBool = False
+    compact: StrictBool = False
+    pinned_turns: list[int] = Field(default_factory=list, max_length=20)
+    excluded_memories: list[int] = Field(default_factory=list, max_length=500)
+    excluded_attachments: list[str] = Field(default_factory=list, max_length=500)
+    excluded_turns: list[int] = Field(default_factory=list, max_length=500)
+
+
 class ChatMessageIn(BaseModel):
+    """聊天请求及可选的本轮上下文偏好。"""
+
+    context_options: ContextOptions | None = None
     skill_id: str | None = Field(default=None, min_length=1, max_length=100)
     content: str = Field(min_length=1)
     conversation_id: int | None = None

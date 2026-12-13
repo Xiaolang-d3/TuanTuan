@@ -1,11 +1,17 @@
+import { ChatCommands } from "../features/chat/ChatCommands";
+import { readStorageItem, writeStorageItem } from "../storage";
+import { Command } from "lucide-react";
+import { ChatWorkbench } from "../features/chat/ChatWorkbench";
+import { documentItem, WorkbenchContext, type WorkItem } from "../features/chat/workbench";
+import { RevisionContext } from "../features/chat/AnswerVersions";
 import { AssistantRuntimeProvider, ThreadPrimitive, type ThreadMessageLike, useExternalStoreRuntime } from "@assistant-ui/react";
-import { CheckCircle2, Download, History, Plus, TriangleAlert, X } from "lucide-react";
+import { CheckCircle2, Download, History, PanelsTopLeft, Pencil, Plus, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AttachmentPreviewContext, AttachmentPreviewDialog } from "../features/chat/AttachmentPreviewDialog";
 import { DocumentReviewPanel } from "../features/chat/DocumentReviewPanel";
 import { AssetOriginalContext, LatestGeneratedImageContext, ProposalGalleryContext } from "../features/chat/GeneratedImage";
 import { AttachmentActionsContext, AttachmentThumbnailContext } from "../features/chat/HistoryAttachment";
-import { DeleteTurnContext, QuoteSelectionContext, ResearchPanel, ResearchPanelActionsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
+import { DeleteTurnContext, QuoteSelectionContext, ReadingScope, ResearchPanel, ResearchPanelActionsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
 import { QuickReplyContext } from "../features/chat/ChatMarkdown";
 import { ResultDialog } from "../features/chat/ResultDialog";
 import { ResultActionsContext } from "../features/chat/result-types";
@@ -23,6 +29,7 @@ import { useWorkspacePanels } from "./chat-workspace/useWorkspacePanels";
 import { ConversationHistoryPanel } from "./ConversationHistoryPanel";
 import "./ChatWorkspace.css";
 import "./ChatComposer.css";
+import "./chat-workspace/chat-v4.css";
 import "./ChatModelSelection.css";
 
 function asClarificationOption(value: unknown, index: number): ChatClarificationOption | null {
@@ -65,6 +72,23 @@ type ChatWorkspaceContentProps = ChatWorkspaceProps & {
 function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWorkspaceContentProps) {
   const { pendingAttachments, previewUrls, localFiles, uploadingPreview } = attachments;
   const conversationId = props.currentConversationId;
+  const scope = JSON.stringify([props.readingScope, conversationId]);
+  const enabled = props.density === "page" && !!conversationId;
+  const [commands, setCommands] = useState(false);
+  const [dense, setDense] = useState(() => readStorageItem("tuantuan:compact-chat") === "1");
+  const [closed, setClosed] = useState<{ scope: string; tabs: WorkItem[] }>();
+  const recent = closed?.scope === scope ? closed.tabs : [];
+  const [desk, setDesk] = useState<{ scope: string; item: WorkItem; items: WorkItem[]; visible: boolean }>();
+  const active = desk?.scope === scope ? desk : undefined;
+  const showDesk = enabled && active?.visible;
+  const openWorkbench = useCallback((item: WorkItem) => {
+    setClosed(previous => previous?.scope === scope ? { scope, tabs: previous.tabs.filter(t => t.id !== item.id) } : undefined);
+    setDesk(previous => {
+      const items = previous?.scope === scope ? previous.items : [];
+      const existing = items.find(tab => tab.id === item.id);
+      return { scope, item: existing ?? item, items: existing ? items : [...items, item], visible: true };
+    });
+  }, [scope]);
   const [presentationContent, setPresentationContent] = useState<{ conversationId: number; hasContent: boolean } | null>(null);
   const [reviewContent, setReviewContent] = useState<{ conversationId: number | null; hasContent: boolean } | null>(null);
   const [threadSearchOpen, setThreadSearchOpen] = useState(false);
@@ -125,7 +149,8 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
     () => (hasLoadResults ? (messageId: number, selector?: string, saving?: boolean) => setResultSelection({ messageId, selector, saving }) : null),
     [hasLoadResults]
   );
-  const projectContext = props.conversations.find(conversation => conversation.id === conversationId)?.project_context;
+  const currentConversation = props.conversations.find(conversation => conversation.id === conversationId);
+  const projectContext = currentConversation?.project_context;
   const clarification = clarificationFromAgent(props.latestAgent);
   const onOpenModelSettingsRef = useRef(props.onOpenModelSettings);
   onOpenModelSettingsRef.current = props.onOpenModelSettings;
@@ -149,6 +174,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
   );
   const closeConversationList = useCallback(() => { setConversationListOpen(false); }, []);
   useEffect(() => {
+    setCommands(false);
     setThreadSearchOpen(false);
   }, [conversationId]);
 
@@ -159,7 +185,12 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       return target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable;
     }
     function onWindowKeyDown(event: KeyboardEvent) {
-      if (event.isComposing) return;
+      if (enabled && !event.isComposing && (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k" && !document.querySelector('[role="dialog"]')) {
+        event.preventDefault();
+        setCommands(true);
+        return;
+      }
+      if (event.isComposing || (event.target instanceof Element && event.target.closest(".desk")) || document.querySelector(".chat-reader, .chat-history-sheet")) return;
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "o") {
         if (props.conversationBusy) return;
         event.preventDefault();
@@ -202,7 +233,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
     props.chatBusy,
     props.taskCancelBusy,
     props.onStop,
-    threadSearchOpen,
+    enabled, threadSearchOpen,
     shortcutHelpOpen,
     conversationListOpen,
     researchPanelOpen,
@@ -242,8 +273,10 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
   ) : null;
 
   return (
-    <section className={`chat-workspace ${props.density === "dock" ? "is-dock" : "is-page"} ${props.creationComposer ? "is-creation-chat" : ""} ${props.focused ? "is-focused" : ""} ${hasConversationContent ? "has-history" : "is-empty"} ${props.chatBusy ? "is-running" : ""} ${researchPanelOpen ? "has-research-panel" : ""}`}>
+    <section data-spacing={dense ? "compact" : "comfortable"} data-input-state={clarification ? "waiting" : props.chatBusy ? "busy" : "idle"} className={`chat-workspace ${props.density === "dock" ? "is-dock" : "is-page"} ${props.creationComposer ? "is-creation-chat" : ""} ${props.focused ? "is-focused" : ""} ${hasConversationContent ? "has-history" : "is-empty"} ${props.chatBusy ? "is-running" : ""} ${researchPanelOpen ? "has-research-panel" : ""}`}>
       <ResearchPanelActionsContext.Provider value={researchPanelActions}>
+      <RevisionContext.Provider value={props.chatBusy ? undefined : props.revisions}>
+      <ReadingScope.Provider value={scope}>
       <QuoteSelectionContext.Provider value={composer.applyQuote}>
       <DeleteTurnContext.Provider value={deleteTurn}>
       <AttachmentPreviewContext.Provider value={setExpandedPreview}>
@@ -254,8 +287,20 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       <AttachmentActionsContext.Provider value={attachmentTransferActions}>
       <ResultActionsContext.Provider value={resultActions}>
       <QuickReplyContext.Provider value={quickReplyValue}>
-      <ThreadPrimitive.Root className="chat-main">
+      <WorkbenchContext.Provider value={enabled ? openWorkbench : null}>
+      <ThreadPrimitive.Root className="chat-main"
+        onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+        onDrop={event => {
+          if (event.defaultPrevented || !event.dataTransfer.files.length) return;
+          event.preventDefault();
+          if (!props.attachmentBusy) void attachmentInput.selectAttachments(Array.from(event.dataTransfer.files));
+        }}>
         <header className="chat-session-header" aria-label="对话操作栏">
+          {enabled && currentConversation && !projectContext && <button type="button" className="chat-name"
+            title={currentConversation.title + " · 重命名"} aria-label={"重命名对话：" + currentConversation.title}
+            disabled={props.conversationBusy} onClick={() => props.onRenameConversation(currentConversation)}>
+            <span>{currentConversation.title}</span><Pencil size={13} aria-hidden="true" />
+          </button>}
           {projectContext && <details key={conversationId} className="chat-project-scope">
             <summary><span title={projectContext.name}>项目：{projectContext.name}</span><span className="chat-project-count">{projectContext.sources.length} 项资料</span></summary>
             <div className="chat-project-sources">
@@ -265,6 +310,13 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
             </div>
           </details>}
           <div className="chat-session-tools" role="toolbar" aria-label="对话操作">
+            {enabled && <button type="button" className="chat-session-tool" aria-label="快捷命令" title="快捷命令 Ctrl + K" onClick={() => setCommands(true)}><Command size={16} /></button>}
+            {enabled && <button type="button" className="chat-session-tool desk-toggle" aria-label="对话工作台" title="对话工作台" aria-expanded={!!showDesk}
+              onClick={() => {
+                if (active) return setDesk({ ...active, visible: !showDesk });
+                const last = props.messages.filter(m => m.role === "assistant").at(-1);
+                openWorkbench(documentItem(last?.id ?? 0, last?.content ?? ""));
+              }}><PanelsTopLeft size={16} /><span>工作台</span></button>}
             <button
               className="chat-session-tool"
               type="button"
@@ -300,6 +352,8 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           {props.workspaceActions}
         </header>
         <ChatThread
+          conversationId={conversationId}
+          onFollowUp={quickMode ? null : draftFollowUp}
           messages={props.messages}
           chatBusy={props.chatBusy}
           taskCancelBusy={props.taskCancelBusy}
@@ -372,6 +426,31 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
         />
         {conversationListOpen ? <button className="conversation-history-backdrop" type="button" tabIndex={-1} aria-label="关闭对话记录" onClick={() => setConversationListOpen(false)} /> : null}
       </ThreadPrimitive.Root>
+      </WorkbenchContext.Provider>
+      {enabled && commands && <ChatCommands messages={props.messages} close={() => setCommands(false)}
+        insert={value => { if (active) setDesk({ ...active, visible: false }); draftFollowUp(value); }}
+        commands={[
+          { label: "查找对话内容", run: () => { if (active) setDesk({ ...active, visible: false }); setThreadSearchOpen(true); } },
+          { label: dense ? "切换为舒适布局" : "切换为紧凑布局", run: () => { setDense(!dense); writeStorageItem("tuantuan:compact-chat", dense ? "0" : "1"); } },
+          { label: "打开对话笔记", run: () => openWorkbench(documentItem(0, "")) },
+          ...recent.slice(0, 1).map(t => ({ label: "恢复关闭的标签 · " + t.title, run: () => openWorkbench(t) })),
+          ...Array.from(scrolling.contentRef.current?.querySelectorAll<HTMLElement>(".message.assistant .message-markdown :is(h1,h2,h3,h4)") ?? []).map(node => ({
+            label: "跳到章节 · " + node.textContent, run: () => {
+              if (active) setDesk({ ...active, visible: false });
+              requestAnimationFrame(() => node.scrollIntoView({ block: "start" }));
+            }
+          })),
+          ...(active?.items ?? []).map(t => ({ label: "切换标签 · " + t.title, run: () => openWorkbench(t) }))
+        ]} />}
+      {enabled && active && <ChatWorkbench onCommands={() => setCommands(true)} key={scope} scope={scope} item={active.item} items={active.items} visible={!!showDesk}
+        onDismiss={id => {
+          setClosed({ scope, tabs: [active.items.find(t => t.id === id)!, ...recent.slice(0, 7)] });
+          const index = active.items.findIndex(tab => tab.id === id);
+          const items = active.items.filter(tab => tab.id !== id);
+          const item = active.item.id === id ? items[Math.min(index, items.length - 1)] : active.item;
+          setDesk(item ? { ...active, items, item } : undefined);
+        }}
+        onClose={() => setDesk({ ...active, visible: false })} onOpen={openWorkbench} services={props} insert={draftFollowUp} />}
       </QuickReplyContext.Provider>
       <ResearchPanel
         open={researchPanelOpen}
@@ -391,6 +470,8 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       </AttachmentPreviewContext.Provider>
       </DeleteTurnContext.Provider>
       </QuoteSelectionContext.Provider>
+      </ReadingScope.Provider>
+      </RevisionContext.Provider>
       </ResearchPanelActionsContext.Provider>
       {researchPanelOpen ? <button className="research-panel-backdrop" type="button" aria-label="关闭来源详情" onClick={() => closeResearchDetails()} /> : null}
       {shortcutHelpOpen ? <ChatShortcutHelpDialog onClose={() => setShortcutHelpOpen(false)} /> : null}

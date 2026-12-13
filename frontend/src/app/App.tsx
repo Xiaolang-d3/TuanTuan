@@ -1,4 +1,6 @@
-import { readStorageItem } from "../storage";
+import type { VersionLink } from "../features/chat/AnswerVersions";
+import type { ChatMessage as VersionMessage } from "../features/chat/types";
+import { readStorageItem, writeStorageItem } from "../storage";
 import { useAgentPreferences } from "./useAgentPreferences";
 import { useConversationModels } from "./useConversationModels";
 import { ModelSettingsRoute } from "./ModelSettingsRoute";
@@ -194,6 +196,7 @@ export function App({
   const [visitedImageWorkspace, setVisitedImageWorkspace] = useState(appRoute.section === "images");
   useEffect(() => { if (appRoute.section === "images") setVisitedImageWorkspace(true); }, [appRoute.section]);
   const activeView = appRoute.section;
+  const visibleCounts = useRef(new Map<number, number>());
   const [visibleMessageCount, setVisibleMessageCount] = useState(12);
   const [errorMessage, setErrorMessage] = useState("");
   const [noticeMessage, setNoticeMessage] = useState("");
@@ -232,7 +235,7 @@ export function App({
   const conversationWebSearch = useConversationWebSearch(apiBase, user, currentConversationId);
   const webSearchAvailable = capabilities?.web_research?.enabled === true;
   const webSearchEnabled = webSearchAvailable && conversationWebSearch.enabled;
-  const { chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, chatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, stopChatGeneration, editChatMessage, regenerateChatMessage, deleteChatTurn, cancelCurrentTask } = useChatRun({ apiBase, accessToken, fetchJson, selectedSkillId, currentConversationId, currentConversationIdRef, webSearchEnabled, modelProfileId: currentConversation?.model_profile_id ?? null, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged: refreshLibrary });
+  const { contextOptions, onContextChange, chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, chatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, stopChatGeneration, deleteChatTurn, cancelCurrentTask } = useChatRun({ apiBase, accessToken, fetchJson, selectedSkillId, currentConversationId, currentConversationIdRef, webSearchEnabled, modelProfileId: currentConversation?.model_profile_id ?? null, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged: refreshLibrary });
   const [attachmentConfig, setAttachmentConfig] = useState<AttachmentConfig | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -240,6 +243,50 @@ export function App({
   useEffect(() => {
     if (activeView === "chat" || assistantOpen) setHasOpenedChat(true);
   }, [activeView, assistantOpen]);
+  const versionsKey = "tuantuan-versions:" + creationScope;
+  const [versions, setVersions] = useState<VersionLink[][]>(() => {
+    const raw = readStorageItem(versionsKey);
+    if (!raw) return [];
+    try {
+      const groups: unknown = JSON.parse(raw);
+      return Array.isArray(groups) ? groups.filter(group => Array.isArray(group) &&
+        group.every(link => Number.isSafeInteger(link?.conversation) &&
+          (link.question === null || Number.isSafeInteger(link.question)))) : [];
+    } catch { return []; }
+  });
+  const branching = useRef(false);
+  const branchSend = useRef<{ id: number; content: string } | null>(null);
+  async function branch(before?: number, draft?: string, regenerate = false) {
+    if (!currentConversationId || chatBusy || branching.current) return;
+    const original = chatMessages.find(message => message.id === before);
+    branching.current = true;
+    try {
+      const target = await fetchJson<Conversation>("/conversations/" + currentConversationId + "/fork", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kernel: currentConversation?.kernel ?? "tuantuan", before_message_id: before })
+      });
+      setConversations(items => [target, ...items]);
+      if (currentConversationIdRef.current !== currentConversationId) return;
+      if (regenerate && original) {
+        const previous = versions.find(group => group.some(v => v.conversation === currentConversationId &&
+          (v.question === before || v.question === null && original === chatMessages[0])));
+        const group = previous ?? [{ conversation: currentConversationId, question: original.id }];
+        const next = [...versions.filter(items => items !== previous), [...group, { conversation: target.id, question: null }]];
+        setVersions(next);
+        writeStorageItem(versionsKey, JSON.stringify(next));
+        if (!original.payload?.attachments?.length) branchSend.current = { id: target.id, content: draft ?? original.content };
+        if (original.payload?.attachments?.length) {
+          composerDrafts.set(target.id, draft ?? original.content);
+          setNoticeMessage("已保留原回答，请在新分支重新添加附件后发送。");
+        }
+      }
+      if (!regenerate && draft && before) composerDrafts.set(target.id, draft);
+      if (!regenerate && draft && !before) branchSend.current = { id: target.id, content: draft };
+      selectConversation(target.id);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : "创建分支失败，原对话已保留");
+    } finally { branching.current = false; }
+  }
   const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [databaseReady, setDatabaseReady] = useState(false);
   useEffect(() => {
@@ -393,9 +440,12 @@ export function App({
   const displayedChatMessages = [...chatMessages, ...imageEdits.messages.filter(message => !chatMessages.some(saved => saved.id === message.id))];
   const hiddenMessageCount = Math.max(0, displayedChatMessages.length - visibleMessageCount);
   const visibleChatMessages = displayedChatMessages.slice(-visibleMessageCount);
-  const latestAgent = [...chatMessages]
-    .reverse()
-    .find((message) => message.role === "assistant" && message.payload?.agent)?.payload?.agent;
+  const latestAgent = useMemo(() => {
+    for (let i = chatMessages.length - 1; i >= 0; i--) {
+      const message = chatMessages[i];
+      if (message.role === "assistant" && message.payload?.agent) return message.payload.agent;
+    }
+  }, [chatMessages]);
   const waitingForUser = latestAgent?.status === "waiting_user";
 
   async function refreshAttachmentConfig() {
@@ -487,9 +537,15 @@ export function App({
     chatAgentRef.current = null;
     setChatBusy(false);
     setRetryChatDraft(null);
-    setVisibleMessageCount(12);
+    setVisibleMessageCount(visibleCounts.current.get(currentConversationId) ?? 12);
     setChatMessages([]);
     const conversationId = currentConversationId;
+    if (branchSend.current?.id === conversationId) {
+      const request = branchSend.current;
+      branchSend.current = null;
+      void sendChatMessage(request.content, [], [], webSearchEnabled, undefined, undefined, conversationId, undefined, undefined, undefined, undefined, []);
+      return;
+    }
     const claimAutoSend = (sent: boolean) => {
       const draft = autoSendDraftRef.current;
       if (!draft || draft.conversationId !== conversationId || currentConversationIdRef.current !== conversationId) return null;
@@ -981,6 +1037,10 @@ export function App({
         {hasOpenedChat ? (
         <Suspense fallback={<PageLoading label="正在加载对话…" />}>
           <ChatWorkspace
+            readingScope={creationScope}
+            contextOptions={contextOptions}
+            onContextChange={onContextChange}
+            onLoadMemory={() => fetchJson<import("../types").MemoryOverview>("/memory")}
             visible={activeView === "chat" || assistantOpen}
             documentReviewService={documentReviewService}
             density={activeView === "chat" ? "page" : "dock"}
@@ -1033,7 +1093,10 @@ export function App({
             chatEndRef={chatEndRef}
             chatInputRef={chatInputRef}
             sessionContext={chatSessionContext}
-            onLoadMore={() => setVisibleMessageCount((count) => count + 12)}
+            onLoadMore={() => {
+              if (currentConversationId) visibleCounts.current.set(currentConversationId, visibleMessageCount + 12);
+              setVisibleMessageCount(visibleMessageCount + 12);
+            }}
             onSelectConversation={selectConversation}
             onCreateConversation={() => void createNewConversation()}
             onEnsurePresentationConversation={ensurePresentationConversation}
@@ -1064,8 +1127,22 @@ export function App({
             onSend={sendChatMessage}
             onRetry={retryChatMessage}
             onStop={stopChatGeneration}
-            onEdit={editChatMessage}
-            onRegenerate={regenerateChatMessage}
+            onEdit={(id, text) => branch(id, text, true)}
+            onRegenerate={id => branch(id, undefined, true)}
+            revisions={currentConversationId ? {
+              current: currentConversationId, groups: versions, messages: chatMessages, branch, select: selectConversation,
+              load: id => fetchJson<VersionMessage[]>("/chat/messages?conversation_id=" + id),
+              save: async text => {
+                try { await createPastedSource(text.slice(0, 30), text, "redacted"); }
+                catch { setErrorMessage("保存选区失败，请重试。"); }
+              }
+            } : undefined}
+            libraryReferences={librarySources.filter(item => !item.trashed_at && item.parse_status === "ready")}
+            loadReference={async id => {
+              const source = await fetchJson<LibrarySourceDetail>("/library/sources/" + id);
+              return source.privacy_mode === "original" ? source.content : source.redacted_content;
+            }}
+            otherConversations={conversations.filter(item => item.id !== currentConversationId && item.status === "active")}
             onDeleteTurn={deleteChatTurn}
             onExportConversation={() => downloadConversationMarkdown(currentConversation?.title || "对话", chatMessages)}
             onSearchConversations={searchConversations}

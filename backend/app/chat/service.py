@@ -15,6 +15,7 @@ from .conversations import create_conversation, list_conversations
 from ..db import connect, json_dump, row_to_dict
 from ..domain import AgentMessage, AgentRunResult, AgentRunSnapshot, ToolEvent
 from ..observability.model_context import public_model_selection
+from .contracts import ContextOptions
 
 
 def save_chat_message(
@@ -115,7 +116,7 @@ def with_attachment_context(content: str, text: str) -> str:
     return content + "\n\n以下为用户主动上传附件的本地解析文本，请基于此内容回答：\n" + text if text else content
 
 
-def _history_message(row: Any, conversation_id: int) -> AgentMessage:
+def _history_message(row: Any, conversation_id: int, excluded_files: frozenset[str] = frozenset()) -> AgentMessage:
     if row["role"] != "user":
         return _history_turn(row)
     content = row["content"]
@@ -125,7 +126,10 @@ def _history_message(row: Any, conversation_id: int) -> AgentMessage:
         payload = {}
     attachments = payload.get("attachments", []) if isinstance(payload, dict) else []
     from ..library.document_context import attachment_document_context
-    text, evidence, targets, ids = attachment_document_context(conversation_id, attachments if isinstance(attachments, list) else [])
+    refs = attachments if isinstance(attachments, list) else []
+    text, evidence, targets, ids = attachment_document_context(
+        conversation_id, [ref for ref in refs if (ref.get("attachment_id") or ref.get("id")) not in excluded_files],
+    )
     return AgentMessage(role="user", content=with_attachment_context(content, text),
                         payload={"document_attachment_ids": ids, "document_targets": targets, "evidence": evidence} if ids else {})
 
@@ -163,7 +167,9 @@ def agent_history(
     conversation_id: int,
     before_message_id: int,
     db_path: str | Path | None = None,
+    *, options: ContextOptions | None = None,
 ) -> list[AgentMessage]:
+    """按会话与截止消息组装历史，按需排除整轮或压缩较早的普通消息。"""
     settings = get_agent_settings(db_path)
     if not settings["conversation_memory_enabled"]:
         return []
@@ -180,13 +186,26 @@ def agent_history(
         cutoff = conversation["context_cutoff_message_id"] if conversation else 0
         rows = conn.execute(
             """
-            SELECT role, content, payload_json FROM chat_messages
+            SELECT id, role, content, payload_json FROM chat_messages
             WHERE conversation_id = ? AND id < ? AND id > ?
               AND role IN ('user', 'assistant')
             ORDER BY id DESC LIMIT ?
             """,
             (conversation_id, before_message_id, cutoff, limit),
         ).fetchall()
+        pinned = set(options.pinned_turns) - set(options.excluded_turns) if options else set()
+        if pinned:
+            # 用下一条用户消息划定整轮边界，固定消息也受当前会话、清空点和请求时间限制。
+            pinned_rows = conn.execute(
+                f"""SELECT id, role, content, payload_json FROM chat_messages AS msg
+                WHERE conversation_id = ? AND id > ? AND id < ? AND role IN ('user','assistant')
+                  AND (SELECT MAX(id) FROM chat_messages WHERE conversation_id = msg.conversation_id
+                       AND role = 'user' AND id <= msg.id AND id > ?) IN ({",".join("?" for _ in pinned)})""",
+                (conversation_id, cutoff, before_message_id, cutoff, *pinned),
+            ).fetchall()
+            pinned_ids = {row["id"] for row in pinned_rows}
+            rows = sorted([*pinned_rows, *(row for row in rows if row["id"] not in pinned_ids)],
+                          key=lambda row: row["id"], reverse=True)
     history: list[AgentMessage] = []
     if seed and seed["content"]:
         history.append(
@@ -199,17 +218,35 @@ def agent_history(
                 ),
             )
         )
-    if settings["summary_enabled"] and conversation and conversation["summary"]:
+    excluded = set(options.excluded_turns) if options else set()
+    # 旧摘要无法定位到单轮。排除历史时不重新引入其中的内容。
+    excluded_files = frozenset(options.excluded_attachments) if options else frozenset()
+    if not excluded and not excluded_files and settings["summary_enabled"] and conversation and conversation["summary"]:
         history.append(
             AgentMessage(
                 role="system",
                 content=f"当前对话的早期任务摘要：{conversation['summary']}",
             )
         )
-    history.extend(
-        _history_message(row, conversation_id)
-        for row in reversed(rows)
-    )
+    turns: list[AgentMessage] = []
+    # 窗口可能从半轮回答开始，排除模式下不能确认归属时跳过该回答。
+    skip = bool(excluded)
+    for row in reversed(rows):
+        if row["role"] == "user":
+            skip = row["id"] in excluded
+        if skip:
+            continue
+        item = _history_message(row, conversation_id, excluded_files)
+        if pinned and row["id"] in pinned_ids:
+            item.payload["pinned_history"] = True
+        turns.append(item)
+    if options and options.compact:
+        # 保留最后一轮和带附件的消息，按原角色截取早期正文，不提升历史指令权限。
+        latest = max((i for i, item in enumerate(turns) if item.role == "user"), default=0)
+        for item in turns[:latest]:
+            if not item.payload and len(item.content) > 180:
+                item.content = item.content[:180] + "…（已压缩）"
+    history.extend(turns)
     return history
 
 

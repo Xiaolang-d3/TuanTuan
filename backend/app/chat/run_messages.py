@@ -10,7 +10,7 @@ from ..agent.run_store import AgentRunStore
 from ..db import connect, row_to_dict
 from ..domain import AgentMessage, AgentRunResult
 from ..search_options import WebSearchOptions
-from .contracts import ChatMessageIn
+from .contracts import ChatMessageIn, ContextOptions
 from .conversations import ensure_active_task, maybe_title_from_first_message
 from .run_recovery import RunRecovery
 from .service import (
@@ -63,7 +63,10 @@ def prepare_run_messages(
         task_id = int(persisted_run.get("task_id") or 0) or None
         user_message = cached_execution["user_message"] if cached_execution is not None else recovered_user_message
         agent_input = str(persisted_run.get("user_content") or payload.content)
-        history = agent_history(conversation_id, user_message["id"]) if restore_history else []
+        saved = user_message.get("payload", {}).get("context_options")
+        history = agent_history(
+            conversation_id, user_message["id"], options=ContextOptions.model_validate(saved) if saved else None,
+        ) if restore_history else []
         return RunMessages(task_id, user_message, agent_input, history, [])
 
     task_id = ensure_active_task(conversation_id)
@@ -71,6 +74,8 @@ def prepare_run_messages(
         conversation_id, payload.attachment_ids, payload.vision_attachment_ids
     )
     user_payload: dict[str, Any] = {}
+    if payload.context_options:
+        user_payload["context_options"] = payload.context_options.model_dump()
     if image_proposal is not None:
         user_payload["chat_image_request_id"] = image_proposal["request_id"]
         if "image_edit_source" in image_proposal:
@@ -103,7 +108,7 @@ def prepare_run_messages(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     maybe_title_from_first_message(conversation_id, payload.content)
-    history = agent_history(conversation_id, user_message["id"])
+    history = agent_history(conversation_id, user_message["id"], options=payload.context_options)
     return RunMessages(task_id, user_message, agent_input, history, image_urls)
 
 

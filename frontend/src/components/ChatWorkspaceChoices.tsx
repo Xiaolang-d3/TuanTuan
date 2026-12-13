@@ -1,5 +1,5 @@
 import { createContext, useContext, useState } from "react";
-import { ArrowRight, Check } from "lucide-react";
+import { ArrowRight, Check, RefreshCw, EyeOff } from "lucide-react";
 import "./ChatWorkspaceChoices.css";
 import "./chat-rich-skeleton.css";
 
@@ -35,6 +35,9 @@ export type QuickReplyContextValue = {
   send: (text: string) => void;
   busy: boolean;
 };
+
+/** 仅最新完成的回答可以将建议写入当前会话草稿。 */
+export const FollowUpContext = createContext<((text: string) => void) | null>(null);
 
 export const QuickReplyContext = createContext<QuickReplyContextValue | null>(null);
 
@@ -164,6 +167,7 @@ export function ChatWorkspaceChoices({
   streaming?: boolean;
 }) {
   const quickReply = useContext(QuickReplyContext);
+  const draft = useContext(FollowUpContext);
   const trimmed = source.endsWith("\n") ? source.slice(0, -1) : source;
   const [selectionState, setSelectionState] = useState<{
     source: string;
@@ -171,11 +175,16 @@ export function ChatWorkspaceChoices({
     selectedByGroup: Record<number, string[]>;
     submitted: boolean;
   }>({ source: trimmed, selectedIndex: null, selectedByGroup: {}, submitted: false });
+  const [page, setPage] = useState(0);
+  const [hidden, setHidden] = useState(false);
   const [copied, setCopied] = useState(false);
   const activeState = selectionState.source === trimmed
     ? selectionState
     : { source: trimmed, selectedIndex: null, selectedByGroup: {}, submitted: false };
 
+  // 建议沿用 choices 协议，流式片段或截断的建议不展示原始 JSON。
+  const suggestion = /"title"\s*:\s*"接下来可以"/.test(trimmed);
+  if (suggestion && (streaming || !draft)) return null;
   if (streaming) {
     return (
       <div className="chat-choices is-pending" data-testid="chat-choices">
@@ -194,6 +203,34 @@ export function ChatWorkspaceChoices({
   }
 
   const spec = parseChoicesSpec(trimmed);
+  if (suggestion) {
+    const prompts = [...new Set(spec?.items.map(item => item.send))];
+    if (prompts.length < 2) return null;
+    if (hidden) return <button type="button" className="chat-show-followups" onClick={() => setHidden(false)}>显示追问建议</button>;
+    // 同一回答提供两批建议；旧回答按具体追问派生另一种任务，不再次请求模型。
+    const alternate = prompts.length >= 5 ? prompts.slice(3, 6) : prompts.slice(0, 3).map((text, index) =>
+      ["分析可行性与风险", "整理成一页提纲", "列出执行清单"][index] + "：" + text);
+    return (
+      <section className="chat-followups" aria-label="接下来可以">
+        <div className="followup-heading">
+          <strong>接下来可以</strong>
+          <button type="button" aria-label="换一组建议" title="换一组建议" onClick={() => setPage(1 - page)}><RefreshCw size={14} /></button>
+          <button type="button" aria-label="隐藏追问建议" title="隐藏追问建议" onClick={() => setHidden(true)}><EyeOff size={15} /></button>
+        </div>
+        {(page ? alternate : prompts.slice(0, 3)).map((text, index) => (
+          <button key={text} type="button" className="followup-action" aria-label={text}
+            title="点击填入草稿，聚焦后 Ctrl / ⌘ + Enter 直接发送" aria-keyshortcuts="Control+Enter Meta+Enter"
+            onKeyDown={event => {
+              if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+              event.preventDefault();
+              if (!event.repeat && !quickReply?.busy) quickReply?.send(text);
+            }} onClick={() => draft?.(text)}>
+            {(prompts.length === 6 || page === 1 && prompts.length < 5) && <span>{["分析", "创作", "执行"][index]}</span>}{text}<ArrowRight size={15} aria-hidden="true" />
+          </button>
+        ))}
+      </section>
+    );
+  }
   if (!spec) {
     return (
       <div className="chat-choices is-error" data-testid="chat-choices">

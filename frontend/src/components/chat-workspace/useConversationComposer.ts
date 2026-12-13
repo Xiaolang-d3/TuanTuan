@@ -146,8 +146,9 @@ export function useConversationComposer(props: ComposerOptions) {
     return () => window.clearTimeout(timer);
   }, [props.chatBusy, props.chatInputRef, props.currentConversationId, props.messages.length]);
 
-  const applyQuote = useCallback((selected: string) => {
-    const next = quoteForComposer(selected, auiRef.current.composer().getState().text);
+  const applyQuote = useCallback((selected: string, action?: string) => {
+    const next = quoteForComposer(selected, auiRef.current.composer().getState().text)
+      + (action ? "请" + action + "选中内容，保留原文并对照展示。" : "");
     flushTapSync(() => {
       auiRef.current.composer().setText(next);
     });

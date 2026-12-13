@@ -2,7 +2,7 @@ import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import "./ChatThreadSearchBar.css";
 
-const CANDIDATE_SELECTOR = ".message .message-content :is(p, h1, h2, h3, li, tr, pre, .message-dialog)";
+const CANDIDATE_SELECTOR = ".message .message-content :is(p, h1, h2, h3, h4, h5, h6, li, tr, pre, .message-dialog)";
 
 function findSearchMatches(contentRoot: HTMLElement | null, query: string): HTMLElement[] {
   const needle = query.trim().toLowerCase();
@@ -10,12 +10,11 @@ function findSearchMatches(contentRoot: HTMLElement | null, query: string): HTML
   const candidates = Array.from(contentRoot.querySelectorAll<HTMLElement>(CANDIDATE_SELECTOR))
     .filter((el) => (el.textContent ?? "").toLowerCase().includes(needle));
   const candidateSet = new Set(candidates);
-  return candidates.filter((el) => {
-    for (const other of candidateSet) {
-      if (other !== el && el.contains(other)) return false;
-    }
-    return true;
-  });
+  // 只保留最内层命中，沿祖先链去重，避免长对话逐对比较。
+  for (const node of candidates) {
+    for (let parent = node.parentElement; parent && parent !== contentRoot; parent = parent.parentElement) candidateSet.delete(parent);
+  }
+  return [...candidateSet];
 }
 
 /** 当前会话内的轻量消息查找条，支持命中计数、上下跳转与高亮定位。 */
@@ -52,6 +51,28 @@ export function ChatThreadSearchBar({
     () => (open ? findSearchMatches(contentRef.current, query) : []),
     [open, contentRef, query, messageCount]
   );
+
+  useEffect(() => {
+    if (!matches.length || !globalThis.CSS?.highlights) return;
+    // 使用浏览器高亮层，避免改写 React 渲染的正文和选区。
+    const highlight = new Highlight();
+    const needle = query.trim().toLowerCase();
+    for (const el of matches) {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = node.textContent!.toLowerCase();
+        for (let i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length)) {
+          if (i + needle.length > node.textContent!.length) break;
+          const range = new Range();
+          range.setStart(node, i);
+          range.setEnd(node, i + needle.length);
+          highlight.add(range);
+        }
+      }
+    }
+    CSS.highlights.set("tuantuan-search", highlight);
+    return () => { CSS.highlights.delete("tuantuan-search"); };
+  }, [matches, query]);
 
   const activeIndex = matches.length ? Math.min(rawIndex, matches.length - 1) : 0;
 

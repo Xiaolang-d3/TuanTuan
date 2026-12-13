@@ -37,6 +37,9 @@ class ToolResult(BaseModel):
 
 
 class AgentMessage(BaseModel):
+    """运行时消息。记忆 ID 仅供本地统计，不进入模型请求和快照。"""
+
+    memory_ids: list[int] = Field(default_factory=list, exclude=True)
     role: Literal["system", "user", "assistant", "tool"]
     content: str = ""
     tool_call_id: str | None = None
@@ -257,7 +260,19 @@ class AgentRunSnapshot(BaseModel):
     dsh_wait_token: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class AnswerContext(BaseModel):
+    """记录最后一次成功执行调用的输入用量及实际保留的历史和记忆。"""
+
+    input_tokens: int | None
+    context_limit: int | None
+    history_count: int
+    memory_ids: list[int]
+
+
 class AgentRunResult(BaseModel):
+    """对话执行结果，未调用模型的任务没有上下文统计。"""
+
+    answer_context: AnswerContext | None = None
     content: str
     provider: str
     platform: str

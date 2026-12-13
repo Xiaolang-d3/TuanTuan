@@ -13,12 +13,14 @@ export type SelectionAnchorRect = {
 export function SelectionQuoteToolbar({
   text,
   rect,
-  onAsk,
+  onAsk, onSave, onBranch,
   onClose
 }: {
   text: string;
   rect: SelectionAnchorRect;
-  onAsk: (text: string) => void;
+  onAsk: (text: string, action?: string) => void;
+  onSave?: (text: string) => Promise<void>;
+  onBranch?: (text: string) => Promise<void>;
   onClose: () => void;
 }) {
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -75,10 +77,10 @@ export function SelectionQuoteToolbar({
     }
   }
 
-  const horizontalMargin = 108;
+  const horizontalMargin = Math.min(window.innerWidth / 2, onSave ? 305 : 220);
   const maxLeft = Math.max(horizontalMargin, window.innerWidth - horizontalMargin);
   const left = Math.min(Math.max(rect.left + rect.width / 2, horizontalMargin), maxLeft);
-  const placement = rect.top < 56 ? "below" : "above";
+  const placement = rect.top < (window.innerWidth <= 640 ? 104 : 56) ? "below" : "above";
   const top = placement === "above" ? rect.top - 10 : rect.bottom + 10;
 
   return createPortal(
@@ -99,6 +101,10 @@ export function SelectionQuoteToolbar({
         <MessageSquareQuote size={14} aria-hidden="true" />
         <span>追问这段</span>
       </button>
+      {["解释", "翻译", "改写", "补充"].map(action => <button key={action} type="button" className="message-selection-action"
+        onMouseDown={event => event.preventDefault()} onClick={() => onAsk(text, action)}>{action}</button>)}
+      {onSave && <button type="button" className="message-selection-action" onClick={() => { void onSave(text); onClose(); }}>存入文件</button>}
+      {onBranch && <button type="button" className="message-selection-action" onClick={() => { void onBranch(text); onClose(); }}>分支</button>}
       <span className="message-selection-divider" aria-hidden="true" />
       <button
         type="button"

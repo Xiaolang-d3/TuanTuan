@@ -148,3 +148,10 @@
 @media (prefers-reduced-motion: reduce) {
   .md-image-lightbox-stage img { transition: none; }
 }
+
+@media (max-width: 540px) {
+  .md-image-lightbox-bar { padding: 8px; gap: 4px; }
+  .md-image-lightbox-actions { gap: 4px; }
+  .md-image-lightbox-actions :is(a, button) { min-height: 40px; padding: 0 8px; }
+  .md-image-lightbox-actions span { display: none; }
+}

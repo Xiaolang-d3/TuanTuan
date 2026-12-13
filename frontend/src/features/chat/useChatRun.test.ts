@@ -619,3 +619,12 @@ describe("useChatRun rAF delta batching", () => {
     await act(async () => { finish(); await pendingSecond; });
   });
 });
+
+it("下一轮请求携带当前会话的上下文选择", async () => {
+  const { result } = setup();
+  const options = { pause_memory: true, compact: true, excluded_turns: [11], excluded_attachments: ["file-a"] };
+  act(() => result.current.onContextChange(options));
+  client.runAgent.mockImplementationOnce(async () => emit("onStateSnapshotEvent", { event: { snapshot } }));
+  await act(() => result.current.sendChatMessage("继续"));
+  expect(client.runAgent.mock.calls[0][0].forwardedProps.contextOptions).toEqual(options);
+});

@@ -108,7 +108,7 @@ export function ComposerSlashMenu({
             <span className="composer-slash-icon" aria-hidden="true"><Icon size={15} /></span>
             <span className="composer-slash-copy">
               <strong>{item.command}</strong>
-              <small>{item.description}</small>
+              <small>{["timeline", "flow"].includes(item.id) ? "流程" : item.id === "chart" ? "数据" : "整理"} · {item.description}</small>
             </span>
           </button>
         );

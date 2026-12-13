@@ -57,6 +57,21 @@ class ConversationTest(unittest.TestCase):
         self.assertNotEqual(first_task, next_task)
         self.assertGreaterEqual(len(list_conversations(self.db_path)), 2)
 
+    def test_version_fork_does_not_include_later_messages_or_summary(self) -> None:
+        source = create_conversation("对照", self.db_path, kernel="tuantuan")
+        task_id = ensure_active_task(source["id"], self.db_path)
+        with connect(self.db_path) as conn:
+            conn.execute("UPDATE conversations SET summary='后续摘要' WHERE id=?", (source["id"],))
+            for text in ("保留问题", "重新生成的问题", "后续内容"):
+                conn.execute("INSERT INTO chat_messages (conversation_id, task_id, role, content) VALUES (?, ?, 'user', ?)",
+                             (source["id"], task_id, text))
+            before = conn.execute("SELECT id FROM chat_messages WHERE content='重新生成的问题'").fetchone()["id"]
+        branch = fork_conversation(source["id"], kernel="tuantuan", exclude_from_message_id=before, db_path=self.db_path)
+        history = agent_history(branch["id"], 10**9, self.db_path)
+        self.assertIn("保留问题", history[0].content)
+        self.assertNotIn("后续", history[0].content)
+        self.assertNotIn("重新生成的问题", history[0].content)
+
     def test_fork_creates_an_empty_target_with_read_only_context_snapshot(self) -> None:
         source = create_conversation("产品方案", self.db_path, kernel="tuantuan")
         task_id = ensure_active_task(source["id"], self.db_path)

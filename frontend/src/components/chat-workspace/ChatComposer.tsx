@@ -1,9 +1,10 @@
 import { useAui, useAuiState } from "@assistant-ui/store";
 import { flushTapSync } from "@assistant-ui/tap";
-import { FileText, ImagePlus, Keyboard, Plug, Search, X } from "lucide-react";
-import type { ReactNode } from "react";
+import { Expand, Shrink, ListPlus, FileText, ImagePlus, Keyboard, Plug, Search, X } from "lucide-react";
+import { useState, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { CHAT_ATTACHMENT_ACCEPT, DOCUMENT_ATTACHMENT_ACCEPT, chatAttachmentKind } from "../../features/chat/attachment-formats";
 import { ComposerModelPicker } from "../../features/chat/ComposerModelPicker";
+import { AnswerContextPanel } from "./AnswerContextPanel";
 import { ChatContextChips } from "../../features/chat/MessagePresentation";
 import type { ChatAttachment, ChatWorkspaceProps } from "../../features/chat/types";
 import { SkillPicker } from "../../features/extensions/SkillPicker";
@@ -46,7 +47,7 @@ const WELCOME_STARTERS = [
 ];
 
 type ChatComposerProps = Pick<ChatWorkspaceProps,
-  "additionalServiceModels" | "attachmentBusy" | "chatBusy" | "chatInputRef" | "currentConversationId"
+  "onSend" | "onAttachmentInvalid" | "revisions" | "libraryReferences" | "loadReference" | "otherConversations" | "contextOptions" | "onContextChange" | "messages" | "sendError" | "latestAgent" | "onLoadMemory" | "additionalServiceModels" | "attachmentBusy" | "chatBusy" | "chatInputRef" | "currentConversationId"
   | "currentModelName" | "defaultModelName" | "density" | "modelConfigured" | "modelProfiles" | "modelProfileUnavailable"
   | "modelSelectionBusy" | "modelSettings" | "modelUnavailable" | "onComposerDraftConsumed" | "onDiscoverServiceModels"
   | "onDraftFilesChange" | "onModelProfileChange" | "onOpenLibrary" | "onOpenModelSettings" | "onSelectSkill"
@@ -82,13 +83,75 @@ export function ChatComposer(props: ChatComposerProps) {
   const { composer, attachmentInput, quickPresentation, currentConversationId: conversationId, webSearchActive } = props;
   const aui = useAui();
   const composerText = useAuiState((state) => state.composer.text);
+  const [expanded, setExpanded] = useState(false);
+  const [queue, setQueue] = useState<{ text: string; web: boolean }[]>([]);
+  const [removed, setRemoved] = useState<{ text: string; web: boolean }>();
+  useEffect(() => {
+    if (!removed) return;
+    const timer = window.setTimeout(() => setRemoved(undefined), 5000);
+    return () => window.clearTimeout(timer);
+  }, [removed]);
+  const [loading, setLoading] = useState(false);
+  const current = useRef(conversationId);
+  current.current = conversationId;
+  const running = useRef(false);
+  const wasBusy = useRef(props.chatBusy);
+  useLayoutEffect(() => {
+    wasBusy.current = props.chatBusy;
+    setQueue([]);
+    setRemoved(undefined);
+    setExpanded(false);
+  }, [conversationId]);
+  useEffect(() => {
+    const finished = wasBusy.current && !props.chatBusy;
+    wasBusy.current = props.chatBusy;
+    // 仅在本轮正常完成后出队，失败、取消、待确认均保留待发文字供编辑。
+    if (!finished || !queue.length || running.current || props.sendError ||
+        props.messages.at(-1)?.payload?.agent?.status !== "done") return;
+    const [next, ...rest] = queue;
+    running.current = true;
+    setQueue(rest);
+    void props.onSend(next.text, [], [], next.web).then(sent => {
+      if (sent === false && current.current === conversationId) setQueue(items => [next, ...items]);
+    }).finally(() => { running.current = false; });
+  }, [props.chatBusy, props.messages, props.onSend, props.sendError, queue, conversationId]);
+  const [dismissed, setDismissed] = useState<string | null>(null);
   const threadDisabled = useAuiState((state) => state.thread.isDisabled);
   const { voiceListening, voiceError, voiceIconRef, toggleVoice } = composer;
   const { attachmentInputRef, draftFiles, hasDraftFiles, uploadDraftFile, selectAttachments } = attachmentInput;
   const { presentationService, quickMode, quickStatus, quickBusy, quickBaseDisabled, quickError, pptAttachmentProblem, submitQuickPpt, retryQuickCheck } = quickPresentation;
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const mention = quickMode ? null : /(?:^|\s)@([^\s@]*)$/.exec(composerText);
+  const query = mention?.[1].toLowerCase();
+  const references = query === undefined ? [] : [
+    ...props.messages.filter(item => item.id > 0).slice(-12).reverse().map(item => ({
+      label: item.content, kind: item.role === "user" ? "提问" : "回答", load: async () => item.content
+    })),
+    ...(props.libraryReferences ?? []).map(file => ({
+      label: file.title, kind: "资料库", load: async () => file.title + "\n" + await props.loadReference!(file.id)
+    })),
+    ...(props.otherConversations ?? []).map(chat => ({
+      label: chat.title, kind: "其他对话", load: async () => (await props.revisions!.load(chat.id))
+        .slice(-6).map(item => (item.role === "user" ? "提问" : "回答") + "：" + item.content).join("\n")
+    }))
+  ].filter(item => item.label.toLowerCase().includes(query)).slice(0, 40);
+  const selectedReference = Math.min(mentionIndex, references.length - 1);
+  async function insertReference(index: number) {
+    const item = references[index];
+    setLoading(true);
+    try {
+      const value = await item.load();
+      if (current.current !== conversationId || props.chatInputRef.current?.value !== composerText) return;
+      const prefix = composerText.slice(0, composerText.lastIndexOf("@"));
+      const block = value.slice(0, 6000).replace(/\n/g, "\n> ");
+      applyWelcomeStarter(prefix + "> " + block + (value.length > 6000 ? "…（已截取前 6000 字）" : "") + "\n\n");
+    } catch {
+      props.onAttachmentInvalid("引用读取失败，请重新选择。");
+    } finally { setLoading(false); }
+  }
 
   const pptProblem = pptAttachmentProblem
-    || ([...composerText.trim()].length > 16_000 ? "主题或粘贴内容最多 16,000 字，请精简后发送。" : "");
+    || (quickMode && [...composerText.trim()].length > 16_000 ? "主题或粘贴内容最多 16,000 字，请精简后发送。" : "");
   const quickDisabled = quickBaseDisabled || Boolean(pptProblem) || (!composerText.trim() && !props.pendingAttachments.length);
   const normalSendDisabled = threadDisabled
     || hasDraftFiles
@@ -190,7 +253,9 @@ export function ChatComposer(props: ChatComposerProps) {
   );
 
   return (
-    <div className="chat-composer">
+    <div className="chat-composer" data-expanded={expanded} data-glow={props.chatBusy
+      ? props.latestAgent?.events.some(event => event.status === "running" && !event.tool_name.startsWith("agent_")) ? "working" : "thinking"
+      : props.sendError || props.latestAgent?.status === "failed" ? "error" : "idle"}>
       {!props.hasConversationContent && props.density !== "dock" ? (
         <div className="chat-welcome">
           <h2>今天，想完成什么？</h2>
@@ -226,9 +291,66 @@ export function ChatComposer(props: ChatComposerProps) {
         </section>
       ) : null}
 
+      {removed && <div role="status" className="pending-prompts">已取消排队
+        <button type="button" onClick={() => {
+          setQueue(items => [...items, removed]);
+          setRemoved(undefined);
+        }}>撤销</button></div>}
+      {queue.length > 0 && <div className="pending-prompts" aria-label="待发消息">
+        <small>{props.chatBusy ? "完成后依次发送" : "队列已暂停，编辑后可重发"} · 切换对话后清空</small>
+        {queue.map((item, index) => <div key={index}>
+          <span>{index + 1}. {item.text}</span>
+          <button type="button" onClick={() => {
+            applyWelcomeStarter([composerText, item.text].filter(Boolean).join("\n"));
+            setQueue(items => items.filter((_, i) => i !== index));
+          }}>编辑</button>
+          <button type="button" onClick={() => { setRemoved(item); setQueue(items => items.filter((_, i) => i !== index)); }}>取消排队</button>
+        </div>)}
+      </div>}
       <PromptComposer
+        expanded={expanded}
+        convertLongPaste={!quickMode}
+        dropHint={quickMode ? "松开添加演示文稿资料" : "松开添加图片或文档"}
+        inputMenu={<>
+          {mention && dismissed !== composerText && <div className="composer-slash-menu reference-menu" aria-label="引用内容">
+            <strong>引用到草稿</strong>
+            {loading && <span role="status">正在读取…</span>}
+            {!references.length && <p>没有匹配的内容</p>}
+            {references.map((item, index) => <button type="button" className={"composer-slash-item" + (index === selectedReference ? " is-active" : "")} key={index}
+              disabled={loading} onMouseEnter={() => setMentionIndex(index)} onMouseDown={event => event.preventDefault()} onClick={() => void insertReference(index)}>
+              <small>{item.kind}</small><span>{item.label.replace(/^[#>*\s]+/, "").replaceAll("**", "").slice(0, 80)}</span>
+            </button>)}
+            <button type="button" className="composer-slash-item" onClick={props.onOpenLibrary}>浏览我的文件</button>
+          </div>}
+        </>}
+                onInputKeyDownCapture={(event) => {
+                  if (event.nativeEvent.isComposing) return;
+                  if (mention && references.length && dismissed !== composerText && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+                    event.preventDefault();
+                    const index = (selectedReference + (event.key === "ArrowDown" ? 1 : -1) + references.length) % references.length;
+                    setMentionIndex(index);
+                    event.currentTarget.closest(".composer-slash-anchor")?.querySelectorAll(".reference-menu button")[index]?.scrollIntoView({ block: "nearest" });
+                    return;
+                  }
+                  if (mention && dismissed !== composerText && ["Enter", "Escape"].includes(event.key)) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (event.key === "Escape") setDismissed(composerText);
+                    if (event.key === "Enter" && references.length && !loading) void insertReference(selectedReference);
+                    return;
+                  }
+                  if (event.key === "ArrowUp" && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+                    && !event.currentTarget.value && !quickMode && !props.chatBusy && !voiceListening && !props.hasClarification) {
+                    const previous = props.messages.filter(m => m.role === "user" && m.id > 0 && m.content.trim()).at(-1);
+                    if (!previous) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    applyWelcomeStarter(previous.content);
+                    return;
+                  }
+                }}
         value={composerText}
-        onChange={(next) => flushTapSync(() => aui.composer().setText(next))}
+        onChange={(next) => { setDismissed(null); setMentionIndex(0); flushTapSync(() => aui.composer().setText(next)); }}
         onSubmit={() => {
           if (quickMode) {
             if (!props.chatBusy && !quickDisabled) void submitQuickPpt();
@@ -262,6 +384,21 @@ export function ChatComposer(props: ChatComposerProps) {
           title: props.webSearchAvailable === false ? "联网搜索服务未启用" : "允许当前对话接下来的回复按需联网搜索",
           onChange: (enabled) => props.onWebSearchChange?.(enabled),
         } : undefined}
+        actionTools={<>
+              {(expanded || composerText.length > 120 || composerText.includes("\n")) && <button className="compose-expand" type="button"
+                aria-label={expanded ? "收起编辑器" : "展开编辑器"} onClick={() => { setExpanded(!expanded); props.chatInputRef.current?.focus(); }}>
+                {expanded ? <Shrink size={16} /> : <Expand size={16} />}
+              </button>}
+              {props.chatBusy && !quickMode && composerText.trim() && <button type="button" className="queue-send"
+                disabled={!!props.pendingAttachments.length || hasDraftFiles || props.attachmentBusy}
+                title="本轮完成后发送这条文字" aria-label="加入发送队列" onClick={() => {
+                  setQueue(items => [...items, { text: composerText, web: webSearchActive }]);
+                  composer.setText("");
+                }}><ListPlus size={17} /></button>}
+              {!quickMode && props.hasMessages && !props.chatBusy && props.latestAgent &&
+                <AnswerContextPanel key={conversationId} agent={props.latestAgent} revisions={props.revisions} onLoadMemory={props.onLoadMemory}
+                  messages={props.messages} contextOptions={props.contextOptions} onContextChange={props.onContextChange} />}
+        </>}
         modelPicker={modelPicker}
         voice={{
           listening: voiceListening,

@@ -41,6 +41,7 @@ from ..tools import ToolContext, ToolRegistry
 from ..observability.model_context import model_call_scope
 from ..workspace import current_user_id
 from .model_binding import internal_model_selection, is_bound_selection, is_legacy_selection, selection_identity
+from ..domain.agent import AnswerContext
 from .model_router import ModelRouter
 from .approval_policy import (
     TOOL_APPROVAL_REQUIRED,
@@ -321,6 +322,7 @@ class AgentRuntime:
         self._document_db_path = run_store.db_path if run_store is not None else None
         self._model_selection = internal_model_selection(model_selection)
         self._model_router = model_router
+        self._answer_context: ContextVar[list[AnswerContext]] = ContextVar("answer_context")
         self._execution_limits = execution_limits or ExecutionLimits()
         self._selection_context: ContextVar[dict[str, Any]] = ContextVar(f"selection-{id(self)}", default={})
         self._skill_context: ContextVar[dict[str, Any] | None] = ContextVar(f"skill-{id(self)}", default=None)
@@ -394,7 +396,10 @@ class AgentRuntime:
         skill_binding: dict[str, Any] | None = None,
         local_evidence: list[dict[str, Any]] | None = None,
         document_targets: list[dict[str, Any]] | None = None,
+        pause_memory: bool = False,
+        excluded_memories: tuple[int, ...] = (),
     ) -> AgentRunResult:
+        """执行一次请求。pause_memory 跳过本轮新增记忆和个人规则注入。"""
         may_run_images = resume is None or resume.resume_mode == "checkpoint"
         task_context: str | None = None
         private_context = False
@@ -486,6 +491,9 @@ class AgentRuntime:
         search_token = self._search_context.set(options)
         egress_token = self._egress_context.set(egress)
         approval_token = self._approval_context.set(approval)
+        # 取消监听与超时会创建子任务，使用每轮独立的容器共享最后一次调用的统计。
+        contexts: list[AnswerContext] = []
+        answer_token = self._answer_context.set(contexts)
         evidence_token = self._local_evidence_context.set({})
         document_token = self._document_conversation.set(conversation_id)
         document_permission_token = self._document_library_permission.set(True)
@@ -521,9 +529,11 @@ class AgentRuntime:
                     task_context=task_context, private_context=private_context,
                     clarification_snapshot=clarification_snapshot,
                     local_evidence=local_evidence,
-                    document_targets=document_targets, may_run_images=may_run_images,
+                    document_targets=document_targets, may_run_images=may_run_images, pause_memory=pause_memory, excluded_memories=excluded_memories,
                 )
                 result.model_selection = self._current_model_selection()
+                if contexts:
+                    result.answer_context = contexts[-1]
                 from .citations import finalize_local_citations
                 finalize_local_citations(
                     result, list((self._local_evidence_context.get() or {}).values()), conversation_id=conversation_id,
@@ -539,6 +549,7 @@ class AgentRuntime:
                 )
             return result
         finally:
+            self._answer_context.reset(answer_token)
             self._run_tool_state.reset(tools_token)
             self._skill_context.reset(skill_token)
             self._run_context.reset(run_token)
@@ -569,6 +580,8 @@ class AgentRuntime:
         local_evidence: list[dict[str, Any]] | None = None,
         document_targets: list[dict[str, Any]] | None = None,
         may_run_images: bool = True,
+        pause_memory: bool = False,
+        excluded_memories: tuple[int, ...] = (),
     ) -> AgentRunResult:
         from ..library.document_context import bounded_document_messages, document_targets_in_messages
         provider = self._models.get(self._model_provider)
@@ -648,13 +661,14 @@ class AgentRuntime:
             or should_classify_kind(route, routing_text, has_context=bool(recent_user_context or document_targets))
         )
         memory_task: asyncio.Task[list[AgentMessage]] | None = None
+        memory_filter = {"excluded_memories": excluded_memories} if excluded_memories else {}
         memory_messages: list[AgentMessage] = []
         try:
             if needs_classify:
-                if attachment_scope is None:
+                if not pause_memory and attachment_scope is None:
                     # 记忆检索与意图分类无数据依赖，在线程池并行启动以隐藏 SQLite/向量延迟。
                     memory_task = asyncio.create_task(
-                        asyncio.to_thread(memory_context_messages, user_content, db_path=self._document_db_path)
+                        asyncio.to_thread(memory_context_messages, user_content, db_path=self._document_db_path, **memory_filter)
                     )
                 try:
                     classified = await self._generate_for_stage(
@@ -760,7 +774,7 @@ class AgentRuntime:
                 bool(route.allowed_tools) and set(route.allowed_tools) <= LOCAL_READ_TOOLS
                 and not expects_draft and not verify_web_claims
             ))
-            skip_memory = review_web_evidence or attachment_scope is not None
+            skip_memory = pause_memory or review_web_evidence or attachment_scope is not None
             if skip_memory and memory_task is not None:
                 if not memory_task.done():
                     memory_task.cancel()
@@ -774,7 +788,7 @@ class AgentRuntime:
                         memory_messages = await task
                     if not needs_classify:
                         memory_messages = await asyncio.to_thread(
-                            memory_context_messages, user_content, db_path=self._document_db_path
+                            memory_context_messages, user_content, db_path=self._document_db_path, **memory_filter
                         )
                 except (TypeError, ValueError):
                     memory_messages = []
@@ -3549,7 +3563,10 @@ class AgentRuntime:
         document_targets: list[dict[str, Any]] | None = None,
         expect_interrupted: bool = False,
         chat_owns_stream_stop: bool = False,
+        pause_memory: bool = False,
+        excluded_memories: tuple[int, ...] = (),
     ) -> AsyncIterator[AgentStreamEvent]:
+        """按运行 ID 流式返回事件，将本轮记忆偏好传给执行器。"""
         execution_id = run_id or f"agent-{uuid.uuid4().hex}"
         effective_content = user_content
         effective_routing_content = routing_content
@@ -3682,6 +3699,7 @@ class AgentRuntime:
                         skill_binding=skill_binding,
                         local_evidence=local_evidence,
                         document_targets=document_targets,
+                        pause_memory=pause_memory, excluded_memories=excluded_memories,
                     )
                     if self._run_store is not None:
                         result = self._run_store.finish(execution_id, result) or result
@@ -3884,6 +3902,14 @@ class AgentRuntime:
                     provider, request, event_callback, stream_text=stream_text,
                     stream_cite_sources=stream_cite_sources, streamed_chunks=streamed_chunks,
                 )
+            # 只统计压缩后实际发出的执行请求。回退模型不能沿用原模型的容量。
+            self._answer_context.get([]).append(AnswerContext(
+                input_tokens=response.usage.input_tokens if response.usage and response.usage.input_tokens else None,
+                context_limit=self._model_router.execution_context_limit
+                if self._model_router and not response.provider_metadata.get("fallback_from_profile_id") else None,
+                history_count=sum(1 for message in request.messages if message.payload.get("optional_history")),
+                memory_ids=[item for message in request.messages for item in message.memory_ids],
+            ))
             succeeded = True
             return response
         finally:
