@@ -745,3 +745,123 @@
   .home-draft-preview.is-document { position: fixed; inset: 0; width: 100%; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; padding-bottom: env(safe-area-inset-bottom); }
   .home-draft-preview.is-document > header { padding-top: max(4px, env(safe-area-inset-top)); padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(6px, env(safe-area-inset-right)); }
 }
+
+/* Composer toolbar: tools keep their hit areas; only the model label may shrink. */
+.home-page--creation .creation-prompt-surface .creation-entry-footer {
+  flex-wrap: nowrap;
+}
+.home-page--creation .creation-prompt-surface .creation-entry-tools {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+.home-page--creation .creation-prompt-surface .creation-entry-tools > * {
+  flex: none;
+}
+.home-page--creation .creation-prompt-surface .creation-entry-actions {
+  flex: 1 1 0;
+  min-width: 0;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+}
+.home-page--creation .creation-prompt-surface .creation-entry-actions > :not(.creation-entry-model) {
+  flex: none;
+}
+.home-page--creation .creation-prompt-surface .creation-entry-model {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.home-page--creation .creation-prompt-surface .creation-entry-model .model-picker {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.home-page--creation .creation-prompt-surface .creation-entry-model .model-pill {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.home-page--creation .creation-prompt-surface .creation-entry-model .model-pill-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+@media (max-width: 540px), (pointer: coarse) {
+  .home-page--creation .creation-prompt-surface .creation-entry-footer,
+  :root[data-theme] .home-page--creation .creation-prompt-surface .creation-entry-tools,
+  .home-page--creation .creation-prompt-surface .creation-entry-actions { gap: 0; }
+  .home-page--creation .creation-prompt-surface .creation-entry-model {
+    min-width: 44px;
+    max-width: 148px;
+  }
+  .home-page--creation .creation-prompt-surface .creation-entry-model .model-pill {
+    min-width: 44px;
+    min-height: 44px;
+    padding-inline: 2px;
+    gap: 2px;
+  }
+  .home-page--creation .creation-prompt-surface .model-pill-name-full { display: none; }
+  .home-page--creation .creation-prompt-surface .model-pill-name-compact { display: inline; }
+  .home-page--creation .creation-prompt-surface .creation-entry-model .model-pill-caret {
+    width: 12px;
+    height: 12px;
+  }
+  /* Preserve the real status text for accessibility without spending label space. */
+  .home-page--creation .creation-prompt-surface .model-pill-badge {
+    display: inline-grid;
+    place-items: center;
+    width: 12px;
+    height: 12px;
+    padding: 0;
+    font-size: 0;
+    line-height: 1;
+  }
+  .home-page--creation .creation-prompt-surface .model-pill-badge::after {
+    content: "!";
+    font-size: 10px;
+    font-weight: 700;
+  }
+  .home-page--creation .creation-prompt-surface .model-pill-busy {
+    flex: none;
+    width: 12px;
+    font-size: 0;
+  }
+  .home-page--creation .creation-prompt-surface .model-pill-busy::after {
+    content: "\2026";
+    font-size: 14px;
+  }
+  .home-page--creation .creation-prompt-surface .model-pill:has(.model-pill-busy) .model-pill-badge {
+    display: none;
+  }
+  /* If even the minimum six 44px targets cannot fit, scroll rather than wrap. */
+  .home-page--creation .creation-prompt-surface .creation-entry-footer {
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    padding: 4px;
+    margin: -4px;
+  }
+}
+
+/* V2.15: narrow phones use a denser single row, with disjoint hit areas.
+   The four utility buttons are 40 x 44px; send and model retain 44px minima. */
+@media (max-width: 430px) {
+  .home-page--creation .creation-prompt-surface .creation-entry-tools .creation-file-button,
+  .home-page--creation .creation-prompt-surface .creation-entry-actions .creation-voice-button,
+  .home-page--creation .creation-prompt-surface .creation-entry-tools :is(.creation-web-search-button, .extension-skill-picker .composer-tool) {
+    box-sizing: border-box;
+    width: 40px;
+    min-width: 40px;
+    height: 44px;
+    min-height: 44px;
+  }
+  .home-page--creation .creation-prompt-surface .creation-entry-model {
+    max-width: 164px;
+  }
+  .home-page--creation .creation-prompt-surface .creation-entry-model .model-pill {
+    padding-inline: 1px;
+  }
+}

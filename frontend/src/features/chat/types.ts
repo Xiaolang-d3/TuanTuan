@@ -246,6 +246,7 @@ export type ChatWorkspaceProps = ResultServices & {
   onServiceModelChange?: (modelName: string, connectionId?: string) => Promise<void>;
   selectedModelProfileId?: string | null;
   defaultModelName?: string;
+  recentModels?: readonly import("./recent-models").RecentModel[];
   modelSelectionBusy?: boolean;
   modelSelectionFeedback?: { kind: "success" | "error"; text: string } | null;
   onDismissModelSelectionFeedback?: () => void;

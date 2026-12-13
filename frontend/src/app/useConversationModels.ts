@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import type { createApiClient } from "../api/client";
 import type { ModelParameterUpdate } from "../features/chat/ComposerModelParameters";
+import { rememberRecentModel, readRecentModels, persistRecentModels, type RecentModel } from "../features/chat/recent-models";
 import { useComposerModelDiscovery } from "../features/chat/useComposerModelDiscovery";
 import type { useModelCatalog } from "../features/settings/useModelCatalog";
 import type { AgentCapabilities, Conversation } from "../types";
@@ -10,6 +11,7 @@ import { composerDefaultModelProfile, composerModelSources, isComposerModelConne
 type Options = {
   fetchJson: ReturnType<typeof createApiClient>;
   scope: unknown;
+  recentStorageScope?: string;
   conversation: Conversation | null;
   currentConversationId: number | null;
   currentConversationIdRef: RefObject<number | null>;
@@ -29,7 +31,7 @@ type Options = {
  * @param options 当前账号范围、会话状态、模型目录及更新回调。
  * @returns 聊天输入区可用的模型及管理操作。
  */
-export function useConversationModels({ fetchJson, scope, conversation, currentConversationId, currentConversationIdRef, modelCatalog, capabilities, savedModelName, chatBusy, draftSelection, invalidateConversationReads, setConversations, setModelUnavailable, setNoticeMessage }: Options) {
+export function useConversationModels({ fetchJson, scope, recentStorageScope, conversation, currentConversationId, currentConversationIdRef, modelCatalog, capabilities, savedModelName, chatBusy, draftSelection, invalidateConversationReads, setConversations, setModelUnavailable, setNoticeMessage }: Options) {
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   const draftMode = draftSelection !== undefined;
@@ -37,6 +39,14 @@ export function useConversationModels({ fetchJson, scope, conversation, currentC
   draftModeRef.current = draftMode;
   const [modelSelectionBusy, setModelSelectionBusy] = useState(false);
   const [modelSelectionFeedback, setModelSelectionFeedback] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+  // Only confirmed choices; reloadable within the current account/API namespace.
+  const [recentSelection, setRecentSelection] = useState<{ scope: unknown; storageScope?: string; items: RecentModel[] }>(() => ({ scope, storageScope: recentStorageScope, items: readRecentModels(recentStorageScope) }));
+  useEffect(() => {
+    setRecentSelection(previous => previous.scope === scope && previous.storageScope === recentStorageScope ? previous : { scope, storageScope: recentStorageScope, items: readRecentModels(recentStorageScope) });
+  }, [scope, recentStorageScope]);
+  useEffect(() => {
+    if (recentSelection.scope === scope && recentSelection.storageScope === recentStorageScope) persistRecentModels(recentStorageScope, recentSelection.items);
+  }, [recentSelection, scope, recentStorageScope]);
   const modelSelectionRequestRef = useRef<{ id: number; controller: AbortController | null }>({ id: 0, controller: null });
   const activeModelProfiles = modelCatalog.catalog.profiles.filter(profile => profile.enabled && modelCatalog.catalog.connections.some(connection => connection.id === profile.connection_id && isComposerModelConnectionAvailable(connection)));
   const selectedModelProfileId = draftSelection ? draftSelection.profileId : conversation?.model_profile_id;
@@ -73,7 +83,8 @@ export function useConversationModels({ fetchJson, scope, conversation, currentC
     const conversationId = currentConversationId;
     if ((!conversationId && !draftSelection) || chatBusy || modelSelectionBusy) return;
     if (modelCatalog.busy || (profileId && !activeModelProfiles.some(profile => profile.id === profileId))) return;
-    modelSelectionRequestRef.current.controller?.abort();
+    // Guard a second click before React has committed the busy flag.
+    if (modelSelectionRequestRef.current.controller && !modelSelectionRequestRef.current.controller.signal.aborted) return;
     const requestId = ++modelSelectionRequestRef.current.id;
     const controller = new AbortController();
     modelSelectionRequestRef.current.controller = controller;
@@ -82,7 +93,13 @@ export function useConversationModels({ fetchJson, scope, conversation, currentC
       && (draftMode || currentConversationIdRef.current === conversationId);
     setModelSelectionBusy(true);
     setModelSelectionFeedback(null);
-    const targetName = serviceModel?.modelName || activeModelProfiles.find(profile => profile.id === profileId)?.model_name || defaultModelProfile?.model_name || "默认模型";
+    const targetProfile = activeModelProfiles.find(profile => profile.id === profileId) || (!profileId ? defaultModelProfile : undefined);
+    const targetName = serviceModel?.modelName || targetProfile?.model_name || "默认模型";
+    const targetConnection = serviceModel?.connectionId || targetProfile?.connection_id;
+    const recordConfirmed = () => {
+      if (!current() || !targetConnection) return;
+      setRecentSelection(previous => ({ scope, storageScope: recentStorageScope, items: rememberRecentModel(previous.scope === scope && previous.storageScope === recentStorageScope ? previous.items : readRecentModels(recentStorageScope), { connectionId: targetConnection, modelName: targetName }) }));
+    };
     try {
       if (serviceModel) {
         profileId = await modelCatalog.ensureProfile(serviceModel.connectionId, serviceModel.modelName, serviceModel.revision);
@@ -90,7 +107,7 @@ export function useConversationModels({ fetchJson, scope, conversation, currentC
         if (!profileId) throw new Error("模型未确认保存，继续使用原模型；请重新打开列表或检查模型设置。");
       }
       if (draftSelection) {
-        if (current()) draftSelection.onChange(profileId);
+        if (current()) { draftSelection.onChange(profileId); recordConfirmed(); }
         return;
       }
       const updated = await fetchJson<Conversation>(`/conversations/${conversationId}`, {
@@ -100,10 +117,11 @@ export function useConversationModels({ fetchJson, scope, conversation, currentC
       invalidateConversationReads?.();
       setConversations(items => items.map(item => item.id === conversationId ? { ...item, ...updated, model_profile_id: profileId } : item));
       setModelUnavailable(null);
+      recordConfirmed();
       setModelSelectionFeedback({ kind: "success", text: `已切换至 ${targetName}。新任务生效，待确认任务仍使用原模型。` });
     } catch (reason) {
       if (current()) setModelSelectionFeedback({ kind: "error", text: `未能确认切换至 ${targetName}。${reason instanceof Error ? reason.message : "请重试或刷新会话。"}` });
-    } finally { if (current()) setModelSelectionBusy(false); }
+    } finally { if (current()) { modelSelectionRequestRef.current.controller = null; setModelSelectionBusy(false); } }
   }
 
   async function saveComposerModelParameters(profileId: string, revision: number, update: ModelParameterUpdate) {
@@ -139,6 +157,7 @@ export function useConversationModels({ fetchJson, scope, conversation, currentC
       error: modelCatalog.error
     } : undefined,
     modelSelectionBusy: modelSelectionBusy || modelCatalog.busy,
+    recentModels: recentSelection.scope === scope && recentSelection.storageScope === recentStorageScope ? recentSelection.items : undefined,
     modelSelectionFeedback,
     dismissModelSelectionFeedback: () => setModelSelectionFeedback(null),
     modelProfileUnavailable,

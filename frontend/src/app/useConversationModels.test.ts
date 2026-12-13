@@ -47,6 +47,7 @@ it("ignores a model write from the former account when both accounts have the sa
   expect(invalidateConversationReads).not.toHaveBeenCalled();
   expect(result.current.modelSelectionFeedback).toBeNull();
   expect(result.current.modelSelectionBusy).toBe(false);
+  expect(result.current.recentModels ?? []).toEqual([]);
 
   await act(() => result.current.selectConversationModel(profile.id));
   expect(invalidateConversationReads).toHaveBeenCalledOnce();
@@ -54,9 +55,12 @@ it("ignores a model write from the former account when both accounts have the sa
   const [update] = setConversations.mock.calls[0];
   expect(typeof update === "function" ? update([conversation]) : update).toEqual([{ ...conversation, model_profile_id: profile.id }]);
   expect(result.current.modelSelectionFeedback).toMatchObject({ kind: "success" });
+  expect(result.current.recentModels).toEqual([{ connectionId: "service", modelName: "对话模型" }]);
+  rerender({ scope: "another-account" });
+  expect(result.current.recentModels ?? []).toEqual([]);
 });
 
-function setupDraft() {
+function setupDraft(recentStorageScope?: string) {
   const profile = { id: "saved", connection_id: "service", model_name: "对话模型", enabled: true, revision: 1 };
   const modelCatalog = {
     catalog: { profiles: [profile], default_profile_id: "saved", connections: [{ id: "service", name: "服务", model_base_url: "https://models.example.test/v1", model_protocol: "openai" as const, api_key_configured: true, enabled: true, revision: 1 }] },
@@ -66,7 +70,7 @@ function setupDraft() {
   const onChange = vi.fn();
   const setConversations = vi.fn();
   const hook = renderHook(({ draft, scope }) => useConversationModels({
-    fetchJson: fetchJson as unknown as ReturnType<typeof createApiClient>, scope,
+    fetchJson: fetchJson as unknown as ReturnType<typeof createApiClient>, scope, recentStorageScope: recentStorageScope ? JSON.stringify([recentStorageScope, scope]) : undefined,
     conversation: null, currentConversationId: 7, currentConversationIdRef: { current: 7 },
     modelCatalog, capabilities: null, savedModelName: "", chatBusy: false,
     draftSelection: draft ? { profileId: null, onChange } : undefined,
@@ -79,6 +83,7 @@ it("selects a saved model for the home draft without changing the existing conve
   const { result, onChange, fetchJson, setConversations } = setupDraft();
   await act(() => result.current.selectConversationModel("saved"));
   expect(onChange).toHaveBeenCalledWith("saved");
+  expect(result.current.recentModels).toEqual([{ connectionId: "service", modelName: "对话模型" }]);
   expect(fetchJson).not.toHaveBeenCalled();
   expect(setConversations).not.toHaveBeenCalled();
 });
@@ -98,4 +103,23 @@ it("materializes a service model for the draft and ignores completion after leav
   await act(async () => { resolveProfile("late-profile"); await selection; });
   expect(onChange).not.toHaveBeenCalled();
   expect(fetchJson).not.toHaveBeenCalled();
+  expect(result.current.recentModels).toEqual([{ connectionId: "service", modelName: "new-model" }]);
+});
+
+
+it("restores confirmed recent model selections on remount without sharing across accounts", async () => {
+  const storageScope = "recent-test";
+  const key = "tuantuan-recent-models:" + JSON.stringify([storageScope, "account-a"]);
+  const otherKey = "tuantuan-recent-models:" + JSON.stringify([storageScope, "account-b"]);
+  try {
+    const first = setupDraft(storageScope);
+    await act(() => first.result.current.selectConversationModel("saved"));
+    expect(JSON.parse(sessionStorage.getItem(key)!)).toEqual([{ connectionId: "service", modelName: "对话模型" }]);
+    first.unmount();
+    const next = setupDraft(storageScope);
+    expect(next.result.current.recentModels).toEqual([{ connectionId: "service", modelName: "对话模型" }]);
+    next.rerender({ draft: true, scope: "account-b" });
+    expect(next.result.current.recentModels ?? []).toEqual([]);
+    next.unmount();
+  } finally { sessionStorage.removeItem(key); sessionStorage.removeItem(otherKey); }
 });

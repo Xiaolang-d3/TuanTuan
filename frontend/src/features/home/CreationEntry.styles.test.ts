@@ -69,3 +69,28 @@ describe("home light-mode contrast styles", () => {
     expect(declarations(scope + " .home-sync-dot:not(.stale)")).toContain("background: var(--color-success)");
   });
 });
+
+describe("home composer single-row toolbar", () => {
+  it("reserves icon hit areas and lets the model label shrink instead of wrapping tools", () => {
+    const toolbar = styles.slice(styles.indexOf("/* Composer toolbar:"));
+    expect(toolbar).toMatch(/\.creation-entry-footer\s*\{\s*flex-wrap: nowrap/);
+    expect(toolbar).toMatch(/\.creation-entry-tools\s*\{\s*flex: 0 0 auto;\s*flex-wrap: nowrap/);
+    expect(toolbar).toMatch(/\.creation-entry-actions\s*\{\s*flex: 1 1 0;\s*min-width: 0;\s*flex-wrap: nowrap/);
+    expect(toolbar).toMatch(/\.creation-entry-model\s*\{\s*flex: 0 1 auto;\s*min-width: 0/);
+    expect(toolbar).toContain("text-overflow: ellipsis");
+    expect(toolbar).toContain("min-width: 44px");
+    expect(toolbar).toContain("min-height: 44px");
+  });
+
+  it("uses compact, non-overlapping utility targets only on narrow phones", () => {
+    const compact = styles.slice(styles.indexOf("/* V2.15: narrow phones"));
+    expect(compact).toContain("@media (max-width: 430px)");
+    expect(compact).toContain(".creation-entry-tools .creation-file-button");
+    expect(compact).toContain(".creation-entry-actions .creation-voice-button");
+    expect(compact).toContain("width: 40px;");
+    expect(compact).toContain("min-width: 40px;");
+    expect(compact).toContain("min-height: 44px;");
+    expect(compact).not.toContain(".creation-submit");
+    expect(compact).toContain("max-width: 164px;");
+  });
+});
