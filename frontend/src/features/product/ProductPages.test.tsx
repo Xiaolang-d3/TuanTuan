@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PageMemory } from "../../app/pageMemory";
 import { VideoPage, WorksPage } from "./ProductPages";
 
 import type { createApiClient } from "../../api/client";
@@ -85,4 +86,49 @@ describe("product pages", () => {
     await waitFor(() => expect(downloadBlob).toHaveBeenCalledWith(file, "路演.pptx"));
     expect(fetchFile).toHaveBeenCalledExactlyOnceWith("/api/works/final/slides-work/file", expect.objectContaining({ headers: { Authorization: "Bearer session" } }));
   });
+});
+
+it("restores the recent gallery, revalidates expired entries and isolates sessions", async () => {
+  const memory = new Map<string, unknown>();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
+  const fetchJson = vi.fn().mockResolvedValue({ items: [] });
+  function visit(store: Map<string, unknown>, linkedWork?: string) {
+    return render(<PageMemory.Provider value={store}>
+      <WorksPage ready apiBase="/api" accessToken="" fetchJson={fetchJson} onOpenImages={vi.fn()} linkedWork={linkedWork} />
+    </PageMemory.Provider>);
+  }
+  const first = visit(memory);
+  await waitFor(() => expect(memory.has("works.snapshot")).toBe(true));
+  expect(fetchJson).toHaveBeenCalledTimes(4);
+  fireEvent.click(screen.getByRole("button", { name: "演示文稿" }));
+  first.unmount();
+  const back = visit(memory);
+  expect(screen.getByRole("button", { name: "演示文稿" })).toHaveAttribute("aria-pressed", "true");
+  expect(fetchJson).toHaveBeenCalledTimes(4);
+  back.unmount();
+  clock.mockReturnValue(116_000);
+  const expired = visit(memory);
+  await waitFor(() => expect(screen.getByLabelText("刷新作品")).toBeEnabled());
+  expect(fetchJson).toHaveBeenCalledTimes(8);
+  expired.unmount();
+  const link = visit(memory, "final_work:123");
+  await screen.findByText("关联的作品已不存在。");
+  expect(fetchJson).toHaveBeenCalledTimes(12);
+  link.unmount();
+  visit(new Map());
+  expect(screen.getByRole("button", { name: "图片" })).toHaveAttribute("aria-pressed", "true");
+  await waitFor(() => expect(fetchJson).toHaveBeenCalledTimes(16));
+});
+
+it("does not cache a partial response and supports an explicit retry", async () => {
+  const memory = new Map<string, unknown>();
+  const fetchJson = vi.fn().mockRejectedValueOnce(new Error("temporary")).mockResolvedValue({ items: [] });
+  render(<PageMemory.Provider value={memory}>
+    <WorksPage ready apiBase="/api" accessToken="" fetchJson={fetchJson} onOpenImages={vi.fn()} />
+  </PageMemory.Provider>);
+  await screen.findByRole("alert");
+  expect(memory.has("works.snapshot")).toBe(false);
+  fireEvent.click(screen.getByText("重新加载"));
+  await waitFor(() => expect(memory.has("works.snapshot")).toBe(true));
+  expect(fetchJson).toHaveBeenCalledTimes(8);
 });

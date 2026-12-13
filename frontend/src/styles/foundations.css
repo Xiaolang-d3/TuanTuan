@@ -37,6 +37,13 @@
   --space-8: 32px;
   --space-10: 40px;
 
+  --motion-press: 80ms;
+  --motion-hover: 120ms;
+  --motion-popup: 160ms;
+  --motion-page: 220ms;
+  --motion-rail: 240ms;
+  --motion-ease: cubic-bezier(.2, .72, .2, 1);
+  --focus-color: #3169ce;
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
@@ -124,4 +131,9 @@ button:disabled { cursor: not-allowed; }
     animation-iteration-count: 1 !important;
     transition-duration: .01ms !important;
   }
+}
+
+:root[data-theme="dark"] { --focus-color: #9dbbff; }
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion-press: 0ms; --motion-hover: 0ms; --motion-popup: 0ms; --motion-page: 0ms; --motion-rail: 0ms; }
 }

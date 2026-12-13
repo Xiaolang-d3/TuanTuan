@@ -661,6 +661,9 @@ function splitStreamingMarkdownBlocks(source: string): string[] {
   return blocks;
 }
 
+/** 仅历史回答延后解析；查找、跳转和最新回复使用完整正文。 */
+export const DeferHistory = createContext<"full" | "headings" | "defer">("full");
+
 const MarkdownBlock = memo(function MarkdownBlock({ content }: { content: string }) {
   return (
     <ReactMarkdown
@@ -692,15 +695,33 @@ export const MarkdownContent = memo(function MarkdownContent({
   allowRemoteImages?: boolean;
   shopping?: boolean;
 }) {
+  const policy = useContext(DeferHistory);
+  // 命令面板只需要含标题的正文；闭合代码块等其余内容仍按需渲染。
+  const defer = policy === "defer" || (policy === "headings" && !/^ {0,3}(?:#{1,4}\s|(?:=+|-+)\s*$)/m.test(children));
+  const root = useRef<HTMLDivElement>(null);
+  const [ready, setReady] = useState(() => !defer || typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    if (ready) return;
+    if (!defer) { setReady(true); return; }
+    // 在进入视口前约一屏解析代码、表格等富文本；展开后保留组件内部状态。
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        observer.disconnect();
+        setReady(true);
+      }
+    }, { root: root.current!.closest(".chat-thread"), rootMargin: "900px 0px" });
+    observer.observe(root.current!);
+    return () => observer.disconnect();
+  }, [ready, defer]);
   const renderContext = useMemo(
     () => ({ sources, localEvidence, streaming, onOpenSource, imageLoader, allowRemoteImages, shopping }),
     [sources, localEvidence, streaming, onOpenSource, imageLoader, allowRemoteImages, shopping]
   );
   const blocks = useMemo(() => (streaming ? splitStreamingMarkdownBlocks(children) : [children]), [children, streaming]);
   return (
-    <div className={shopping ? "message-markdown shopping-answer" : "message-markdown"}>
+    <div ref={root} className={shopping ? "message-markdown shopping-answer" : "message-markdown"}>
       <MarkdownRenderContext.Provider value={renderContext}>
-        {blocks.map((block, index) => (
+        {!ready && defer ? <div className="history-text">{children}</div> : blocks.map((block, index) => (
           <MarkdownBlock key={index} content={block} />
         ))}
       </MarkdownRenderContext.Provider>

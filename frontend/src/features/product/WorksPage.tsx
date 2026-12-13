@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Archive, ArrowRight, Download, Presentation } from "lucide-react";
+import { useGalleryScroll, usePageState, PageMemory } from "../../app/pageMemory";
+import { PageLoading } from "../../components/PageLoading";
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { RefreshCw, Archive, ArrowRight, Download, Presentation } from "lucide-react";
 import { ActionButton } from "../../components/ui/ActionButton";
 import { createImageStudioApi, type StudioWork } from "./imageStudioApi";
 import { readCreationRecords, type CreationRecord } from "./creationRecordsApi";
@@ -20,6 +22,13 @@ type GalleryWork = (FinalWork & { origin: "archived" })
   | { origin: "archived"; id: string; kind: "image"; filename: string; created_at: string; image: StudioWork }
   | { origin: "generated"; id: string; kind: "image"; filename: string; created_at: string; asset: ChatAttachment }
   | { origin: "record"; id: string; kind: "presentation"; filename: string; created_at: string; conversation_id: number | null };
+type WorkSnapshot = {
+  created: number;
+  images: StudioWork[];
+  files: FinalWork[];
+  generated: GalleryWork[];
+  presentations: GalleryWork[];
+};
 type WorkSource = "images" | "files" | "generated" | "presentations";
 const sources: WorkSource[] = ["images", "files", "generated", "presentations"];
 const sourcesByKind: Record<WorkFilter, WorkSource[]> = {
@@ -96,59 +105,92 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
 }) {
   const api = useMemo(() => createImageStudioApi(apiBase, accessToken, fetchJson), [apiBase, accessToken, fetchJson]);
   const finalApi = useMemo(() => createFinalWorksApi(apiBase, accessToken, fetchJson), [apiBase, accessToken, fetchJson]);
-  const [images, setImages] = useState<StudioWork[]>([]);
-  const [files, setFiles] = useState<FinalWork[]>([]);
-  const [generated, setGenerated] = useState<GalleryWork[]>([]);
-  const [presentations, setPresentations] = useState<GalleryWork[]>([]);
+  const memory = useContext(PageMemory);
+  // 快照只存元数据，深链打开、主动刷新和部分失败均不复用过期结果。
+  const [snapshot] = useState(() => ready && !linkedWork && !embedded
+    ? memory?.get("works.snapshot") as WorkSnapshot | undefined : undefined);
+  const [images, setImages] = useState<StudioWork[]>(snapshot?.images ?? []);
+  const [files, setFiles] = useState<FinalWork[]>(snapshot?.files ?? []);
+  const [generated, setGenerated] = useState<GalleryWork[]>(snapshot?.generated ?? []);
+  const [presentations, setPresentations] = useState<GalleryWork[]>(snapshot?.presentations ?? []);
   const [loading, setLoading] = useState(busy);
   const [errors, setErrors] = useState(idle);
   const [selected, setSelected] = useState<GalleryWork | null>(null);
   const [retry, setRetry] = useState(0);
-  const [filter, setFilter] = useState<WorkFilter>("image");
-  const [count, setCount] = useState(24);
+  const [filter, setFilter] = usePageState<WorkFilter>("works.filter", "image");
+  const [counts, setCounts] = usePageState("works.counts", { image: 24, presentation: 24 });
+  const count = counts[filter];
+  const scroll = useGalleryScroll(filter);
+  const initialSnapshot = useRef(snapshot);
   const gallery = useRef<HTMLDivElement>(null);
   const [gallerySize, setGallerySize] = useState({ width: 0, gap: 6 });
 
   useEffect(() => {
     const grid = gallery.current;
     if (!grid || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(([entry]) => setGallerySize({
-      width: Math.floor(entry.contentRect.width),
-      gap: Number.parseFloat(getComputedStyle(grid).columnGap),
-    }));
+    const observer = new ResizeObserver(([entry]) => {
+      const width = Math.floor(entry.contentRect.width);
+      const gap = Number.parseFloat(getComputedStyle(grid).columnGap);
+      setGallerySize(old => old.width === width && old.gap === gap ? old : { width, gap });
+    });
     observer.observe(grid);
     return () => observer.disconnect();
   }, [filter]);
 
   useEffect(() => {
     if (!active || !ready) return;
+    if (initialSnapshot.current && !retry && !linkedWork && Date.now() - initialSnapshot.current.created < 15_000) {
+      setLoading({ images: false, files: false, generated: false, presentations: false });
+      return;
+    }
+    initialSnapshot.current = undefined;
+    if (!embedded) memory?.delete("works.snapshot");
     const controller = new AbortController();
     setLoading(busy());
     setErrors(idle());
     function load<T>(key: WorkSource, read: () => Promise<T>, apply: (result: T) => void) {
-      void Promise.resolve().then(read).then(result => { if (!controller.signal.aborted) apply(result); })
-        .catch(caught => { if (!controller.signal.aborted) setErrors(current => ({ ...current, [key]: failureMessage(caught) })); })
-        .finally(() => { if (!controller.signal.aborted) setLoading(current => ({ ...current, [key]: false })); });
+      return Promise.resolve().then(read).then(result => {
+        if (!controller.signal.aborted) apply(result);
+        return result;
+      }).catch(caught => {
+        if (!controller.signal.aborted) setErrors(current => ({ ...current, [key]: failureMessage(caught) }));
+      }).finally(() => {
+        if (!controller.signal.aborted) setLoading(current => ({ ...current, [key]: false }));
+      });
     }
-    load("images", () => api.works(controller.signal), result => setImages(result.items));
-    load("files", () => finalApi.list(controller.signal), result => setFiles(result.items));
-    // 生成图片按任务展开为单张，已完成的任务才有可用图片。
-    load("generated", () => api.history({ limit: 100, status: "done", signal: controller.signal }), result => setGenerated(result.items.flatMap(task => task.assets
-      .filter(asset => asset.kind === "image")
-      .map(asset => ({ origin: "generated" as const, id: asset.id, kind: "image" as const, filename: asset.original_filename, created_at: task.created_at, asset })))));
-    load("presentations", () => readCreationRecords(fetchJson, { kind: "presentation", limit: 50, signal: controller.signal }), result => setPresentations(
-      result.items.filter(item => item.status === "succeeded").map(item => ({ origin: "record" as const, id: item.id, kind: "presentation" as const, filename: item.title || "未命名演示文稿", created_at: item.updated_at, conversation_id: item.conversation_id }))));
+    // 各来源独立渲染；仅在同一批请求全部成功后保存快照，避免混入上次的数据。
+    void Promise.all([
+      load("images", async () => (await api.works(controller.signal)).items, setImages),
+      load("files", async () => (await finalApi.list(controller.signal)).items, setFiles),
+      load("generated", async () => {
+        const result = await api.history({ limit: 100, status: "done", signal: controller.signal });
+        return result.items.flatMap(task => task.assets.filter(asset => asset.kind === "image")
+          .map(asset => ({ origin: "generated" as const, id: asset.id, kind: "image" as const, filename: asset.original_filename, created_at: task.created_at, asset })));
+      }, setGenerated),
+      load("presentations", async () => {
+        const result = await readCreationRecords(fetchJson, { kind: "presentation", limit: 50, signal: controller.signal });
+        return result.items.filter(item => item.status === "succeeded").map(item => ({
+          origin: "record" as const, id: item.id, kind: "presentation" as const, filename: item.title || "未命名演示文稿",
+          created_at: item.updated_at, conversation_id: item.conversation_id
+        }));
+      }, setPresentations)
+    ]).then(([images, files, generated, presentations]) => {
+      if (embedded || controller.signal.aborted || !images || !files || !generated || !presentations) return;
+      memory?.set("works.snapshot", { created: Date.now(), images, files, generated, presentations } satisfies WorkSnapshot);
+    });
     return () => controller.abort();
-  }, [active, ready, api, finalApi, fetchJson, retry]);
+  }, [active, ready, api, finalApi, fetchJson, retry, memory, embedded, linkedWork]);
 
   // 已存档的图片与其生成原图是同一张，只保留存档版本，避免重复。
-  const archivedAssets = new Set(images.map(image => image.asset.id));
-  const items: GalleryWork[] = [
-    ...images.map(image => ({ origin: "archived" as const, id: image.id, kind: "image" as const, filename: image.asset.original_filename, created_at: image.created_at, image })),
-    ...files.map(file => ({ ...file, origin: "archived" as const })),
-    ...generated.filter(work => !archivedAssets.has(work.id)),
-    ...presentations,
-  ];
+  const items = useMemo<GalleryWork[]>(() => {
+    const archivedAssets = new Set(images.map(image => image.asset.id));
+    return [
+      ...images.map(image => ({ origin: "archived" as const, id: image.id, kind: "image" as const, filename: image.asset.original_filename, created_at: image.created_at, image })),
+      ...files.map(file => ({ ...file, origin: "archived" as const })),
+      ...generated.filter(work => !archivedAssets.has(work.id)),
+      ...presentations,
+    ];
+  }, [images, files, generated, presentations]);
   const linked = linkedWork && items.find(work => work.origin === "archived" && `${work.kind === "image" ? "image_work" : "final_work"}:${work.id}` === linkedWork);
   const opened = selected ?? (linked || null);
   function closeWork() {
@@ -159,15 +201,15 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
     if (work.origin === "record") onOpenRecord?.({ kind: work.kind, id: work.id, conversation_id: work.conversation_id });
     else setSelected(work);
   }
-  const visible = items.filter(item => item.kind === filter).sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id));
-  const cards = visible.slice(0, count).map(work => ({
+  const visible = useMemo(() => items.filter(item => item.kind === filter).sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id)), [items, filter]);
+  const cards = useMemo(() => visible.slice(0, count).map(work => ({
     work,
     asset: work.kind === "image" ? work.origin === "generated" ? work.asset : work.image.asset : null,
-  }));
-  const layout = filter === "image" && gallerySize.width >= 100
+  })), [visible, count]);
+  const layout = useMemo(() => filter === "image" && gallerySize.width >= 100
     ? layoutImageHistory(cards.map(({ asset }) => asset?.width && asset.height ? asset.width / asset.height : 0),
       gallerySize.width, { gap: gallerySize.gap, captionHeight: 0 })
-    : null;
+    : null, [filter, gallerySize, cards]);
   const tiles = layout ? layout.tiles.map(tile => ({ ...cards[tile.index], tile }))
     : cards.map(card => ({ ...card, tile: null }));
   const relevant = sourcesByKind[filter];
@@ -180,13 +222,18 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
       <div className="works-page-heading"><p className="studio-kicker">创作空间</p>{embedded ? <h2>我的作品</h2> : <h1>我的作品</h1>}<p>生成的图片和演示文稿都在这里；存档的定稿独立于来源保存。</p></div>
       <div className="works-page-actions">{workspaceActions}<button onClick={onOpenImages}>去图片创作<ArrowRight size={15}/></button></div>
     </header>
-    <div className="studio-scroll" aria-busy={pending}>
-      <div className="final-work-filters" role="group" aria-label="作品类型">
-        {(Object.keys(filters) as WorkFilter[]).map(value => <ActionButton key={value} variant="secondary" aria-pressed={filter === value} onClick={() => { setFilter(value); setCount(24); }}>{filters[value]}</ActionButton>)}
+    <div ref={scroll} className="studio-scroll" aria-busy={pending}>
+      <div className="works-filter-bar">
+        <div className="final-work-filters" role="group" aria-label="作品类型">
+          {(Object.keys(filters) as WorkFilter[]).map(value => <ActionButton key={value} variant="secondary" aria-pressed={filter === value} onClick={() => setFilter(value)}>{filters[value]}</ActionButton>)}
+        </div>
+        <button type="button" className="works-refresh" aria-label="刷新作品" title="刷新作品" disabled={sources.some(key => loading[key])} onClick={() => setRetry(value => value + 1)}>
+          <RefreshCw size={15} aria-hidden="true" />
+        </button>
       </div>
       {linkedWork && !linked && settled && <p role="status">关联的作品已不存在。</p>}
       {failed && <p role="alert" className="studio-error">部分作品未能读取。 <button onClick={() => setRetry(value => value + 1)}>重新加载</button></p>}
-      {pending && !visible.length ? <p role="status">正在读取作品…</p> : !failed && !visible.length ? <div className="studio-empty"><Archive/><h2>还没有{filters[filter]}</h2><p>在工作台生成图片或 PPT 后，会自动出现在这里。</p></div> : null}
+      {pending && !visible.length ? <PageLoading label="正在读取作品…" layout="gallery" /> : !failed && !visible.length ? <div className="studio-empty"><Archive/><h2>还没有{filters[filter]}</h2><p>在工作台生成图片或 PPT 后，会自动出现在这里。</p></div> : null}
       <div ref={gallery} className={`studio-grid${filter === "image" ? " studio-image-gallery" : ""}${layout ? " studio-image-gallery-packed" : ""}`}
         style={layout ? { height: layout.height } : undefined}>
         {tiles.map(({ work, asset, tile }) => <article className="studio-card" key={`${work.origin}:${work.kind}:${work.id}`}
@@ -201,7 +248,7 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
           {work.kind !== "image" && <div className="studio-card-body studio-gallery-meta"><p>{filters[work.kind]} · {work.created_at.slice(0, 10)}{work.origin === "archived" ? " · 已存档" : ""}</p></div>}
         </article>)}
       </div>
-      {visible.length > count && <button onClick={() => setCount(value => value + 24)}>加载更多作品</button>}
+      {visible.length > count && <button onClick={() => setCounts(old => ({ ...old, [filter]: old[filter] + 24 }))}>加载更多作品</button>}
     </div>
     {active && opened && (opened.origin === "generated" ? <WorkDetail key={`generated:${opened.id}`} work={opened} load={api.assetFile} close={closeWork}/>
       : opened.origin === "archived" && opened.kind === "image" ? <WorkDetail key={opened.id} work={opened} load={api.workFile} close={closeWork}/>

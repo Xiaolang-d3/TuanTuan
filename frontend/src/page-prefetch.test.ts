@@ -22,3 +22,12 @@ describe("createPagePrefetcher", () => {
     expect(projects).toHaveBeenCalledOnce();
   });
 });
+
+it("releases failed prefetches without blocking a later visit", async () => {
+  const load = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+  const cache = createPagePrefetcher({ works: load });
+  await Promise.all([cache.prefetch("works"), cache.prefetch("works")]);
+  expect(load).toHaveBeenCalledTimes(1);
+  await cache.prefetch("works");
+  expect(load).toHaveBeenCalledTimes(2);
+});

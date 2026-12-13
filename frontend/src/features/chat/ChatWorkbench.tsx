@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { PageMemory, usePageState } from "../../app/pageMemory";
+import { useContext, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChangeReview } from "./ChangeReview";
 import { compareBlocks, mergeChanges, type Change } from "./editChanges";
 import { Pin, Command, Undo2, Redo2, ListTree, ArrowUp, Check, ChevronLeft, ChevronRight, Copy, Download, FileCode2, FileText, History, Image as ImageIcon, Maximize2, Minimize2, PanelRightClose, Plus, Presentation, Save, Sparkles, Table2, X } from "lucide-react";
@@ -38,8 +39,8 @@ const widthKey = "tuantuan:workbench-width";
 
 /** 在当前对话旁打开独立副本，窄屏与全屏模式下将焦点限制在可见区域。 */
 export function ChatWorkbench({ onCommands, item, items, onDismiss, scope, visible, services, onOpen, onClose, insert }: DeskProps) {
-  const [order, setOrder] = useState<string[]>([]);
-  const [pinned, setPinned] = useState<string[]>([]);
+  const [order, setOrder] = usePageState<string[]>("desk.order." + scope, []);
+  const [pinned, setPinned] = usePageState<string[]>("desk.pinned." + scope, []);
   const rank = (id: string) => order.includes(id) ? order.indexOf(id) : order.length;
   const tabs = [...items].sort((a, b) => Number(pinned.includes(b.id)) - Number(pinned.includes(a.id)) || rank(a.id) - rank(b.id));
   function move(id: string, index: number) {
@@ -51,7 +52,7 @@ export function ChatWorkbench({ onCommands, item, items, onDismiss, scope, visib
   const panel = useRef<HTMLElement>(null);
   const dragRight = useRef(0);
   const [full, setFull] = useState(false);
-  const [width, setWidth] = useState(() => Number(readStorageItem(widthKey)) || 48);
+  const [width, setWidth] = usePageState("desk.width." + scope, Number(readStorageItem(widthKey)) || 48);
   const [space, setSpace] = useState(0);
   const min = Math.ceil(36000 / space);
   const max = Math.floor(100 - 42000 / space);
@@ -189,7 +190,7 @@ type ReviewStep = { text: string; candidate?: Proposal };
 function Editor({ item, services, storageKey, insert, studio }: Pick<DeskProps, "services" | "insert"> & { item: TextItem; storageKey: string; studio?: Studio }) {
   const [draft, setDraft] = useState(() => loadDraft(storageKey, item.text));
   const [saved, setSaved] = useState(true);
-  const [localMode, setLocalMode] = useState("edit");
+  const [localMode, setLocalMode] = usePageState("desk.mode." + storageKey, "edit");
   const mode = studio?.mode ?? localMode;
   const setMode = studio?.setMode ?? setLocalMode;
   useLayoutEffect(() => {
@@ -197,7 +198,7 @@ function Editor({ item, services, storageKey, insert, studio }: Pick<DeskProps, 
   }, [draft.text]);
   const preview = mode === "preview";
   const [revision, setRevision] = useState(0);
-  const [outline, setOutline] = useState(false);
+  const [outline, setOutline] = usePageState("desk.outline." + storageKey, false);
   const content = useRef<HTMLDivElement>(null);
   const [history, setHistory] = useState(false);
   const [instruction, setInstruction] = useState("");
@@ -213,6 +214,21 @@ function Editor({ item, services, storageKey, insert, studio }: Pick<DeskProps, 
   const requirement = useRef<HTMLInputElement>(null);
   const documentMode = item.kind === "document";
   const selection = useRef<readonly [number, number]>([0, 0]);
+  const memory = useContext(PageMemory);
+  const cursor = "desk.source." + storageKey;
+  useLayoutEffect(() => {
+    const field = content.current?.querySelector("textarea");
+    if (!field || compare || !memory) return;
+    const range = memory.get(cursor) as [number, number] | undefined;
+    if (range) {
+      field.setSelectionRange(...range);
+      selection.current = [field.selectionStart, field.selectionEnd];
+    }
+    field.scrollTop = Number(memory.get(cursor + ".scroll") ?? 0);
+    const save = () => memory.set(cursor + ".scroll", field.scrollTop);
+    field.addEventListener("scroll", save);
+    return () => field.removeEventListener("scroll", save);
+  }, [memory, cursor, mode, compare]);
   const [excerpt, setExcerpt] = useState("");
   const [unmapped, setUnmapped] = useState(false);
   const floating = useRef<HTMLDivElement>(null);
@@ -456,7 +472,7 @@ function Editor({ item, services, storageKey, insert, studio }: Pick<DeskProps, 
         if (outline && event.currentTarget.parentElement!.clientWidth < 680) setOutline(false);
       }}>
         {mode === "rich" ? <Suspense fallback={<p role="status">正在加载编辑器…</p>}>
-        <RichDocument onRange={selectRange} key={revision + ":" + compare} text={text} readOnly={compare} onSource={() => setMode("edit")} onSave={saveVersion}
+        <RichDocument storageKey={storageKey} onRange={selectRange} key={revision + ":" + compare} text={text} readOnly={compare} onSource={() => setMode("edit")} onSave={saveVersion}
           onEdit={(value, first) => {
             edit(value);
             if (first) setDraft(checkpoint(draft, value));
@@ -474,7 +490,7 @@ function Editor({ item, services, storageKey, insert, studio }: Pick<DeskProps, 
       </div> : studio ? <div className="studio-canvas" data-split={mode === "split"}>
         <div hidden={preview}>
           <Suspense fallback={<p role="status">正在加载代码编辑器…</p>}>
-            <CodeEditor key={revision + ":" + compare + item.language} text={text} ext={item.language!} readOnly={compare}
+            <CodeEditor storageKey={storageKey} key={revision + ":" + compare + item.language} text={text} ext={item.language!} readOnly={compare}
               jump={studio.jump} edit={edit} select={selectRange} save={saveVersion} />
           </Suspense>
         </div>
@@ -486,7 +502,10 @@ function Editor({ item, services, storageKey, insert, studio }: Pick<DeskProps, 
           onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); if (!compare) saveVersion(); } }}
           onSelect={e => {
             const { selectionStart, selectionEnd } = e.currentTarget;
-            if (!compare) selectRange([selectionStart, selectionEnd]);
+            if (!compare) {
+              memory?.set(cursor, [selectionStart, selectionEnd]);
+              selectRange([selectionStart, selectionEnd]);
+            }
           }} />}
       </div>
     </div>

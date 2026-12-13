@@ -301,6 +301,20 @@ describe("App identity placement", () => {
     expect(screen.queryByText("1 个文件导入失败")).not.toBeInTheDocument();
   });
 
+  it("stacks independent notices and dismisses only the requested one", async () => {
+    const { container } = renderApp();
+    await screen.findByRole("heading", { name: "测试首页" });
+    act(() => {
+      library.setNoticeMessage("已保存笔记");
+      library.setNoticeMessage("已添加附件");
+    });
+    const stack = within(container.querySelector<HTMLElement>(".feedback-stack")!);
+    const item = stack.getByText("已保存笔记").closest<HTMLElement>(".global-notice-toast")!;
+    fireEvent.click(within(item).getByRole("button", { name: "关闭提示" }));
+    expect(stack.queryByText("已保存笔记")).not.toBeInTheDocument();
+    expect(stack.getByText("已添加附件")).toBeVisible();
+  });
+
   it("opens image creation through works without losing the unsent chat draft", async () => {
     conversations.conversations = [{ id: 7, title: "原有对话", summary: "", status: "active", updated_at: "2026-10-14" }];
     conversations.refreshConversations.mockResolvedValue(conversations.conversations);

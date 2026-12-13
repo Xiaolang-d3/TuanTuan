@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { Feedback } from "../../components/ui/Feedback";
+import { useContext, useEffect, useRef, useState } from "react";
 import { ActionButton } from "../../components/ui/ActionButton";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "../../components/ui/Dialog";
 import type { FetchCreationJson } from "./creationRecordsApi";
@@ -17,12 +18,65 @@ type TaskItem = {
 type TaskSnapshot = { items: TaskItem[]; has_more: boolean };
 const formatter = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
 
+// 仅在用户主动关注时读取状态。关闭通知或切换账户会卸载组件并终止请求。
+function TaskWatch({ task, fetchJson, onOpenSource, onOpenConfirmation }: {
+  task: TaskItem; fetchJson: FetchCreationJson; onOpenSource: (source: TaskSource) => void;
+  onOpenConfirmation: (jobId: string) => void;
+}) {
+  const feedback = useContext(Feedback)!;
+  const [status, setStatus] = useState(task.status);
+  const [visible, setVisible] = useState(!document.hidden);
+  useEffect(() => {
+    const update = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  useEffect(() => {
+    if (!visible) return;
+    const id = "watch:" + task.kind + ":" + task.id;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const action = (children: string, open: () => void) => ({ children, onClick: () => { feedback.close(id); open(); } });
+    function refresh() {
+      void fetchJson<TaskSnapshot>("/task-center", { signal }).then(snapshot => {
+        if (signal.aborted) return;
+        const item = snapshot.items.find(item => item.id === task.id && item.kind === task.kind);
+        if (item && ["queued", "running"].includes(item.status)) {
+          setStatus(item.status);
+          timer = window.setTimeout(refresh, 5000);
+          return;
+        }
+        const source = item?.source;
+        const done = item?.status === "completed";
+        feedback.update(id, {
+          title: task.title + " · " + (item ? statuses[item.status] : "已不在近期任务中"),
+          type: done ? "success" : "error", timeout: 10000,
+          actionProps: item?.status === "awaiting_confirmation" ? action("处理确认", () => onOpenConfirmation(task.id))
+            : source ? action(done ? "查看结果" : "查看来源", () => onOpenSource(source)) : undefined
+        });
+      }, () => {
+        if (signal.aborted) return;
+        feedback.update(id, { type: "error", title: "暂时无法读取任务进度", timeout: 0,
+          actionProps: { children: "重试", onClick: () => feedback.add({ id, type: "loading", timeout: 0,
+            title: <TaskWatch {...{ task, fetchJson, onOpenSource, onOpenConfirmation }} />, actionProps: undefined }) } });
+      });
+    }
+    let timer = window.setTimeout(refresh, 3000);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [visible, task, fetchJson, feedback, onOpenSource, onOpenConfirmation]);
+  return <>{task.title} · {statuses[status]}</>;
+}
+
 /** 展示任务或通知，并将来源和待确认任务的打开操作交给调用方。 */
 export function TaskCenter({ view, focusKey, fetchJson, onClose, onChange, onOpenSource, onOpenConfirmation }: {
   view: TaskCenterView; focusKey?: string | null; fetchJson: FetchCreationJson; onClose: () => void;
   onChange: (view: TaskCenterView) => void; onOpenSource: (source: TaskSource) => void;
   onOpenConfirmation: (jobId: string) => void;
 }) {
+  const feedback = useContext(Feedback);
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ client: FetchCreationJson; attempt: number; snapshot?: TaskSnapshot }>();
   const focused = useRef<string | null>(null);
@@ -76,6 +130,12 @@ export function TaskCenter({ view, focusKey, fetchJson, onClose, onChange, onOpe
             <div>
               <strong>{item.title}</strong>
               <small>{statuses[item.status] ?? "状态未识别"}{!Number.isNaN(time.getTime()) && <> · <time dateTime={item.updated_at}>{formatter.format(time)}</time></>}</small>
+              {feedback && ["running", "queued"].includes(item.status) && <button type="button" className="task-watch"
+                onClick={() => {
+                  feedback.add({ id: "watch:" + item.kind + ":" + item.id, type: "loading", timeout: 0,
+                    title: <TaskWatch task={item} {...{ fetchJson, onOpenSource, onOpenConfirmation }} /> });
+                  onClose();
+                }}>关注进度</button>}
               {item.status === "outcome_unknown" && <p>先查看来源核实结果，团团不会自动重新提交。</p>}
             </div>
             {item.status === "awaiting_confirmation" ? (

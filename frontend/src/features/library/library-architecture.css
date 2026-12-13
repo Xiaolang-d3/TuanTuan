@@ -700,3 +700,17 @@
     padding-left: 6px;
   }
 }
+
+.file-library .fl-image-tile { content-visibility: auto; }
+.file-library :is(.fl-icon-button,.fl-button,.fl-workspace-navigation button) {
+  transition: background-color var(--motion-hover), color var(--motion-hover), border-color var(--motion-hover);
+}
+.file-library .fl-menu { border-radius: var(--radius-md); box-shadow: var(--shadow-md); }
+@media (prefers-reduced-motion: no-preference) {
+  .file-library .fl-menu { animation: menu-appear var(--motion-popup) var(--motion-ease); }
+  @keyframes menu-appear { from { opacity: 0; translate: 0 -3px; } }
+}
+
+.file-library [data-last-file]:not(:hover,:focus-visible,.selected) {
+  box-shadow: inset 3px 0 var(--fl-brand);
+}

@@ -1,3 +1,5 @@
+import { PageLoading } from "../../components/PageLoading";
+import { PageMemory, usePageState } from "../../app/pageMemory";
 import {
   ArrowDownUp,
   ArrowLeft,
@@ -23,7 +25,8 @@ import {
   Upload,
   X
 } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Feedback } from "../../components/ui/Feedback";
+import { useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type {
   LibraryEditor,
   LibraryFolder,
@@ -79,7 +82,7 @@ export type MyFilesViewProps = {
   ) => void | Promise<void>;
   onOrganizeSource?: (id: number, changes: LibraryOrganization) => Promise<void>;
   onCreateFolder?: (name: string) => Promise<void>;
-  onSearchSources?: (query: string) => Promise<LibrarySource[]>;
+  onSearchSources?: (query: string, signal: AbortSignal) => Promise<LibrarySource[]>;
   onUseForChat?: (ids: number[]) => Promise<void>;
   onDownloadSource: (source: LibrarySourceDetail) => void | Promise<void>;
   onDeleteSource: (id: number) => void | Promise<void>;
@@ -179,23 +182,31 @@ function Button({
  */
 export function MyFilesView(props: MyFilesViewProps) {
   const { sources, folders = [], editor } = props;
-  const [toolsOpen, setToolsOpen] = useState(false);
-  const [filters, setFilters] = useState<FileFilters>(emptyFileFilters);
-  const [fileType, setFileType] = useState<LibraryFileType>("all");
-  const [unfiled, setUnfiled] = useState(false);
-  const [category, setCategory] = useState<Category>("all");
-  const [folderId, setFolderId] = useState<number | null>(null);
-  const [query, setQuery] = useState("");
+  const feedback = useContext(Feedback);
+  const [toolsOpen, setToolsOpen] = usePageState("files.toolsOpen", false);
+  const [filters, setFilters] = usePageState<FileFilters>("files.filters", emptyFileFilters);
+  const [fileType, setFileType] = usePageState<LibraryFileType>("files.fileType", "all");
+  const [unfiled, setUnfiled] = usePageState("files.unfiled", false);
+  const [category, setCategory] = usePageState<Category>("files.category", "all");
+  const [savedFolderId, setFolderId] = usePageState<number | null>("files.folderId", null);
+  const [query, setQuery] = usePageState("files.query", "");
   const [searchIds, setSearchIds] = useState<number[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [selected, setSelected] = useState<number[]>([]);
-  const [grid, setGrid] = useState(false);
-  const [ascending, setAscending] = useState(false);
+  const [grid, setGrid] = usePageState("files.grid", false);
+  const [ascending, setAscending] = usePageState("files.ascending", false);
   const [preview, setPreview] = useState<LibrarySourceDetail | null>(null);
   const [previewId, setPreviewId] = useState<number | null>(null);
   const [full, setFull] = useState(false);
   const [loading, setLoading] = useState(false);
   const [mode, setMode] = useState<"original" | "text">("original");
+  const memory = useContext(PageMemory);
+  const [lastFile, setLastFile] = usePageState<number | null>("files.last", null);
+  const lastRow = useRef<HTMLElement | null>(null);
+  const previewPane = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (preview && previewPane.current) previewPane.current.scrollTop = Number(memory?.get("files.position." + preview.id) ?? 0);
+  }, [memory, preview?.id, full]);
   const initialOpened = useRef<number | null>(null);
 
   useEffect(() => {
@@ -220,10 +231,12 @@ export function MyFilesView(props: MyFilesViewProps) {
   const libraryRef = useRef<HTMLElement>(null);
   const search = useRef(props.onSearchSources);
   search.current = props.onSearchSources;
-  const folder = folders.find((item) => item.id === folderId);
+  const folder = folders.find((item) => item.id === savedFolderId);
+  // 返回时文件夹可能已移除，筛选和新建文件都以当前有效目录为准。
+  const folderId = folder?.id ?? null;
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     setSearchIds(null);
     if (!query.trim() || !search.current) {
       setSearching(false);
@@ -232,38 +245,45 @@ export function MyFilesView(props: MyFilesViewProps) {
     setSearching(true);
     const timer = window.setTimeout(() => {
       void search
-        .current!(query)
+        .current!(query, controller.signal)
         .then((results) => {
-          if (active) setSearchIds(results.map((item) => item.id));
+          if (!controller.signal.aborted) setSearchIds(results.map((item) => item.id));
         })
         .catch((reason) => {
-          if (active) setError(reason instanceof Error ? reason.message : "搜索失败");
+          if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "搜索失败");
         })
         .finally(() => {
-          if (active) setSearching(false);
+          if (!controller.signal.aborted) setSearching(false);
         });
     }, 200);
     return () => {
-      active = false;
+      controller.abort();
       window.clearTimeout(timer);
     };
   }, [query, sources]);
 
   useEffect(() => {
-    setSelected((current) => current.filter((id) => sources.some((source) => source.id === id)));
+    const available = new Set(sources.map(source => source.id));
+    setSelected(current => current.length ? current.filter(id => available.has(id)) : current);
   }, [sources]);
 
-  const effectiveFilters = { ...filters, knowledge: "all" as const };
-  const visible = visibleLibrarySources(sources, {
+  const selectedIds = useMemo(() => new Set(selected), [selected]);
+  const visible = useMemo(() => visibleLibrarySources(sources, {
     category,
     fileType,
     folderId,
     unfiled,
-    filters: effectiveFilters,
+    filters: { ...filters, knowledge: "all" },
     query,
     searchIds,
     ascending
-  });
+  }), [sources, category, fileType, folderId, unfiled, filters, query, searchIds, ascending]);
+  const locate = useRef(!props.initialSourceId && !!lastFile);
+  useEffect(() => {
+    if (!locate.current || !lastRow.current) return;
+    lastRow.current.scrollIntoView?.({ block: "nearest" });
+    locate.current = false;
+  }, [visible]);
   const isTrash = category === "trash";
   const imageItems = isTrash ? [] : visible.filter((source) => source.mime_type.startsWith("image/"));
   const listItems = isTrash ? visible : visible.filter((source) => !source.mime_type.startsWith("image/"));
@@ -356,6 +376,7 @@ export function MyFilesView(props: MyFilesViewProps) {
       if (sequence !== request.current) return;
       if (detail.trashed_at) throw new Error("请先恢复文件，再打开。");
       if (detail.mime_type.startsWith("image/")) setFull(false);
+      setLastFile(id);
       setPreview(detail);
       await props.onOrganizeSource?.(id, { opened: true });
     } catch (reason) {
@@ -410,7 +431,22 @@ export function MyFilesView(props: MyFilesViewProps) {
       if (dialog.kind === "note") await props.onCreateText(name.trim() || "新建笔记", content, "redacted", folderId);
       if (dialog.kind === "rename") await props.onUpdateSource(dialog.ids[0], { title: name.trim() });
       if (dialog.kind === "move") await organize(dialog.ids, { folder_id: target ? Number(target) : null });
-      if (dialog.kind === "trash") await organize(dialog.ids, { trashed: true });
+      if (dialog.kind === "trash") {
+        await organize(dialog.ids, { trashed: true });
+        if (!feedback) return;
+        const ids = dialog.ids;
+        const undo = async () => {
+          feedback.update(id, { title: "正在恢复文件…", type: "loading", timeout: 0, actionProps: undefined });
+          try {
+            await organize(ids, { trashed: false });
+            feedback.update(id, { title: "文件已恢复", type: "success", timeout: 3600 });
+          } catch {
+            feedback.update(id, { title: "未能恢复全部文件，请查看回收站", type: "error", timeout: 8000 });
+          }
+        };
+        const id = feedback.add({ title: `${ids.length} 个文件已移入回收站`, timeout: 7000,
+          actionProps: { children: "撤销", onClick: () => void undo() } });
+      }
       if (dialog.kind === "permanent") {
         for (const id of dialog.ids) {
           await props.onDeleteSource(id);
@@ -573,7 +609,8 @@ export function MyFilesView(props: MyFilesViewProps) {
           {preview.privacy_mode === "original" ? "模型使用原始文字" : "模型使用脱敏文字"}
         </span>
       </nav>
-      <div className="fl-preview-scroll">
+      <div className="fl-preview-scroll" ref={previewPane}
+        onScroll={event => memory?.set("files.position." + preview.id, event.currentTarget.scrollTop)}>
         {props.documentReviewService && draft === null && preview.character_count > 0 ? (
           <DocumentReviewPanel service={props.documentReviewService} source={preview} />
         ) : null}
@@ -983,7 +1020,9 @@ export function MyFilesView(props: MyFilesViewProps) {
                 )}
               </div>
             )}
-            {!visible.length ? (
+            {!visible.length && (searching || (props.busy && !sources.length)) ? (
+              <PageLoading label={searching ? "正在搜索文件…" : "正在读取文件…"} layout="rows" />
+            ) : !visible.length ? (
               <div className="fl-empty">
                 <Folder size={36} />
                 <h3>
@@ -1022,6 +1061,8 @@ export function MyFilesView(props: MyFilesViewProps) {
                         {items.map((source) => (
                           <button
                             key={source.id}
+                            ref={lastFile === source.id ? node => { lastRow.current = node; } : undefined}
+                            data-last-file={lastFile === source.id && !previewId || undefined}
                             type="button"
                             className="fl-image-tile"
                             aria-label={`预览 ${source.title}`}
@@ -1042,7 +1083,7 @@ export function MyFilesView(props: MyFilesViewProps) {
                               <input
                                 type="checkbox"
                                 aria-label="选择当前全部文件"
-                                checked={items.every((source) => selected.includes(source.id))}
+                                checked={items.every((source) => selectedIds.has(source.id))}
                                 onChange={(event) =>
                                   setSelected((current) =>
                                     event.target.checked
@@ -1064,9 +1105,11 @@ export function MyFilesView(props: MyFilesViewProps) {
                           {items.map((source) => (
                             <tr
                               key={source.id}
+                              ref={lastFile === source.id ? node => { lastRow.current = node; } : undefined}
+                              data-last-file={lastFile === source.id && !previewId || undefined}
                               tabIndex={0}
-                              aria-selected={selected.includes(source.id)}
-                              className={`${selected.includes(source.id) ? "selected" : ""} ${previewId === source.id ? "is-previewing" : ""}`}
+                              aria-selected={selectedIds.has(source.id)}
+                              className={`${selectedIds.has(source.id) ? "selected" : ""} ${previewId === source.id ? "is-previewing" : ""}`}
                               onClick={(event) => {
                                 if (event.metaKey || event.ctrlKey) {
                                   select(source.id, true);
@@ -1091,7 +1134,7 @@ export function MyFilesView(props: MyFilesViewProps) {
                                 <input
                                   type="checkbox"
                                   aria-label={`选择 ${source.title}`}
-                                  checked={selected.includes(source.id)}
+                                  checked={selectedIds.has(source.id)}
                                   onChange={() => select(source.id, true)}
                                 />
                               </td>

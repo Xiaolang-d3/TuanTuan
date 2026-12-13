@@ -197,6 +197,14 @@ export function ChatComposer(props: ChatComposerProps) {
     onOpenSettings={props.onOpenModelSettings}
   />;
 
+  function removeAttachment(button: HTMLButtonElement, remove: () => void) {
+    const tile = button.closest("article")!;
+    if (tile.animate && window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) {
+      tile.animate([{ opacity: 1 }, { opacity: .4, scale: ".96" }], { duration: 130, easing: "ease-out" });
+    }
+    remove();
+  }
+
   const composerHeader = (
     <>
       {hasDraftFiles && conversationId !== null && (
@@ -234,7 +242,7 @@ export function ChatComposer(props: ChatComposerProps) {
                   <span className="composer-attachment-icon">{attachment.kind === "document" ? <FileText size={15} /> : <ImagePlus size={15} />}</span>
                   <span><strong>{attachment.original_filename}</strong><small>点击预览 · 随本轮发送</small></span>
                 </button>}
-              <button className="composer-attachment-remove" type="button" disabled={quickBusy} onClick={() => void props.onRemovePendingAttachment(attachment.id)} aria-label={`移除 ${attachment.original_filename}`}>
+              <button className="composer-attachment-remove" type="button" disabled={quickBusy} onClick={event => removeAttachment(event.currentTarget, () => void props.onRemovePendingAttachment(attachment.id))} aria-label={`移除 ${attachment.original_filename}`}>
                 <X size={14} />
               </button>
             </article>

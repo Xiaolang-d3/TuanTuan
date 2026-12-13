@@ -156,17 +156,29 @@ export function PromptComposer({
   const showHint = focused || keepHintVisible || value.length >= COMPOSER_CHAR_COUNT_THRESHOLD;
   const webSearchActive = webSearch ? webSearch.available && webSearch.enabled : false;
 
+  const heightMotion = useRef<Animation | null>(null);
+  const lastHeight = useRef(0);
   const resizeFrame = useRef<number | null>(null);
   const resizeInput = useCallback(() => {
     const input = resolvedInputRef.current;
     if (!input) return;
+    // 测量前取消旧动画，避免动画中的高度影响 scrollHeight 和下一次换行。
+    const previous = heightMotion.current?.playState === "running" ? input.offsetHeight : lastHeight.current;
+    heightMotion.current?.cancel();
     const style = window.getComputedStyle(input);
     const min = Number.parseFloat(style.minHeight) || 40;
     const max = Number.parseFloat(style.maxHeight) || Math.min(240, window.innerHeight * 0.3);
     const scrollTop = input.scrollTop;
     input.style.height = "0px";
     const height = Math.max(min, input.scrollHeight);
-    input.style.height = `${Math.min(max, height)}px`;
+    const next = Math.min(max, height);
+    input.style.height = `${next}px`;
+    lastHeight.current = next;
+    if (previous && previous !== next && input.animate && window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) {
+      heightMotion.current = input.animate([previous, next].map(size => ({
+        height: size + "px", minHeight: size + "px", maxHeight: size + "px"
+      })), { duration: 160, easing: "cubic-bezier(.2,.72,.2,1)" });
+    }
     input.style.overflowY = height > max ? "auto" : "hidden";
     if (height > max) input.scrollTop = scrollTop;
   }, [resolvedInputRef]);
@@ -191,6 +203,7 @@ export function PromptComposer({
     window.addEventListener("resize", scheduleResize);
     window.visualViewport?.addEventListener("resize", scheduleResize);
     return () => {
+      heightMotion.current?.cancel();
       observer?.disconnect();
       window.removeEventListener("resize", scheduleResize);
       window.visualViewport?.removeEventListener("resize", scheduleResize);

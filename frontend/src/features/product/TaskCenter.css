@@ -19,3 +19,27 @@
 .task-center-located { padding: 8px 10px; border: 1px solid currentColor; border-radius: 8px; font-weight: 600; }
 .task-center-list small { display: block; margin-top: 3px; }
 .task-center-list button, .task-center-header button { flex-shrink: 0; }
+
+.task-center .task-watch {
+  margin-top: 9px; min-height: 32px; padding: 0 8px; border: 0; border-radius: var(--radius-sm);
+  font-size: 13px; color: var(--focus-color); background: var(--color-surface-subtle);
+}
+.task-center .task-watch:hover { background: var(--color-surface-emphasis); }
+.task-center .task-watch:focus-visible { outline: 2px solid var(--focus-color); }
+
+.task-center .task-center-controls [role="group"] {
+  padding: 3px; gap: 2px; border-radius: var(--radius-md); background: var(--color-surface-emphasis);
+}
+.task-center .task-center-controls [aria-pressed] {
+  border: 0; background: transparent; border-radius: 9px; color: var(--color-text-secondary); box-shadow: none;
+}
+.task-center .task-center-controls [aria-pressed="true"] {
+  background: var(--color-surface); color: var(--color-text); box-shadow: 0 1px 4px #131b301c;
+}
+.task-center .task-center-controls { align-items: center; }
+.task-center-list .task-center-row { border-radius: var(--radius-md); padding: 14px; }
+.task-center-list .task-center-row strong { font-size: 14px; font-weight: 600; }
+.task-center-list .task-center-row small { font-size: 12px; }
+@media (max-width: 600px) {
+  .task-center .task-watch, .task-center .ui-button { min-height: 40px; }
+}

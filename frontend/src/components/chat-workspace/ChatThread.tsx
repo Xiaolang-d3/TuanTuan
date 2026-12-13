@@ -1,6 +1,7 @@
 import { ThreadPrimitive } from "@assistant-ui/react";
 import { ArrowDown } from "lucide-react";
 import { useCallback, type ComponentProps, type ReactNode } from "react";
+import { DeferHistory } from "../../features/chat/ChatMarkdown";
 import { ChatTurn, EditMessageComposer, RunProcess } from "../../features/chat/MessagePresentation";
 import type { ChatWorkspaceProps } from "../../features/chat/types";
 import type { useConversationScroll } from "../../features/chat/useConversationScroll";
@@ -16,6 +17,7 @@ type ChatThreadProps = Pick<ChatWorkspaceProps,
   scrolling: ReturnType<typeof useConversationScroll>;
   modelFeedback: ReactNode;
   searchOpen: boolean;
+  commandsOpen?: boolean;
   onCloseSearch: () => void;
   children: ReactNode;
 };
@@ -27,19 +29,22 @@ export function ChatThread({ scrolling, modelFeedback, children, ...props }: Cha
   const suggestionId = !props.chatBusy && last?.role === "assistant" && last.id > 0 &&
     !last.payload?.image_edit_pending && (!last.payload?.agent || last.payload.agent.status === "done")
     ? String(last.id) : null;
+  const history = props.messages.length <= 24 || props.searchOpen ? "full" : props.commandsOpen ? "headings" : "defer";
   const renderMessage = useCallback(({ message }: Parameters<Exclude<ComponentProps<typeof ThreadPrimitive.Messages>["children"], undefined>>[0]) => (
     message.composer.isEditing
       ? <EditMessageComposer />
       : <FollowUpContext.Provider value={message.id === suggestionId ? props.onFollowUp : null}>
-          <ChatTurn state={message} chatBusy={props.chatBusy} stopping={props.taskCancelBusy} imageProposals={props.imageProposals} />
+          <DeferHistory.Provider value={message.role === "assistant" && !message.isLast ? history : "full"}>
+            <ChatTurn state={message} chatBusy={props.chatBusy} stopping={props.taskCancelBusy} imageProposals={props.imageProposals} />
+          </DeferHistory.Provider>
         </FollowUpContext.Provider>
-  ), [props.chatBusy, props.taskCancelBusy, props.imageProposals, props.onFollowUp, suggestionId]);
+  ), [history, props.chatBusy, props.taskCancelBusy, props.imageProposals, props.onFollowUp, suggestionId]);
 
   return (
     <>
       <div className="chat-thread-surface">
         <ThreadPrimitive.Viewport ref={scrolling.viewportRef} onScroll={scrolling.onScroll} autoScroll={false} scrollToBottomOnInitialize={false} scrollToBottomOnThreadSwitch={false} scrollToBottomOnRunStart={false} className="chat-thread" role="log" aria-live="polite" aria-relevant="additions">
-          <div ref={scrolling.contentRef} className="chat-thread-content">
+          <div ref={scrolling.contentRef} className="chat-thread-content" data-long={props.messages.length > 24 || undefined}>
             {props.messages.length === 0 && props.density === "dock" ? (
               <div className="chat-welcome"><span className="assistant-welcome-mark" aria-hidden="true">✦</span><h2>有什么可以帮你？</h2><p>提问、整理资料，或一起完成一段创作。</p></div>
             ) : null}

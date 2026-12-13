@@ -10,6 +10,7 @@ import { useWeixinStatus } from '../features/chat/useWeixinStatus';
 import { ExtensionPreviewProvider } from "../features/extensions/ExtensionPreviewContext";
 import { SkillPicker } from "../features/extensions/SkillPicker";
 import { LocalCitationProvider } from "../features/chat/LocalCitation";
+import { PageMemory, usePageMemory, usePageScroll } from "./pageMemory";
 import { PageLoading } from "../components/PageLoading";
 import { downloadConversationMarkdown } from "../features/chat/conversationActions";
 import { useImageEdits } from "../features/chat/useImageEdits";
@@ -37,6 +38,7 @@ import { StoredCreationEntry } from "../features/home/CreationEntry";
 import { ComposerModelPicker } from "../features/chat/ComposerModelPicker";
 import { CreationRecordsPopover } from "../features/product/CreationRecords";
 import type { TaskCenterView, TaskSource } from "../features/product/TaskCenter";
+import { CommandContext } from "../features/product/commandContext";
 import type { SearchHit } from "../features/product/GlobalSearch";
 import type { CreationRecord } from "../features/product/creationRecordsApi";
 import { createProjectsApi, type Project, type ProjectItem } from "../features/product/projectsApi";
@@ -49,7 +51,9 @@ import type { AgentCapabilities, Conversation, LibraryEditor, LibrarySourceDetai
 import { useAppRoute } from "./useAppRoute";
 import { useHomeCreation } from "./useHomeCreation";
 import { useWorkspaceConversations } from "./useWorkspaceConversations";
-import { CheckCircle2, ListTodo, Search, TriangleAlert, X } from "lucide-react";
+import { Toast } from "@base-ui/react/toast";
+import { Feedback, FeedbackViewport } from "../components/ui/Feedback";
+import { ListTodo, Search, X } from "lucide-react";
 import "../AppStyles";
 
 const loadChatWorkspace = () => import("../components/ChatWorkspace");
@@ -154,6 +158,8 @@ const pagePrefetcher = createPagePrefetcher({
   account: () => Promise.all([loadSettingsWorkspace(), loadAccountSettingsPage()]),
   memory: () => Promise.all([loadSettingsWorkspace(), loadMemorySettingsPage()]),
   dashboard: loadHomePage,
+  works: () => import("../features/product/ProductPages"),
+  skills: () => import("../features/extensions/SkillsCenterPage"),
   settings: loadSettingsWorkspace
 });
 
@@ -190,16 +196,25 @@ export function App({
   const voiceInput = useMemo(() => createVoiceInputService(fetchJson), [fetchJson]);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [avatarEpoch, setAvatarEpoch] = useState(0);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readPreference("tuantuan-sidebar", userEmail) === "collapsed");
-  const { appRoute, navigateRoute, navigationIntent, setActiveView } = useAppRoute();
+  const [railPreference, setRailPreference] = useState(() => readPreference("tuantuan-sidebar", userEmail));
+  const [compactWindow, setCompactWindow] = useState(() => window.innerWidth > 820 && window.innerWidth < 1024);
+  useEffect(() => {
+    const resize = () => setCompactWindow(window.innerWidth > 820 && window.innerWidth < 1024);
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+  const sidebarCollapsed = railPreference ? railPreference === "collapsed" : compactWindow;
+  const { appRoute, navigateRoute, navigationIntent, setActiveView, direction } = useAppRoute();
   const [projectsRevision, setProjectsRevision] = useState(0);
   const [visitedImageWorkspace, setVisitedImageWorkspace] = useState(appRoute.section === "images");
   useEffect(() => { if (appRoute.section === "images") setVisitedImageWorkspace(true); }, [appRoute.section]);
   const activeView = appRoute.section;
-  const visibleCounts = useRef(new Map<number, number>());
   const [visibleMessageCount, setVisibleMessageCount] = useState(12);
   const [errorMessage, setErrorMessage] = useState("");
-  const [noticeMessage, setNoticeMessage] = useState("");
+  const feedback = useMemo(() => Toast.createToastManager<object>(), [apiBase, user.id, userEmail]);
+  const setNoticeMessage = useCallback((message: string) => {
+    if (message) feedback.add({ title: message, timeout: 3600 });
+  }, [feedback]);
   const [announcement, setAnnouncement] = useState<{ enabled: boolean; title: string; body: string; level: "info" | "warning" | "danger" } | null>(null);
   const [announcementDismissed, setAnnouncementDismissed] = useState(false);
   const workspaceConversations = useWorkspaceConversations({ appRoute, navigateRoute, fetchJson, userEmail, setActiveView, setErrorMessage, setNoticeMessage });
@@ -221,11 +236,18 @@ export function App({
   const [openLibraryResultId, setOpenLibraryResultId] = useState<number | null>(null);
   const [libraryAttachments, setLibraryAttachments] = useState<{ conversationId: number; attachments: ChatAttachment[] } | null>(null);
   const creationScope = JSON.stringify([apiBase, userEmail]);
+  const { memory: pageMemory, clear: clearMemory } = usePageMemory(JSON.stringify([apiBase, user.id, userEmail]));
+  const pageContent = useRef<HTMLElement>(null);
+  usePageScroll(pageMemory, appRoute.section === "settings" ? "settings." + appRoute.page : activeView, pageContent);
+  useEffect(() => {
+    // 创作入口可能产生新作品，下次进入列表要重新获取。
+    if (["images", "chat", "dashboard"].includes(activeView)) pageMemory.delete("works.snapshot");
+  }, [activeView, pageMemory]);
   const [projectCatalog, setProjectCatalog] = useState<{ scope: string; items: Project[] }>();
   const projects = projectCatalog?.scope === creationScope ? projectCatalog.items : undefined;
   const [taskCenter, setTaskCenter] = useState<{ scope: string; view: TaskCenterView; focusId?: string } | null>(null);
   const [searchScope, setSearchScope] = useState<string | null>(null);
-  const { migrateHomeTheme, resolved: resolvedTheme } = useTheme();
+  const { migrateHomeTheme, setPreference, resolved: resolvedTheme } = useTheme();
   useEffect(() => { migrateHomeTheme(userEmail); }, [migrateHomeTheme, userEmail]);
   const skillSelectionScopeFor = (id: number | null) => JSON.stringify([apiBase, user.id ?? user.email, id]);
   const skillSelectionScope = skillSelectionScopeFor(appRoute.section === "chat" ? appRoute.conversationId ?? currentConversationId : currentConversationId);
@@ -347,10 +369,13 @@ export function App({
   }, [activeView]);
 
   useEffect(() => {
-    if (!noticeMessage) return;
-    const timer = window.setTimeout(() => setNoticeMessage(""), 2600);
-    return () => window.clearTimeout(timer);
-  }, [noticeMessage]);
+    if (!errorMessage) {
+      feedback.close("app-error");
+      return;
+    }
+    feedback.add({ id: "app-error", title: errorMessage, type: "error", timeout: 0,
+      onClose: () => setErrorMessage(current => current === errorMessage ? "" : current) });
+  }, [errorMessage, feedback]);
 
   useEffect(() => {
     let objectUrl: string | null = null;
@@ -395,12 +420,10 @@ export function App({
   }, [activeView, setActiveView]);
 
   const toggleSidebar = useCallback(() => {
-    setSidebarCollapsed((current) => {
-      const next = !current;
-      window.localStorage.setItem(preferenceKey("tuantuan-sidebar", userEmail), next ? "collapsed" : "expanded");
-      return next;
-    });
-  }, [userEmail]);
+    const next = sidebarCollapsed ? "expanded" : "collapsed";
+    setRailPreference(next);
+    writeStorageItem(preferenceKey("tuantuan-sidebar", userEmail), next);
+  }, [userEmail, sidebarCollapsed]);
 
   const hasLibrarySources = librarySources.some((source) => source.enabled && !source.trashed_at && source.parse_status === "ready");
   const readyLibrarySourceTitle = librarySources.find((source) => source.enabled && !source.trashed_at && source.parse_status === "ready")?.title ?? null;
@@ -437,9 +460,14 @@ export function App({
     }
   }, []);
   const imageEdits = useImageEdits({ fetchJson, currentConversationId, currentConversationIdRef, refreshChat, refreshConversations, accountKey: userEmail });
-  const displayedChatMessages = [...chatMessages, ...imageEdits.messages.filter(message => !chatMessages.some(saved => saved.id === message.id))];
+  const displayedChatMessages = useMemo(() => {
+    if (!imageEdits.messages.length) return chatMessages;
+    const saved = new Set(chatMessages.map(message => message.id));
+    return [...chatMessages, ...imageEdits.messages.filter(message => !saved.has(message.id))];
+  }, [chatMessages, imageEdits.messages]);
   const hiddenMessageCount = Math.max(0, displayedChatMessages.length - visibleMessageCount);
-  const visibleChatMessages = displayedChatMessages.slice(-visibleMessageCount);
+  const visibleChatMessages = useMemo(() => hiddenMessageCount ? displayedChatMessages.slice(hiddenMessageCount) : displayedChatMessages,
+    [displayedChatMessages, hiddenMessageCount]);
   const latestAgent = useMemo(() => {
     for (let i = chatMessages.length - 1; i >= 0; i--) {
       const message = chatMessages[i];
@@ -537,7 +565,7 @@ export function App({
     chatAgentRef.current = null;
     setChatBusy(false);
     setRetryChatDraft(null);
-    setVisibleMessageCount(visibleCounts.current.get(currentConversationId) ?? 12);
+    setVisibleMessageCount(Number(pageMemory.get("chat.count." + currentConversationId) ?? 12));
     setChatMessages([]);
     const conversationId = currentConversationId;
     if (branchSend.current?.id === conversationId) {
@@ -641,9 +669,30 @@ export function App({
     navigateRoute({ section: "files" });
   } : () => undefined;
   const openSearch = databaseReady ? () => setSearchScope(creationScope) : undefined;
+  useEffect(() => {
+    if (!databaseReady) return;
+    if (activeView === "chat" && currentConversationId) {
+      const recent = (pageMemory.get("recent.chat") as number[] | undefined) ?? [];
+      pageMemory.set("recent.chat", [currentConversationId, ...recent.filter(id => id !== currentConversationId)].slice(0, 5));
+      return; // 当前对话的快捷键由 ChatWorkspace 接管，包含标签、多选等局部操作。
+    }
+    const open = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || !(event.ctrlKey || event.metaKey)
+        || event.key.toLowerCase() !== "k" || document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      event.preventDefault();
+      setSearchScope(creationScope);
+    };
+    window.addEventListener("keydown", open);
+    return () => window.removeEventListener("keydown", open);
+  }, [activeView, currentConversationId, databaseReady, creationScope, pageMemory]);
+  useEffect(() => {
+    // 作品、文件等页面不会预载对话；打开面板后才解析已保存的最近访问 ID。
+    if (searchScope !== creationScope || !pageMemory.has("recent.chat") || conversations.length) return;
+    void routeDataCache.load("conversations", loadInitialConversations).catch(() => setNoticeMessage("暂时无法读取最近对话"));
+  }, [searchScope, creationScope, pageMemory, routeDataCache, conversations.length, setNoticeMessage]);
   const workspaceActions = databaseReady ? (
     <div className="workspace-actions" role="group" aria-label="工作区工具">
-      <ActionButton variant="ghost" size="sm" aria-label="全局搜索" title="全局搜索" icon={<Search aria-hidden="true" size={17} />} onClick={openSearch}>搜索</ActionButton>
+      <ActionButton variant="ghost" size="sm" aria-label="全局搜索" title="命令中心 · Ctrl / ⌘ K" icon={<Search aria-hidden="true" size={17} />} onClick={openSearch}>搜索</ActionButton>
       <ActionButton variant="ghost" size="sm" aria-label="任务中心" title="任务中心" icon={<ListTodo aria-hidden="true" size={17} />} onClick={openTasks}>任务</ActionButton>
     </div>
   ) : null;
@@ -658,10 +707,10 @@ export function App({
       settingsPage={settingsPage}
       onOpenFiles={() => navigateRouteRef.current({ section: "files" })}
       onOpenAccount={() => navigateRouteRef.current({ section: "settings", page: "account" })}
-      onLogout={onLogout}
+      onLogout={() => { clearMemory(); onLogout(); }}
       onPrefetchPage={prefetchPage}
     />
-  ), [user.qq_only, userEmail, user.display_name, avatarUrl, activeView, settingsPage, onLogout, prefetchPage]);
+  ), [user.qq_only, userEmail, user.display_name, avatarUrl, activeView, settingsPage, onLogout, prefetchPage, pageMemory]);
 
   const recordNavigation = useRef(0);
   const recordClient = useRef(fetchJson);
@@ -759,8 +808,32 @@ export function App({
   return (
     <ExtensionPreviewProvider key={JSON.stringify([apiBase, user.id ?? user.email])} apiBase={apiBase} accessToken={accessToken}>
     <LocalCitationProvider apiBase={apiBase} accessToken={accessToken}>
+    <Feedback.Provider value={feedback}>
+    <PageMemory.Provider key={creationScope} value={pageMemory}>
+    <CommandContext.Provider value={{
+      fetchJson, onOpen: openSearchHit, onFile: openLibrarySource,
+      onSkill: id => homeCreation.openNewChatDraft("", "已选择技能，填写任务后发送", id),
+      recent: ((pageMemory.get("recent.chat") as number[] | undefined) ?? []).flatMap(id => {
+        const entry = conversations.find(c => c.id === id && c.status === "active");
+        return entry && (activeView !== "chat" || id !== currentConversationId)
+          ? [{ label: entry.title || "未命名对话", run: () => selectConversation(id) }] : [];
+      }),
+      commands: [
+        { label: "新建对话", run: () => void createNewConversation() },
+        { label: "打开我的文件", run: () => navigateRoute({ section: "files" }) },
+        { label: "打开我的作品", run: () => selectProductNav("works") },
+        { label: "进入对话", run: () => selectProductNav("chat") },
+        { label: "打开技能中心", run: () => selectProductNav("skills") },
+        { label: "打开任务中心", run: () => openTasks?.() },
+        { label: "返回首页", run: () => selectProductNav("dashboard") },
+        { label: "打开设置", run: () => selectProductNav("settings") },
+        { label: resolvedTheme === "dark" ? "切换为浅色模式" : "切换为深色模式", run: () => setPreference(resolvedTheme === "dark" ? "light" : "dark") },
+        { label: "清除工作状态恢复记录", run: () => { clearMemory(); setNoticeMessage("已清除恢复记录，草稿已保留"); } }
+      ]
+    }}>
     <main className={`app-shell has-chat-dock shell-light${activeView === "chat" ? " chat-focused" : ""}${activeView === "dashboard" ? " developer-home-shell" : ""}${activeView === "chat" && homeCreation.creationComposer ? " home-chat-shell" : ""}`}>
       <AppSidebar
+        widthKey={preferenceKey("tuantuan-sidebar-width", userEmail)}
         collapsed={sidebarCollapsed}
         activeView={activeView}
         onToggle={toggleSidebar}
@@ -774,7 +847,7 @@ export function App({
         onOpenWeixin={handleOpenWeixin}
       />
 
-      <section className={`content${activeView === "chat" ? " chat-content is-chat-focus" : ""}${activeView === "dashboard" ? " home-content" : ""}${activeView === "files" ? " resources-host" : ""}${appRoute.section === "images" || appRoute.section === "works" ? " image-studio-host" : ""}${appRoute.section === "works" ? " works-page-host" : ""}${topbarTitle ? "" : " is-titleless"}`}>
+      <section ref={pageContent} data-direction={direction} data-page={activeView} className={`content${activeView === "chat" ? " chat-content is-chat-focus" : ""}${activeView === "dashboard" ? " home-content" : ""}${activeView === "files" ? " resources-host" : ""}${appRoute.section === "images" || appRoute.section === "works" ? " image-studio-host" : ""}${appRoute.section === "works" ? " works-page-host" : ""}${topbarTitle ? "" : " is-titleless"}`}>
         {announcement?.enabled && !announcementDismissed && (announcement.title || announcement.body) ? (
           <div className={`feedback-banner announcement-banner announcement-${announcement.level}`} role="status">
             <span className="announcement-badge">{announcement.level === "danger" ? "紧急" : announcement.level === "warning" ? "提醒" : "公告"}</span>
@@ -908,7 +981,7 @@ export function App({
           onOpenLibrary={() => navigateRoute({ section: "files" })}
           onOpenSettings={() => navigateRoute({ section: "settings", page: "model" })}
         /></Suspense> : null}
-        {appRoute.section === "works" ? <Suspense fallback={<PageLoading label="正在加载页面…" />}><WorksPage
+        {appRoute.section === "works" ? <Suspense fallback={<PageLoading label="正在加载作品…" layout="gallery" />}><WorksPage
           apiBase={apiBase}
           accessToken={accessToken}
           fetchJson={fetchJson}
@@ -921,7 +994,7 @@ export function App({
           workspaceActions={workspaceActions}
         /></Suspense> : null}
         {appRoute.section === "files" ? (
-          <Suspense fallback={<PageLoading label="正在加载我的文件…" />}>
+          <Suspense fallback={<PageLoading label="正在加载我的文件…" layout="rows" />}>
             <MyFilesView
               workspaceActions={workspaceActions}
               documentReviewService={documentReviewService}
@@ -1094,7 +1167,7 @@ export function App({
             chatInputRef={chatInputRef}
             sessionContext={chatSessionContext}
             onLoadMore={() => {
-              if (currentConversationId) visibleCounts.current.set(currentConversationId, visibleMessageCount + 12);
+              if (currentConversationId) pageMemory.set("chat.count." + currentConversationId, visibleMessageCount + 12);
               setVisibleMessageCount(visibleMessageCount + 12);
             }}
             onSelectConversation={selectConversation}
@@ -1162,17 +1235,13 @@ export function App({
         </AIWorkspaceModules>
       </AssistantSurface>
 
-      {errorMessage ? (
-        <div className="feedback-banner error-banner global-error-toast"><TriangleAlert size={16} /><span>{errorMessage}</span><button onClick={() => setErrorMessage("")} aria-label="关闭错误提示"><X size={15} /></button></div>
-      ) : null}
-      {noticeMessage ? (
-        <div className="feedback-banner notice-banner global-notice-toast" role="status" aria-live="polite"><CheckCircle2 size={16} /><span>{noticeMessage}</span></div>
-      ) : null}
+      <Toast.Provider toastManager={feedback} limit={4}>
+        <FeedbackViewport />
+      </Toast.Provider>
       {databaseReady && taskCenter?.scope === creationScope && <Suspense fallback={null}><TaskCenter key={creationScope} view={taskCenter.view} focusKey={taskCenter.focusId} fetchJson={fetchJson}
         onClose={() => setTaskCenter(null)} onChange={view => setTaskCenter({ scope: creationScope, view })}
         onOpenSource={openTaskSource} onOpenConfirmation={openTaskConfirmation} /></Suspense>}
-      {databaseReady && searchScope === creationScope && <Suspense fallback={null}><GlobalSearch key={creationScope} fetchJson={fetchJson}
-        onClose={() => setSearchScope(null)} onOpen={openSearchHit} /></Suspense>}
+      {databaseReady && searchScope === creationScope && <Suspense fallback={null}><GlobalSearch key={creationScope} onClose={() => setSearchScope(null)} /></Suspense>}
       {conversationDialog ? (
         <Suspense fallback={null}>
           <ConversationDialog
@@ -1185,6 +1254,9 @@ export function App({
         </Suspense>
       ) : null}
     </main>
+    </CommandContext.Provider>
+    </PageMemory.Provider>
+    </Feedback.Provider>
     </LocalCitationProvider>
     </ExtensionPreviewProvider>
   );

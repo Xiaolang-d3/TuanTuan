@@ -1,5 +1,6 @@
 import { sourceRange } from "./editChanges";
-import { useRef } from "react";
+import { PageMemory } from "../../app/pageMemory";
+import { useContext, useRef } from "react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { StarterKit } from "@tiptap/starter-kit";
 import { TableKit } from "@tiptap/extension-table";
@@ -9,6 +10,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import type { Nodes } from "mdast";
 
 type Props = {
+  storageKey?: string;
   text: string;
   readOnly: boolean;
   onEdit: (text: string, first: boolean) => void;
@@ -34,7 +36,9 @@ export default function RichDocument(props: Props) {
   return <RichEditor {...props} />;
 }
 
-function RichEditor({ text, readOnly, onEdit, onSave, onRange }: Props) {
+function RichEditor({ storageKey, text, readOnly, onEdit, onSave, onRange }: Props) {
+  const memory = useContext(PageMemory);
+  const key = "desk.rich." + storageKey;
   const firstEdit = useRef(true);
   const editor = useEditor({
     extensions: [
@@ -47,8 +51,13 @@ function RichEditor({ text, readOnly, onEdit, onSave, onRange }: Props) {
     editorProps: {
       attributes: { class: "rich-page", role: "textbox", "aria-label": "富文本正文", "aria-multiline": "true" }
     },
+    onCreate: ({ editor }) => {
+      const range = memory?.get(key) as { from: number; to: number } | undefined;
+      if (!readOnly && range && range.to <= editor.state.doc.content.size) editor.commands.setTextSelection(range);
+    },
     onSelectionUpdate: ({ editor }) => {
       const { doc, selection } = editor.state;
+      if (!readOnly) memory?.set(key, { from: selection.from, to: selection.to });
       if (readOnly || selection.empty) return onRange();
       onRange(sourceRange(text, doc, selection.from, selection.to) ?? null);
     },

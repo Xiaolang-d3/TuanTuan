@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { createApiClient } from "../../api/client";
 import type { ChatMessage } from "./types";
 import type { EditGeneratedImage, ImageEditRequest, ImageEditResult } from "./ImageEditor";
@@ -72,5 +72,7 @@ export function useImageEdits({ fetchJson, currentConversationId, currentConvers
     inFlight.current.set(id, running);
     return running;
   };
-  return { editImage, messages: jobs.filter(job => job.conversationId === currentConversationId).flatMap(job => job.messages) };
+  const messages = useMemo(() => jobs.filter(job => job.conversationId === currentConversationId).flatMap(job => job.messages),
+    [jobs, currentConversationId]);
+  return { editImage, messages };
 }

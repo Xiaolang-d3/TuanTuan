@@ -123,7 +123,9 @@ export function ChatOutlineNav({
     syncOutline();
     const root = contentRef.current;
     if (!root || typeof MutationObserver === "undefined") return;
-    const observer = new MutationObserver(() => {
+    const observer = new MutationObserver(records => {
+      // 屏外历史回答首次排版和高亮代码不会改变提问列表与最后一条回答的大纲。
+      if (records.every(record => record.target instanceof Element && record.target.closest(".message.assistant:not(.is-latest) .message-markdown"))) return;
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       rafRef.current = requestAnimationFrame(() => {
         rafRef.current = null;

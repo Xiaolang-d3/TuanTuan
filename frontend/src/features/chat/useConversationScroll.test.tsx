@@ -69,3 +69,21 @@ it("切回已浏览会话时恢复位置，回到最新后不再恢复旧位置"
   view.rerender(<Harness id={1} messages={[message(1)]} />);
   expect(viewport.scrollTop).toBe(1200);
 });
+
+it("smooths only explicit jumps and lets the reader interrupt before reaching the bottom", () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  const view = render(<Harness messages={[message(1)]} />);
+  const viewport = screen.getByTestId("viewport");
+  Object.defineProperty(viewport, "scrollHeight", { value: 1200 });
+  Object.defineProperty(viewport, "clientHeight", { value: 400 });
+  viewport.scrollTo = vi.fn();
+  viewport.scrollTop = 100;
+  fireEvent.scroll(viewport);
+  fireEvent.click(screen.getByText("回到最新"));
+  expect(viewport.scrollTo).toHaveBeenCalledWith({ top: 1200, behavior: "smooth" });
+  viewport.scrollTop = 320;
+  fireEvent.scroll(viewport);
+  view.rerender(<Harness messages={[message(1, "继续")]} />);
+  expect(viewport.scrollTop).toBe(320);
+  expect(screen.getByText("有新内容")).toBeVisible();
+});
