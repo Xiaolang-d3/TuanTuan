@@ -34,7 +34,12 @@ describe("shared document content", () => {
     expect(await screen.findByText("原有提取文字")).toBeInTheDocument();
     expect(screen.getByText(/完整排版请下载原文件查看/)).toBeInTheDocument();
     const arrayBuffer = vi.fn();
-    view.rerender(<DocumentViewer file={{ size: 100 * 1024 * 1024, arrayBuffer } as Blob} format="pdf" title="大文件.pdf" />);
+    const oversized = new Blob();
+    Object.defineProperties(oversized, {
+      size: { value: 100 * 1024 * 1024 },
+      arrayBuffer: { value: arrayBuffer },
+    });
+    view.rerender(<DocumentViewer file={oversized} format="pdf" title="大文件.pdf" />);
     expect(await screen.findByRole("alert")).toHaveTextContent("PDF 过大");
     expect(arrayBuffer).not.toHaveBeenCalled();
   });
