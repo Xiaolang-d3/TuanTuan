@@ -46,14 +46,15 @@ describe("ComposerModelPicker", () => {
     openMenu();
     fireEvent.click(screen.getByRole("button", { name: "思考设置" }));
     await screen.findByTitle(/思考越深入/);
-    const effort = screen.getByLabelText("思考程度");
+    expect(screen.getByRole("listbox", { name: "选择模型" })).toBeInTheDocument();
+    const effort = screen.getByRole("radio", { name: "深度" });
     effort.focus();
     fireEvent.keyDown(effort, { key: "ArrowDown" });
     expect(effort).toHaveFocus();
-    fireEvent.change(effort, { target: { value: "high" } });
+    fireEvent.click(effort);
     await waitFor(() => expect(onSave).toHaveBeenCalledWith("p1", 3, { reasoning_effort: "high" }));
     expect(props.onChange).not.toHaveBeenCalled();
-    fireEvent.keyDown(effort, { key: "Escape" });
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "模型与参数" }), { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "模型与参数" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /切换模型，当前/ })).toHaveFocus();
   });
@@ -348,5 +349,195 @@ describe("ComposerModelPicker", () => {
     openMenu();
     expect(screen.queryByRole("option", { name: /old-model/ })).not.toBeInTheDocument();
     expect(screen.getByText("当前模型已停用，请换一个模型")).toBeInTheDocument();
+  });
+
+  it("shows search only for a long list and scopes matching to the model and connection", () => {
+    const props = setup({
+      serviceModels: { connection_id: "service-a", connection_name: "主连接", revision: 1, models: ["gpt-5.5", "claude-x", "qwen3-max", "deepseek-v3", "gemini-pro", "grok-model", "mistral-model"], busy: false, error: "" },
+      additionalServiceModels: [{ connection_id: "service-b", connection_name: "备用连接", revision: 2, models: ["gpt-5.5", "gpt-image-1"], busy: false, error: "" }],
+      onServiceChange: vi.fn().mockResolvedValue(undefined),
+    });
+    openMenu();
+    const input = screen.getByRole("textbox", { name: "搜索模型" });
+    expect(screen.getAllByRole("option")).toHaveLength(8);
+    expect(screen.getByRole("option", { name: "claude-x" })).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: "备用连接 GPT" } });
+    const option = screen.getByRole("option", { name: "gpt-5.5" });
+    expect(option).toHaveAttribute("aria-selected", "false");
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(option).toHaveFocus();
+    fireEvent.click(option);
+    expect(props.onServiceChange).toHaveBeenCalledWith("gpt-5.5", "service-b");
+    expect(props.onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /切换模型，当前/ })).toHaveFocus();
+    openMenu();
+    expect(screen.getByRole("textbox", { name: "搜索模型" })).toHaveValue("");
+  });
+
+  it("keeps the search available for empty results and restores all models on clear", () => {
+    setup({ serviceModels: { connection_id: "service-a", connection_name: "主连接", revision: 1, models: ["gpt-5.5", "claude-x", "qwen3-max", "deepseek-v3", "gemini-pro", "grok-model", "mistral-model", "llama-model"], busy: false, error: "" } });
+    openMenu();
+    const input = screen.getByRole("textbox", { name: "搜索模型" });
+    fireEvent.change(input, { target: { value: "不存在的模型" } });
+    expect(screen.getByText("没有匹配的模型")).toBeInTheDocument();
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "清除搜索" }));
+    expect(input).toHaveValue("");
+    expect(input).toHaveFocus();
+    expect(screen.getAllByRole("option")).toHaveLength(8);
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    expect(screen.getByRole("dialog", { name: "模型与参数" })).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "模型与参数" })).not.toBeInTheDocument();
+  });
+
+  it("supports Home and End without altering the selected model", () => {
+    const props = setup();
+    openMenu();
+    const current = screen.getByRole("option", { name: "gpt-5.5" });
+    const last = screen.getByRole("option", { name: "claude-x" });
+    fireEvent.keyDown(current, { key: "End" });
+    expect(last).toHaveFocus();
+    fireEvent.keyDown(last, { key: "Home" });
+    expect(current).toHaveFocus();
+    expect(current).toHaveAttribute("aria-selected", "true");
+    expect(props.onChange).not.toHaveBeenCalled();
+  });
+
+  it("keeps model choices visible while expanding and collapsing direct reasoning choices", async () => {
+    const fetchJson = vi.fn().mockResolvedValue({ protocol: "responses", capabilities: { reasoning: { status: "supported" } } });
+    const props = setup({ modelSettings: {
+      profile: { id: "p1", connection_id: "c1", model_name: "gpt-5.5", enabled: true, revision: 3, reasoning_effort: "medium" },
+      fetchJson: fetchJson as unknown as ComposerModelSettings["fetchJson"],
+      onSave: vi.fn().mockResolvedValue(true),
+    } });
+    openMenu();
+    const toggle = screen.getByRole("button", { name: "思考设置" });
+    expect(toggle).toHaveTextContent("标准");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    expect(fetchJson).not.toHaveBeenCalled();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("listbox", { name: "选择模型" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "标准" })).toBeChecked();
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    await waitFor(() => expect(fetchJson).toHaveBeenCalledTimes(1));
+    fireEvent.click(toggle);
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "claude-x" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("option", { name: "claude-x" }));
+    expect(props.onChange).toHaveBeenCalledWith("p2");
+    expect(screen.queryByRole("dialog", { name: "模型与参数" })).not.toBeInTheDocument();
+  });
+
+  it("closes when focus returns to body after saving or a disabled control", () => {
+    setup();
+    openMenu();
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "模型与参数" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /切换模型，当前/ })).toHaveFocus();
+  });
+
+  it("places refresh alongside the compact footer without a redundant title", () => {
+    const onDiscover = vi.fn().mockResolvedValue(undefined);
+    setup({ onDiscover });
+    openMenu();
+    expect(screen.getByRole("dialog", { name: "模型与参数" }).querySelector(".model-menu-head")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "搜索模型" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "刷新模型列表" }));
+    expect(onDiscover).toHaveBeenLastCalledWith(true);
+  });
+
+  it("keeps failed reasoning changes available for retry and collapses after confirmed success", async () => {
+    const onSave = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    setup({ modelSettings: {
+      profile: { id: "p1", connection_id: "c1", model_name: "gpt-5.5", enabled: true, revision: 3 },
+      fetchJson: vi.fn().mockResolvedValue({ protocol: "responses", capabilities: { reasoning: { status: "supported" } } }) as unknown as ComposerModelSettings["fetchJson"],
+      onSave,
+    } });
+    openMenu();
+    const toggle = screen.getByRole("button", { name: "思考设置" });
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("radio", { name: "深度" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("未能保存");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("radio", { name: "深度" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "false"));
+    expect(onSave).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    expect(screen.getByRole("listbox", { name: "选择模型" })).toBeInTheDocument();
+  });
+
+  it("shows confirmed alternative choices without repeating the current model", () => {
+    const props = setup({
+      serviceModels: { connection_id: "service-a", connection_name: "主连接", revision: 1, models: ["gpt-5.5", "claude-x", "qwen3-max", "deepseek-v3", "gemini-pro", "grok-model", "mistral-model"], busy: false, error: "" },
+      additionalServiceModels: [{ connection_id: "service-b", connection_name: "备用连接", revision: 1, models: ["gpt-5.5"], busy: false, error: "" }],
+      recentModels: [{ connectionId: "service-b", modelName: "gpt-5.5" }, { connectionId: "deleted", modelName: "removed" }, { connectionId: "service-a", modelName: "claude-x" }],
+      onServiceChange: vi.fn().mockResolvedValue(undefined),
+    });
+    openMenu();
+    expect(screen.getAllByRole("option").map(item => item.getAttribute("aria-label"))).toEqual(["gpt-5.5，备用连接", "claude-x，主连接"]);
+    expect(screen.queryByRole("textbox", { name: "搜索模型" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "刷新模型列表" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("option", { selected: true })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /全部模型/ }));
+    expect(screen.getAllByRole("option")).toHaveLength(8);
+    expect(screen.getByRole("textbox", { name: "搜索模型" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "返回常用模型" }));
+    fireEvent.click(screen.getByRole("option", { name: "gpt-5.5，备用连接" }));
+    expect(props.onServiceChange).toHaveBeenCalledWith("gpt-5.5", "service-b");
+    expect(screen.queryByRole("dialog", { name: "模型与参数" })).not.toBeInTheDocument();
+  });
+
+  it("does not hide the full catalog for a first-time user and searches beyond the DOM batch", () => {
+    setup({ serviceModels: { connection_id: "service-a", connection_name: "主连接", revision: 1, models: ["gpt-5.5", ...Array.from({ length: 150 }, (_, i) => `model-${i}`)], busy: false, error: "" } });
+    openMenu();
+    expect(screen.getAllByRole("option")).toHaveLength(60);
+    expect(screen.queryByRole("button", { name: /全部模型/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /显示更多模型/ }));
+    expect(screen.getAllByRole("option")).toHaveLength(120);
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索模型" }), { target: { value: "model-149" } });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(screen.getByRole("option", { name: "model-149" })).toBeInTheDocument();
+  });
+
+  it("keeps the full model identity when the home trigger uses a compact namespace label", () => {
+    setup({ currentModelName: "provider/long-model-name" });
+    const trigger = screen.getByRole("button", { name: /切换模型，当前 provider\/long-model-name/ });
+    expect(trigger).toHaveAttribute("title", expect.stringContaining("provider/long-model-name"));
+    expect(trigger.querySelector(".model-pill-name-full")).toHaveTextContent("provider/long-model-name");
+    expect(trigger.querySelector(".model-pill-name-compact")).toHaveTextContent("long-model-name");
+    expect(trigger.querySelector(".model-pill-name-compact")).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("shows a recognizable mobile display label but preserves variant identity", () => {
+    setup({ currentModelName: "anthropic/claude-sonnet-4.6-thinking" });
+    const trigger = screen.getByRole("button", { name: /切换模型，当前 anthropic\/claude-sonnet-4.6-thinking/ });
+    expect(trigger.querySelector(".model-pill-name-compact")).toHaveTextContent("Sonnet 4.6 thinking");
+    expect(trigger).toHaveAttribute("title", expect.stringContaining("anthropic/claude-sonnet-4.6-thinking"));
+  });
+
+  it("uses a separate narrow effort view, preserving the shortcut list on return", async () => {
+    const onSave = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    setup({
+      serviceModels: { connection_id: "service-a", connection_name: "主连接", revision: 1, models: ["gpt-5.5", "claude-x", "deepseek-v3", "gemini-pro"], busy: false, error: "" },
+      recentModels: [{ connectionId: "service-a", modelName: "claude-x" }, { connectionId: "service-a", modelName: "deepseek-v3" }],
+      modelSettings: { profile: { id: "p1", connection_id: "service-a", model_name: "gpt-5.5", enabled: true, revision: 3 }, fetchJson: vi.fn().mockResolvedValue({ protocol: "responses", capabilities: { reasoning: { status: "supported" } } }) as unknown as ComposerModelSettings["fetchJson"], onSave },
+    });
+    openMenu();
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "思考设置" }));
+    expect(screen.queryByRole("listbox", { name: "选择模型" })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("radio")).toHaveLength(4);
+    fireEvent.click(screen.getByRole("radio", { name: "深度" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("未能保存");
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(2));
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    expect(onSave).toHaveBeenCalledTimes(2);
   });
 });

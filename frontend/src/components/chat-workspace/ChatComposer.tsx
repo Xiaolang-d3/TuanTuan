@@ -49,7 +49,7 @@ const WELCOME_STARTERS = [
 type ChatComposerProps = Pick<ChatWorkspaceProps,
   "onSend" | "onAttachmentInvalid" | "revisions" | "libraryReferences" | "loadReference" | "otherConversations" | "contextOptions" | "onContextChange" | "messages" | "sendError" | "latestAgent" | "onLoadMemory" | "additionalServiceModels" | "attachmentBusy" | "chatBusy" | "chatInputRef" | "currentConversationId"
   | "currentModelName" | "defaultModelName" | "density" | "modelConfigured" | "modelProfiles" | "modelProfileUnavailable"
-  | "modelSelectionBusy" | "modelSettings" | "modelUnavailable" | "onComposerDraftConsumed" | "onDiscoverServiceModels"
+  | "recentModels" | "modelSelectionBusy" | "modelSettings" | "modelUnavailable" | "onComposerDraftConsumed" | "onDiscoverServiceModels"
   | "onDraftFilesChange" | "onModelProfileChange" | "onOpenLibrary" | "onOpenModelSettings" | "onSelectSkill"
   | "onServiceModelChange" | "onWebSearchChange" | "selectedModelProfileId" | "selectedSkillId" | "serviceModels"
   | "sessionContext" | "taskCancelBusy" | "webSearchAvailable"
@@ -181,6 +181,7 @@ export function ChatComposer(props: ChatComposerProps) {
   const modelPicker = <ComposerModelPicker
     configured={props.modelConfigured !== false}
     modelSettings={props.modelSettings}
+    recentModels={props.recentModels}
     currentModelName={props.currentModelName}
     defaultModelName={props.defaultModelName}
     profiles={props.modelProfiles ?? []}

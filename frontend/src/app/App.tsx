@@ -341,7 +341,7 @@ export function App({
   const autoSendDraftRef = useRef(homeCreation.autoSendDraft);
   autoSendDraftRef.current = homeCreation.autoSendDraft;
   const conversationModels = useConversationModels({
-    fetchJson, scope: modelSettingsScope, conversation: currentConversation, currentConversationId, currentConversationIdRef,
+    fetchJson, scope: modelSettingsScope, recentStorageScope: creationScope, conversation: currentConversation, currentConversationId, currentConversationIdRef,
     modelCatalog, capabilities, savedModelName: modelSettingsReady ? savedAgentSettings.model_name : "尚未配置",
     chatBusy, invalidateConversationReads, setConversations, setModelUnavailable, setNoticeMessage,
     draftSelection: appRoute.section === "dashboard" ? {
@@ -907,6 +907,7 @@ export function App({
                   onChange={conversationModels.selectConversationModel}
                   onOpenSettings={() => navigateRoute({ section: "settings", page: "model" })}
                   modelSettings={conversationModels.composerModelSettings}
+                  recentModels={conversationModels.recentModels}
                 />}
                 modelIssue={conversationModels.modelProfileUnavailable ? "所选模型不可用，请切换模型后发送。"
                   : conversationModels.modelSelectionFeedback?.kind === "error" ? conversationModels.modelSelectionFeedback.text : undefined}
@@ -1130,6 +1131,7 @@ export function App({
             onServiceModelChange={conversationModels.selectServiceModel}
             selectedModelProfileId={conversationModels.selectedModelProfileId}
             modelSettings={conversationModels.composerModelSettings}
+            recentModels={conversationModels.recentModels}
             modelSelectionBusy={conversationModels.modelSelectionBusy}
             modelSelectionFeedback={conversationModels.modelSelectionFeedback}
             onDismissModelSelectionFeedback={conversationModels.dismissModelSelectionFeedback}
