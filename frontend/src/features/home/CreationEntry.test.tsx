@@ -329,13 +329,16 @@ it("collapses attachment management when only one file remains", () => {
     return <CreationEntry {...options} files={files} onFiles={setFiles} />;
   }
   render(<Controlled />);
-  fireEvent.click(screen.getByRole("button", { name: "查看全部" }));
+  const attachments = within(screen.getByLabelText("对话草稿附件"));
+  fireEvent.click(attachments.getByRole("button", { name: "查看全部" }));
   const list = screen.getByLabelText("对话草稿附件").querySelector(".home-draft-attachment-list")!;
   expect(list).toHaveClass("is-expanded");
-  fireEvent.click(screen.getByRole("button", { name: "移除 第二份.pdf" }));
+  fireEvent.click(attachments.getByRole("button", { name: "移除 第二份.pdf" }));
   expect(list).not.toHaveClass("is-expanded");
-  expect(screen.queryByRole("button", { name: "收起" })).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "预览 第一份.pdf" })).toBeInTheDocument();
+  expect(attachments.queryByRole("button", { name: "收起" })).not.toBeInTheDocument();
+  expect(attachments.queryByRole("button", { name: "查看全部" })).not.toBeInTheDocument();
+  expect(attachments.queryByRole("button", { name: "预览 第二份.pdf" })).not.toBeInTheDocument();
+  expect(attachments.getByRole("button", { name: "预览 第一份.pdf" })).toBeInTheDocument();
 });
 
 it("does not consume slash-menu shortcuts during IME composition", () => {

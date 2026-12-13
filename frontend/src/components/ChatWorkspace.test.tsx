@@ -1323,7 +1323,7 @@ describe("ChatWorkspace", () => {
     expect(screen.getByRole("textbox", { name: "输入消息" })).toHaveValue("离开工作区再回来");
   });
 
-  it("grows and shrinks the editor, scrolls tall content, and preserves long code input", () => {
+  it("grows and shrinks the editor, scrolls tall content, and preserves long code input", async () => {
     renderChat();
     const input = screen.getByRole("textbox", { name: "输入消息" });
     const text = "const value = 123;\n".repeat(100);
@@ -1331,12 +1331,16 @@ describe("ChatWorkspace", () => {
     fireEvent.change(input, { target: { value: text } });
     expect(input).toHaveValue(text);
     expect(input).toHaveAttribute("maxlength", "200000");
-    expect(Number.parseFloat((input as HTMLTextAreaElement).style.height)).toBeLessThanOrEqual(240);
-    expect(Number.parseFloat((input as HTMLTextAreaElement).style.height)).toBeGreaterThan(200);
-    expect((input as HTMLTextAreaElement).style.overflowY).toBe("auto");
+    // Height measurement is coalesced into the next animation frame; text still updates immediately.
+    await waitFor(() => {
+      expect(Number.parseFloat((input as HTMLTextAreaElement).style.height)).toBeLessThanOrEqual(240);
+      expect(Number.parseFloat((input as HTMLTextAreaElement).style.height)).toBeGreaterThan(200);
+      expect((input as HTMLTextAreaElement).style.overflowY).toBe("auto");
+    });
     Object.defineProperty(input, "scrollHeight", { configurable: true, value: 70 });
     fireEvent.change(input, { target: { value: "缩短的输入" } });
-    expect(input).toHaveStyle({ height: "70px", overflowY: "hidden" });
+    expect(input).toHaveValue("缩短的输入");
+    await waitFor(() => expect(input).toHaveStyle({ height: "70px", overflowY: "hidden" }));
     expect(screen.getByText("Enter 发送 · Shift + Enter 换行")).toBeInTheDocument();
   });
 
