@@ -370,6 +370,7 @@ async def run_ag_ui(payload: dict[str, Any], request: Request) -> StreamingRespo
             conversation_id=conversation_id,
             attachment_ids=_ag_ui_attachment_ids(ag_ui_input),
             vision_attachment_ids=_ag_ui_vision_attachment_ids(ag_ui_input),
+            context_options=forwarded.get("contextOptions") if isinstance(forwarded, dict) else None,
             **_ag_ui_web_search_fields(ag_ui_input),
             **model_selection,
         )

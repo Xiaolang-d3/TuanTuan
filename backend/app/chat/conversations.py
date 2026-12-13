@@ -213,7 +213,12 @@ def fork_conversation(
             """,
             params,
         ).fetchall()
-        snapshot = _fork_context_snapshot(source, list(reversed(rows)))
+        # 历史分支不能读取截止点之后的摘要，嵌套分支保留上次只读上下文。
+        parent = conn.execute("SELECT content FROM conversation_context_seeds WHERE conversation_id = ?",
+                              (conversation_id,)).fetchone()
+        snapshot = _fork_context_snapshot(source if exclude_from_message_id is None else {"summary": ""}, list(reversed(rows)))
+        if parent:
+            snapshot = (parent["content"] + "\n" + snapshot)[-FORK_CONTEXT_MAX_CHARS:]
         target_kernel = normalize_kernel(kernel)
         project_scope = conn.execute("SELECT project_id FROM conversation_project_scopes WHERE conversation_id = ?", (conversation_id,)).fetchone()
         if project_scope is not None and target_kernel != DEFAULT_KERNEL:

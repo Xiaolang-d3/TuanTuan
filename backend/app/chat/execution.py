@@ -702,6 +702,10 @@ async def _execute_run(
             resume=context.resume_snapshot,
             run_id=run_id,
             model_selection=model_selection,
+            **({"excluded_memories": tuple(excluded)} if context.conversation_kernel == "tuantuan"
+               and (excluded := messages.user_message.get("payload", {}).get("context_options", {}).get("excluded_memories")) else {}),
+            **({"pause_memory": True} if context.conversation_kernel == "tuantuan"
+               and messages.user_message.get("payload", {}).get("context_options", {}).get("pause_memory") else {}),
             **({"chat_owns_stream_stop": True,
                 "expect_interrupted": (recovery.persisted_run or {}).get("status") == "interrupted"}
                if context.conversation_kernel == "tuantuan" else {}),

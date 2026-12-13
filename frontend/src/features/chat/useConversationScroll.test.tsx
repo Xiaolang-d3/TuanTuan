@@ -52,3 +52,20 @@ it("detects updates in earlier messages without JSON.stringify when scrolled awa
   view.rerender(<Harness messages={[message(1, "更新后的第一条"), message(2, "第二条")]} />);
   expect(screen.getByRole("button", { name: "有新内容" })).toBeInTheDocument();
 });
+
+it("切回已浏览会话时恢复位置，回到最新后不再恢复旧位置", () => {
+  const view = render(<Harness messages={[message(1)]} />);
+  const viewport = screen.getByTestId("viewport");
+  Object.defineProperty(viewport, "scrollHeight", { value: 1200 });
+  Object.defineProperty(viewport, "clientHeight", { value: 400 });
+  viewport.scrollTop = 270;
+  fireEvent.scroll(viewport);
+  view.rerender(<Harness id={2} messages={[message(2)]} />);
+  view.rerender(<Harness id={1} messages={[]} />);
+  view.rerender(<Harness id={1} messages={[message(1)]} />);
+  expect(viewport.scrollTop).toBe(270);
+  fireEvent.click(screen.getByText("回到最新"));
+  view.rerender(<Harness id={2} messages={[message(2)]} />);
+  view.rerender(<Harness id={1} messages={[message(1)]} />);
+  expect(viewport.scrollTop).toBe(1200);
+});

@@ -256,3 +256,19 @@ it("toggles sandboxed live preview for html and svg blocks without allow-same-or
   fireEvent.click(screen.getByRole("button", { name: "查看源码" }));
   expect(container.querySelector("iframe.chat-code-preview-frame")).toBeNull();
 });
+
+it("标识结论引用和代码文件名，普通引用保持原样", () => {
+  const { container } = render(<MarkdownContent>{'> 核心结论：先验证。\n\n> 其他引用\n\n~~~ts filename=demo.ts\nconst n = 1;\n~~~'}</MarkdownContent>);
+  expect(container.querySelectorAll("blockquote.answer-takeaway")).toHaveLength(1);
+  expect(screen.getByText("demo.ts")).toBeVisible();
+});
+
+it("图片预览仅在本条回答内循环，支持键盘切换", () => {
+  render(<><MarkdownContent>{"![图一](https://example.com/a.png)\n\n![图二](https://example.com/b.png)"}</MarkdownContent>
+    <MarkdownContent>{"![其他回答](https://example.com/c.png)"}</MarkdownContent></>);
+  fireEvent.click(screen.getByRole("button", { name: "图二" }));
+  fireEvent.click(screen.getByLabelText("下一张"));
+  expect(screen.getByRole("dialog", { name: "图一" })).toHaveTextContent("1 / 2");
+  fireEvent.keyDown(document, { key: "ArrowLeft" });
+  expect(screen.getByRole("dialog", { name: "图二" })).toHaveTextContent("2 / 2");
+});

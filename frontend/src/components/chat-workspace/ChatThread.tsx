@@ -4,12 +4,15 @@ import { useCallback, type ComponentProps, type ReactNode } from "react";
 import { ChatTurn, EditMessageComposer, RunProcess } from "../../features/chat/MessagePresentation";
 import type { ChatWorkspaceProps } from "../../features/chat/types";
 import type { useConversationScroll } from "../../features/chat/useConversationScroll";
+import { FollowUpContext } from "../ChatWorkspaceChoices";
 import { ChatOutlineNav } from "./ChatOutlineNav";
 import { ChatThreadSearchBar } from "./ChatThreadSearchBar";
 
 type ChatThreadProps = Pick<ChatWorkspaceProps,
   "chatBusy" | "chatEndRef" | "density" | "hiddenMessageCount" | "imageProposals" | "messages" | "onLoadMore" | "taskCancelBusy"
 > & {
+  onFollowUp: ((text: string) => void) | null;
+  conversationId: ChatWorkspaceProps["currentConversationId"];
   scrolling: ReturnType<typeof useConversationScroll>;
   modelFeedback: ReactNode;
   searchOpen: boolean;
@@ -19,11 +22,18 @@ type ChatThreadProps = Pick<ChatWorkspaceProps,
 
 /** 展示会话消息、运行过程和滚动控件，并在消息后的同一滚动区域嵌入扩展内容。 */
 export function ChatThread({ scrolling, modelFeedback, children, ...props }: ChatThreadProps) {
+  // 运行时切换会话时可能仍在展示上一批消息，只允许当前会话末条回答写入草稿。
+  const last = props.messages.at(-1);
+  const suggestionId = !props.chatBusy && last?.role === "assistant" && last.id > 0 &&
+    !last.payload?.image_edit_pending && (!last.payload?.agent || last.payload.agent.status === "done")
+    ? String(last.id) : null;
   const renderMessage = useCallback(({ message }: Parameters<Exclude<ComponentProps<typeof ThreadPrimitive.Messages>["children"], undefined>>[0]) => (
     message.composer.isEditing
       ? <EditMessageComposer />
-      : <ChatTurn state={message} chatBusy={props.chatBusy} stopping={props.taskCancelBusy} imageProposals={props.imageProposals} />
-  ), [props.chatBusy, props.taskCancelBusy, props.imageProposals]);
+      : <FollowUpContext.Provider value={message.id === suggestionId ? props.onFollowUp : null}>
+          <ChatTurn state={message} chatBusy={props.chatBusy} stopping={props.taskCancelBusy} imageProposals={props.imageProposals} />
+        </FollowUpContext.Provider>
+  ), [props.chatBusy, props.taskCancelBusy, props.imageProposals, props.onFollowUp, suggestionId]);
 
   return (
     <>
@@ -39,7 +49,7 @@ export function ChatThread({ scrolling, modelFeedback, children, ...props }: Cha
               </button>
             ) : null}
             {props.messages.length === 0 ? null : (
-              <ThreadPrimitive.Messages>
+              <ThreadPrimitive.Messages key={props.conversationId}>
                 {renderMessage}
               </ThreadPrimitive.Messages>
             )}
@@ -52,6 +62,8 @@ export function ChatThread({ scrolling, modelFeedback, children, ...props }: Cha
           </div>
         </ThreadPrimitive.Viewport>
         <ChatOutlineNav
+          key={props.conversationId}
+          onLoadMore={props.hiddenMessageCount > 0 ? props.onLoadMore : undefined}
           viewportRef={scrolling.viewportRef}
           contentRef={scrolling.contentRef}
           messageCount={props.messages.length}

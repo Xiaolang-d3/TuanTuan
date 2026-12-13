@@ -64,3 +64,22 @@ it("copies table as TSV, exports CSV, and toggles horizontal scroll shadows", as
   expect(container.querySelector(".chat-table-scroll-shell")).toHaveClass("has-scroll-left");
   expect(container.querySelector(".chat-table-scroll-shell")).toHaveClass("has-scroll-right");
 });
+
+it("按数值排序后复制、导出与全屏保持一致", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  render(<MarkdownTable>
+    <thead><tr><th>费用</th></tr></thead>
+    <tbody><tr><td>1,200 元</td></tr><tr><td><strong>90 元</strong></td></tr></tbody>
+  </MarkdownTable>);
+  fireEvent.click(screen.getByLabelText("排序：费用"));
+  expect(screen.getByRole("columnheader")).toHaveAttribute("aria-sort", "ascending");
+  fireEvent.click(screen.getByText("复制表格"));
+  expect(writeText).toHaveBeenCalledWith("费用\n90 元\n1,200 元");
+  fireEvent.click(screen.getByText("导出 CSV"));
+  expect(mocks.downloadText.mock.calls[0][0]).toBe('\uFEFF费用\r\n90 元\r\n"1,200 元"');
+  fireEvent.click(screen.getByText("全屏查看"));
+  const dialog = await screen.findByRole("dialog", { name: "表格预览" });
+  expect(dialog.querySelector("td strong")).toHaveTextContent("90 元");
+  expect(dialog.querySelector("td")).toHaveTextContent("90 元");
+});

@@ -62,12 +62,14 @@ export function useComposerAttachments(props: ComposerAttachmentOptions, quickMo
   }
 
   function handleDragOver(event: DragEvent<HTMLDivElement>) {
+    // 文件由整个对话区接收，文字拖选仍交给浏览器处理。
+    if (!event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
     if (!props.attachmentBusy) setIsDraggingAttachment(true);
   }
 
   function handleDragLeave(event: DragEvent<HTMLDivElement>) {
-    if (event.currentTarget === event.target) setIsDraggingAttachment(false);
+    if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setIsDraggingAttachment(false);
   }
 
   function handleDrop(event: DragEvent<HTMLDivElement>) {
@@ -78,6 +80,14 @@ export function useComposerAttachments(props: ComposerAttachmentOptions, quickMo
 
   function handleComposerPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
     const clipboardFiles = Array.from(event.clipboardData.files);
+    if (!clipboardFiles.length && !props.attachmentBusy && !quickMode) {
+      const text = event.clipboardData.getData?.("text/plain");
+      if (text && text.length >= 4000) {
+        event.preventDefault();
+        void selectAttachments([new File([text], "粘贴文本.txt", { type: "text/plain" })]);
+      }
+      return;
+    }
     if (!clipboardFiles.length || props.attachmentBusy) return;
     const supported = clipboardFiles.flatMap((clipboardFile, index) => {
       const filename = clipboardFile.name.toLowerCase();

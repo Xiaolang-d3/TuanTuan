@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { Check, Download, FileSliders, LoaderCircle, RotateCcw, Square } from "lucide-react";
+import { WorkbenchContext } from "../chat/workbench";
+import { useContext, useEffect, useRef, useState } from "react";
+import { Check, Download, FileSliders, LoaderCircle, RotateCcw, Square, PanelRightOpen } from "lucide-react";
 import type { FileArtifact } from "./activity-service";
 import type { PresentationJob, PresentationService } from "./presentation-service";
 import { currentPresentationArtifacts } from "./presentation-service";
@@ -126,6 +127,7 @@ export function PresentationJobCard({ job, service, onChange, onRecreate, onOpen
   const fullTopic = job.topic || "";
   const firstLine = (job.title || fullTopic || (quick ? "从资料制作 PPT" : "演示文稿")).trim().split(/\r?\n/)[0];
   const title = [...firstLine].length > 64 ? `${[...firstLine].slice(0, 64).join("")}…` : firstLine;
+  const openDesk = useContext(WorkbenchContext);
   const previews = artifacts.filter(item => /^P\d{2}\.png$/.test(item.filename)).sort((a, b) => a.filename.localeCompare(b.filename));
   const pptx = artifacts.find(item => item.filename.toLowerCase().endsWith(".pptx"));
   const progress = <ol className="ppt-stage-list" aria-label="制作阶段">{stageLabels.map((step, index) => <li key={step} className={index < currentPhase ? "done" : index === currentPhase ? "current" : ""} aria-current={index === currentPhase ? "step" : undefined}><span aria-hidden="true">{index < currentPhase ? <Check size={12} /> : index + 1}</span>{step}</li>)}</ol>;
@@ -147,6 +149,8 @@ export function PresentationJobCard({ job, service, onChange, onRecreate, onOpen
     {opened ? <p role="status" className="ppt-card-description">确认窗口已打开，请在窗口中审核并提交。提交后将自动继续。</p> : null}
     {artifactError ? <div className="ppt-card-error" role="alert"><p>{artifactError}</p><button className="extension-button" type="button" onClick={() => setArtifactAttempt(value => value + 1)}>重新读取成果</button></div> : null}
     <div className="ppt-card-actions">
+      {openDesk && previews.length > 0 && <button type="button" className="extension-button" onClick={() =>
+        openDesk({ kind: "slides", title, id: "ppt-" + job.id, service, pages: previews, pptx })}><PanelRightOpen size={15} />分屏查看</button>}
       {job.confirmation_required && active && !job.cancel_requested ? <button type="button" className="extension-button primary" disabled={busy} onClick={() => void operate(async () => {
         // Keep this call in the click stack so cross-origin popups retain user activation.
         const url = await service.confirmation(job.id);

@@ -144,6 +144,49 @@ class ChatStreamingApiTest(unittest.TestCase):
                 })
                 self.assertEqual(response.status_code, 422)
 
+    def test_context_controls_keep_original_messages_and_filter_next_run(self):
+        seen = []
+
+        class Runtime:
+            async def run_stream(self, *args, **kwargs):
+                seen.append(kwargs)
+                yield AgentStreamEvent(type="completed", result=AgentRunResult(
+                    content="普通回答", provider="test", platform="manual", rounds=1,
+                ))
+
+        cid = self.client.post("/conversations", json={"title": "上下文控制"}).json()["id"]
+        for index, question in enumerate(["应当排除", "较早" * 200, "最近" * 150]):
+            self.with_runtime(Runtime(), lambda: self.run_ag_ui(cid, question, f"context-{index}", forwarded={}))
+        original = self.client.get(f"/chat/messages?conversation_id={cid}").json()
+        options = {"pinned_turns": [], "excluded_memories": [7], "pause_memory": True, "compact": True, "excluded_attachments": ["file-a"], "excluded_turns": [original[0]["id"]]}
+        self.with_runtime(Runtime(), lambda: self.run_ag_ui(
+            cid, "继续", "context-3", forwarded={"contextOptions": options},
+        ))
+        self.assertTrue(seen[-1]["pause_memory"])
+        history = [item.content for item in seen[-1]["history"]]
+        self.assertNotIn("应当排除", history)
+        self.assertIn("较早" * 90 + "…（已压缩）", history)
+        self.assertIn("最近" * 150, history)
+        saved = self.client.get(f"/chat/messages?conversation_id={cid}").json()
+        self.assertEqual(saved[:6], original)
+        self.assertEqual(saved[-2]["payload"]["context_options"], options)
+        self.assertEqual(seen[-1]["excluded_memories"], (7,))
+        options["pinned_turns"] = [original[2]["id"]]
+        self.with_runtime(Runtime(), lambda: self.run_ag_ui(cid, "继续核对", "context-4", forwarded={"contextOptions": options}))
+        self.assertIn("较早" * 200, [item.content for item in seen[-1]["history"]])
+
+    def test_history_skips_only_the_excluded_document(self) -> None:
+        from unittest.mock import patch
+        from app.chat.service import _history_message
+
+        row = {"role": "user", "content": "对比文件",
+               "payload_json": '{"attachments":[{"id":"file-a"},{"id":"file-b"}]}'}
+        with patch("app.library.document_context.attachment_document_context",
+                   return_value=("", [], [], ["file-b"])) as resolve:
+            result = _history_message(row, 1, frozenset({"file-a"}))
+        resolve.assert_called_once_with(1, [{"id": "file-b"}])
+        self.assertEqual(result.payload["document_attachment_ids"], ["file-b"])
+
     def test_new_turns_use_web_search_only_with_opt_in(self) -> None:
         captured = []
         class Runtime:

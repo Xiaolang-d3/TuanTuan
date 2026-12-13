@@ -37,6 +37,7 @@ _memory_cache_lock = threading.Lock()
 
 @dataclass(frozen=True)
 class _MemoryItem:
+    id: int
     summary: str
     embedding_backend: str
     embedding: list[float]
@@ -55,7 +56,7 @@ _memory_cache: OrderedDict[tuple[str, int], _MemorySnapshot] = OrderedDict()
 def _read_memory_snapshot(db_path: str | Path | None) -> _MemorySnapshot:
     with connect(db_path) as conn:
         rows = conn.execute(
-            "SELECT kind, summary, embedding_json, embedding_backend FROM memory_summaries "
+            "SELECT id, kind, summary, embedding_json, embedding_backend FROM memory_summaries "
             "ORDER BY updated_at DESC, id DESC"
         ).fetchall()
         rule_rows = conn.execute(
@@ -63,6 +64,7 @@ def _read_memory_snapshot(db_path: str | Path | None) -> _MemorySnapshot:
         ).fetchall()
     items = tuple(
         _MemoryItem(
+            id=row["id"],
             summary=row["summary"],
             embedding_backend=row["embedding_backend"],
             embedding=json.loads(row["embedding_json"] or "[]"),
@@ -94,7 +96,7 @@ def _load_memory_snapshot(db_path: str | Path | None) -> _MemorySnapshot:
 
 
 def memory_context_messages(
-    user_content: str, *, db_path: str | Path | None = None
+    user_content: str, *, db_path: str | Path | None = None, excluded_memories: tuple[int, ...] = ()
 ) -> list[AgentMessage]:
     """返回至多一条 system 消息，包含与 user_content 相关的记忆与全部启用规则。"""
     try:
@@ -108,14 +110,15 @@ def memory_context_messages(
     except Exception:
         return []
     matched: list[_MemoryItem] = []
-    if snapshot.items:
+    available = [item for item in snapshot.items if item.id not in excluded_memories]
+    if available:
         try:
             embedder = get_embedder()
             backend = f"{embedder.spec.backend}:{embedder.spec.model}"
             if backend.startswith("fastembed"):
                 # 仅在存在同后端且带有向量的记忆条目时才加载/调用 FastEmbed 推理。
                 candidates = [
-                    item for item in snapshot.items
+                    item for item in available
                     if item.embedding_backend == backend and item.embedding
                 ]
                 if candidates:
@@ -130,11 +133,12 @@ def memory_context_messages(
             if not backend.startswith("fastembed"):
                 terms = _lexical_terms(content)
                 matched = [
-                    item for item in snapshot.items if terms & item.terms
+                    item for item in available if terms & item.terms
                 ][:MEMORY_TOP_K]
         except Exception:
             return []
     lines: list[str] = []
+    memory_ids: list[int] = []
     if matched:
         lines.append(_CONTEXT_PREAMBLE)
         budget = MEMORY_CONTEXT_CHAR_LIMIT
@@ -143,6 +147,7 @@ def memory_context_messages(
             if len(summary) > budget:
                 break
             lines.append(f"[记忆] {summary}")
+            memory_ids.append(item.id)
             budget -= len(summary)
     rules_block = ""
     for rule in snapshot.rules:
@@ -154,4 +159,4 @@ def memory_context_messages(
         lines.append(rules_block.rstrip())
     if not lines:
         return []
-    return [AgentMessage(role="system", content="\n".join(lines))]
+    return [AgentMessage(role="system", content="\n".join(lines), memory_ids=memory_ids)]
