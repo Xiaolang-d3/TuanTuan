@@ -61,7 +61,10 @@ export function CreationEntry({
   const voiceIconRef = useRef<HTMLSpanElement>(null);
   const [fileIssue, setFileIssue] = useState("");
   const [draftIssue, setDraftIssue] = useState("");
-  const [pendingTemplate, setPendingTemplate] = useState<{ title: string; prompt: string } | null>(null);
+  const [pending, setPendingTemplate] = useState<{
+    title: string; prompt: string; accountKey?: string; onUsed?: () => void;
+  } | null>(null);
+  const pendingTemplate = pending?.accountKey === accountKey ? pending : null;
   const voiceDraft = useRef(new VoiceDraftEditor());
 
   const updateVoiceLevel = useCallback((level: number) => {
@@ -157,18 +160,19 @@ export function CreationEntry({
 
   const getCurrentDraft = useCallback(() => draftInput.current?.value ?? "", []);
   const hasDraft = /\S/.test(draft);
-  const useInspiration = useCallback((prompt: string, title = "创作模板") => {
+  const useInspiration = useCallback((prompt: string, title = "创作模板", onUsed?: () => void) => {
     const draft = getCurrentDraft();
     if (finishingVoice) return;
     if (draft.trim() && draft.trim() !== prompt.trim()) {
-      setPendingTemplate({ title, prompt });
+      setPendingTemplate({ title, prompt, accountKey, onUsed });
       return;
     }
     setPendingTemplate(null);
     cancelListening();
     onDraft(prompt);
+    onUsed?.();
     focusEnd(prompt);
-  }, [finishingVoice, getCurrentDraft, cancelListening, onDraft, focusEnd]);
+  }, [accountKey, finishingVoice, getCurrentDraft, cancelListening, onDraft, focusEnd]);
   const quickSend = useCallback((prompt: string) => {
     if (controlsDisabled) return;
     cancelListening();
@@ -180,7 +184,7 @@ export function CreationEntry({
     onFiles(files.filter(item => item !== file));
   }, [files, onFiles]);
   const filesHeader = useMemo(() => <HomeDraftAttachments files={files} disabled={controlsDisabled} onRemove={removeFile} />, [files, controlsDisabled, removeFile]);
-  const inspiration = useMemo(() => <CreationInspiration accountKey={accountKey} hasDraft={hasDraft} getCurrentDraft={getCurrentDraft} onChoose={useInspiration} onQuickSend={quickSend} quickSendDisabled={controlsDisabled} />, [accountKey, hasDraft, getCurrentDraft, useInspiration, quickSend, controlsDisabled]);
+  const inspiration = useMemo(() => <CreationInspiration key={accountKey} accountKey={accountKey} hasDraft={hasDraft} getCurrentDraft={getCurrentDraft} onChoose={useInspiration} onQuickSend={quickSend} quickSendDisabled={controlsDisabled} />, [accountKey, hasDraft, getCurrentDraft, useInspiration, quickSend, controlsDisabled]);
   const webSearch = useMemo(() => ({
     enabled: webSearchEnabled, available: webSearchAvailable, disabled: controlsDisabled,
     title: webSearchAvailable ? "允许新对话按需联网搜索" : "联网搜索服务未启用",
@@ -241,6 +245,7 @@ export function CreationEntry({
                   setPendingTemplate(null);
                   cancelListening();
                   onDraft(next);
+                  pendingTemplate.onUsed?.();
                   focusEnd(next);
                 }}
               >
@@ -253,6 +258,7 @@ export function CreationEntry({
                   setPendingTemplate(null);
                   cancelListening();
                   onDraft(next);
+                  pendingTemplate.onUsed?.();
                   focusEnd(next);
                 }}
               >
