@@ -2,6 +2,7 @@ import {
   useCallback,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ClipboardEvent,
@@ -71,6 +72,7 @@ export type PromptComposerProps = {
   onChange: (value: string) => void;
   onSubmit: () => void;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
+  onInputBlur?: () => void;
   ariaLabel: string;
   placeholder: string;
   maxLength?: number;
@@ -103,6 +105,7 @@ export function PromptComposer({
   onChange,
   onSubmit,
   inputRef,
+  onInputBlur,
   ariaLabel,
   placeholder,
   maxLength = MAX_COMPOSER_TEXT_LENGTH,
@@ -147,41 +150,52 @@ export function PromptComposer({
   const showHint = focused || keepHintVisible || value.length >= COMPOSER_CHAR_COUNT_THRESHOLD;
   const webSearchActive = webSearch ? webSearch.available && webSearch.enabled : false;
 
+  const resizeFrame = useRef<number | null>(null);
   const resizeInput = useCallback(() => {
     const input = resolvedInputRef.current;
     if (!input) return;
     const style = window.getComputedStyle(input);
     const min = Number.parseFloat(style.minHeight) || 40;
     const max = Number.parseFloat(style.maxHeight) || Math.min(240, window.innerHeight * 0.3);
+    const scrollTop = input.scrollTop;
     input.style.height = "0px";
     const height = Math.max(min, input.scrollHeight);
     input.style.height = `${Math.min(max, height)}px`;
     input.style.overflowY = height > max ? "auto" : "hidden";
+    if (height > max) input.scrollTop = scrollTop;
   }, [resolvedInputRef]);
+
+  const scheduleResize = useCallback(() => {
+    if (resizeFrame.current !== null) return;
+    resizeFrame.current = window.requestAnimationFrame(() => {
+      resizeFrame.current = null;
+      resizeInput();
+    });
+  }, [resizeInput]);
 
   useLayoutEffect(() => {
     const input = resolvedInputRef.current;
     if (!input) return;
-    resizeInput();
     let width = input.getBoundingClientRect().width;
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
-      const next = input.getBoundingClientRect().width;
-      if (next !== width) {
-        width = next;
-        resizeInput();
-      }
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(entries => {
+      const next = entries[0]?.borderBoxSize?.[0]?.inlineSize ?? input.getBoundingClientRect().width;
+      if (next !== width) { width = next; scheduleResize(); }
     });
     observer?.observe(input);
-    window.addEventListener("resize", resizeInput);
+    window.addEventListener("resize", scheduleResize);
+    window.visualViewport?.addEventListener("resize", scheduleResize);
     return () => {
       observer?.disconnect();
-      window.removeEventListener("resize", resizeInput);
+      window.removeEventListener("resize", scheduleResize);
+      window.visualViewport?.removeEventListener("resize", scheduleResize);
+      if (resizeFrame.current !== null) window.cancelAnimationFrame(resizeFrame.current);
+      resizeFrame.current = null;
     };
-  }, [resolvedInputRef, resizeInput]);
+  }, [resolvedInputRef, scheduleResize]);
 
   useLayoutEffect(() => {
-    resizeInput();
-  }, [value, resizeInput]);
+    scheduleResize();
+  }, [value, scheduleResize]);
 
   function applySlashTemplate(template: string) {
     onChange(template);
@@ -197,6 +211,8 @@ export function PromptComposer({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    // IME selection must take precedence over slash-menu Enter/arrow shortcuts.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (slashOpen) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -226,8 +242,6 @@ export function PromptComposer({
       || event.ctrlKey
       || event.metaKey
       || event.altKey
-      || event.nativeEvent.isComposing
-      || event.keyCode === 229
       || window.matchMedia?.("(pointer: coarse)").matches
     ) {
       return;
@@ -262,6 +276,93 @@ export function PromptComposer({
     const dropped = Array.from(event.dataTransfer?.files ?? []);
     if (dropped.length) onSelectFiles(dropped);
   }
+
+  const hasFileAction = Boolean(onSelectFiles);
+  const toolbar = useMemo(() => (
+    <div className="creation-entry-footer">
+      <div className="creation-entry-tools" role="group" aria-label="输入选项">
+        {leadingTools !== undefined ? leadingTools : hasFileAction ? (
+          <button
+            className="creation-file-button"
+            type="button"
+            aria-label="添加资料"
+            title="添加资料"
+            disabled={attachmentDisabled}
+            onClick={() => resolvedFileInputRef.current?.click()}
+          >
+            <Plus size={16} aria-hidden="true" />
+          </button>
+        ) : null}
+        {webSearch ? (
+          <button
+            className="creation-web-search-button"
+            type="button"
+            aria-label="联网搜索"
+            aria-pressed={webSearchActive}
+            disabled={webSearch.disabled || !webSearch.available}
+            title={webSearch.title ?? (webSearch.available ? "允许按需联网搜索" : "联网搜索服务未启用")}
+            onClick={() => webSearch.onChange(!webSearchActive)}
+          >
+            <Globe size={16} aria-hidden="true" />
+            <span>联网搜索</span>
+          </button>
+        ) : null}
+        {extraTools}
+      </div>
+      <div className="creation-entry-actions">
+        {modelPicker && <div className="creation-entry-model">{modelPicker}</div>}
+        {voice ? (
+          <button
+            className="creation-voice-button"
+            type="button"
+            disabled={voice.disabled}
+            aria-pressed={voice.listening}
+            aria-label={voice.listening ? "停止语音输入" : "语音输入"}
+            title={voice.title}
+            aria-description={voice.error || undefined}
+            onClick={voice.onToggle}
+          >
+            <span className="composer-voice-icon" ref={voice.iconRef} aria-hidden="true">
+              <Mic size={17} />
+              {voice.listening ? (
+                <svg className="composer-voice-wave" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round">
+                  <line x1="10.5" x2="10.5" y1="6" y2="10" />
+                  <line x1="12" x2="12" y1="4.5" y2="11.5" />
+                  <line x1="13.5" x2="13.5" y1="5.5" y2="10.5" />
+                </svg>
+              ) : null}
+            </span>
+          </button>
+        ) : null}
+        {submit.mode === "cancel" ? (
+          <button
+            className="creation-submit"
+            type="button"
+            disabled={submit.disabled}
+            aria-label={submit.label}
+            title={submit.title ?? submit.label}
+            onClick={submit.onCancel}
+          >
+            <Square size={14} fill="currentColor" aria-hidden="true" />
+          </button>
+        ) : (
+          <span title={submit.title ?? submit.label}>
+            <button
+              className="creation-submit"
+              type="submit"
+              disabled={submit.disabled}
+              aria-label={submit.label}
+              title={submit.title ?? submit.label}
+            >
+              {submit.loading
+                ? <LoaderCircle className="spinning" size={17} aria-hidden="true" />
+                : <ArrowUp size={17} aria-hidden="true" />}
+            </button>
+          </span>
+        )}
+      </div>
+    </div>
+  ), [leadingTools, hasFileAction, attachmentDisabled, resolvedFileInputRef, webSearch, webSearchActive, extraTools, modelPicker, voice, submit]);
 
   const hintBar = (
     <div className={`composer-input-hint${showHint ? " is-active" : ""}`} aria-hidden={!showHint}>
@@ -336,93 +437,12 @@ export function PromptComposer({
             value={value}
             placeholder={placeholder}
             onChange={(event) => onChange(event.target.value)}
+            onBlur={onInputBlur}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
           />
           {children}
-          <div className="creation-entry-footer">
-            <div className="creation-entry-tools" role="group" aria-label="输入选项">
-              {leadingTools !== undefined ? leadingTools : onSelectFiles ? (
-                <button
-                  className="creation-file-button"
-                  type="button"
-                  aria-label="添加资料"
-                  title="添加资料"
-                  disabled={attachmentDisabled}
-                  onClick={() => resolvedFileInputRef.current?.click()}
-                >
-                  <Plus size={16} aria-hidden="true" />
-                </button>
-              ) : null}
-              {webSearch ? (
-                <button
-                  className="creation-web-search-button"
-                  type="button"
-                  aria-label="联网搜索"
-                  aria-pressed={webSearchActive}
-                  disabled={webSearch.disabled || !webSearch.available}
-                  title={webSearch.title ?? (webSearch.available ? "允许按需联网搜索" : "联网搜索服务未启用")}
-                  onClick={() => webSearch.onChange(!webSearchActive)}
-                >
-                  <Globe size={16} aria-hidden="true" />
-                  <span>联网搜索</span>
-                </button>
-              ) : null}
-              {extraTools}
-            </div>
-            <div className="creation-entry-actions">
-              {modelPicker && <div className="creation-entry-model">{modelPicker}</div>}
-              {voice ? (
-                <button
-                  className="creation-voice-button"
-                  type="button"
-                  disabled={voice.disabled}
-                  aria-pressed={voice.listening}
-                  aria-label={voice.listening ? "停止语音输入" : "语音输入"}
-                  title={voice.title}
-                  aria-description={voice.error || undefined}
-                  onClick={voice.onToggle}
-                >
-                  <span className="composer-voice-icon" ref={voice.iconRef} aria-hidden="true">
-                    <Mic size={17} />
-                    {voice.listening ? (
-                      <svg className="composer-voice-wave" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round">
-                        <line x1="10.5" x2="10.5" y1="6" y2="10" />
-                        <line x1="12" x2="12" y1="4.5" y2="11.5" />
-                        <line x1="13.5" x2="13.5" y1="5.5" y2="10.5" />
-                      </svg>
-                    ) : null}
-                  </span>
-                </button>
-              ) : null}
-              {submit.mode === "cancel" ? (
-                <button
-                  className="creation-submit"
-                  type="button"
-                  disabled={submit.disabled}
-                  aria-label={submit.label}
-                  title={submit.title ?? submit.label}
-                  onClick={submit.onCancel}
-                >
-                  <Square size={14} fill="currentColor" aria-hidden="true" />
-                </button>
-              ) : (
-                <span title={submit.title ?? submit.label}>
-                  <button
-                    className="creation-submit"
-                    type="submit"
-                    disabled={submit.disabled}
-                    aria-label={submit.label}
-                    title={submit.title ?? submit.label}
-                  >
-                    {submit.loading
-                      ? <LoaderCircle className="spinning" size={17} aria-hidden="true" />
-                      : <ArrowUp size={17} aria-hidden="true" />}
-                  </button>
-                </span>
-              )}
-            </div>
-          </div>
+          {toolbar}
         </form>
       </div>
       <span id={resolvedHintId} className="sr-only">

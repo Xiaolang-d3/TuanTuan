@@ -688,7 +688,7 @@
 .home-page--creation .home-draft-attachment-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-inline: 3px; color: var(--color-text-muted); font-size: 12px; line-height: 1.4; }
 .home-page--creation .home-draft-toggle { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; border: 0; border-radius: 7px; background: transparent; color: var(--color-text-secondary); padding: 0 8px; font-size: 12px; }
 .home-page--creation .home-draft-attachment-list { display: flex; gap: 6px; padding: 2px 2px 5px; min-width: 0; max-width: 100%; overflow: auto hidden; scrollbar-width: thin; overscroll-behavior-inline: contain; scroll-padding-inline: 3px; }
-.home-page--creation .home-draft-attachment-list.is-expanded { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(172px, 100%), 1fr)); max-height: min(240px, 32dvh); overflow: auto; overscroll-behavior: contain; }
+.home-page--creation .home-draft-attachment-list.is-expanded { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(172px, 100%), 1fr)); max-height: min(240px, 32dvh); overflow: auto; overscroll-behavior: contain; }
 .home-page--creation .home-draft-file { display: flex; flex: 0 0 calc((100% - 18px) / 4); min-width: 174px; max-width: 100%; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface-subtle); box-sizing: border-box; }
 .home-page--creation .home-draft-attachment-list.is-expanded .home-draft-file { min-width: 0; }
 .home-page--creation .home-draft-file-open { display: grid; grid-template-columns: 34px minmax(0, 1fr); flex: 1; align-items: center; min-width: 0; padding: 2px 3px; gap: 7px; border: 0; background: transparent; color: var(--color-text); text-align: left; border-radius: 7px; }
@@ -715,7 +715,7 @@
   .home-page--creation .home-draft-file { min-width: 205px; }
   .home-page--creation .home-draft-file-open { min-height: 44px; }
   .home-page--creation .home-draft-file-remove { width: 44px; height: 44px; }
-  .home-page--creation .home-draft-attachment-list.is-expanded { grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr)); }
+  .home-page--creation .home-draft-attachment-list.is-expanded { grid-template-columns: repeat(auto-fill, minmax(min(205px, 100%), 1fr)); }
 }
 :root[data-theme] .home-page--creation .composer-dropzone.is-dragging .creation-entry-form::before { opacity: 1; padding: 2.5px; }
 .home-draft-preview-backdrop { position: fixed; inset: 0; z-index: 89; background: rgb(0 0 0 / 42%); }

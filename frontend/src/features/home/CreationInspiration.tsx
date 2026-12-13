@@ -142,14 +142,15 @@ function loadCustomTemplates(accountKey?: string): CustomTemplate[] {
 
 type CreationInspirationProps = {
   accountKey?: string;
-  currentDraft?: string;
+  hasDraft: boolean;
+  getCurrentDraft: () => string;
   onChoose: (prompt: string, title?: string) => void;
   onQuickSend?: (prompt: string) => void;
   quickSendDisabled?: boolean;
 };
 
 /** 首页探索创作灵感区：支持按能力分类筛选、个人自定义模板、折叠收纳、填入草稿或一键直发。 */
-export function CreationInspiration({ accountKey, currentDraft = "", onChoose, onQuickSend, quickSendDisabled }: CreationInspirationProps) {
+export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onChoose, onQuickSend, quickSendDisabled }: CreationInspirationProps) {
   const [category, setCategory] = useState<Category>("为你推荐");
   const [collapsed, setCollapsed] = useState(() => {
     const key = inspirationStorageKey(accountKey);
@@ -174,6 +175,7 @@ export function CreationInspiration({ accountKey, currentDraft = "", onChoose, o
   }
 
   function openCustomForm() {
+    const currentDraft = getCurrentDraft();
     const trimmed = currentDraft.trim();
     setCustomTitle(trimmed ? trimmed.slice(0, 18) : "");
     setCustomPrompt(currentDraft);
@@ -236,7 +238,7 @@ export function CreationInspiration({ accountKey, currentDraft = "", onChoose, o
           <div className="creation-custom-bar">
             <button type="button" className="creation-custom-add" onClick={openCustomForm}>
               <BookmarkPlus size={14} aria-hidden="true" />
-              <span>{currentDraft.trim() ? "将当前草稿存为模板" : "新建模板"}</span>
+              <span>{hasDraft ? "将当前草稿存为模板" : "新建模板"}</span>
             </button>
             <small>仅保存在当前浏览器账号下 · 最多 {MAX_CUSTOM_TEMPLATES} 条</small>
           </div>
