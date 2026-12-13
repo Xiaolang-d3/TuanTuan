@@ -1,27 +1,15 @@
-import { createContext, lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ChevronLeft, ChevronRight, Download, FileText, LoaderCircle, Minus, Plus, RotateCcw, Scan, X } from "lucide-react";
-import { MarkdownContent } from "./ChatMarkdown";
+import { ChevronLeft, ChevronRight, Download, LoaderCircle, Minus, Plus, RotateCcw, Scan, X } from "lucide-react";
+import { DocumentViewer, previewFormat } from "../../components/file-preview/DocumentViewer";
 import type { AttachmentTransferActions, ChatAttachment, ChatWorkspaceProps } from "./types";
 import "./attachment-preview.css";
 import { ImageEditor, type EditGeneratedImage } from "./ImageEditor";
 
-const PdfReader = lazy(() => import("../library/PdfReader"));
 export const AttachmentPreviewContext = createContext<((attachment: ChatAttachment) => void) | null>(null);
 
 export function attachmentFormat(attachment: ChatAttachment) {
-  const extension = attachment.original_filename.split(".").at(-1)?.toLowerCase();
-  if (attachment.kind === "image") return "image";
-  if (extension === "pdf") return "pdf";
-  if (extension === "md") return "markdown";
-  if (extension === "txt") return "text";
-  if (extension === "docx") return "word";
-  return "file";
-}
-
-function fileSize(bytes?: number) {
-  if (bytes === undefined) return "";
-  return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return attachment.kind === "image" ? "image" : previewFormat(attachment.original_filename);
 }
 
 export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, gallery = [], onNavigate, onClose, onEditGeneratedImage, transferActions, libraryFooter }: {
@@ -73,7 +61,6 @@ export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, g
   const [dragging, setDragging] = useState(false);
   const [blob, setBlob] = useState<Blob | null>(null);
   const [url, setUrl] = useState("");
-  const [bytes, setBytes] = useState<Uint8Array | null>(null);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -142,7 +129,6 @@ export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, g
     setDragging(false);
     setBlob(null);
     setUrl("");
-    setBytes(null);
     setText("");
     setZoom(null);
     setImageSize(null);
@@ -152,20 +138,9 @@ export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, g
         const result = localFile ? { file: localFile, parsedText: attachment.parsed_text } : await loaderRef.current!(attachment, controller.signal);
         const original = result.file;
         if (controller.signal.aborted) return;
-        if (format === "pdf") {
-          const pdfBytes = new Uint8Array(await original.arrayBuffer());
-          if (controller.signal.aborted) return;
-          setBytes(pdfBytes);
-        } else if (format === "image") {
+        if (format === "image") {
           objectUrl = URL.createObjectURL(original);
           setUrl(objectUrl);
-        } else if (format === "text" || format === "markdown") {
-          const textBytes = await original.arrayBuffer();
-          let originalText: string;
-          try { originalText = new TextDecoder("utf-8", { fatal: true }).decode(textBytes); }
-          catch { originalText = new TextDecoder("gb18030").decode(textBytes); }
-          if (controller.signal.aborted) return;
-          setText(originalText);
         } else if (format === "word") {
           setText(result.parsedText || "");
         }
@@ -196,7 +171,6 @@ export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, g
     window.setTimeout(() => revoke(downloadUrl), 1_000);
   }
 
-  const formatLabel = { image: "图片", pdf: "PDF", markdown: "Markdown", text: "文本", word: "Word", file: "附件" }[format];
   const width = imageSize?.width ?? attachment.width;
   const height = imageSize?.height ?? attachment.height;
   return createPortal(
@@ -220,7 +194,7 @@ export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, g
           else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
         }}>
         {format === "image" ? <button ref={closeRef} type="button" className="chat-image-close" onClick={onClose} aria-label="关闭附件预览"><X size={20} /></button> : <header className="chat-attachment-heading">
-          <div className="chat-attachment-title"><FileText size={20} aria-hidden="true" /><div><h2 title={attachment.original_filename}>{attachment.original_filename}</h2><p>{formatLabel}{fileSize(blob?.size ?? attachment.size_bytes) ? ` · ${fileSize(blob?.size ?? attachment.size_bytes)}` : ""}</p></div></div>
+          <div className="chat-attachment-title"><div><h2 title={attachment.original_filename}>{attachment.original_filename}</h2></div></div>
           <div className="chat-attachment-actions" style={showTransferActions ? { flexWrap: "wrap", justifyContent: "flex-end" } : undefined}>
             {transferButtons}
             <button type="button" onClick={download} disabled={!blob} aria-label="下载原文件"><Download size={16} /> <span>下载</span></button>
@@ -228,7 +202,6 @@ export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, g
           </div>
         </header>}
         {format === "image" && attachment.origin === "generated" && width && height && width > 0 && height > 0 ? <span className="chat-image-dimensions">{width} × {height}</span> : null}
-        {format === "word" ? <p className="chat-attachment-note">当前显示提取的文字内容，完整排版请下载原文件查看。</p> : null}
         {editorEnabled ? <ImageEditor attachment={attachment} url={url} onImageLoad={fitImage} onEdit={onEditGeneratedImage!} onSubmitted={onClose} onNavigate={item => onNavigate?.(item)} onDownload={download} loadError={error} onReload={() => setAttempt(current => current + 1)} navigation={gallery.length > 1 ? <><button type="button" aria-label="上一张图片" disabled={galleryIndex <= 0} onClick={() => onNavigate?.(gallery[galleryIndex - 1])}><ChevronLeft size={17} /></button><span className="chat-image-counter">{galleryIndex + 1} / {gallery.length}</span><button type="button" aria-label="下一张图片" disabled={galleryIndex < 0 || galleryIndex >= gallery.length - 1} onClick={() => onNavigate?.(gallery[galleryIndex + 1])}><ChevronRight size={17} /></button></> : null} /> : <>
         <div className={`chat-attachment-content${format === "image" ? " is-image" : ""}`}>
         <div ref={bodyRef} className={`chat-attachment-body is-${format}${canPan ? " can-pan" : ""}${dragging ? " is-dragging" : ""}`} aria-busy={loading} tabIndex={format === "image" ? 0 : undefined} aria-label={format === "image" ? "图片画布" : undefined}
@@ -255,11 +228,9 @@ export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, g
           onPointerCancel={() => { dragRef.current = null; setDragging(false); }}>
           {loading ? <div className="chat-attachment-empty" role="status"><LoaderCircle size={20} className="spinning" /><p>正在打开附件…</p></div>
             : error ? <div className="chat-attachment-empty"><p role="alert">{error}</p><button type="button" onClick={() => setAttempt(current => current + 1)}><RotateCcw size={15} />重新加载</button></div>
-            : format === "pdf" && bytes ? <Suspense fallback={<p className="chat-attachment-empty" role="status">正在加载 PDF 阅读器…</p>}><PdfReader bytes={bytes} title={attachment.original_filename} /></Suspense>
             : format === "image" && url ? <div className="chat-image-frame" style={imageSize ? { width: `max(100%, ${imageSize.width * imageScale + (bodyRef.current && bodyRef.current.clientWidth <= 600 ? 32 : 64)}px)`, height: `max(100%, ${imageSize.height * imageScale + 112}px)` } : undefined}><img ref={imageRef} src={url} alt={attachment.original_filename} aria-describedby={imageHintId} draggable={false} style={imageSize ? { width: imageSize.width * imageScale, maxWidth: "none" } : undefined} onLoad={(event) => fitImage(event.currentTarget)} onError={() => setError("图片无法显示，请重新加载或下载原文件查看")} /></div>
-            : format === "markdown" ? <article className="chat-attachment-markdown"><MarkdownContent>{text || "文件没有文字内容。"}</MarkdownContent></article>
-            : format === "text" || format === "word" ? <pre className="chat-attachment-text">{text || (format === "word" ? "暂无提取文字，可下载原文件查看。" : "文件没有文字内容。")}</pre>
-            : <div className="chat-attachment-empty"><FileText size={28} /><p>此格式暂不支持在线预览，可下载原文件查看。</p></div>}
+            : format !== "image" && blob ? <DocumentViewer file={blob} format={format} title={attachment.original_filename} fallbackText={text} />
+            : <div className="chat-attachment-empty"><p>此格式暂不支持在线预览，可下载原文件查看。</p></div>}
         </div>
         {format === "image" && ((url && !error) || showTransferActions || libraryFooter) ? <div className="chat-image-toolbar">
           {url && !error ? <>

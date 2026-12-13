@@ -84,6 +84,8 @@ export type PromptComposerProps = {
   fileInputRef?: RefObject<HTMLInputElement | null>;
   attachmentDisabled?: boolean;
   header?: ReactNode;
+  /** 首页可将附件置于输入框内部；其他调用方保持现有布局。 */
+  headerInside?: boolean;
   children?: ReactNode;
   leadingTools?: ReactNode;
   extraTools?: ReactNode;
@@ -114,6 +116,7 @@ export function PromptComposer({
   fileInputRef,
   attachmentDisabled = false,
   header,
+  headerInside = false,
   children,
   leadingTools,
   extraTools,
@@ -301,7 +304,7 @@ export function PromptComposer({
           }}
         />
       )}
-      {header}
+      {headerInside ? null : header}
       <div className="composer-slash-anchor" data-slash-placement={slashPlacement}>
         {slashOpen ? (
           <ComposerSlashMenu
@@ -313,6 +316,7 @@ export function PromptComposer({
         ) : null}
         <form
           className="creation-entry-form creation-prompt-surface"
+          data-has-text={value.trim().length > 0}
           onFocusCapture={() => setFocused(true)}
           onBlurCapture={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
@@ -322,6 +326,7 @@ export function PromptComposer({
             if (submit.mode === "send" && !submit.disabled) onSubmit();
           }}
         >
+          {headerInside ? header : null}
           <textarea
             ref={resolvedInputRef}
             aria-label={ariaLabel}

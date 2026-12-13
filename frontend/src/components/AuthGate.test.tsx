@@ -740,6 +740,10 @@ describe("AuthGate", () => {
     vi.stubGlobal("fetch", vi.fn(async () => authConfig(true)));
     render(<AuthGate apiBase="https://app.example.com">{() => null}</AuthGate>);
     const email = await screen.findByLabelText("邮箱");
+    // Reproduce user focus before typing, as in AuthEmailInput.test.tsx.
+    act(() => email.focus());
+    expect(email).toHaveFocus();
+    fireEvent.click(email);
     fireEvent.input(email, { target: { value: "reader@q" }, inputType: "insertText" });
     expect(screen.getByText("请输入有效的邮箱地址")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("option", { name: "reader@qq.com" }));

@@ -149,14 +149,48 @@ it("supports pasting images and dropping files with thumbnail previews", () => {
     expect(within(list).getByAltText("截图.png 预览")).toHaveAttribute("src", "blob:home-preview");
     expect(within(list).getByText("方案.pdf")).toBeInTheDocument();
     expect(createUrl).toHaveBeenCalledOnce();
-    unmount();
+    fireEvent.click(within(list).getByRole("button", { name: "预览 截图.png" }));
+    const preview = screen.getByRole("dialog", { name: "截图.png" });
+    expect(within(preview).getByRole("img", { name: "截图.png" })).toHaveAttribute("src", "blob:home-preview");
+    expect(within(preview).queryByText("文件大小")).not.toBeInTheDocument();
+    expect(within(preview).queryByText("待随消息发送")).not.toBeInTheDocument();
+    fireEvent.click(within(preview).getByRole("button", { name: "关闭附件预览" }));
+    rerender(<CreationEntry {...base} files={[namedImage]} onFiles={onFiles} />);
+    expect(createUrl).toHaveBeenCalledOnce();
+    expect(revokeUrl).not.toHaveBeenCalled();
+    rerender(<CreationEntry {...base} files={[]} onFiles={onFiles} />);
     expect(revokeUrl).toHaveBeenCalledWith("blob:home-preview");
+    expect(revokeUrl).toHaveBeenCalledOnce();
+    unmount();
+    expect(revokeUrl).toHaveBeenCalledOnce();
   } finally {
     if (originalCreate) Object.defineProperty(URL, "createObjectURL", originalCreate);
     else delete (URL as unknown as Record<string, unknown>).createObjectURL;
     if (originalRevoke) Object.defineProperty(URL, "revokeObjectURL", originalRevoke);
     else delete (URL as unknown as Record<string, unknown>).revokeObjectURL;
   }
+});
+
+it("keeps attachment management in the composer and reports duplicate selections", () => {
+  const doc = new File(["doc"], "方案.pdf", { type: "application/pdf", lastModified: 100 });
+  const other = new File(["notes"], "会议.md", { type: "text/markdown", lastModified: 200 });
+  const duplicate = new File(["doc"], "方案.pdf", { type: "application/pdf", lastModified: 100 });
+  const base = props();
+  const { rerender } = render(<CreationEntry {...base} files={[doc]} />);
+  const input = screen.getByLabelText("选择对话附件");
+  fireEvent.change(input, { target: { files: [duplicate, other] } });
+  expect(base.onFiles).toHaveBeenLastCalledWith([doc, other]);
+  expect(screen.getByRole("alert")).toHaveTextContent("重复文件未添加。");
+  rerender(<CreationEntry {...base} files={[doc, other]} draft="保留草稿" />);
+  const draft = screen.getByRole("textbox", { name: "工作台草稿" });
+  expect(draft.closest("form")).toContainElement(screen.getByLabelText("对话草稿附件"));
+  expect(draft.closest("form")).toHaveAttribute("data-has-text", "true");
+  fireEvent.click(screen.getByRole("button", { name: "查看全部" }));
+  const group = screen.getByLabelText("对话草稿附件");
+  expect(within(group).getByRole("button", { name: "收起" })).toHaveAttribute("aria-expanded", "true");
+  fireEvent.click(within(group).getByRole("button", { name: "移除 方案.pdf" }));
+  expect(base.onFiles).toHaveBeenLastCalledWith([other]);
+  expect(draft).toHaveValue("保留草稿");
 });
 
 it("allows up to 200,000 characters and displays live character count past threshold", () => {

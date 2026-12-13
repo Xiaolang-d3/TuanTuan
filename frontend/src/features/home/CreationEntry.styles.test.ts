@@ -58,10 +58,14 @@ describe("home light-mode contrast styles", () => {
     expect(contrast([255, 255, 255], color(declarations(scope + " .creation-entry-model .model-pill-badge"), "background"))).toBeGreaterThanOrEqual(4.5);
   });
 
-  it("preserves enabled icon contrast and the outer focus ring only on the light home", () => {
+  it("preserves enabled icon contrast and focuses the original glow", () => {
     expect(declarations(scope + " .creation-inspiration-card:not(.is-visual) :is(.creation-inspiration-send, .creation-inspiration-delete):not(:disabled)")).toContain("opacity: 1");
     expect(declarations(scope + " .creation-entry-model .model-pill:not(:disabled) .model-pill-caret")).toContain("opacity: 1");
-    expect(declarations(scope + " .creation-entry-form:focus-within")).toContain("outline: 2px solid var(--creation-accent)");
+    expect(declarations(scope + " .creation-entry-form:focus-within")).toContain("outline: none");
+    expect(declarations(scope + " .creation-entry-form:focus-within::before")).toContain("opacity: .85");
+    expect(styles).toContain("@media (forced-colors: active)");
+    expect(styles).toContain("outline: 2px solid Highlight");
+    expect(styles).toContain(".home-draft-file-remove { width: 44px; height: 44px;");
     expect(declarations(scope + " .home-sync-dot:not(.stale)")).toContain("background: var(--color-success)");
   });
 });

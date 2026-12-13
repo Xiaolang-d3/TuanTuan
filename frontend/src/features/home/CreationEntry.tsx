@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { Bot, FileText, GalleryThumbnails, ImagePlus, Library, Presentation, Video, X } from "lucide-react";
+import { Bot, GalleryThumbnails, Library, Presentation, Video } from "lucide-react";
 import { useVoiceAnswer } from "../../hooks/useVoiceAnswer";
 import { chatAttachmentKind, MAX_CHAT_ATTACHMENTS } from "../chat/attachment-formats";
 import { VoiceDraftEditor } from "../chat/voiceDraft";
 import type { VoiceInputService } from "../chat/voiceInput";
 import mascot from "./tuantuan-wave.svg";
 import { CreationInspiration } from "./CreationInspiration";
+import { draftFileKey, HomeDraftAttachments } from "./HomeDraftAttachments";
 import { MAX_COMPOSER_TEXT_LENGTH, PromptComposer } from "../../components/PromptComposer";
 
 export type CreationMode = "chat" | "images";
@@ -54,7 +55,6 @@ export function CreationEntry({
   const [fileIssue, setFileIssue] = useState("");
   const [draftIssue, setDraftIssue] = useState("");
   const [pendingTemplate, setPendingTemplate] = useState<{ title: string; prompt: string } | null>(null);
-  const [previewUrls, setPreviewUrls] = useState<string[]>([]);
   const voiceDraft = useRef(new VoiceDraftEditor());
 
   const updateVoiceLevel = useCallback((level: number) => {
@@ -95,24 +95,6 @@ export function CreationEntry({
     return () => window.removeEventListener("keydown", onGlobalKeyDown, true);
   }, []);
 
-  useEffect(() => {
-    if (!files.length || typeof URL.createObjectURL !== "function") {
-      setPreviewUrls([]);
-      return;
-    }
-    const created: string[] = [];
-    const next = files.map(file => {
-      if (chatAttachmentKind(file.name) !== "image") return "";
-      const url = URL.createObjectURL(file);
-      created.push(url);
-      return url;
-    });
-    setPreviewUrls(next);
-    return () => {
-      for (const url of created) URL.revokeObjectURL?.(url);
-    };
-  }, [files]);
-
   const finishingVoice = voice.status === "finishing";
   const action = busy ? "正在打开…" : "发送";
   const voiceLabel = voice.listening ? "停止语音输入" : "语音输入";
@@ -140,12 +122,20 @@ export function CreationEntry({
 
   function addFiles(selectedFiles: File[]) {
     const supported = selectedFiles.filter(file => chatAttachmentKind(file.name));
+    const seen = new Set(files.map(draftFileKey));
+    const unique = supported.filter(file => {
+      const key = draftFileKey(file);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
     const room = Math.max(0, MAX_CHAT_ATTACHMENTS - files.length);
     setFileIssue([
       supported.length < selectedFiles.length ? "不支持的文件未添加。" : "",
-      supported.length > room ? `最多添加 ${MAX_CHAT_ATTACHMENTS} 个文件，多出的未添加。` : "",
+      unique.length < supported.length ? "重复文件未添加。" : "",
+      unique.length > room ? `最多添加 ${MAX_CHAT_ATTACHMENTS} 个文件，多出的未添加。` : "",
     ].filter(Boolean).join(" "));
-    const accepted = supported.slice(0, room);
+    const accepted = unique.slice(0, room);
     if (accepted.length) onFiles([...files, ...accepted]);
   }
 
@@ -170,40 +160,10 @@ export function CreationEntry({
     focusEnd(prompt);
   }
 
-  const filesHeader = files.length > 0 ? (
-    <div className="composer-attachments" aria-label="对话草稿附件">
-      {files.map((file, index) => {
-        const kind = chatAttachmentKind(file.name);
-        const previewUrl = kind === "image" ? previewUrls[index] : "";
-        return (
-          <article key={`${file.name}:${file.size}:${index}`} className={previewUrl ? "composer-image-attachment" : "composer-file-attachment"}>
-            {previewUrl ? (
-              <img className="composer-attachment-preview" src={previewUrl} alt={`${file.name} 预览`} />
-            ) : (
-              <>
-                <span className="composer-attachment-icon" aria-hidden="true">
-                  {kind === "document" ? <FileText size={15} /> : <ImagePlus size={15} />}
-                </span>
-                <span>
-                  <strong title={file.name}>{file.name}</strong>
-                  <small>随首条消息准备</small>
-                </span>
-              </>
-            )}
-            <button
-              className="composer-attachment-remove"
-              type="button"
-              disabled={busy}
-              onClick={() => { setFileIssue(""); onFiles(files.filter((_, itemIndex) => itemIndex !== index)); }}
-              aria-label={`移除 ${file.name}`}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          </article>
-        );
-      })}
-    </div>
-  ) : null;
+  const filesHeader = <HomeDraftAttachments files={files} disabled={controlsDisabled} onRemove={file => {
+    setFileIssue("");
+    onFiles(files.filter(item => item !== file));
+  }} />;
 
   return (
     <section className="creation-entry" aria-label="工作台">
@@ -229,6 +189,7 @@ export function CreationEntry({
         attachmentDisabled={controlsDisabled}
         fileInputAriaLabel="选择对话附件"
         header={filesHeader}
+        headerInside
         webSearch={{
           enabled: webSearchEnabled,
           available: webSearchAvailable,
