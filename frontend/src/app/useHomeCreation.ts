@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createHomeDraftStore, type CreationForm } from "./homeDraftStore";
 import type { createApiClient } from "../api/client";
 import type { ChatComposerDraft } from "../features/chat/types";
 import { MAX_CREATION_DRAFT_LENGTH } from "../features/home/CreationEntry";
@@ -9,13 +10,7 @@ import type { Conversation } from "../types";
 import type { useAppRoute } from "./useAppRoute";
 import type { useWorkspaceConversations } from "./useWorkspaceConversations";
 
-type CreationForm = {
-  scope: string;
-  draft: string;
-  webSearch: boolean;
-  modelProfileId: string | null;
-  skillId: string | null;
-};
+const EMPTY_HOME_FILES: File[] = [];
 
 function restoreHomeConversations(scope: string): number[] {
   try {
@@ -78,38 +73,30 @@ export function useHomeCreation({
   setErrorMessage, setNoticeMessage, currentConversationId, conversationBusy, setConversationBusy,
   invalidateConversationReads, setConversations, selectConversation
 }: Options) {
-  const [creationForm, setCreationForm] = useState(() => restoreCreationForm(creationScope));
+  const draftStore = useMemo(() => createHomeDraftStore(restoreCreationForm(creationScope), form => writeStorageItem(
+    `tuantuan-home-draft:${form.scope}`, JSON.stringify({
+      draft: form.draft, webSearch: form.webSearch, modelProfileId: form.modelProfileId, skillId: form.skillId,
+    }), "sessionStorage"
+  )), [creationScope]);
+  useLayoutEffect(() => draftStore.attach(), [draftStore]);
+  // Only preferences invalidate App. Typing notifies the subscribed composer, not the whole workbench.
+  const activeCreationForm = useSyncExternalStore(draftStore.subscribe, draftStore.getPreferences, draftStore.getPreferences);
   const [homeConversations, setHomeConversations] = useState(() => ({ scope: creationScope, ids: restoreHomeConversations(creationScope) }));
   const homeConversationIds = useMemo(() => homeConversations.scope === creationScope ? homeConversations.ids : restoreHomeConversations(creationScope), [homeConversations, creationScope]);
   useEffect(() => {
     writeStorageItem(`tuantuan-home-conversations:${creationScope}`, JSON.stringify(homeConversationIds), "sessionStorage");
   }, [creationScope, homeConversationIds]);
-  const activeCreationForm = useMemo(() => creationForm.scope === creationScope ? creationForm : restoreCreationForm(creationScope), [creationForm, creationScope]);
-  const savedCreationDraft = activeCreationForm.draft;
-  const savedWebSearch = activeCreationForm.webSearch;
-  const savedModelProfileId = activeCreationForm.modelProfileId;
-  const savedSkillId = activeCreationForm.skillId;
-  useEffect(() => {
-    writeStorageItem(`tuantuan-home-draft:${creationScope}`, JSON.stringify({
-      draft: savedCreationDraft,
-      webSearch: savedWebSearch,
-      modelProfileId: savedModelProfileId,
-      skillId: savedSkillId,
-    }), "sessionStorage");
-  }, [creationScope, savedCreationDraft, savedWebSearch, savedModelProfileId, savedSkillId]);
   const [homeComposerDraft, setHomeComposerDraft] = useState<(ChatComposerDraft & { scope: string; autoSend?: boolean; webSearch?: boolean }) | null>(null);
   const [homeFiles, setHomeFiles] = useState<{ scope: string; files: File[] } | null>(null);
   const [conversationFiles, setConversationFiles] = useState<{ scope: string; drafts: Map<number, File[]> } | null>(null);
-  const activeHomeFiles = homeFiles?.scope === creationScope ? homeFiles.files : [];
+  const activeHomeFiles = homeFiles?.scope === creationScope ? homeFiles.files : EMPTY_HOME_FILES;
   const activeConversationFiles = conversationFiles?.scope === creationScope ? conversationFiles.drafts.get(currentConversationId ?? 0) : undefined;
   useEffect(() => {
     setHomeFiles(previous => previous?.scope === creationScope ? previous : null);
     setConversationFiles(previous => previous?.scope === creationScope ? previous : null);
   }, [creationScope]);
 
-  function updateCreationForm(update: (form: CreationForm) => CreationForm) {
-    setCreationForm(previous => update(previous.scope === creationScope ? previous : activeCreationForm));
-  }
+  const updateCreationForm = draftStore.update;
 
   function clearCreationDraft(sent: string) {
     updateCreationForm(form => form.draft === sent ? { ...form, draft: "" } : form);
@@ -202,16 +189,17 @@ export function useHomeCreation({
    */
   function openCreationWorkspace(content: string) {
     if (!databaseReady) return;
+    draftStore.flush();
     // 有附件时仍需在对话中上传后再发送；纯文字直接发送，避免二次确认。
     const sendNow = Boolean(content.trim()) && !activeHomeFiles.length;
     if (sendNow) void import("@ag-ui/client").catch(() => {});
     const notice = sendNow ? "" : activeHomeFiles.length ? "对话草稿已准备，编辑后发送" : "已新建对话";
-    const chosenSkillId = activeCreationForm.skillId;
+    const chosenSkillId = draftStore.getSnapshot().skillId;
     void openNewChatDraft(content, notice, chosenSkillId ?? undefined, activeHomeFiles, {
       autoSend: sendNow,
       fromHome: true,
-      modelProfileId: activeCreationForm.modelProfileId ?? undefined,
-      webSearch: webSearchAvailable && activeCreationForm.webSearch,
+      modelProfileId: draftStore.getSnapshot().modelProfileId ?? undefined,
+      webSearch: webSearchAvailable && draftStore.getSnapshot().webSearch,
       onOpened: () => {
         if (sendNow) clearCreationDraft(content);
         if (chosenSkillId) updateCreationForm(form => form.skillId === chosenSkillId ? { ...form, skillId: null } : form);
@@ -222,7 +210,9 @@ export function useHomeCreation({
   }
 
   return {
-    form: activeCreationForm,
+    get form() { return draftStore.getSnapshot(); },
+    preferences: activeCreationForm,
+    draftStore,
     creationComposer: currentConversationId !== null && homeConversationIds.includes(currentConversationId),
     homeFiles: activeHomeFiles,
     setHomeFiles: (files: File[]) => setHomeFiles({ scope: creationScope, files }),

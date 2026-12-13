@@ -180,3 +180,19 @@ it("首页选择的技能按账号保存并在发送后交接给新对话后清�
   expect(options.selectNewConversationSkill).toHaveBeenCalledWith(11, "skill-weekly");
   expect(result.current.form.skillId).toBeNull();
 });
+
+it("draft-only updates preserve the parent render and flush before switching accounts", () => {
+  const { result, options, rerender } = setup();
+  const before = result.current;
+  act(() => result.current.draftStore.setDraft("未失焦的最新草稿"));
+  expect(result.current).toBe(before);
+  expect(result.current.form.draft).toBe("未失焦的最新草稿");
+  expect(sessionStorage.getItem("tuantuan-home-draft:a")).toBeNull();
+  options.creationScope = "b";
+  rerender();
+  expect(result.current.form.draft).toBe("");
+  expect(JSON.parse(sessionStorage.getItem("tuantuan-home-draft:a")!).draft).toBe("未失焦的最新草稿");
+  options.creationScope = "a";
+  rerender();
+  expect(result.current.form.draft).toBe("未失焦的最新草稿");
+});

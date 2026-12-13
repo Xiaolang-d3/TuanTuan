@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { HomeDraftStore } from "../../app/homeDraftStore";
 import { flushSync } from "react-dom";
 import { Bot, GalleryThumbnails, Library, Presentation, Video } from "lucide-react";
 import { useVoiceAnswer } from "../../hooks/useVoiceAnswer";
@@ -25,6 +26,7 @@ type CreationEntryProps = {
   files: File[];
   onFiles: (files: File[]) => void;
   onDraft: (text: string) => void;
+  onDraftCommit?: () => void;
   onOpen: (text: string) => void;
   webSearchEnabled: boolean;
   webSearchAvailable: boolean;
@@ -45,8 +47,13 @@ type CreationEntryProps = {
  * 工作台唯一输入框：复用共用 PromptComposer，对话和生图共用入口，发送后进入对话。
  * @param props 草稿、附件、语音输入与发送回调。
  */
+export function StoredCreationEntry({ draftStore, ...props }: Omit<CreationEntryProps, "draft" | "onDraft" | "onDraftCommit"> & { draftStore: HomeDraftStore }) {
+  const draft = useSyncExternalStore(draftStore.subscribe, draftStore.getDraft, draftStore.getDraft);
+  return <CreationEntry {...props} draft={draft} onDraft={draftStore.setDraft} onDraftCommit={draftStore.flush} />;
+}
+
 export function CreationEntry({
-  workspace, accountKey, draft, files, onFiles, onDraft, onOpen, onOpenVideo, onOpenSkills, onOpenWorks, onOpenLibrary, voiceInput, ready, busy,
+  workspace, accountKey, draft, files, onFiles, onDraft, onDraftCommit, onOpen, onOpenVideo, onOpenSkills, onOpenWorks, onOpenLibrary, voiceInput, ready, busy,
   webSearchEnabled, webSearchAvailable, onWebSearchChange,
   skillPicker, modelPicker, modelIssue,
 }: CreationEntryProps) {
@@ -100,14 +107,14 @@ export function CreationEntry({
   const voiceLabel = voice.listening ? "停止语音输入" : "语音输入";
   const controlsDisabled = !ready || busy || finishingVoice;
 
-  function toggleVoice() {
+  const toggleVoice = useCallback(() => {
     if (voice.listening) {
       void voice.finishListening();
       return;
     }
     voiceDraft.current = new VoiceDraftEditor();
     void voice.startListening();
-  }
+  }, [voice.listening, voice.finishListening, voice.startListening]);
 
   async function openWorkspace() {
     const input = draftInput.current;
@@ -139,16 +146,19 @@ export function CreationEntry({
     if (accepted.length) onFiles([...files, ...accepted]);
   }
 
-  function focusEnd(text: string) {
+  const focusEnd = useCallback((text: string) => {
     requestAnimationFrame(() => {
       const input = draftInput.current;
       if (!input) return;
       input.focus();
       input.setSelectionRange(text.length, text.length);
     });
-  }
+  }, []);
 
-  function useInspiration(prompt: string, title = "创作模板") {
+  const getCurrentDraft = useCallback(() => draftInput.current?.value ?? "", []);
+  const hasDraft = /\S/.test(draft);
+  const useInspiration = useCallback((prompt: string, title = "创作模板") => {
+    const draft = getCurrentDraft();
     if (finishingVoice) return;
     if (draft.trim() && draft.trim() !== prompt.trim()) {
       setPendingTemplate({ title, prompt });
@@ -158,12 +168,29 @@ export function CreationEntry({
     cancelListening();
     onDraft(prompt);
     focusEnd(prompt);
-  }
-
-  const filesHeader = <HomeDraftAttachments files={files} disabled={controlsDisabled} onRemove={file => {
+  }, [finishingVoice, getCurrentDraft, cancelListening, onDraft, focusEnd]);
+  const quickSend = useCallback((prompt: string) => {
+    if (controlsDisabled) return;
+    cancelListening();
+    setPendingTemplate(null);
+    onOpen(prompt);
+  }, [controlsDisabled, cancelListening, onOpen]);
+  const removeFile = useCallback((file: File) => {
     setFileIssue("");
     onFiles(files.filter(item => item !== file));
-  }} />;
+  }, [files, onFiles]);
+  const filesHeader = useMemo(() => <HomeDraftAttachments files={files} disabled={controlsDisabled} onRemove={removeFile} />, [files, controlsDisabled, removeFile]);
+  const inspiration = useMemo(() => <CreationInspiration accountKey={accountKey} hasDraft={hasDraft} getCurrentDraft={getCurrentDraft} onChoose={useInspiration} onQuickSend={quickSend} quickSendDisabled={controlsDisabled} />, [accountKey, hasDraft, getCurrentDraft, useInspiration, quickSend, controlsDisabled]);
+  const webSearch = useMemo(() => ({
+    enabled: webSearchEnabled, available: webSearchAvailable, disabled: controlsDisabled,
+    title: webSearchAvailable ? "允许新对话按需联网搜索" : "联网搜索服务未启用",
+    onChange: onWebSearchChange,
+  }), [webSearchEnabled, webSearchAvailable, controlsDisabled, onWebSearchChange]);
+  const voiceControls = useMemo(() => ({
+    listening: voice.listening, disabled: controlsDisabled, title: voiceLabel,
+    iconRef: voiceIconRef, onToggle: toggleVoice,
+  }), [voice.listening, controlsDisabled, voiceLabel, toggleVoice]);
+  const submit = useMemo(() => ({ mode: "send" as const, disabled: controlsDisabled, label: action, title: action }), [controlsDisabled, action]);
 
   return (
     <section className="creation-entry" aria-label="工作台">
@@ -180,6 +207,7 @@ export function CreationEntry({
         }}
         onSubmit={() => { void openWorkspace(); }}
         inputRef={draftInput}
+        onInputBlur={onDraftCommit}
         ariaLabel="工作台草稿"
         placeholder={PLACEHOLDER}
         slashEnabled={!controlsDisabled}
@@ -190,28 +218,11 @@ export function CreationEntry({
         fileInputAriaLabel="选择对话附件"
         header={filesHeader}
         headerInside
-        webSearch={{
-          enabled: webSearchEnabled,
-          available: webSearchAvailable,
-          disabled: controlsDisabled,
-          title: webSearchAvailable ? "允许新对话按需联网搜索" : "联网搜索服务未启用",
-          onChange: onWebSearchChange,
-        }}
+        webSearch={webSearch}
         extraTools={skillPicker}
         modelPicker={modelPicker}
-        voice={{
-          listening: voice.listening,
-          disabled: controlsDisabled,
-          title: voiceLabel,
-          iconRef: voiceIconRef,
-          onToggle: toggleVoice,
-        }}
-        submit={{
-          mode: "send",
-          disabled: controlsDisabled,
-          label: action,
-          title: action,
-        }}
+        voice={voiceControls}
+        submit={submit}
       >
         {modelIssue && <p role="alert">{modelIssue}</p>}
         {draftIssue && <p role="alert">{draftIssue}</p>}
@@ -262,18 +273,7 @@ export function CreationEntry({
         </div>
       </div>
       {workspace}
-      <CreationInspiration
-        accountKey={accountKey}
-        currentDraft={draft}
-        onChoose={useInspiration}
-        onQuickSend={prompt => {
-          if (controlsDisabled) return;
-          cancelListening();
-          setPendingTemplate(null);
-          onOpen(prompt);
-        }}
-        quickSendDisabled={controlsDisabled}
-      />
+      {inspiration}
     </section>
   );
 }

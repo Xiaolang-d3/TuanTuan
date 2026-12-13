@@ -55,7 +55,7 @@ export function HomeDraftAttachments({ files, disabled, onRemove }: {
       }
     }
     setUrls(new Map(current));
-    if (!files.length) setExpanded(false);
+    if (files.length <= 1) setExpanded(false);
   }, [files]);
 
   useEffect(() => {
@@ -102,7 +102,7 @@ export function HomeDraftAttachments({ files, disabled, onRemove }: {
       <span aria-live="polite">{files.length} 个附件</span>
       {files.length > 1 && <button type="button" className="home-draft-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "收起" : "查看全部"}<span aria-hidden="true">{expanded ? "⌃" : "⌄"}</span></button>}
     </div>
-    <div ref={listRef} className={`home-draft-attachment-list${expanded ? " is-expanded" : ""}`}>
+    <div ref={listRef} className={`home-draft-attachment-list${expanded && files.length > 1 ? " is-expanded" : ""}`}>
       {files.map(file => {
         const key = draftFileKey(file);
         const url = urls.get(file);

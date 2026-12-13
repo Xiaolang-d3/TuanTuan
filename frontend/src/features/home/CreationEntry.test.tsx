@@ -318,3 +318,45 @@ it("focuses the draft box on global '/' and saves, quick-sends, persists, and de
   remounted.unmount();
   localStorage.clear();
 });
+
+
+it("collapses attachment management when only one file remains", () => {
+  const first = new File(["a"], "第一份.pdf", { type: "application/pdf" });
+  const second = new File(["b"], "第二份.pdf", { type: "application/pdf" });
+  const options = props();
+  function Controlled() {
+    const [files, setFiles] = useState([first, second]);
+    return <CreationEntry {...options} files={files} onFiles={setFiles} />;
+  }
+  render(<Controlled />);
+  fireEvent.click(screen.getByRole("button", { name: "查看全部" }));
+  const list = screen.getByLabelText("对话草稿附件").querySelector(".home-draft-attachment-list")!;
+  expect(list).toHaveClass("is-expanded");
+  fireEvent.click(screen.getByRole("button", { name: "移除 第二份.pdf" }));
+  expect(list).not.toHaveClass("is-expanded");
+  expect(screen.queryByRole("button", { name: "收起" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "预览 第一份.pdf" })).toBeInTheDocument();
+});
+
+it("does not consume slash-menu shortcuts during IME composition", () => {
+  const options = props();
+  render(<CreationEntry {...options} draft="/" />);
+  const input = screen.getByRole("textbox", { name: "工作台草稿" });
+  expect(screen.getByRole("listbox", { name: "可视化格式快捷指令" })).toBeInTheDocument();
+  fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+  expect(options.onDraft).not.toHaveBeenCalled();
+  expect(options.onOpen).not.toHaveBeenCalled();
+});
+
+it("reads the latest draft when opening a reused inspiration template form", () => {
+  function StatefulEntry() {
+    const [draft, setDraft] = useState("旧内容");
+    return <CreationEntry {...props()} accountKey="latest-template@example.test" draft={draft} onDraft={setDraft} />;
+  }
+  render(<StatefulEntry />);
+  const input = screen.getByRole("textbox", { name: "工作台草稿" });
+  fireEvent.click(within(screen.getByRole("group", { name: "灵感分类" })).getByRole("button", { name: "我的模板" }));
+  fireEvent.change(input, { target: { value: "最新草稿内容" } });
+  fireEvent.click(screen.getByRole("button", { name: "将当前草稿存为模板" }));
+  expect(screen.getByRole("textbox", { name: "模板名称" })).toHaveValue("最新草稿内容");
+});

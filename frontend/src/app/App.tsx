@@ -31,7 +31,7 @@ import { ActionButton } from "../components/ui/ActionButton";
 import { Dialog, DialogContent, DialogClose } from "../components/ui/Dialog";
 import type { AttachmentConfig, ChatAttachment } from "../features/chat/types";
 import type { ArtifactManifest } from "../features/chat/result-types";
-import { CreationEntry } from "../features/home/CreationEntry";
+import { StoredCreationEntry } from "../features/home/CreationEntry";
 import { ComposerModelPicker } from "../features/chat/ComposerModelPicker";
 import { CreationRecordsPopover } from "../features/product/CreationRecords";
 import type { TaskCenterView, TaskSource } from "../features/product/TaskCenter";
@@ -276,7 +276,7 @@ export function App({
     modelCatalog, capabilities, savedModelName: modelSettingsReady ? savedAgentSettings.model_name : "尚未配置",
     chatBusy, invalidateConversationReads, setConversations, setModelUnavailable, setNoticeMessage,
     draftSelection: appRoute.section === "dashboard" ? {
-      profileId: homeCreation.form.modelProfileId,
+      profileId: homeCreation.preferences.modelProfileId,
       onChange: modelProfileId => homeCreation.updateForm(form => ({ ...form, modelProfileId })),
     } : undefined
   });
@@ -745,21 +745,20 @@ export function App({
               fetchJson={fetchJson}
               accountName={user.display_name?.trim() || (user.qq_only ? "QQ 用户" : userEmail.split("@")[0])}
               accountKey={userEmail}
-              creationEntry={workspace => <CreationEntry
+              creationEntry={workspace => <StoredCreationEntry
                 workspace={workspace}
                 accountKey={userEmail}
-                draft={homeCreation.form.draft}
+                draftStore={homeCreation.draftStore}
                 files={homeCreation.homeFiles}
                 onFiles={homeCreation.setHomeFiles}
-                onDraft={text => homeCreation.updateForm(form => ({ ...form, draft: text }))}
                 onOpen={homeCreation.openCreationWorkspace}
-                webSearchEnabled={homeCreation.form.webSearch}
+                webSearchEnabled={homeCreation.preferences.webSearch}
                 webSearchAvailable={webSearchAvailable}
                 onWebSearchChange={enabled => homeCreation.updateForm(form => ({ ...form, webSearch: enabled }))}
                 skillPicker={<SkillPicker
                   side="bottom"
                   disabled={!databaseReady || conversationBusy || chatBusy}
-                  selectedSkillId={homeCreation.form.skillId}
+                  selectedSkillId={homeCreation.preferences.skillId}
                   onSelectSkill={skillId => homeCreation.updateForm(form => ({ ...form, skillId }))}
                 />}
                 modelPicker={<ComposerModelPicker
