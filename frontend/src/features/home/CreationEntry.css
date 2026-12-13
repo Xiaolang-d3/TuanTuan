@@ -169,11 +169,21 @@
   .home-resume-links small { grid-row: 2; grid-column: 2 / -1; margin: 0; }
 }
 
-.creation-inspiration { margin-top: 28px; }
+.creation-inspiration { container-type: inline-size; margin-top: 28px; }
 .creation-inspiration-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 10px; }
 .creation-inspiration h2 { margin: 0; font-size: 16px; font-weight: 700; }
 .creation-inspiration-right { display: flex; min-width: 0; align-items: center; gap: 14px; margin-left: auto; white-space: nowrap; }
-.creation-inspiration-filters { display: flex; overflow-x: auto; gap: 14px; scrollbar-width: thin; }
+.creation-inspiration-filters {
+  position: relative;
+  display: flex;
+  overflow-x: auto;
+  gap: 14px;
+  scrollbar-width: thin;
+  scroll-padding-inline: 18px;
+  mask-image: linear-gradient(to right, var(--filter-left, #000), #000 18px, #000 calc(100% - 18px), var(--filter-right, #000));
+}
+.creation-inspiration-filters.can-scroll-left { --filter-left: transparent; }
+.creation-inspiration-filters.can-scroll-right { --filter-right: transparent; }
 .creation-inspiration-filters button:focus-visible { outline-offset: -2px; }
 .home-page .creation-inspiration-filters button {
   min-height: 27px;
@@ -208,7 +218,7 @@
   border: 1px solid var(--color-border);
   border-radius: 14px;
   background: var(--color-surface);
-  transition: border-color .15s ease, background-color .15s ease;
+  transition: border-color .15s ease, background-color .15s ease, transform .2s ease;
 }
 .creation-inspiration-card:hover {
   border-color: var(--creation-accent-edge);
@@ -264,7 +274,55 @@
   color: var(--color-danger);
   background: color-mix(in srgb, var(--color-danger) 10%, transparent);
 }
-.creation-custom-section { display: grid; gap: 10px; }
+.creation-custom-section { display: grid; gap: 10px; margin-bottom: 10px; }
+.inspiration-toolbar { margin-bottom: 10px; }
+.inspiration-toolbar label, .home-page .inspiration-manage button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.inspiration-toolbar input { margin: 0; accent-color: var(--creation-accent); }
+.inspiration-actions { display: grid; gap: 4px; }
+.home-page .inspiration-preview {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  color: var(--color-text-secondary);
+  background: var(--color-surface-subtle);
+}
+.home-page .inspiration-preview:hover, .home-page .inspiration-manage button:is(:hover, [aria-pressed="true"]) {
+  color: var(--creation-accent);
+  background: var(--color-surface-subtle);
+}
+.creation-inspiration-card:has(.inspiration-manage) { flex-wrap: wrap; }
+.inspiration-manage {
+  display: flex;
+  flex: 0 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--color-border);
+}
+.home-page .inspiration-manage button { border: 0; border-radius: 6px; padding: 0 7px; background: transparent; }
+.inspiration-manage .creation-inspiration-delete { margin-left: auto; }
+.inspiration-dialog { overflow-wrap: anywhere; }
+.inspiration-dialog .creation-custom-form { margin-top: 16px; padding: 0; border: 0; background: transparent; }
+.inspiration-dialog .creation-custom-form label { min-width: 0; }
+.inspiration-dialog :is(input, textarea) { min-width: 0; font: inherit; font-size: 14px; line-height: 1.6; }
+.inspiration-dialog button { min-height: 36px; cursor: pointer; }
+.inspiration-dialog .home-dialog-head button { flex: none; width: 36px; border: 0; background: transparent; color: inherit; }
+@media (pointer: coarse) {
+  .home-page .inspiration-actions button, .inspiration-dialog button, .home-page .inspiration-manage button { min-width: 40px; min-height: 40px; }
+}
 .creation-custom-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .creation-custom-bar small { color: var(--color-text-muted); font-size: 12px; }
 .home-page .creation-custom-add {
@@ -320,7 +378,9 @@
   position: relative;
   padding: 0;
   overflow: hidden;
-  height: clamp(184px, 18vw, 244px);
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  min-height: 176px;
   --cover-text: #fff;
   --cover-shade: rgb(0 0 0 / 55%);
 }
@@ -329,17 +389,22 @@
 .creation-inspiration-card img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .is-visual .creation-inspiration-copy {
   position: relative;
-  padding: 50px 14px 14px;
-  background: linear-gradient(transparent, rgb(0 0 0 / 84%));
+  padding: 42px 14px 14px;
+  background: linear-gradient(transparent, rgb(0 0 0 / 64%) 42px, rgb(0 0 0 / 88%));
 }
 .is-visual .creation-inspiration-top { flex-direction: column-reverse; align-items: start; gap: 2px; }
 .is-visual .creation-inspiration-top strong { white-space: normal; font-size: 16px; color: var(--cover-text); }
 .is-visual .creation-inspiration-top small { padding: 0; background: none; color: var(--cover-text); }
 .is-visual .creation-inspiration-desc { color: var(--cover-text); }
-.home-page .is-visual .creation-inspiration-send {
+.is-visual .inspiration-actions {
   position: absolute;
   top: 10px;
   right: 10px;
+  display: flex;
+  gap: 6px;
+  z-index: 1;
+}
+.home-page .is-visual .inspiration-actions button {
   z-index: 1;
   width: 34px;
   height: 34px;
@@ -348,17 +413,28 @@
   color: var(--cover-text);
   opacity: 1;
 }
-.home-page .is-visual .creation-inspiration-send:hover:not(:disabled) { background: var(--cover-text); color: #181818; }
-@media (max-width: 680px) {
-  .creation-inspiration-grid.has-covers {
-    grid-template-columns: repeat(3, minmax(156px, 46%));
-    overflow-x: auto;
-    scroll-snap-type: x proximity;
-    scrollbar-width: thin;
-  }
-  .has-covers .creation-inspiration-card { scroll-snap-align: start; }
+.home-page .is-visual .inspiration-actions button:hover:not(:disabled) { background: var(--cover-text); color: #181818; }
+/* 三列时每张文字卡至少需要 220px，封面卡可继续并排。 */
+@container (max-width: 683px) {
+  .has-covers .creation-inspiration-card:not(.is-visual) { grid-column: 1 / -1; }
   .is-visual .creation-inspiration-copy { padding: 48px 10px 10px; }
   .is-visual .creation-inspiration-top strong { font-size: 14px; }
+}
+@container (max-width: 479px) {
+  .creation-inspiration-grid.has-covers { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .creation-inspiration-card.is-visual { aspect-ratio: auto; min-height: 104px; padding: 6px; }
+  .home-page .is-visual .creation-inspiration-main { align-items: center; padding: 0; gap: 10px; }
+  .is-visual .creation-inspiration-main:focus-visible { outline-color: var(--creation-accent); }
+  .creation-inspiration-card img { position: static; width: 26%; height: 88px; border-radius: 9px; }
+  .is-visual .creation-inspiration-copy { padding: 0; background: none; }
+  .is-visual .creation-inspiration-top strong { color: var(--color-text); }
+  .is-visual .creation-inspiration-top small { color: var(--creation-accent); }
+  .is-visual .creation-inspiration-desc { color: var(--color-text-muted); }
+  .is-visual .inspiration-actions { position: static; display: grid; gap: 4px; }
+  .home-page .is-visual .inspiration-actions button {
+    background: var(--color-surface-subtle);
+    color: var(--creation-accent);
+  }
 }
 .creation-inspiration-icon {
   flex: none;
@@ -382,15 +458,32 @@
   justify-content: space-between;
   gap: 8px;
 }
+.creation-inspiration-card:not(.is-visual) .creation-inspiration-top {
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+/* 推荐卡统一标题、标签和说明的起始位置。 */
+.has-covers .creation-inspiration-card:not(.is-visual) .creation-inspiration-top {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.has-covers .creation-inspiration-card:not(.is-visual) .creation-inspiration-main {
+  align-items: flex-start;
+  gap: 8px;
+}
+.has-covers .creation-inspiration-icon { width: 32px; height: 32px; }
+.has-covers .creation-inspiration-card:not(.is-visual) .creation-inspiration-desc {
+  min-height: 2.9em;
+}
 .creation-inspiration-top strong {
   color: var(--color-text);
   font-size: 13.5px;
   font-weight: 600;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .creation-inspiration-top small {
+  max-width: 100%;
   flex: none;
   padding: 1px 7px;
   border-radius: 999px;
@@ -409,7 +502,7 @@
   overflow: hidden;
 }
 
-@media (max-width: 640px) {
+@container (max-width: 640px) {
   .creation-inspiration-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 540px) {
@@ -419,7 +512,21 @@
   .creation-inspiration { margin-top: 24px; }
   .creation-inspiration-grid { gap: 8px; }
   .creation-inspiration-card { padding: 4px 6px 4px 4px; }
-  .home-page .creation-inspiration-main { padding: 6px; font-size: 12px; }
+  .home-page .creation-inspiration-card:not(.is-visual) .creation-inspiration-main { padding: 6px; font-size: 12px; }
+}
+@media (hover: hover) and (pointer: fine) {
+  .home-page .creation-inspiration-card:hover .creation-inspiration-send:not(:disabled) {
+    background: var(--creation-accent);
+    color: var(--creation-background);
+    opacity: 1;
+  }
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .creation-inspiration-card:hover { transform: translateY(-2px); }
+  @container (min-width: 480px) {
+    .creation-inspiration-card img { transition: transform .3s ease; }
+    .creation-inspiration-card:hover img { transform: scale(1.035); }
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .creation-inspiration-card,

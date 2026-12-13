@@ -70,6 +70,28 @@ describe("home light-mode contrast styles", () => {
   });
 });
 
+describe("home inspiration cards", () => {
+  it("fits recommendations to the workspace without a horizontal carousel", () => {
+    expect(declarations(".creation-inspiration")).toContain("container-type: inline-size");
+    expect(styles).toMatch(/@container \(max-width: 683px\)\s*\{\s*\.has-covers .creation-inspiration-card:not\(\.is-visual\)\s*\{\s*grid-column: 1 \/ -1/);
+    expect(styles).toMatch(/@container \(max-width: 479px\)\s*\{\s*\.creation-inspiration-grid.has-covers\s*\{\s*grid-template-columns: minmax\(0, 1fr\)/);
+    expect(styles).not.toMatch(/\.creation-inspiration-grid\.has-covers\s*\{[^}]*overflow-x/);
+  });
+
+  it("uses proportional covers and switches to horizontal thumbnails on phones", () => {
+    expect(declarations(".creation-inspiration-card.is-visual")).toContain("aspect-ratio: 4 / 3");
+    const phone = styles.slice(styles.indexOf("@container (max-width: 479px)"), styles.indexOf("\n.creation-inspiration-icon {"));
+    expect(phone).toContain("aspect-ratio: auto");
+    expect(phone).toContain("position: static");
+    expect(phone).toContain("background: none");
+  });
+
+  it("lets badges move below the title before it shrinks", () => {
+    expect(declarations(".creation-inspiration-card:not(.is-visual) .creation-inspiration-top")).toContain("flex-wrap: wrap");
+    expect(declarations("\n.creation-inspiration-top strong")).not.toContain("white-space: nowrap");
+  });
+});
+
 describe("home composer single-row toolbar", () => {
   it("reserves icon hit areas and lets the model label shrink instead of wrapping tools", () => {
     const toolbar = styles.slice(styles.indexOf("/* Composer toolbar:"));
