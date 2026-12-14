@@ -507,13 +507,20 @@ describe("ChatWorkspace", () => {
     } finally { fetchPpt.mockRestore(); }
   });
 
-  it("starts explicit whole-document review of a history attachment without sending a chat message", async () => {
+  it("keeps whole-document review out of the thread and starts it from the selected preview", async () => {
     const target = { source_kind: "attachment" as const, attachment_id: "document-one", source_revision: "a".repeat(64) };
     const service = { list: vi.fn().mockResolvedValue({ jobs: [] }), prepareAttachment: vi.fn().mockResolvedValue(target),
       create: vi.fn().mockResolvedValue({ id: "review", kind: "document.review", status: "queued", revision: 1, request: { target, conversation_id: 1 }, checkpoint: {}, cancel_requested: false }) } as unknown as DocumentReviewService;
-    const p = renderChat([{ ...message, payload: { attachments: [{ id: "document-one", kind: "document", original_filename: "资料.txt", parse_status: "parsed" }] } }], { documentReviewService: service });
-    fireEvent.click(await screen.findByText("全文审阅"));
-    fireEvent.click(screen.getByRole("button", { name: "开始全文审阅" }));
+    const p = renderChat([{ ...message, payload: { attachments: [{ id: "document-one", kind: "document", original_filename: "资料.txt", parse_status: "parsed" }] } }], {
+      documentReviewService: service,
+      onLoadAttachment: vi.fn().mockResolvedValue({ file: new Blob(["说明"]) }),
+    });
+    expect(screen.queryByText("全文审阅")).not.toBeInTheDocument();
+    expect(service.list).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "预览 资料.txt" }));
+    const preview = screen.getByRole("dialog", { name: "资料.txt 预览" });
+    fireEvent.click(within(preview).getByText("全文审阅"));
+    fireEvent.click(within(preview).getByRole("button", { name: "开始全文审阅" }));
     await waitFor(() => expect(service.create).toHaveBeenCalledWith(expect.objectContaining({ target, conversation_id: 1 })));
     expect(p.onSend).not.toHaveBeenCalled();
   });
@@ -940,13 +947,15 @@ describe("ChatWorkspace", () => {
     p.view.unmount();
   });
 
-  it("opens newly added text attachments locally without sending or removing them", async () => {
+  it("previews a pending document locally and keeps the same file identity after sending", async () => {
     const p = renderChat([]);
-    p.onUploadAttachment.mockResolvedValue({ id: "local-doc", kind: "document", original_filename: "资料.txt", parse_status: "parsed" });
+    const attachment = { id: "local-doc", kind: "document", original_filename: "资料.txt", parse_status: "parsed" } as const;
+    p.onUploadAttachment.mockResolvedValue(attachment);
     const file = Object.assign(new File(["待发送的原文"], "资料.txt", { type: "text/plain" }), { arrayBuffer: async () => new TextEncoder().encode("待发送的原文").buffer });
     const picker = p.view.container.querySelector<HTMLInputElement>("input[type=file]")!;
     fireEvent.change(picker, { target: { files: [file] } });
     const preview = await screen.findByRole("button", { name: "预览 资料.txt" });
+    expect(preview).toHaveTextContent(/^TXT\s*资料\.txt$/);
     preview.focus();
     fireEvent.click(preview);
     expect(await screen.findByText("待发送的原文")).toBeInTheDocument();
@@ -955,6 +964,51 @@ describe("ChatWorkspace", () => {
     expect(preview).toHaveFocus();
     expect(screen.getByRole("button", { name: "移除 资料.txt" })).toBeInTheDocument();
     expect(p.onRemoveAttachment).not.toHaveBeenCalled();
+
+    const content = "请查看资料";
+    fireEvent.change(screen.getByRole("textbox", { name: "输入消息" }), { target: { value: content } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(p.onSend).toHaveBeenCalledWith(content, [attachment.id], [], false));
+    await waitFor(() => expect(screen.queryByRole("group", { name: "待发送附件" })).not.toBeInTheDocument());
+    p.view.rerender(<ChatWorkspace {...p} messages={[{ ...message, content, payload: { attachments: [attachment] } }]} />);
+    const sent = await screen.findByRole("group", { name: "消息附件" });
+    expect(within(sent).getByRole("button", { name: "预览 资料.txt" })).toHaveTextContent(/^TXT\s*资料\.txt$/);
+    expect(within(sent).queryByRole("button", { name: "移除 资料.txt" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the draft on removal failure and prevents sending until a retry finishes", async () => {
+    const p = renderChat([]);
+    p.onUploadAttachment.mockResolvedValue({ id: "remove-doc", kind: "document", original_filename: "待移除.txt", parse_status: "parsed" });
+    const picker = p.view.container.querySelector<HTMLInputElement>("input[type=file]")!;
+    fireEvent.change(picker, { target: { files: [new File(["正文"], "待移除.txt", { type: "text/plain" })] } });
+    const remove = await screen.findByRole("button", { name: "移除 待移除.txt" });
+    const input = screen.getByRole("textbox", { name: "输入消息" });
+    const send = screen.getByRole("button", { name: "发送" });
+    fireEvent.change(input, { target: { value: "尚未发送的草稿" } });
+
+    let finishRemoval!: () => void;
+    p.onRemoveAttachment.mockRejectedValueOnce(new Error("暂时无法移除"))
+      .mockImplementationOnce(() => new Promise<void>(resolve => { finishRemoval = resolve; }));
+    remove.focus();
+    fireEvent.click(remove);
+    await waitFor(() => expect(p.onAttachmentInvalid).toHaveBeenCalledWith("暂时无法移除"));
+    expect(remove).toBeInTheDocument();
+    expect(remove).toHaveFocus();
+    expect(input).toHaveValue("尚未发送的草稿");
+    expect(send).toBeEnabled();
+
+    fireEvent.click(remove);
+    expect(remove).toHaveAttribute("aria-busy", "true");
+    expect(send).toBeDisabled();
+    fireEvent.click(remove);
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    expect(p.onRemoveAttachment).toHaveBeenCalledTimes(2);
+    expect(p.onSend).not.toHaveBeenCalled();
+    await act(async () => finishRemoval());
+    expect(remove).not.toBeInTheDocument();
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("尚未发送的草稿");
+    expect(send).toBeEnabled();
   });
 
   it("opens sent attachments through the authenticated loader and closes on conversation change", async () => {
@@ -2877,13 +2931,11 @@ it("未上报用量时不推算占比，也不展示不完整的建议", async (
   expect(panel).not.toHaveTextContent("%");
 });
 
-it("可切换与隐藏建议，快捷键仅发送一次", () => {
+it("可切换建议，快捷键仅发送一次", () => {
   const chat = renderChat([message, assistantMessage(followUpAnswer)]);
   expect(document.querySelector(".chat-composer")).toHaveAttribute("data-glow", "idle");
+  expect(screen.queryByRole("button", { name: "隐藏追问建议" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByLabelText("换一组建议"));
-  fireEvent.click(screen.getByLabelText("隐藏追问建议"));
-  expect(screen.queryByLabelText("换一组建议")).toBeNull();
-  fireEvent.click(screen.getByText("显示追问建议"));
   const button = screen.getByRole("button", { name: "分析可行性与风险：估算开发成本" });
   fireEvent.keyDown(button, { key: "Enter", ctrlKey: true });
   fireEvent.keyDown(button, { key: "Enter", ctrlKey: true, repeat: true });

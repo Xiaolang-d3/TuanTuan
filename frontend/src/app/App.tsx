@@ -695,12 +695,16 @@ export function App({
     if (searchScope !== creationScope || !pageMemory.has("recent.chat") || conversations.length) return;
     void routeDataCache.load("conversations", loadInitialConversations).catch(() => setNoticeMessage("暂时无法读取最近对话"));
   }, [searchScope, creationScope, pageMemory, routeDataCache, conversations.length, setNoticeMessage]);
-  const workspaceActions = databaseReady ? (
-    <div className="workspace-actions" role="group" aria-label="工作区工具">
-      <ActionButton variant="ghost" size="sm" aria-label="全局搜索" title="命令中心 · Ctrl / ⌘ K" icon={<Search aria-hidden="true" size={17} />} onClick={openSearch}>搜索</ActionButton>
-      <ActionButton variant="ghost" size="sm" aria-label="任务中心" title="任务中心" icon={<ListTodo aria-hidden="true" size={17} />} onClick={openTasks}>任务</ActionButton>
-    </div>
-  ) : null;
+  function renderWorkspaceActions(onSearch = openSearch) {
+    if (!databaseReady) return null;
+    return (
+      <div className="workspace-actions" role="group" aria-label="工作区工具">
+        <ActionButton variant="ghost" size="sm" aria-label="全局搜索" title="全局搜索 · Ctrl / ⌘ K" icon={<Search aria-hidden="true" size={17} />} onClick={onSearch}>搜索</ActionButton>
+        <ActionButton variant="ghost" size="sm" aria-label="任务中心" title="任务中心" icon={<ListTodo aria-hidden="true" size={17} />} onClick={openTasks}>任务</ActionButton>
+      </div>
+    );
+  }
+  const workspaceActions = renderWorkspaceActions();
 
   const settingsPage = appRoute.section === "settings" ? appRoute.page : undefined;
   const identityMenu = useMemo(() => (
@@ -1132,7 +1136,7 @@ export function App({
             visible={activeView === "chat" || assistantOpen}
             documentReviewService={documentReviewService}
             density={activeView === "chat" ? "page" : "dock"}
-            workspaceActions={activeView === "chat" ? workspaceActions : null}
+            renderWorkspaceActions={activeView === "chat" ? renderWorkspaceActions : undefined}
             focused={activeView === "chat"}
             creationComposer={homeCreation.creationComposer}
             conversationTitle={currentConversation?.title}

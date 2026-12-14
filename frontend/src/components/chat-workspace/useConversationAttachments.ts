@@ -3,7 +3,7 @@ import type { ChatAttachment, ChatWorkspaceProps } from "../../features/chat/typ
 
 type AttachmentOptions = Pick<ChatWorkspaceProps,
   "currentConversationId" | "libraryAttachments" | "onLibraryAttachmentsConsumed"
-  | "onUploadAttachment" | "onRemoveAttachment"
+  | "onUploadAttachment" | "onRemoveAttachment" | "onAttachmentInvalid"
 >;
 
 /** 管理当前对话的待发附件、视觉附件标记和本地预览 URL。 */
@@ -16,6 +16,9 @@ export function useConversationAttachments(props: AttachmentOptions) {
   const currentConversationRef = useRef(props.currentConversationId);
   currentConversationRef.current = props.currentConversationId;
   const [visionAttachmentIds, setVisionAttachmentIds] = useState<string[]>([]);
+  const removalsRef = useRef(new Map<number, string>());
+  const [removals, setRemovals] = useState<ReadonlyMap<number, string>>(() => new Map());
+  const removingAttachmentId = props.currentConversationId === null ? undefined : removals.get(props.currentConversationId);
 
   const clearSubmittedAttachments = useCallback((conversationId: number, ids: string[]) => {
     if (currentConversationRef.current !== conversationId) return;
@@ -91,20 +94,28 @@ export function useConversationAttachments(props: AttachmentOptions) {
   }, [props]);
 
   const removePendingAttachment = useCallback(async (attachmentId: string) => {
-    await props.onRemoveAttachment(attachmentId);
-    const previewUrl = previewUrlsRef.current[attachmentId];
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-      delete previewUrlsRef.current[attachmentId];
-      setPreviewUrls({ ...previewUrlsRef.current });
+    const conversationId = currentConversationRef.current;
+    if (conversationId === null || removalsRef.current.has(conversationId)) return false;
+    removalsRef.current.set(conversationId, attachmentId);
+    setRemovals(new Map(removalsRef.current));
+    try {
+      await props.onRemoveAttachment(attachmentId);
+      if (currentConversationRef.current !== conversationId) return false;
+      clearSubmittedAttachments(conversationId, [attachmentId]);
+      return true;
+    } catch (error) {
+      if (currentConversationRef.current === conversationId) {
+        props.onAttachmentInvalid(error instanceof Error ? error.message : "移除附件失败，请重试。");
+      }
+      return false;
+    } finally {
+      removalsRef.current.delete(conversationId);
+      setRemovals(new Map(removalsRef.current));
     }
-    setPendingAttachments((current) => current.filter((attachment) => attachment.id !== attachmentId));
-    setLocalFiles(current => { const next = { ...current }; delete next[attachmentId]; return next; });
-    setVisionAttachmentIds((current) => current.filter((id) => id !== attachmentId));
-  }, [props]);
+  }, [clearSubmittedAttachments, props.onRemoveAttachment, props.onAttachmentInvalid]);
 
   return {
-    pendingAttachments, previewUrls, uploadingPreview, localFiles, visionAttachmentIds,
+    pendingAttachments, previewUrls, uploadingPreview, localFiles, visionAttachmentIds, removingAttachmentId,
     uploadAttachment, removePendingAttachment, clearSubmittedAttachments, clearSentAttachments,
   };
 }

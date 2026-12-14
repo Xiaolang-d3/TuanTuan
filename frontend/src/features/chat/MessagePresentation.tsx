@@ -1108,14 +1108,14 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
           </>
         ) : (
           <>
-            {source.content.trim() ? <p className="message-dialog">{source.content}</p> : null}
             {attachments.length ? (
-              <div className="message-attachments" aria-label="本轮已附加资料">
+              <div className="message-attachments" role="group" aria-label="消息附件">
                 {attachments.map((attachment) => (
                   <HistoryAttachment key={attachment.id} attachment={attachment} onPreview={() => openAttachment?.(attachment)} />
                 ))}
               </div>
             ) : null}
+            {source.content.trim() ? <p className="message-dialog">{source.content}</p> : null}
             <ActionBarPrimitive.Root className="message-actions user-message-actions" hideWhenRunning>
               {openResult && source.id > 0 && attachments.length > 0 ? (
                 <button type="button" className="message-icon-action" aria-label="保存到文件库" title="保存到文件库" onClick={() => openResult(source.id, `attachment:${attachments[0].id}`, true)}><FolderPlus size={14} aria-hidden="true" /></button>

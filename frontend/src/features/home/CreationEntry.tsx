@@ -223,8 +223,7 @@ export function CreationEntry({
         dropDisabled={controlsDisabled}
         attachmentDisabled={controlsDisabled}
         fileInputAriaLabel="选择对话附件"
-        header={filesHeader}
-        headerInside
+        inputHeader={filesHeader}
         webSearch={webSearch}
         extraTools={skillPicker}
         modelPicker={modelPicker}

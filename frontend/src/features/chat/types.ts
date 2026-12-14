@@ -152,7 +152,7 @@ export type ChatAttachment = {
   metadata?: { character_count?: number; privacy_findings?: Array<{ entity_type: string; preview: string }> };
 };
 
-/** 对话附件在预览弹窗和附件卡片上的保存动作回调集合。 */
+/** 对话附件在预览弹窗中的保存回调。 */
 export type AttachmentTransferActions = {
   onSaveToFiles: (attachment: ChatAttachment) => Promise<void>;
 };
@@ -248,7 +248,8 @@ export type ChatWorkspaceProps = ResultServices & {
   contextOptions?: ChatContextOptions;
   onContextChange?: (options: ChatContextOptions) => void;
   onLoadMemory?: () => Promise<import("../../types").MemoryOverview>;
-  workspaceActions?: ReactNode;
+  /** 渲染共享工作区工具，可指定打开包含当前对话操作的搜索面板。 */
+  renderWorkspaceActions?: (openSearch?: () => void) => ReactNode;
   imageProposals?: ChatImageProposalServices;
   documentReviewService?: import("./document-review-service").DocumentReviewService;
   selectedSkillId?: string | null;
