@@ -322,7 +322,6 @@
 .assistant-page .chat-workspace.is-creation-chat { --chat-column: clamp(720px, 65%, 1200px); --chat-gutter: max(16px, calc((100% - var(--chat-column)) / 2)); }
 .home-chat-shell .assistant-page { background: var(--color-bg); }
 :root[data-theme="dark"] .home-chat-shell .assistant-page { background: #181818; }
-.chat-workspace .creation-entry-form textarea { max-height: min(176px, 30dvh); }
 .home-chat-shell .assistant-page .chat-workspace.is-creation-chat { --chat-canvas: var(--color-bg); }
 :root[data-theme="dark"] .home-chat-shell .assistant-page .chat-workspace.is-creation-chat { --chat-canvas: #181818; }
 .home-chat-shell .assistant-page .chat-workspace.is-creation-chat,

@@ -867,10 +867,10 @@ class ChatCancellationTest(unittest.IsolatedAsyncioTestCase):
 
         store = AgentRunStore()
         runtime = PausedRuntime(ModelProviderRegistry(), ToolRegistry(), "test", "manual", 2, run_store=store)
-        for explicit_stop in (True, False):
-            with self.subTest(explicit_stop=explicit_stop):
+        for explicit_stop, checkpoint in ((True, False), (False, False), (False, True)):
+            with self.subTest(explicit_stop=explicit_stop, checkpoint=checkpoint):
                 conversation_id = create_conversation("流式中断")['id']
-                run_id = f"stream-stop-{explicit_stop}"
+                run_id = f"stream-stop-{explicit_stop}-{checkpoint}"
                 disconnected = asyncio.Event()
 
                 async def receive():
@@ -884,6 +884,10 @@ class ChatCancellationTest(unittest.IsolatedAsyncioTestCase):
                     if explicit_stop:
                         await cancel_current_agent_task(conversation_id)
                         return
+                    if checkpoint:
+                        store.checkpoint(run_id, AgentRunSnapshot(route_kind="chat", needs_plan=False, resume_mode="checkpoint"))
+                        # 内层运行时可能先于外层流处理器标记中断。
+                        store.interrupt_run(run_id)
                     disconnected.set()
 
                 request = RunAgentInput.model_validate({
@@ -896,6 +900,14 @@ class ChatCancellationTest(unittest.IsolatedAsyncioTestCase):
                     )
                     await asyncio.wait_for(stream({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send), timeout=5)
                 run = store.get_run(run_id)
+                if checkpoint:
+                    summary = main_module.current_durable_agent_run(conversation_id)["run"]
+                    self.assertEqual(summary["status"], "interrupted")
+                    self.assertTrue(summary["can_resume"])
+                    self.assertEqual(summary.get("partial_content"), "已经显示的正文")
+                    self.assertTrue(store.claim_interrupted_run(run_id, conversation_id))
+                    self.assertNotIn("partial_content", main_module.current_durable_agent_run(conversation_id)["run"])
+                    continue
                 expected = "cancelled" if explicit_stop else "failed"
                 self.assertEqual(run["status"], expected)
                 self.assertEqual(run["result"].status, expected)

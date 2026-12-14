@@ -2,7 +2,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, StrictBool
 
-from ..search_options import WebSearchProvider, WebSearchSourcePreference, WebSearchTopic
+from ..search_options import (
+    WebSearchDomains, WebSearchProvider, WebSearchSourcePreference, WebSearchStrategy, WebSearchTimeRange, WebSearchTopic,
+)
 
 
 class ContextOptions(BaseModel):
@@ -29,6 +31,9 @@ class ChatMessageIn(BaseModel):
     web_search: StrictBool = Field(default=False, description="仅显式 true 允许新请求按需联网搜索；同一运行的重连保留原有权限。")
     web_search_mode: Literal["auto", "technical", "general"] = "auto"
     web_search_topic: WebSearchTopic = "auto"
+    web_search_strategy: WebSearchStrategy = "auto"
+    web_search_time_range: WebSearchTimeRange | None = None
+    web_search_include_domains: WebSearchDomains = ()
     web_search_source_preference: WebSearchSourcePreference = "none"
     # Expected original binding during retry/regeneration; never chooses a service.
     web_search_provider: WebSearchProvider | None = None

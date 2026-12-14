@@ -71,6 +71,22 @@ describe("home light-mode contrast styles", () => {
 });
 
 describe("home inspiration cards", () => {
+  it("keeps the filter strip scrollable with edge fades and a transparent desktop track", () => {
+    const strip = declarations(".creation-inspiration-filters");
+    expect(strip).toContain("overflow-x: auto");
+    expect(strip).toContain("mask-image: linear-gradient");
+    expect(strip).toContain("scroll-padding-inline: 18px");
+    expect(strip).toMatch(/scrollbar-color: [^;]+ transparent;/);
+    expect(declarations(".creation-inspiration-filters::-webkit-scrollbar-track")).toContain("background: transparent");
+  });
+
+  it("hides only the scrollbar on small screens and touch devices", () => {
+    const mobile = styles.match(/@media \(max-width: 759px\), \(any-pointer: coarse\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    expect(mobile).toMatch(/\.creation-inspiration-filters\s*\{[^}]*scrollbar-width: none/);
+    expect(mobile).toMatch(/\.creation-inspiration-filters::-webkit-scrollbar\s*\{[^}]*display: none/);
+    expect(mobile).not.toMatch(/overflow(-x)?: hidden/);
+  });
+
   it("fits recommendations to the workspace without a horizontal carousel", () => {
     expect(declarations(".creation-inspiration")).toContain("container-type: inline-size");
     expect(styles).toMatch(/@container \(max-width: 683px\)\s*\{\s*\.has-covers .creation-inspiration-card:not\(\.is-visual\)\s*\{\s*grid-column: 1 \/ -1/);
@@ -102,6 +118,12 @@ describe("home composer single-row toolbar", () => {
     expect(toolbar).toContain("text-overflow: ellipsis");
     expect(toolbar).toContain("min-width: 44px");
     expect(toolbar).toContain("min-height: 44px");
+  });
+
+  it("scrolls only the tool group when search settings leave too little room for send", () => {
+    const narrow = styles.slice(styles.indexOf("@container prompt (max-width: 300px)"));
+    expect(narrow).toMatch(/\.creation-entry-tools\s*\{[^}]*flex: 0 1 auto;[^}]*overflow-x: auto/);
+    expect(narrow).toMatch(/\.creation-entry-actions\s*\{[^}]*flex: none/);
   });
 
   it("uses compact, non-overlapping utility targets only on narrow phones", () => {

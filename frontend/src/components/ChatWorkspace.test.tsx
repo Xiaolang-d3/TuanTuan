@@ -969,6 +969,15 @@ describe("ChatWorkspace", () => {
     expect(screen.queryByRole("dialog", { name: "历史.txt 预览" })).not.toBeInTheDocument();
   });
 
+  it("对话只显示联网开关，不提供设置入口", () => {
+    const props = renderChat([message]);
+    props.view.rerender(<ChatWorkspace {...props} webSearchEnabled webSearchOptions={{
+      version: 1, enabled: true, topic: "auto", source_preference: "none", strategy: "required",
+    }} />);
+    expect(screen.queryByLabelText("联网设置")).toBeNull();
+    expect(screen.getByLabelText("联网搜索")).toHaveTextContent("强制联网");
+  });
+
   it("shows the session search toggle off and sends its explicit value on each new turn", async () => {
     const props = renderChat([message]);
     const toggle = screen.getByRole("button", { name: "联网搜索" });
@@ -1555,6 +1564,15 @@ describe("ChatWorkspace", () => {
     expect(screen.queryByRole("heading", { level: 1 })).not.toBeInTheDocument();
     expect(screen.queryByText("准备中")).not.toBeInTheDocument();
     expect(screen.queryByText("团团 · 面试准备")).not.toBeInTheDocument();
+  });
+
+  it("服务端中断且已有部分正文时显示手动续写", () => {
+    const retryDraft = { content: "原问题", attachmentIds: [], visionAttachmentIds: [], runId: "partial", reason: "interrupted" as const, partialContent: "已完成的第一段" };
+    const props = renderChat([message], { retryDraft });
+    expect(screen.getByLabelText("任务恢复提示")).toHaveTextContent("服务端中断");
+    expect(props.onSend).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "续写" }));
+    expect(props.onRetry).toHaveBeenCalledWith(retryDraft);
   });
 
   it("continues an interrupted durable run through the retry callback", () => {
@@ -2784,6 +2802,16 @@ it("supports global shortcuts, thread search bar, and shortcut cheatsheet modal"
   expect(props.onStop).toHaveBeenCalledTimes(1);
 });
 
+it("未附建议时从回答标题生成可编辑追问，忽略示例代码中的标题", async () => {
+  const chat = renderChat([message, assistantMessage("## 缓存淘汰策略\n比较 LRU 和 LFU 在资源受限场景下的表现。\n```python\n# 不应提取\nprint(1)\n```")]);
+  const panel = screen.getByRole("region", { name: "接下来可以" });
+  expect(panel).not.toHaveTextContent("不应提取");
+  const suggestion = within(panel).getByRole("button", { name: /缓存淘汰策略.*测试/ });
+  fireEvent.click(suggestion);
+  await waitFor(() => expect(screen.getByLabelText("输入消息")).toHaveValue(suggestion.getAttribute("aria-label")));
+  expect(chat.onSend).not.toHaveBeenCalled();
+});
+
 const followUpAnswer = "产品方案\n\n~~~choices\n" + JSON.stringify({
   title: "接下来可以", items: ["估算开发成本", "比较落地方案", "估算开发成本"]
 }) + "\n~~~";
@@ -2886,6 +2914,19 @@ it("仅成功结束后发送排队文字，保留另写的草稿", async () => {
   await waitFor(() => expect(chat.onSend).toHaveBeenCalledWith("继续对比", [], [], false));
   expect(input).toHaveValue("稍后再发");
   expect(chat.onSend).toHaveBeenCalledTimes(1);
+});
+
+it("排队联网消息保存入队时的时间和站点限制", async () => {
+  const chat = renderChat([message], { chatBusy: true });
+  const options = { version: 1 as const, enabled: true, topic: "auto" as const, source_preference: "none" as const,
+    strategy: "required" as const, time_range: "day" as const, include_domains: ["example.org"] };
+  chat.view.rerender(<ChatWorkspace {...chat} webSearchEnabled webSearchOptions={options} />);
+  chat.onSend.mockResolvedValue(undefined);
+  fireEvent.change(screen.getByLabelText("输入消息"), { target: { value: "查询" } });
+  fireEvent.click(screen.getByLabelText("加入发送队列"));
+  const agent: AgentRunResult = { status: "done", events: [], rounds: 1, provider: "test", platform: "test" };
+  chat.view.rerender(<ChatWorkspace {...chat} chatBusy={false} messages={[message, { ...assistantMessage("完成"), payload: { agent } }]} />);
+  await waitFor(() => expect(chat.onSend).toHaveBeenCalledWith("查询", [], [], true, undefined, undefined, options));
 });
 
 it("取消排队可以撤销，生成失败不会自动发送", () => {

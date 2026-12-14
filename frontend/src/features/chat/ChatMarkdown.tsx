@@ -34,6 +34,7 @@ export type WebSource = {
   url: string;
   domain?: string;
   snippet?: string;
+  evidence_excerpt?: string;
   content?: string;
   published_at?: string;
 };
@@ -91,6 +92,20 @@ export function canonicalCitationUrl(value: string): string {
   }
 }
 
+/** 按网址和锚点查找来源序号。仅当页面唯一时忽略锚点，无法定位返回 -1。 */
+export function citationIndex(href: string, sources: WebSource[]): number {
+  const page = canonicalCitationUrl(href);
+  const hash = URL.canParse(href) ? new URL(href).hash : "";
+  const matches = sources.flatMap((source, index) => canonicalCitationUrl(source.url) === page ? [index] : []);
+  return matches.length === 1 ? matches[0] : matches.find(index => new URL(sources[index].url).hash === hash) ?? -1;
+}
+
+/** 返回可展示的来源预览。仅服务端从原文提取的 evidence_excerpt 可高亮。 */
+export function sourcePreview(source: WebSource) {
+  const excerpt = source.evidence_excerpt?.trim();
+  return excerpt ? { label: "原文摘录", text: excerpt } : { label: "搜索摘要", text: source.snippet?.trim() || source.content?.trim() };
+}
+
 function formatPublishedDate(raw?: string): string {
   const value = raw?.trim();
   if (!value) return "";
@@ -136,8 +151,7 @@ function CitationLink({
     };
   }, [popoverRect]);
 
-  const url = href && /^https?:\/\//i.test(href) ? canonicalCitationUrl(href) : "";
-  const index = url ? sources.findIndex(source => canonicalCitationUrl(source.url) === url) : -1;
+  const index = href && /^https?:\/\//i.test(href) ? citationIndex(href, sources) : -1;
   if (index < 0) {
     return <a href={href} target="_blank" rel="noreferrer">{children}</a>;
   }
@@ -145,7 +159,8 @@ function CitationLink({
   const title = source.title || childrenToText(children) || source.url;
   const domain = sourceDomain(source);
   const citationNo = index + 1;
-  const rawExcerpt = popoverRect ? (source.snippet?.trim() || source.content || "").replace(/\s+/g, " ").trim() : "";
+  const preview = popoverRect ? sourcePreview(source) : null;
+  const rawExcerpt = preview?.text?.replace(/\s+/g, " ") || "";
   const excerpt = rawExcerpt.length > 220 ? `${rawExcerpt.slice(0, 220)}…` : rawExcerpt;
   const published = formatPublishedDate(source.published_at);
 
@@ -168,8 +183,9 @@ function CitationLink({
     closeTimerRef.current = setTimeout(() => setPopoverRect(null), 120);
   }
 
-  function openPreview(checkPointer: boolean) {
-    if (checkPointer && window.matchMedia?.("(pointer: coarse)")?.matches) return;
+  function openPreview() {
+    // 触屏关闭抽屉会恢复焦点，此时不应再次遮挡正文。
+    if (window.matchMedia?.("(pointer: coarse)")?.matches) return;
     cancelClose();
     const el = anchorRef.current;
     if (!el) return;
@@ -194,9 +210,9 @@ function CitationLink({
         rel="noreferrer"
         aria-label={`来源 ${citationNo}：${title}`}
         aria-describedby={popoverRect ? previewId : undefined}
-        onMouseEnter={() => openPreview(true)}
+        onMouseEnter={openPreview}
         onMouseLeave={scheduleClose}
-        onFocus={() => openPreview(false)}
+        onFocus={openPreview}
         onBlur={scheduleClose}
         onClick={onOpenSource ? (event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -223,7 +239,7 @@ function CitationLink({
               {published ? <span className="md-citation-popover-date">{published}</span> : null}
             </div>
             <strong className="md-citation-popover-title">{title}</strong>
-            {excerpt ? <p className="md-citation-popover-excerpt">{excerpt}</p> : null}
+            {excerpt ? <p className="md-citation-popover-excerpt">{preview?.label} · {excerpt}</p> : null}
           </div>
           <div className="md-citation-popover-actions">
             {onOpenSource ? (
@@ -300,8 +316,7 @@ function MarkdownCodeRenderer({
       streaming={streaming}
       renderSourceTitle={(item) => {
         if (!item.sourceUrl) return null;
-        const url = canonicalCitationUrl(item.sourceUrl);
-        const index = sources.findIndex((source) => canonicalCitationUrl(source.url) === url);
+        const index = citationIndex(item.sourceUrl, sources);
         if (index < 0) return null;
         const source = sources[index];
         const published = formatPublishedDate(source.published_at);

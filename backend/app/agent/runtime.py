@@ -219,6 +219,17 @@ def _drop_tool_from_route(route: TaskRoute, tool_name: str) -> TaskRoute:
     )
 
 
+def _snapshot_search_options(snapshot: AgentRunSnapshot) -> WebSearchOptions:
+    if snapshot.web_search_options is not None:
+        return snapshot.web_search_options
+    original = next((message for message in reversed(snapshot.messages) if message.role == "user"), None)
+    return web_search_options_from_payload(original.payload if original is not None else None)
+
+
+def _requires_search(options: WebSearchOptions | None) -> bool:
+    return options is not None and options.enabled and options.strategy == "required"
+
+
 def _drop_web_from_route(route: TaskRoute) -> TaskRoute:
     return _drop_tool_from_route(route, SEARCH_TOOL_NAME)
 
@@ -412,6 +423,8 @@ class AgentRuntime:
                 resume,
                 routing_text=routing_content or user_content,
             )
+        inherited = _snapshot_search_options(resume) if resume is not None else None
+        options = inherited if resume is not None and resume.resume_mode == "checkpoint" else web_search_options
         if resume is not None and (
             resume.route_kind not in {"conversation", "library_search", "library_update", "content_creation", "web_search"}
             or not set(resume.allowed_tools + resume.required_tools).issubset(set(self._tools.names()))
@@ -419,14 +432,9 @@ class AgentRuntime:
         ):
             # Do not revive retired career tools from a persisted checkpoint.
             resume = None
-        options = web_search_options
         if resume is not None:
             inherited_selection = resume.model_selection
-            inherited = resume.web_search_options
-            if inherited is None:
-                original_user = next((message for message in reversed(resume.messages) if message.role == "user"), None)
-                inherited = web_search_options_from_payload(original_user.payload if original_user is not None else None)
-            if resume.resume_mode == "checkpoint" or options is None:
+            if options is None:
                 options = inherited
             elif options != inherited:
                 # A confirmation with changed consent is a fresh plan with fresh
@@ -629,6 +637,11 @@ class AgentRuntime:
         options = self._search_context.get()
         web_forbidden = (forbids_public_web(routing_text) or bool(previous_contract and previous_contract.offline)
                          or bool(original_request and forbids_public_web(original_request)))
+        force_web = _requires_search(options) and not web_forbidden
+        if force_web and SEARCH_TOOL_NAME not in available_tools:
+            message = "当前联网搜索服务不可用，本轮信息未核实。请检查搜索服务配置后重试。"
+            return AgentRunResult(content=message, provider=self._model_provider, platform=selected_platform,
+                                  rounds=0, status="failed", error=ToolError(code="web_search_unavailable", message=message))
         if web_forbidden or (options is not None and not options.enabled):
             available_tools -= WEB_RESEARCH_TOOLS
         if attachment_scope is not None:
@@ -652,7 +665,7 @@ class AgentRuntime:
         task_goal = request_goal
         understanding = None
         expects_draft = requests_writing_output(routing_text) or bool(clarification_snapshot and clarification_snapshot.expects_draft)
-        requested_web = requests_public_web(routing_text)
+        requested_web = force_web or requests_public_web(routing_text)
         needs_public_web = requested_web
         from .memory.context import memory_context_messages
 
@@ -721,6 +734,11 @@ class AgentRuntime:
                         raise
                 except Exception:
                     pass
+            if force_web:
+                # 分类器可以选择关键词，但不能撤销本轮检索要求或替换原任务的本地工具。
+                route = replace(route, kind="web_search" if route.kind == "conversation" else route.kind,
+                                allowed_tools=tuple(dict.fromkeys((*route.allowed_tools, SEARCH_TOOL_NAME))),
+                                required_tools=tuple(dict.fromkeys((*route.required_tools, SEARCH_TOOL_NAME))))
             brief_delivery = None
             if (not presentation_workflow and not web_forbidden and (requested_web or needs_public_web)
                     and ((requests_writing_output(routing_text) and requests_brief_output(routing_text))
@@ -731,7 +749,7 @@ class AgentRuntime:
             self._document_library_permission.set(library_read_allowed)
             history = bounded_document_messages(history, conversation_id, library_read_allowed=library_read_allowed,
                                                 db_path=self._document_db_path, max_characters=None)
-            if web_forbidden:
+            if web_forbidden or force_web:
                 history = [message for message in history if not (
                     message.payload.get("retained_evidence") and message.payload.get("tool_name") == SEARCH_TOOL_NAME
                 )]
@@ -809,16 +827,26 @@ class AgentRuntime:
             verify_web_claims and previous_query and routing_text.strip().startswith(("继续核实同款", "继续核实上次"))
             and route.allowed_tools == (SEARCH_TOOL_NAME,) and not expects_draft and not private_context
         )
+        # 默认查询仅取路由用的用户请求，避免拼接历史、记忆或附件正文。
+        query = understanding.search_query.strip() if understanding else ""
+        forced_query = refine_web_query(
+            routing_text, query if len(query) >= 2 else routing_text.strip()[:500], previous_query,
+        ) if force_web else ""
+        if force_web and len(forced_query) < 2:
+            message = "未能生成有效的联网关键词，本轮信息未核实。请补充至少两个字符的关键词。"
+            return AgentRunResult(content=message, provider=self._model_provider, platform=selected_platform,
+                                  rounds=0, status="failed", events=events,
+                                  error=ToolError(code="web_search_query_missing", message=message))
         if (
             (review_task or light_web_mode or verify_followup)
-            and understanding is not None
-            and not understanding.needs_planning
+            and (force_web or understanding is not None)
+            and not (understanding and understanding.needs_planning)
             and len(route.allowed_tools) == 1
             and route.allowed_tools[0] in {SEARCH_TOOL_NAME, "search_library"}
         ):
             tool_name = route.allowed_tools[0]
-            classified_query = understanding.search_query.strip()
-            if tool_name == SEARCH_TOOL_NAME:
+            classified_query = forced_query if force_web else query
+            if tool_name == SEARCH_TOOL_NAME and not force_web:
                 classified_query = refine_web_query(routing_text, classified_query, previous_query)
             min_len = 2 if tool_name == SEARCH_TOOL_NAME else 1
             if min_len <= len(classified_query) <= 500:
@@ -1002,7 +1030,9 @@ class AgentRuntime:
             )
         egress = self._egress_context.get()
         if egress is not None:
-            egress.mixed = private_context or is_mixed_run(route, tool_specs)
+            egress.mixed = private_context or is_mixed_run(route, tool_specs) or bool(
+                force_web and (attachment_targets or local_evidence or image_urls)
+            )
 
         conversation_history = relevant_clarification_history(history or [], route.allowed_tools, library_read_allowed=library_read_allowed)
         messages = [*[message.model_copy(update={"payload": {"optional_history": True}})
@@ -1136,6 +1166,8 @@ class AgentRuntime:
                         name="search_library",
                         arguments={"query": initial_query},
                     )
+        if force_web and not ctx.task_initial_call:
+            ctx.task_initial_call = ToolCall(id="required-web", name=SEARCH_TOOL_NAME, arguments={"query": forced_query})
         return await self._run_tool_loop(ctx, start_round=clarification_snapshot.rounds_used + 1 if clarification_snapshot else 1)
 
     async def _resume_run(
@@ -1170,6 +1202,7 @@ class AgentRuntime:
         if library_read_allowed or has_documents:
             helpers = ("search_library", "read_library_source") if has_documents else ("read_library_source",)
             route = replace(route, allowed_tools=tuple(dict.fromkeys((*route.allowed_tools, *(name for name in helpers if name in self._tools.names())))))
+        options = self._search_context.get()
         if resume.contract and resume.contract.offline:
             route = _drop_web_from_route(route)
         plan = _drop_tool_from_plan(resume.plan, route)
@@ -1280,6 +1313,7 @@ class AgentRuntime:
                     route = _drop_web_from_route(route)
                     plan = _drop_tool_from_plan(plan, route)
                     ctx.route, ctx.plan = route, plan
+                    ctx.task_initial_call = None
                     egress.revoke()
                     messages.append(
                         AgentMessage(
@@ -1293,6 +1327,9 @@ class AgentRuntime:
                 elif decision.approved_queries:
                     custom = not _same_queries(decision.approved_queries, egress.pending)
                     egress.approve(decision.approved_queries)
+                    if _requires_search(options):
+                        ctx.task_initial_call = ToolCall(id=f"approved-web-{resume.rounds_used}", name=SEARCH_TOOL_NAME,
+                                                        arguments={"query": decision.approved_queries[0]})
                     if custom:
                         messages.append(
                             AgentMessage(
@@ -1391,6 +1428,14 @@ class AgentRuntime:
                     ),
                 )
             )
+        if (_requires_search(options) and SEARCH_TOOL_NAME in route.required_tools
+                and SEARCH_TOOL_NAME not in ctx.completed_tools and not ctx.task_initial_call):
+            # 老检查点可能只有任务原文，没有待派发的调用。不可将“继续”或确认回复当成检索词。
+            original = next((item for item in reversed(resume.messages) if item.role == "user"
+                             and not item.payload.get("retained_evidence")), None)
+            query = user_intent_preview(original, limit=500).strip() if original else ""
+            if len(query) >= 2:
+                ctx.task_initial_call = ToolCall(id="required-web", name=SEARCH_TOOL_NAME, arguments={"query": query})
         self._apply_tool_surface(ctx, fallback_to_allowed=True)
         return await self._run_tool_loop(ctx, start_round=resume.rounds_used + 1)
 
@@ -1586,6 +1631,8 @@ class AgentRuntime:
             executable.add("read_library_source")
         if has_documents and not ctx.library_read_allowed and "search_library" in ctx.route.allowed_tools:
             executable.add("search_library")
+        if _requires_search(self._search_context.get()) and SEARCH_TOOL_NAME in ctx.route.required_tools:
+            executable.add(SEARCH_TOOL_NAME)
         ctx.executable_tools = executable | ctx.interrupt_tools
         ctx.tool_definitions = [
             definition
@@ -1658,6 +1705,12 @@ class AgentRuntime:
                 return self._cancelled_run_result(
                     selected_platform, round_number - 1, events, ctx.plan
                 )
+            if (finalizing and _requires_search(self._search_context.get())
+                    and SEARCH_TOOL_NAME in route.required_tools and SEARCH_TOOL_NAME not in completed_tools):
+                message = "执行预算已用完，未能完成联网搜索，本轮信息未核实。"
+                return AgentRunResult(content=message, provider=self._model_provider, platform=selected_platform,
+                                      rounds=round_number - 1, status="failed", events=events, plan=ctx.plan,
+                                      error=ToolError(code=ctx.budget.state.finalization_reason, message=message))
             if not repairing_citations:
                 await self._publish(event_callback, AgentStreamEvent(type="text_reset"))
             else:
@@ -2944,6 +2997,13 @@ class AgentRuntime:
         invalid_argument_retries: int,
     ) -> tuple[Literal["next", "break", "return"], AgentRunResult | None, ToolError | None, int]:
         if result.status in {"failed", "blocked"}:
+            if (tool_call.name == SEARCH_TOOL_NAME and _requires_search(self._search_context.get())
+                    and SEARCH_TOOL_NAME not in ctx.completed_tools):
+                error = result.error or ToolError(code="web_search_failed", message=result.message)
+                return "return", AgentRunResult(
+                    content=f"联网搜索未完成，本轮信息未核实。{error.message}", provider=self._model_provider,
+                    platform=ctx.platform, rounds=round_number, status="failed", error=error, events=ctx.events, plan=ctx.plan,
+                ), None, invalid_argument_retries
             if ctx.plan and (ctx.plan.review_task_evidence or ctx.plan.review_web_evidence) and tool_call.name in (
                 LOCAL_READ_TOOLS | {SEARCH_TOOL_NAME}
             ):
@@ -3304,6 +3364,15 @@ class AgentRuntime:
             started_at=tool_started_at,
         )
         result = self._normalize_resumed_result(ctx, tool_call, result)
+        if (tool_call.name == SEARCH_TOOL_NAME and _requires_search(self._search_context.get())
+                and result.status == "done" and not any(
+                    source.get("url", "").startswith(("http://", "https://"))
+                    and str(source.get("excerpt") or source.get("snippet") or source.get("content") or "").strip()
+                    for source in result.data.get("sources", [])
+                )):
+            message = "未找到可用的公开来源"
+            result = ToolResult(ok=False, status="failed", message=message,
+                                error=ToolError(code="web_sources_not_found", message=message))
         await self._record_round_tool_result(
             ctx,
             tool_call,

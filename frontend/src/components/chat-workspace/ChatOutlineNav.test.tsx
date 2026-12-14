@@ -4,6 +4,51 @@ import { ChatOutlineNav } from "./ChatOutlineNav";
 
 afterEach(() => cleanup());
 
+it("按完整提问筛选，前后跳转跳过不匹配的轮次", () => {
+  const content = document.createElement("div");
+  content.innerHTML = ["API 入门", "其它", "长".repeat(110) + "Api 示例"].map(text =>
+    `<div class="message user"><p class="message-dialog">${text}</p></div>`).join("");
+  const rows = content.querySelectorAll<HTMLElement>(".message");
+  rows.forEach((row, index) => {
+    row.scrollIntoView = vi.fn();
+    row.getBoundingClientRect = () => new DOMRect(0, index * 200, 320, 200);
+  });
+  render(<ChatOutlineNav viewportRef={{ current: document.createElement("div") }} contentRef={{ current: content }}
+    messageCount={3} busy={false} />);
+  const input = screen.getByRole("searchbox", { name: "筛选历史提问" });
+  fireEvent.change(input, { target: { value: " api " } });
+  expect(screen.queryByText("其它")).toBeNull();
+  expect(screen.getByText(/Api 示例/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "下一轮" }));
+  expect(rows[2].scrollIntoView).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "上一轮" }));
+  expect(rows[0].scrollIntoView).toHaveBeenCalledOnce();
+  fireEvent.change(input, { target: { value: "没有匹配" } });
+  expect(screen.getByText("已加载的提问中没有匹配项")).toBeVisible();
+  expect(screen.getByRole("button", { name: "下一轮" })).toBeDisabled();
+});
+
+it("在虚拟列表中筛选收藏后定位原消息并回到先前位置", () => {
+  const viewport = document.createElement("div");
+  viewport.innerHTML = '<div data-message-id="1"></div>';
+  const messages = Array.from({ length: 70 }, (_, index) => ({
+    id: index + 1, role: "user" as const, created_at: "2026-01-01", content: `历史提问 ${index + 1}`,
+  }));
+  const reveal = vi.fn();
+  render(<ChatOutlineNav viewportRef={{ current: viewport }} contentRef={{ current: viewport }}
+    messages={messages} reveal={reveal} messageCount={70} busy={false} />);
+  fireEvent.focus(screen.getByRole("navigation", { name: "对话导航" }));
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "提问 7" } });
+  fireEvent.click(screen.getByRole("button", { name: "收藏：历史提问 70" }));
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "star" } });
+  expect(screen.queryByText("历史提问 7")).toBeNull();
+  fireEvent.click(screen.getByText("历史提问 70"));
+  expect(reveal).toHaveBeenCalledWith(70, expect.any(Function));
+  fireEvent.click(screen.getByText("回到原处"));
+  expect(reveal).toHaveBeenLastCalledWith(1, expect.any(Function));
+  fireEvent.click(screen.getByRole("button", { name: "取消收藏：历史提问 70" }));
+});
+
 it("stays hidden when reply is short or has fewer than 3 outline entries", () => {
   const viewport = document.createElement("div");
   const content = document.createElement("div");

@@ -305,6 +305,10 @@ class AgentSearchClient:
         if legacy:
             request = legacy_search_request(request, count if count is not None else 8, mode)
         # Unsupported settings fail before HTTP, never become a different mode.
+        if request.time_range:
+            raise WebResearchError("web_search_time_range_unsupported", "AgentSearch 不支持时间筛选")
+        if request.include_domains:
+            raise WebResearchError("web_search_include_domains_unsupported", "AgentSearch 不支持指定站点")
         if request.topic == "finance":
             raise WebResearchError(
                 "web_search_topic_unsupported", "AgentSearch 不支持金融类别，请选择其他类别后重新发送",

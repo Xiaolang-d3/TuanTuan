@@ -179,8 +179,14 @@
   overflow-x: auto;
   gap: 14px;
   scrollbar-width: thin;
+  scrollbar-color: var(--color-text-muted) transparent;
   scroll-padding-inline: 18px;
   mask-image: linear-gradient(to right, var(--filter-left, #000), #000 18px, #000 calc(100% - 18px), var(--filter-right, #000));
+}
+.creation-inspiration-filters::-webkit-scrollbar-track { background: transparent; }
+@media (max-width: 759px), (any-pointer: coarse) {
+  .creation-inspiration-filters { scrollbar-width: none; }
+  .creation-inspiration-filters::-webkit-scrollbar { display: none; }
 }
 .creation-inspiration-filters.can-scroll-left { --filter-left: transparent; }
 .creation-inspiration-filters.can-scroll-right { --filter-right: transparent; }
@@ -795,7 +801,7 @@
 .home-page--creation .home-draft-attachment-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-inline: 3px; color: var(--color-text-muted); font-size: 12px; line-height: 1.4; }
 .home-page--creation .home-draft-toggle { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; border: 0; border-radius: 7px; background: transparent; color: var(--color-text-secondary); padding: 0 8px; font-size: 12px; }
 .home-page--creation .home-draft-attachment-list { display: flex; gap: 6px; padding: 2px 2px 5px; min-width: 0; max-width: 100%; overflow: auto hidden; scrollbar-width: thin; overscroll-behavior-inline: contain; scroll-padding-inline: 3px; }
-.home-page--creation .home-draft-attachment-list.is-expanded { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(172px, 100%), 1fr)); max-height: min(240px, 32dvh); overflow: auto; overscroll-behavior: contain; }
+.home-page--creation .home-draft-attachment-list.is-expanded { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(172px, 100%), 1fr)); max-height: clamp(56px, calc(var(--composer-viewport-height, 100dvh) * .22), 240px); overflow: auto; overscroll-behavior: contain; }
 .home-page--creation .home-draft-file { display: flex; flex: 0 0 calc((100% - 18px) / 4); min-width: 174px; max-width: 100%; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface-subtle); box-sizing: border-box; }
 .home-page--creation .home-draft-attachment-list.is-expanded .home-draft-file { min-width: 0; }
 .home-page--creation .home-draft-file-open { display: grid; grid-template-columns: 34px minmax(0, 1fr); flex: 1; align-items: center; min-width: 0; padding: 2px 3px; gap: 7px; border: 0; background: transparent; color: var(--color-text); text-align: left; border-radius: 7px; }
@@ -951,6 +957,17 @@
     padding: 4px;
     margin: -4px;
   }
+}
+
+/* 超窄容器只滚动左侧工具，固定模型、语音和发送的最小占位。 */
+@container prompt (max-width: 300px) {
+  .home-page--creation .creation-prompt-surface .creation-entry-tools {
+    flex: 0 1 auto;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .home-page--creation .creation-prompt-surface .creation-entry-actions { flex: none; }
+  .home-page--creation .creation-prompt-surface .creation-entry-model { width: 44px; }
 }
 
 /* V2.15: narrow phones use a denser single row, with disjoint hit areas.

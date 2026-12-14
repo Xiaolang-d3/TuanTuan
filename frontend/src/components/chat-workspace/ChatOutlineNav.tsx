@@ -59,7 +59,7 @@ function collectOutlineEntries(contentRoot: HTMLElement | null): OutlineEntry[] 
 function collectTurns(root: HTMLElement | null): OutlineEntry[] {
   if (!root) return [];
   return Array.from(root.querySelectorAll<HTMLElement>(".message.user")).map((element, index) => {
-    const question = element.querySelector(".message-dialog")?.textContent?.trim().slice(0, 100) || "上传资料";
+    const question = element.querySelector(".message-dialog")?.textContent?.trim() || "上传资料";
     const kind = element.nextElementSibling?.getAttribute("data-turn-kind") || element.dataset.turnKind;
     const date = element.dataset.turnDate;
     const stage = element.nextElementSibling?.getAttribute("data-stage");
@@ -95,6 +95,7 @@ export function ChatOutlineNav({
 }) {
   const storage = "tuantuan-turn-stars:" + useContext(ReadingScope);
   const [stars, setStars] = useState(() => readIdList(storage));
+  const [query, setQuery] = useState("");
   const [group, setGroup] = useState("date");
   const [returnTop, setReturnTop] = useState<{ top: number; id?: number; offset?: number }>();
   const [hovered, setHovered] = useState(false);
@@ -114,7 +115,7 @@ export function ChatOutlineNav({
         : agent?.events.some(e => e.tool_name === "create_presentation" && e.status === "done") ? "演示文稿"
         : message.payload?.attachments?.length ? "附件" : "";
       return [{ id: `turn-${message.id}`, messageId: message.id, messageIndex: i, level: "turn" as const,
-        label: (kind ? kind + " · " : "") + (message.content.trim().slice(0, 100) || "上传资料"),
+        label: (kind ? kind + " · " : "") + (message.content.trim() || "上传资料"),
         date: new Date(message.created_at).toLocaleDateString("zh-CN"),
         stage: kind || (route === "web_search" ? "联网检索" : route === "library_search" ? "资料检索" : route === "content_creation" ? "内容创作" : "对话") }];
     });
@@ -206,8 +207,15 @@ export function ChatOutlineNav({
 
   const toolbar = viewportRef.current?.closest(".chat-workspace.is-page")?.querySelector(".chat-session-tools");
   const label = (entry: OutlineEntry) => group === "date" ? entry.date : entry.stage;
-  const selected = group === "star" && !showingOutline
-    ? entries.filter(entry => stars.includes(entry.messageId ?? Number(entry.element?.dataset.messageId))) : entries;
+  const keyword = showingOutline ? "" : query.trim().toLowerCase();
+  // 保留原序号，筛选后的导航仍能定位虚拟列表中尚未挂载的消息。
+  const matches = !showingOutline && (keyword || group === "star") ? entries.flatMap((entry, index) => {
+    if (group === "star" && !stars.includes(entry.messageId ?? Number(entry.element?.dataset.messageId))) return [];
+    const hit = entry.label.toLowerCase().indexOf(keyword);
+    return hit < 0 ? [] : [{ entry, index, hit }];
+  }) : undefined;
+  const previous = matches ? matches.reduce<number | undefined>((prev, item) => item.index < activeIndex ? item.index : prev, undefined) : activeIndex - 1;
+  const nextTurn = matches ? matches.find(item => item.index > activeIndex)?.index : activeIndex + 1;
   const behavior = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
   function jump(index: number) {
     const viewport = viewportRef.current!;
@@ -241,38 +249,41 @@ export function ChatOutlineNav({
         {hasHistory && <button type="button" aria-pressed={!showingOutline} onClick={() => setShowOutline(false)}>对话历程</button>}
         {outline.length > 0 && <button type="button" aria-pressed={showingOutline} onClick={() => setShowOutline(true)}>本条大纲</button>}
       </div>
+      {!showingOutline && <input className="turn-query" type="search" aria-label="筛选历史提问"
+        placeholder="筛选历史提问" value={query} onChange={event => setQuery(event.target.value)} />}
       {!showingOutline && <div className="turn-filters">
         <select aria-label="对话历程分组" value={group} onChange={event => setGroup(event.target.value)}>
           <option value="date">按日期</option><option value="stage">按任务阶段</option><option value="star">仅收藏</option>
         </select>
-        <button type="button" aria-label="上一轮" disabled={activeIndex <= 0} onClick={() => jump(activeIndex - 1)}><ChevronUp size={16} /></button>
-        <button type="button" aria-label="下一轮" disabled={activeIndex >= entries.length - 1} onClick={() => jump(activeIndex + 1)}><ChevronDown size={16} /></button>
+        <button type="button" aria-label="上一轮" disabled={previous === undefined || previous < 0} onClick={() => previous !== undefined && jump(previous)}><ChevronUp size={16} /></button>
+        <button type="button" aria-label="下一轮" disabled={nextTurn === undefined || nextTurn >= entries.length} onClick={() => nextTurn !== undefined && jump(nextTurn)}><ChevronDown size={16} /></button>
       </div>}
-      {!selected.length && group === "star" && <p>暂无已收藏的提问</p>}
+      {matches?.length === 0 && <p role="status">{keyword ? "已加载的提问中没有匹配项" : "暂无已收藏的提问"}</p>}
       {!showingOutline && onLoadMore && <button className="chat-outline-item" type="button" onClick={onLoadMore}>加载更早的提问</button>}
       <ol className="chat-outline-list">
-        {selected.map((entry, position) => {
-          const index = selected === entries ? position : entries.indexOf(entry);
+        {(matches ?? entries.map((entry, index) => ({ entry, index, hit: 0 }))).map(({ entry, index, hit }, position) => {
+          const start = Math.max(0, hit - 24);
+          const excerpt = showingOutline ? entry.label : (start ? "…" : "") + entry.label.slice(start, start + 100);
           const active = index === activeIndex;
           const id = entry.messageId ?? Number(entry.element?.dataset.messageId);
           const starred = stars.includes(id);
           return (
             <li key={entry.id}>
-              {!showingOutline && group !== "star" && (!position || label(selected[position - 1]) !== label(entry)) &&
+              {!showingOutline && group !== "star" && (!position || label(matches ? matches[position - 1].entry : entries[position - 1]) !== label(entry)) &&
                 <div className="turn-group">{label(entry)}</div>}
               <div className="turn-line">
               <button
                 type="button"
                 className={`chat-outline-item is-${entry.level}${active ? " is-active" : ""}`}
                 aria-current={active ? "location" : undefined}
-                onMouseEnter={() => { if (preview) setPreview(entry.label); }}
-                title={entry.label}
+                onMouseEnter={() => { if (preview) setPreview(excerpt); }}
+                title={excerpt}
                 onClick={() => jump(index)}
               >
-                {entry.label}
+                {excerpt}
               </button>
               {!showingOutline && id > 0 && <button type="button" className="turn-star"
-                aria-label={(starred ? "取消收藏：" : "收藏：") + entry.label} aria-pressed={starred}
+                aria-label={(starred ? "取消收藏：" : "收藏：") + excerpt} aria-pressed={starred}
                 onClick={() => {
                   const next = starred ? stars.filter(item => item !== id) : [...stars, id];
                   setStars(next);
@@ -307,7 +318,7 @@ export function ChatOutlineNav({
         {entries.slice(railStart, messages ? railStart + 32 : undefined).map((entry, index) => (
           <span
             key={entry.id}
-            onMouseEnter={() => setPreview(entry.label)}
+            onMouseEnter={() => setPreview(entry.label.slice(0, 100))}
             onClick={() => jump(index + railStart)}
             className={`chat-outline-tick is-${entry.level}${index + railStart === activeIndex ? " is-active" : ""}`}
           />

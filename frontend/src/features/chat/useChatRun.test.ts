@@ -92,6 +92,127 @@ describe("attachment original loading", () => {
   });
 });
 
+describe("断线恢复", () => {
+  it("发送与乐观消息保留联网范围，关闭时不继承强制检索", async () => {
+    const { result, finish } = setup();
+    const options = { version: 1, enabled: true, topic: "news", source_preference: "none", strategy: "required", time_range: "day", include_domains: ["example.org"] } as const;
+    const send = (enabled: boolean) => result.current.sendChatMessage("查询", [], [], enabled, undefined, undefined, 1, undefined, undefined, undefined, undefined, [], { ...options, include_domains: [...options.include_domains] });
+    let pending!: Promise<unknown>;
+    act(() => { pending = send(true); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+    expect(client.runAgent.mock.calls[0][0].forwardedProps).toMatchObject({ webSearch: true, webSearchStrategy: "required", webSearchTimeRange: "day", webSearchIncludeDomains: ["example.org"] });
+    expect(result.current.chatMessages[0].payload?.web_search_options).toEqual(options);
+    await act(async () => { emit("onStateSnapshotEvent", { event: { snapshot } }); finish(); await pending; });
+    client.runAgent.mockImplementationOnce(async () => emit("onStateSnapshotEvent", { event: { snapshot } }));
+    await act(() => send(false));
+    expect(client.runAgent.mock.calls[1][0].forwardedProps.webSearch).toBe(false);
+    expect(client.runAgent.mock.calls[1][0].forwardedProps).not.toHaveProperty("webSearchStrategy");
+  });
+
+  function disconnect() {
+    emit("onCustomEvent", { event: { name: "tuantuan.user_message", value: userMessage } });
+    emit("onTextMessageContentEvent", { event: { delta: "尚未刷新的正文" } });
+    throw new TypeError("Failed to fetch");
+  }
+
+  it("断流先读原任务，重复前台和联网事件只同步一次，已完成时替换临时正文", async () => {
+    const { result, fetchJson } = setup();
+    client.runAgent.mockImplementationOnce(disconnect);
+    fetchJson.mockRejectedValueOnce(new TypeError("offline"));
+    await act(() => result.current.sendChatMessage(userMessage.content));
+    expect(result.current.chatMessages.at(-1)?.content).toBe("尚未刷新的正文");
+    expect(result.current.sendError).toContain("网络");
+    const run_id = client.runAgent.mock.calls[0][0].runId;
+    fetchJson.mockImplementation(async (path: string) => path.startsWith("/chat/") ? [userMessage, assistantMessage]
+      : { run: { run_id, user_message_id: 11, status: "completed", can_resume: false } });
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(fetchJson.mock.calls.map(([path]) => path)).toEqual(["/agent/runs/current?conversation_id=1", "/agent/runs/current?conversation_id=1", "/chat/messages?conversation_id=1"]);
+    expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]);
+    expect(result.current.retryChatDraft).toBeNull();
+    expect(result.current.sendError).toBeNull();
+    expect(client.runAgent).toHaveBeenCalledOnce();
+  });
+
+  it("刷新后追踪运行中任务，服务端中断后才允许手动续写一次", async () => {
+    const { result, fetchJson } = setup();
+    const run = { run_id: "original", user_message_id: 11, status: "running", can_resume: false, partial_content: "第一段" };
+    fetchJson.mockImplementation(async (path: string) => path.startsWith("/chat/") ? [userMessage] : { run });
+    await act(() => result.current.refreshChat());
+    expect(result.current.chatMessages.at(-1)?.content).toBe("第一段");
+    expect(client.runAgent).not.toHaveBeenCalled();
+    run.status = "interrupted";
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(result.current.retryChatDraft).toMatchObject({ reason: "interrupted", partialContent: "第一段" });
+    expect(client.runAgent).not.toHaveBeenCalled();
+    const draft = result.current.retryChatDraft!;
+    client.runAgent.mockImplementationOnce(async () => emit("onStateSnapshotEvent", { event: { snapshot } }));
+    await act(async () => { await Promise.all([result.current.retryChatMessage(draft), result.current.retryChatMessage(draft)]); });
+    expect(client.runAgent).toHaveBeenCalledOnce();
+    expect(client.runAgent.mock.calls[0][0].runId).not.toBe("original");
+    expect(client.runAgent.mock.calls[0][0].forwardedProps.webSearch).toBe(false);
+  });
+
+  it("未收到确认即断网时先核对任务，服务端已完成就不重发", async () => {
+    const { result, fetchJson } = setup();
+    client.runAgent.mockImplementationOnce(async ({ runId }: { runId: string }) => {
+      fetchJson.mockResolvedValueOnce({ run: { run_id: runId, status: "completed", user_message_id: 11 } }).mockResolvedValueOnce([userMessage, assistantMessage]);
+      throw new TypeError("Failed to fetch");
+    });
+    await act(() => result.current.sendChatMessage(userMessage.content));
+    expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]);
+    expect(result.current.retryChatDraft).toBeNull();
+    expect(client.runAgent).toHaveBeenCalledOnce();
+  });
+
+  it("未确认的网络失败不能接管其他任务，保留同一标识供手动重试", async () => {
+    const { result, fetchJson } = setup();
+    fetchJson.mockResolvedValue({ run: { run_id: "foreign", status: "running" } });
+    client.runAgent.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await act(() => result.current.sendChatMessage(userMessage.content));
+    expect(fetchJson).toHaveBeenCalledExactlyOnceWith("/agent/runs/current?conversation_id=1");
+    expect(result.current.sendError).toContain("网络");
+    expect(result.current.retryChatDraft?.syncOnly).not.toBe(true);
+    expect(result.current.retryChatDraft?.runId).toBe(client.runAgent.mock.calls[0][0].runId);
+  });
+
+  it("切回前台时挂起的流已完成，忽略迟到事件", async () => {
+    const { result, fetchJson, finish } = setup();
+    let pending!: Promise<unknown>;
+    act(() => { pending = result.current.sendChatMessage(userMessage.content); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+    const run_id = client.runAgent.mock.calls[0][0].runId;
+    fetchJson.mockImplementation(async (path: string) => path.startsWith("/chat/") ? [userMessage, assistantMessage] : { run: { run_id, status: "completed", user_message_id: 11 } });
+    await act(async () => {
+      emit("onCustomEvent", { event: { name: "tuantuan.user_message", value: userMessage } });
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]);
+    expect(fetchJson).toHaveBeenCalledTimes(2);
+    await act(async () => { emit("onTextMessageContentEvent", { event: { delta: "迟到" } }); finish(); await pending; });
+    expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]);
+    expect(result.current.retryChatDraft).toBeNull();
+  });
+
+  it("主动停止后即使流丢失也保留正文，不自动恢复", async () => {
+    const { result, fetchJson, finish } = setup();
+    let pending!: Promise<unknown>;
+    act(() => { pending = result.current.sendChatMessage(userMessage.content); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+    act(() => { emit("onTextMessageContentEvent", { event: { delta: "停止前" } }); });
+    fetchJson.mockResolvedValue({ cancelled: true });
+    await act(() => result.current.stopChatGeneration());
+    await act(async () => { finish(); await pending; window.dispatchEvent(new Event("online")); });
+    expect(result.current.chatMessages.at(-1)?.content).toBe("停止前");
+    expect(result.current.retryChatDraft).toBeNull();
+    expect(result.current.sendError).toContain("已停止");
+    expect(fetchJson).toHaveBeenCalledOnce();
+  });
+});
+
 describe("useChatRun stream reconciliation", () => {
   it("records only the first non-blank answer and its own server timing without message data", async () => {
     const { result } = setup();
@@ -144,8 +265,10 @@ describe("useChatRun stream reconciliation", () => {
   });
   it("keeps all search options and the run ID after a failed stream, including a server-bound provider", async () => {
     const { result, fetchJson } = setup();
-    client.runAgent.mockImplementationOnce(async () => {
-      emit("onCustomEvent", { event: { name: "tuantuan.user_message", value: { ...userMessage, payload: { web_search_options: { version: 1, enabled: true, topic: "finance", source_preference: "technical", provider: "tavily" } } } } });
+    const saved: ChatMessage = { ...userMessage, payload: { attachments: [{ id: "doc-1", kind: "document", original_filename: "a.pdf", parse_status: "parsed" }], web_search_options: { version: 1, enabled: true, topic: "finance", source_preference: "technical", provider: "tavily", strategy: "required", time_range: "month", include_domains: ["example.org"] } } };
+    client.runAgent.mockImplementationOnce(async ({ runId }) => {
+      fetchJson.mockResolvedValueOnce({ run: { run_id: runId, user_message_id: 11, status: "interrupted", can_resume: true } }).mockResolvedValueOnce([saved]);
+      emit("onCustomEvent", { event: { name: "tuantuan.user_message", value: saved } });
       throw new Error("连接中断");
     });
     await act(() => result.current.sendChatMessage(userMessage.content, ["doc-1"], [], true, "finance", "technical"));
@@ -154,10 +277,11 @@ describe("useChatRun stream reconciliation", () => {
     expect(original.forwardedProps).not.toHaveProperty("webSearchMode");
     const draft = result.current.retryChatDraft!;
     expect(draft).toMatchObject({ attachmentIds: ["doc-1"], webSearch: true, webSearchTopic: "finance", webSearchSourcePreference: "technical", webSearchProvider: "tavily", runId: original.runId });
-    fetchJson.mockResolvedValue({ web_research: { enabled: true, provider: "tavily", supported_topics: ["auto", "general", "news", "finance"], supports_technical_preference: true } });
+    expect(fetchJson.mock.calls).toEqual([["/agent/runs/current?conversation_id=1"], ["/chat/messages?conversation_id=1"]]);
+    fetchJson.mockClear();
     client.runAgent.mockImplementationOnce(async () => emit("onStateSnapshotEvent", { event: { snapshot } }));
     await act(() => result.current.retryChatMessage(draft));
-    expect(client.runAgent.mock.calls[1][0]).toMatchObject({ runId: original.runId, forwardedProps: { webSearch: true, webSearchTopic: "finance", webSearchSourcePreference: "technical", webSearchProvider: "tavily" } });
+    expect(client.runAgent.mock.calls[1][0]).toMatchObject({ runId: original.runId, forwardedProps: { webSearch: true, webSearchTopic: "finance", webSearchSourcePreference: "technical", webSearchProvider: "tavily", webSearchStrategy: "required", webSearchTimeRange: "month", webSearchIncludeDomains: ["example.org"] } });
     expect(fetchJson).not.toHaveBeenCalled(); // Same-run replay may return stored results without using the current service.
   });
 

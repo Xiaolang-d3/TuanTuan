@@ -174,6 +174,9 @@ def resolve_run_resume(
             topic=payload.web_search_topic if "web_search_topic" in fields else None,
             source_preference=payload.web_search_source_preference if "web_search_source_preference" in fields else None,
             legacy_mode=payload.web_search_mode if "web_search_mode" in fields else None,
+            strategy=payload.web_search_strategy if "web_search_strategy" in fields else ...,
+            time_range=payload.web_search_time_range if "web_search_time_range" in fields else ...,
+            include_domains=payload.web_search_include_domains if "web_search_include_domains" in fields else ...,
             base=inherited_options,
             provider=payload.web_search_provider if inherited_options is None or inherited_options.provider is None else None,
         )
@@ -205,6 +208,9 @@ def resolve_run_resume(
                 topic=payload.web_search_topic if "web_search_topic" in fields else None,
                 source_preference=payload.web_search_source_preference if "web_search_source_preference" in fields else None,
                 legacy_mode=payload.web_search_mode if "web_search_mode" in fields else None,
+                strategy=payload.web_search_strategy,
+                time_range=payload.web_search_time_range,
+                include_domains=payload.web_search_include_domains,
                 provider=payload.web_search_provider,
             )
     elif resume_snapshot is not None:

@@ -251,7 +251,8 @@ describe("App performance gates", () => {
     });
 
     await waitFor(() => {
-      expect(chat.sendChatMessage).toHaveBeenCalledWith("直接发送首页问题", [], [], expect.any(Boolean), undefined, undefined, 99);
+      expect(chat.sendChatMessage).toHaveBeenCalledWith("直接发送首页问题", [], [], false, undefined, undefined, 99,
+        undefined, undefined, undefined, undefined, undefined, undefined);
     });
     expect(chat.refreshChat).not.toHaveBeenCalled();
   });
