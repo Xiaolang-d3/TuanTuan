@@ -14,6 +14,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useId, useLayo
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "../../components/ui/Trace";
 import { searchMetadataFromAgent, type SearchMetadata } from "./searchMetadata";
 import { webSearchTopicLabels } from "./webSearchOptions";
+import { AttachmentReadings, ConversationFiles } from "./AttachmentReadings";
 import { AttachmentPreviewContext } from "./AttachmentPreviewDialog";
 import { ResultActionsContext } from "./result-types";
 import { AttachmentThumbnailContext, HistoryAttachment } from "./HistoryAttachment";
@@ -935,7 +936,11 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
   useEffect(() => { setSelectionPopover(null); }, [source?.id]);
   const agent = source?.payload?.agent;
   const webSources = useMemo(() => webSourcesFromAgent(agent), [agent?.events]);
-  const localEvidence = useMemo(() => agent?.evidence ?? EMPTY_LOCAL_EVIDENCE, [agent?.evidence]);
+  const files = useContext(ConversationFiles);
+  const localEvidence = useMemo(() => agent?.evidence?.map(card => {
+    const file = card.attachment_id && files.get(card.attachment_id);
+    return file ? { ...card, title: file.original_filename } : card;
+  }) ?? EMPTY_LOCAL_EVIDENCE, [agent?.evidence, files]);
   const openResearch = useCallback((selectedSource?: number) => {
     researchPanel?.openDetails(agent, webSources, selectedSource);
   }, [researchPanel, agent, webSources]);
@@ -965,6 +970,13 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
   const currentProposal = proposalResult?.requestId === proposal?.request_id ? proposalResult : undefined;
   const proposalAssets = currentProposal?.assets ?? [];
   const uncertainWrite = isUncertainWrite(agent);
+  const lastEvent = agent?.events.at(-1);
+  const retryQuestion = state.isLast && revisions?.retryAttachment && agent?.status === "failed" && agent.rounds === 0
+    && agent.error && agent.error.code !== "plan_validation_failed" && lastEvent?.tool_name === "agent_planner"
+    && lastEvent.tool_call_id === "agent-plan" && lastEvent.status === "failed"
+    ? [...revisions.messages].reverse().find(item => item.role === "user") : undefined;
+  const retryOriginal = retryQuestion?.payload?.attachments?.length && retryQuestion.payload.attachments.every(item =>
+    item.kind === "image" ? item.vision_status === "consented" : item.source_revision);
   // Reload starts a fresh turn. A paid image attempt may already have reached the provider.
   // 图片请求已由后端按任务受理：重新生成会回退本轮并删除已生成的图片，还可能再次付费。
   const mayRegenerate = !uncertainWrite && !source.payload?.image_proposal && !agent?.image_generation_prompt
@@ -1051,6 +1063,7 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
             <RunProcess agent={agent} streaming={isActiveAssistant} stopping={stopping && isActiveAssistant}
               content={draftPending ? "" : resultContent} imageDeliveryPending={imageDeliveryPending}
               imageDurationMs={proposal ? currentProposal?.durationMs ?? null : undefined} />
+            {agent?.attachment_readings?.length ? <AttachmentReadings readings={agent.attachment_readings} evidence={localEvidence} /> : null}
             {imagePending ? <section className="message-image-output" aria-label="输出结果">{resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}<ImageGenerationProgress /></section> : assets.length ? <section className="message-image-output" aria-label="输出结果">{blocks.length ? blocks.map((block, index) => block.type === "image" ? imageBlock(block.asset_id) : <MarkdownContent key={`text-${index}`} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{block.text}</MarkdownContent>) : resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}{assets.filter(asset => !seenAssets.has(asset.id)).map(asset => imageBlock(asset.id))}</section> : <>
               {showAnswer ? <section className="message-result message-dialog" aria-label="输出结果"><MarkdownContent shopping={shopping} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent></section> : null}
             </>}
@@ -1084,7 +1097,11 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
                       onClick={() => openDesk({ id: "image-" + asset.id, kind: "image", title: asset.original_filename, asset })}><PanelRightOpen size={15} /></button>)}
                   {!assets.length && !proposalAssets.length && resultContent.trim() ? <MessageCopyButton content={formatRichBlocksForCopy(resultContent)} label="复制回答" /> : null}
                   {resultContent.trim() && !failed ? <AnswerReader key={source.id} id={source.id} assets={assets.length ? assets : proposalAssets} content={resultContent} sources={webSources} evidence={localEvidence} onOpenSource={openResearch} /> : null}
-                  {mayRegenerate && <ActionBarPrimitive.Reload className="message-icon-action" aria-label={failed ? "重试回答" : "重新生成回答"} title={revisions ? "在新分支生成，保留原回答" : failed ? "重试回答，将替换本轮及后续消息" : "重新生成，将替换本轮及后续消息"} aria-describedby={`regenerate-impact-${source.id}`}>
+                  {mayRegenerate && retryQuestion && retryOriginal && <button type="button" className="message-icon-action" title="用原附件重试" aria-label="用原附件重试"
+                    disabled={chatBusy} onClick={() => void revisions?.retryAttachment?.(retryQuestion, source.id)}>
+                    <RefreshCw size={14} aria-hidden="true" />
+                  </button>}
+                  {mayRegenerate && !retryOriginal && <ActionBarPrimitive.Reload className="message-icon-action" aria-label={failed ? "重试回答" : "重新生成回答"} title={revisions ? "在新分支生成，保留原回答" : failed ? "重试回答，将替换本轮及后续消息" : "重新生成，将替换本轮及后续消息"} aria-describedby={`regenerate-impact-${source.id}`}>
                     <RefreshCw size={14} aria-hidden="true" />
                   </ActionBarPrimitive.Reload>}
                   <GeneratedImageActions assets={assets.length ? assets : proposalAssets} messageId={source.id} />
@@ -1092,7 +1109,7 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
               </div>
               {answerModelName ? <span className="message-answer-model" aria-label={`回答模型：${answerModelName}`} title={answerModelName}>{answerModelName}</span> : null}
             </div> : <WebSourcesPanel sources={webSources} onOpen={() => openResearch()} />}
-            {mayRegenerate && <span className="message-action-hint sr-only" id={`regenerate-impact-${source.id}`}>{revisions ? "将在新分支生成，原对话保持不变。附件需重新添加。" : "重新生成将替换本轮及后续消息"}</span>}
+            {mayRegenerate && !retryOriginal && <span className="message-action-hint sr-only" id={`regenerate-impact-${source.id}`}>{revisions ? "将在新分支生成，原对话保持不变。带附件的问题可在发送前编辑。" : "重新生成将替换本轮及后续消息"}</span>}
             {selectionPopover && quoteSelection && !isActiveAssistant ? (
               <SelectionQuoteToolbar
                 text={selectionPopover.text}
@@ -1123,7 +1140,11 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
                 <button type="button" className="message-icon-action" aria-label="保存到文件库" title="保存到文件库" onClick={() => openResult(source.id, `attachment:${attachments[0].id}`, true)}><FolderPlus size={14} aria-hidden="true" /></button>
               ) : null}
               <MessageCopyButton content={source.content} label="复制消息" />
-              <ActionBarPrimitive.Edit className="message-icon-action" aria-label="编辑消息" title="编辑消息"><Pencil size={14} aria-hidden="true" /></ActionBarPrimitive.Edit>
+              {revisions && source.id > 0 && attachments.length ? (
+                <button type="button" className="message-icon-action" aria-label="编辑消息" title="在新分支编辑消息和附件" onClick={() => void revisions.branch(source.id, source.content, true)}><Pencil size={14} aria-hidden="true" /></button>
+              ) : (
+                <ActionBarPrimitive.Edit className="message-icon-action" aria-label="编辑消息" title="编辑消息"><Pencil size={14} aria-hidden="true" /></ActionBarPrimitive.Edit>
+              )}
               {deleteTurn && source.id > 0 ? (
                 <Popover.Root key={source.id}>
                   <Popover.Trigger type="button" className="message-icon-action" aria-label="删除这轮问答" title="只删除这轮问答"><Trash2 size={14} aria-hidden="true" /></Popover.Trigger>

@@ -129,7 +129,7 @@ class ChatStreamingApiTest(unittest.TestCase):
                 yield AgentStreamEvent(type="completed", result=AgentRunResult(
                     content="已收到第二页", provider="test", platform="manual", rounds=1))
         self.with_runtime(Runtime(), lambda: self.run_ag_ui(cid, "个人项目", "attachment-restored", forwarded={"webSearch": False}))
-        self.assertEqual(captured[0].messages[0].content, full)
+        self.assertEqual(captured[0].messages[0].content, full.replace("source.txt", f"文档-{attachment['id'][:8]}"))
         self.assertIn("第二页项目", captured[0].messages[0].content)
 
     def test_ag_ui_rejects_invalid_search_contract_values_with_422(self) -> None:
@@ -182,7 +182,7 @@ class ChatStreamingApiTest(unittest.TestCase):
         row = {"role": "user", "content": "对比文件",
                "payload_json": '{"attachments":[{"id":"file-a"},{"id":"file-b"}]}'}
         with patch("app.library.document_context.attachment_document_context",
-                   return_value=("", [], [], ["file-b"])) as resolve:
+                   return_value=("", [], [], ["file-b"], False)) as resolve:
             result = _history_message(row, 1, frozenset({"file-a"}))
         resolve.assert_called_once_with(1, [{"id": "file-b"}])
         self.assertEqual(result.payload["document_attachment_ids"], ["file-b"])

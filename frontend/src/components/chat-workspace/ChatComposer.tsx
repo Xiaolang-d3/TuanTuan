@@ -67,8 +67,8 @@ type ChatComposerProps = Pick<ChatWorkspaceProps,
   >;
   pendingAttachments: ChatAttachment[];
   previewUrls: Record<string, string>;
-  uploadingPreview: { filename: string; url: string } | null;
   onPreviewAttachment: (attachment: ChatAttachment) => void;
+  restoringDraft?: boolean;
   removingAttachmentId?: string;
   onRemovePendingAttachment: (attachmentId: string) => Promise<boolean>;
   hasConversationContent: boolean;
@@ -110,7 +110,7 @@ export function ChatComposer(props: ChatComposerProps) {
     const finished = wasBusy.current && !props.chatBusy;
     wasBusy.current = props.chatBusy;
     // 仅在本轮正常完成后出队，失败、取消、待确认均保留待发文字供编辑。
-    if (!finished || !queue.length || running.current || props.sendError ||
+    if (!finished || attachmentInput.sendBlocked || !queue.length || running.current || props.sendError ||
         props.messages.at(-1)?.payload?.agent?.status !== "done") return;
     const [next, ...rest] = queue;
     running.current = true;
@@ -120,11 +120,13 @@ export function ChatComposer(props: ChatComposerProps) {
     void sending.then(sent => {
       if (sent === false && current.current === conversationId) setQueue(items => [next, ...items]);
     }).finally(() => { running.current = false; });
-  }, [props.chatBusy, props.messages, props.onSend, props.sendError, queue, conversationId]);
+  }, [props.chatBusy, props.messages, props.onSend, props.sendError, queue, conversationId, attachmentInput.sendBlocked]);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const threadDisabled = useAuiState((state) => state.thread.isDisabled);
   const { voiceListening, voiceError, voiceIconRef, toggleVoice } = composer;
-  const { attachmentInputRef, draftFiles, hasDraftFiles, uploadDraftFile, selectAttachments } = attachmentInput;
+  const { attachmentInputRef, draftFiles, hasDraftFiles, uploads, selectAttachments, sendBlocked } = attachmentInput;
+  const uploading = uploads.some(job => !job.error);
+  const draftBusy = props.attachmentBusy || uploads.some(job => job.draftIndex !== undefined);
   const { presentationService, quickMode, quickStatus, quickBusy, quickBaseDisabled, quickError, pptAttachmentProblem, submitQuickPpt, retryQuickCheck } = quickPresentation;
   const [mentionIndex, setMentionIndex] = useState(0);
   const mention = quickMode ? null : /(?:^|\s)@([^\s@]*)$/.exec(composerText);
@@ -160,15 +162,16 @@ export function ChatComposer(props: ChatComposerProps) {
     || (quickMode && [...composerText.trim()].length > 16_000 ? "主题或粘贴内容最多 16,000 字，请精简后发送。" : "");
   const quickDisabled = quickBaseDisabled || Boolean(pptProblem) || (!composerText.trim() && !props.pendingAttachments.length);
   const normalSendDisabled = threadDisabled
-    || hasDraftFiles
-    || Boolean(props.attachmentBusy)
+    || sendBlocked
     || Boolean(props.modelSelectionBusy)
     || Boolean(props.modelProfileUnavailable)
     || !composerText.trim();
 
   const sendTitle = hasDraftFiles ? "请先上传或移除草稿附件"
     : props.removingAttachmentId ? "附件移除后即可发送"
-    : props.attachmentBusy ? "资料处理完成后即可发送"
+    : attachmentInput.limitError ? attachmentInput.limitError
+    : uploads.some(job => job.error) ? "请先处理失败的附件"
+    : props.attachmentBusy || uploading ? "资料处理完成后即可发送"
     : props.modelSelectionBusy ? "模型选择保存后即可发送"
     : props.modelProfileUnavailable ? "当前模型已停用，请切换模型"
     : quickMode ? (quickBusy ? "正在提交 PPT" : pptProblem || quickStatus?.reason || "生成 PPT")
@@ -225,8 +228,8 @@ export function ChatComposer(props: ChatComposerProps) {
         <article key={index} className="composer-file-attachment composer-draft-file">
           <span className="composer-draft-file-name">{file.name}</span>
           {quickMode && chatAttachmentKind(file.name) !== "document" ? <small>PPT 不支持此附件</small>
-            : <ActionButton size="sm" disabled={Boolean(props.attachmentBusy || props.chatBusy || quickBusy)} onClick={() => void uploadDraftFile(index)} aria-label={`上传 ${file.name}`}>上传附件</ActionButton>}
-          <ActionButton size="sm" disabled={Boolean(props.attachmentBusy || quickBusy)} onClick={() => props.onDraftFilesChange?.(conversationId, draftFiles.filter((_, itemIndex) => itemIndex !== index))} aria-label={`移除草稿附件 ${file.name}`}>移除</ActionButton>
+            : <ActionButton size="sm" disabled={Boolean(draftBusy || props.chatBusy || quickBusy)} onClick={() => selectAttachments([file], quickMode, index)} aria-label={`上传 ${file.name}`}>上传附件</ActionButton>}
+          <ActionButton size="sm" disabled={Boolean(draftBusy || quickBusy)} onClick={() => props.onDraftFilesChange?.(conversationId, draftFiles.filter((_, itemIndex) => itemIndex !== index))} aria-label={`移除草稿附件 ${file.name}`}>移除</ActionButton>
         </article>
       );
     }).filter(tile => tile !== null);
@@ -247,7 +250,7 @@ export function ChatComposer(props: ChatComposerProps) {
   const composerHeader = (
     <>
       {renderDraftAttachments("image")}
-      {pendingImages.length || props.uploadingPreview ? (
+      {pendingImages.length || uploads.some(job => job.preview) ? (
         <div className="composer-attachments composer-image-strip" role="group" aria-label="待发送图片">
           {pendingImages.map(attachment => (
             <article key={attachment.id} className="composer-image-attachment">
@@ -260,14 +263,25 @@ export function ChatComposer(props: ChatComposerProps) {
               {renderRemoveAttachment(attachment)}
             </article>
           ))}
-          {props.uploadingPreview ? (
-            <article className="composer-image-attachment uploading" aria-label="正在处理的附件" aria-busy="true">
-              <img className="composer-attachment-preview" src={props.uploadingPreview.url} alt={`${props.uploadingPreview.filename} 预览`} />
+          {uploads.map(job => job.preview && (
+            <article key={job.id} className="composer-image-attachment uploading" aria-label="正在处理的附件" aria-busy={!job.error}>
+              <img className="composer-attachment-preview" src={job.preview} alt={`${job.file.name} 预览`} />
             </article>
-          ) : null}
+          ))}
         </div>
       ) : null}
-      {props.attachmentBusy && !props.removingAttachmentId ? (
+      {attachmentInput.limitError && <p role="alert">{attachmentInput.limitError}</p>}
+      {uploads.length > 0 && <div className="composer-upload-list" role="group" aria-label="附件处理进度">
+        {uploads.map(job => (
+          <div className="composer-attachment-status" key={job.id}>
+            <span title={job.file.name}>{job.file.name}</span>
+            <span role={job.error ? "alert" : "status"}>{job.error || (job.phase === "queued" ? "等待上传" : job.phase === "parsing" ? "解析中" : "上传中")}</span>
+            {job.phase === "failed" && <ActionButton size="sm" aria-label={`重试 ${job.file.name}`} onClick={() => attachmentInput.retryUpload(job.id)}>重试</ActionButton>}
+            <ActionButton size="sm" aria-label={`${job.error ? "移除" : "取消"} ${job.file.name}`} onClick={() => attachmentInput.cancelUpload(job.id)}>{job.error ? "移除" : "取消"}</ActionButton>
+          </div>
+        ))}
+      </div>}
+      {uploading || (props.attachmentBusy && !props.restoringDraft && !props.removingAttachmentId) ? (
         <div className="composer-attachment-status" role="status"><LoaderCircle size={13} className="spinning" aria-hidden="true" />正在添加附件…</div>
       ) : null}
       {hasDraftFiles && conversationId !== null ? <p className="composer-draft-file-hint">请先上传或移除草稿附件，再发送消息。</p> : null}
@@ -396,7 +410,8 @@ export function ChatComposer(props: ChatComposerProps) {
         fileInputRef={attachmentInputRef}
         fileAccept={quickMode ? DOCUMENT_ATTACHMENT_ACCEPT : CHAT_ATTACHMENT_ACCEPT}
         dropDisabled={Boolean(props.attachmentBusy)}
-        onSelectFiles={(files) => { void selectAttachments(files); }}
+        reportUnsupportedFiles
+        onSelectFiles={files => selectAttachments(files, quickMode)}
         header={composerHeader}
         inputHeader={<>
           {renderDraftAttachments("document")}
@@ -434,7 +449,7 @@ export function ChatComposer(props: ChatComposerProps) {
                 {expanded ? <Shrink size={16} /> : <Expand size={16} />}
               </button>}
               {props.chatBusy && !quickMode && composerText.trim() && <button type="button" className="queue-send"
-                disabled={!!props.pendingAttachments.length || hasDraftFiles || props.attachmentBusy}
+                disabled={!!props.pendingAttachments.length || sendBlocked}
                 title="本轮完成后发送这条文字" aria-label="加入发送队列" onClick={() => {
                   setQueue(items => [...items, { text: composerText, web: webSearchActive, options: props.webSearchOptions }]);
                   composer.setText("");

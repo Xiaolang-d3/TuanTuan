@@ -156,7 +156,7 @@ class SearchLibraryTool:
         settings = get_agent_settings(self._db_path)
         library_allowed = (attachment_scope is None and context.library_read_allowed
                            and settings["library_memory_enabled"] and settings["knowledge_memory_enabled"])
-        from ..attachments.service import ATTACHMENT_SOURCE_TYPE
+        from ..attachments.service import ATTACHMENT_SOURCE_TYPE, attachment_alias
         from ..library.evidence import _resolve
         targets = payload.targets
         project_sources = project_source_ids(context.conversation_id, self._db_path)
@@ -215,7 +215,10 @@ class SearchLibraryTool:
             allow_unversioned=attachment_scope is None and payload.targets is None,
         )
         excerpts = [
-            {"id": item["id"], "source_id": item["source_id"], "title": item.get("title") or "资料",
+            {"id": item["id"], "source_id": item["source_id"],
+             # 旧索引仍可能保留原文件名，不能直接透传给模型。
+             "title": attachment_alias(str(item["source_id"])) if item.get("source_type") == ATTACHMENT_SOURCE_TYPE
+                      else item.get("title") or "资料",
              "content": str(item.get("content") or "")}
             for item in matches
         ]

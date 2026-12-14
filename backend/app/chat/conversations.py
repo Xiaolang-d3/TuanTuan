@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -191,12 +192,13 @@ def fork_conversation(
     *,
     kernel: str,
     exclude_from_message_id: int | None = None,
+    restore_attachments: bool = False,
     db_path: str | Path | None = None,
 ) -> dict:
-    """Create an empty, kernel-pinned branch with a read-only text context seed."""
+    """创建只含历史上下文的分支。编辑时按截止消息复制待发附件，原件不可用时抛出 ValueError。"""
     if not is_valid_kernel(kernel):
         raise ValueError("内核类型无效")
-    with connect(db_path) as conn:
+    with ExitStack() as rollback, connect(db_path) as conn:
         source = conn.execute(
             "SELECT * FROM conversations WHERE id = ?", (conversation_id,)
         ).fetchone()
@@ -236,6 +238,10 @@ def fork_conversation(
         target_profile_id = source["model_profile_id"]
         if target_kernel == KERNEL_DSH:
             target_profile_id = _dsh_profile_id(conn, source["model_profile_id"])
+        # 先完成对象存储读写，再开启 SQLite 写事务，避免网络等待阻塞其他对话。
+        if restore_attachments:
+            from .fork_attachments import prepare_copies, publish_copies
+            copies = prepare_copies(conn, conversation_id, exclude_from_message_id, rollback)
         fork_id = insert_conversation(conn, _fork_title(str(source["title"])), target_kernel, target_profile_id)
         if project_scope is not None:
             conn.execute("INSERT INTO conversation_project_scopes VALUES (?, ?)", (fork_id, project_scope["project_id"]))
@@ -255,7 +261,12 @@ def fork_conversation(
         row = conn.execute(
             "SELECT * FROM conversations WHERE id = ?", (fork_id,)
         ).fetchone()
-        return _conversation_result(conn, row)
+        result = _conversation_result(conn, row)
+        if restore_attachments:
+            result["draft_attachments"] = publish_copies(conn, fork_id, copies, db_path)
+            conn.commit()
+            rollback.pop_all()
+        return result
 
 
 def ensure_active_task(conversation_id: int, db_path: str | Path | None = None) -> int:

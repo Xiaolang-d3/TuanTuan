@@ -62,11 +62,14 @@ def conversations_fork(
     ):
         active_id = int(active_run["user_message_id"])
         exclude_from_message_id = min(active_id, exclude_from_message_id or active_id)
+    if payload.restore_attachments and (not payload.before_message_id or payload.before_message_id != exclude_from_message_id):
+        raise HTTPException(status_code=400, detail="请选择可编辑的历史提问")
     try:
         return fork_conversation(
             conversation_id,
             kernel=payload.kernel,
             exclude_from_message_id=exclude_from_message_id,
+            restore_attachments=payload.restore_attachments,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

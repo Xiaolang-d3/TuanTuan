@@ -68,6 +68,28 @@ it("ignores a conversation refresh that becomes stale while its messages load", 
   expect(result.current.retryChatDraft).toBeNull();
 });
 
+it("用原附件重试只追加回答，保留消息顺序并阻止双击重复提交", async () => {
+  const { result, finish } = setup("another-skill");
+  const question: ChatMessage = { ...userMessage, payload: { attachments: [
+    { id: "doc", kind: "document", parse_status: "parsed", original_filename: "简历.pdf", source_revision: "v1" },
+    { id: "pic", kind: "image", parse_status: "parsed", original_filename: "截图.png", vision_status: "consented" }
+  ] } };
+  act(() => result.current.setChatMessages([question, assistantMessage]));
+  let pending!: Promise<void[]>;
+  act(() => { pending = Promise.all([1, 2].map(() => result.current.retryAttachment(question, 12))); });
+  await waitFor(() => expect(client.runAgent).toHaveBeenCalledTimes(1));
+  expect(client.runAgent.mock.calls[0][0].forwardedProps).toMatchObject({
+    retryAssistantMessageId: 12, attachmentIds: ["doc", "pic"], visionAttachmentIds: ["pic"], skillId: null, webSearch: false
+  });
+  expect(result.current.chatMessages.map(item => item.role)).toEqual(["user", "assistant", "assistant"]);
+  await act(async () => {
+    emit("onStateSnapshotEvent", { event: { snapshot: { tuantuan: { status: "done", userMessage: question, assistantMessage: { ...assistantMessage, id: 13 } } } } });
+    finish();
+    await pending;
+  });
+  expect(result.current.chatMessages.map(item => item.id)).toEqual([11, 12, 13]);
+});
+
 describe("attachment original loading", () => {
   it("authenticates original-file reads, forwards cancellation and loads historical Word text", async () => {
     const { result, fetchJson } = setup();

@@ -117,10 +117,9 @@ for (const [theme, hasTouch] of [["light", false], ["dark", false], ["light", tr
         }
         await edit.click({ trial: true });
       }
-      await mixed.scrollIntoViewIfNeeded();
-      await mixed.hover();
-      await mixed.getByRole("button", { name: "编辑消息", exact: true }).click();
-      await expect(page.getByRole("textbox", { name: "编辑消息", exact: true })).toHaveValue("这是什么图片？");
+      await messages.last().hover();
+      await messages.last().getByRole("button", { name: "编辑消息", exact: true }).click();
+      await expect(page.getByRole("textbox", { name: "编辑消息", exact: true })).toHaveValue("你好");
       await page.getByRole("button", { name: "取消", exact: true }).click();
       await mixed.getByRole("button", { name: `预览 ${attachment.original_filename}`, exact: true }).scrollIntoViewIfNeeded();
       await expect(mixed.locator("img")).toBeVisible();
@@ -226,5 +225,62 @@ for (const [theme, hasTouch] of [["light", false], ["dark", false], ["light", tr
       "/attachments", `/attachments/${pendingPdf.id}/parse`,
       "/attachments", `/attachments/${pendingImage.id}/parse`, `/attachments/${pendingImage.id}`, `/attachments/${pendingPdf.id}`,
     ]);
+
+    const files = [attachment, { ...pdfAttachment, source_revision: "v1" }, { ...documentAttachment, source_revision: "v2" }];
+    const created_at = "2026-10-27T00:00:00Z";
+    const question = { id: 1, role: "user", created_at, content: "看一下我的简历", payload: { attachments: files } };
+    const failure = { id: 2, role: "assistant", created_at, content: "任务规划失败，模型服务响应超时", payload: { agent: {
+      provider: "test", platform: "local", rounds: 0, status: "failed", error: { code: "request_timeout", message: "超时", retryable: true },
+      events: [{ round: 0, tool_call_id: "agent-plan", tool_name: "agent_planner", status: "failed", message: "超时" }]
+    } } };
+    responses["/chat/messages"] = [question, failure];
+    const copied = files.map((file, index) => ({ ...file, id: String(index + 1).repeat(32) }));
+    const branch = { id: 2, title: "简历分支", status: "active", message_count: 0, updated_at: created_at };
+    responses[`/attachments/${copied[2].id}`] = {};
+    await page.route(`${baseURL}/conversations/1/fork`, route => {
+      expect(route.request().postDataJSON()).toEqual({ kernel: "tuantuan", before_message_id: 1, restore_attachments: true });
+      responses["/conversations"] = [...responses["/conversations"] as object[], branch];
+      responses["/chat/messages"] = [];
+      return route.fulfill({ json: { ...branch, draft_attachments: copied } });
+    });
+    await page.route(`${baseURL}/ag-ui`, route => {
+      const { threadId, runId, messages: sent, forwardedProps } = route.request().postDataJSON();
+      const retry = threadId === "1";
+      const content = retry ? question.content : "重点看项目经历";
+      expect(sent).toMatchObject([{ role: "user", content }]);
+      expect(forwardedProps).toMatchObject(retry ? {
+        retryAssistantMessageId: 2, attachmentIds: files.map(file => file.id), visionAttachmentIds: [attachment.id], skillId: null, webSearch: false
+      } : { conversationId: 2, attachmentIds: [copied[0].id, copied[1].id, pendingImage.id], visionAttachmentIds: [copied[0].id, pendingImage.id] });
+      const userMessage = retry ? question : { id: 4, role: "user", content, created_at };
+      const assistantMessage = { id: retry ? 3 : 5, role: "assistant", created_at, content: retry ? "已完成简历分析" : "已分析项目经历" };
+      const events = [
+        { type: "RUN_STARTED", threadId, runId },
+        { type: "STATE_SNAPSHOT", snapshot: { tuantuan: { status: "done", userMessage, assistantMessage } } },
+        { type: "RUN_FINISHED", threadId, runId }
+      ];
+      return route.fulfill({ contentType: "text/event-stream", body: events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") });
+    });
+    await page.reload();
+    const composer = page.getByRole("textbox", { name: "输入消息", exact: true });
+    await composer.fill("未发送的草稿");
+    await page.getByRole("button", { name: "用原附件重试" }).press("Enter");
+    await expect(page.getByText("已完成简历分析", { exact: true })).toBeVisible();
+    await expect(messages).toHaveCount(1);
+    await expect(page.getByText(failure.content, { exact: true })).toBeVisible();
+    await expect(composer).toHaveValue("未发送的草稿");
+    await mixed.hover();
+    await mixed.getByRole("button", { name: "编辑消息", exact: true }).click();
+    await expect(composer).toHaveValue(question.content);
+    await pendingImages.getByRole("button", { name: `预览 ${attachment.original_filename}` }).click();
+    await expect(page.getByRole("dialog", { name: `${attachment.original_filename} 预览` }).getByRole("img", { name: attachment.original_filename, exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "关闭附件预览", exact: true }).click();
+    await expect(pendingCard).toBeVisible();
+    await pending.getByRole("button", { name: `移除 ${documentAttachment.original_filename}` }).click();
+    await page.locator(".composer-file-input").setInputFiles({ name: pendingImage.original_filename, mimeType: "image/png", buffer: bytes });
+    await expect(pendingImageButton).toBeVisible();
+    await composer.fill("重点看项目经历");
+    if (hasTouch) await page.getByRole("button", { name: "发送", exact: true }).tap();
+    if (!hasTouch) await composer.press("Enter");
+    await expect(page.getByText("已分析项目经历", { exact: true })).toBeVisible();
   });
 });

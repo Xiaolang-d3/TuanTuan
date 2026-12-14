@@ -10,7 +10,7 @@ from fastapi import HTTPException
 
 from ..agent.settings import get_agent_settings
 from ..agent.snapshots import clear_run_snapshot, save_run_snapshot
-from ..attachments.service import get_attachment, prepare_attachment_vision_url
+from ..attachments.service import attachment_alias, get_attachment, prepare_attachment_vision_url
 from .conversations import create_conversation, list_conversations
 from ..db import connect, json_dump, row_to_dict
 from ..domain import AgentMessage, AgentRunResult, AgentRunSnapshot, ToolEvent
@@ -128,7 +128,7 @@ def _history_message(row: Any, conversation_id: int, excluded_files: frozenset[s
     attachments = payload.get("attachments", []) if isinstance(payload, dict) else []
     from ..library.document_context import attachment_document_context
     refs = attachments if isinstance(attachments, list) else []
-    text, evidence, targets, ids = attachment_document_context(
+    text, evidence, targets, ids, _ = attachment_document_context(
         conversation_id, [ref for ref in refs if (ref.get("attachment_id") or ref.get("id")) not in excluded_files],
     )
     return AgentMessage(role="user", content=with_attachment_context(content, text),
@@ -151,12 +151,22 @@ def restore_snapshot_attachment_text(conversation_id: int, snapshot: AgentRunSna
                  AND payload_json LIKE '%"attachments"%'""",
             (conversation_id, conversation_id),
         ).fetchall()
-    originals = [_history_message(row, conversation_id) for row in rows]
+    originals = []
+    for row in rows:
+        original = _history_message(row, conversation_id)
+        # 仅在本地按旧标题核对截断前缀，恢复给模型的内容始终使用别名。
+        legacy = original.content
+        for attachment_id in original.payload.get("document_attachment_ids", []):
+            attachment = get_attachment(attachment_id)
+            if attachment:
+                legacy = legacy.replace(f"[脱敏资料：{attachment_alias(attachment_id)}]",
+                                        f"[脱敏资料：{attachment['original_filename']}]", 1)
+        originals.append((original, legacy))
     messages = []
     for message in snapshot.messages:
-        matches = {original.content: original for original in originals
+        matches = {original.content: original for original, legacy in originals
                    if message in previews and original.payload.get("document_attachment_ids")
-                   and original.content.startswith(message.content)}
+                   and (original.content.startswith(message.content) or legacy.startswith(message.content))}
         if len(matches) == 1:
             original = next(iter(matches.values()))
             message = message.model_copy(update={"content": original.content, "payload": {**message.payload, **original.payload}})
@@ -195,7 +205,8 @@ def agent_history(
             """,
             (conversation_id, before_message_id, cutoff, limit),
         ).fetchall()
-        pinned = set(options.pinned_turns) - set(options.excluded_turns) if options else set()
+        excluded = set(options.excluded_turns) if options else set()
+        pinned = set(options.pinned_turns) - excluded if options else set()
         if pinned:
             # 用下一条用户消息划定整轮边界，固定消息也受当前会话、清空点和请求时间限制。
             pinned_rows = conn.execute(
@@ -208,6 +219,30 @@ def agent_history(
             pinned_ids = {row["id"] for row in pinned_rows}
             rows = sorted([*pinned_rows, *(row for row in rows if row["id"] not in pinned_ids)],
                           key=lambda row: row["id"], reverse=True)
+        # 先选择关联轮次，再解析文件，避免普通聊天也读取历史附件。
+        groups = {row['id']: [r for r in json.loads(row['payload_json'])['attachments']
+                              if r.get('kind', 'document') == 'document' and r.get('id')]
+                  for row in reversed(rows) if row['role'] == 'user' and row['id'] not in excluded
+                  and '"attachments"' in (row['payload_json'] or '')}
+        selected = set(pinned)
+        omitted = set()
+        if groups:
+            from ..library.document_context import select_documents
+
+            current = conn.execute(
+                "SELECT content, payload_json FROM chat_messages WHERE conversation_id=? AND id=? AND role='user'",
+                (conversation_id, before_message_id),
+            ).fetchone()
+            intervening = [row["content"] for row in reversed(rows) if row["role"] == "user"
+                           and row["id"] > max(groups) and row["id"] not in excluded]
+            incoming = json.loads(current['payload_json'] or '{}').get('attachments', []) if current else []
+            wanted = select_documents(current['content'] if current else '继续', list(groups.values()), incoming, intervening)
+            for turn, refs in groups.items():
+                if turn in pinned:
+                    continue
+                if any(r['id'] in wanted for r in refs):
+                    selected.add(turn)
+                omitted.update(r['id'] for r in refs if r['id'] not in wanted)
     history: list[AgentMessage] = []
     if seed and seed["content"]:
         history.append(
@@ -220,7 +255,6 @@ def agent_history(
                 ),
             )
         )
-    excluded = set(options.excluded_turns) if options else set()
     # 旧摘要无法定位到单轮。排除历史时不重新引入其中的内容。
     excluded_files = frozenset(options.excluded_attachments) if options else frozenset()
     if not excluded and not excluded_files and settings["summary_enabled"] and conversation and conversation["summary"]:
@@ -238,7 +272,10 @@ def agent_history(
             skip = row["id"] in excluded
         if skip:
             continue
-        item = _history_message(row, conversation_id, excluded_files)
+        files = excluded_files if row['id'] in pinned else excluded_files.union(omitted)
+        item = _history_message(row, conversation_id, files) if row["id"] in selected else _history_turn(row)
+        if item.payload.get('document_attachment_ids'):
+            item.payload['selected_documents'] = True
         if pinned and row["id"] in pinned_ids:
             item.payload["pinned_history"] = True
         turns.append(item)
@@ -297,7 +334,7 @@ def attachment_context(
     summaries: list[dict[str, Any]] = []
     image_urls: list[str] = []
     requested_vision_ids = set(vision_attachment_ids)
-    document_budget = 12000
+    from ..library.document_context import attachment_document_context
     seen_ids: set[str] = set()
     for attachment_id in dict.fromkeys(attachment_ids):
         attachment = get_attachment(attachment_id)
@@ -327,14 +364,8 @@ def attachment_context(
                     status_code=422,
                     detail=f"附件“{attachment['original_filename']}”没有可用文本",
                 )
-            from ..library.document_context import attachment_document_context
-            preview, cards, targets, _ = attachment_document_context(conversation_id, [{"id": attachment_id}], max_characters=document_budget)
-            document_budget -= sum(len(card["excerpt"]) for card in cards)
-            blocks.append(preview)
-            if cards and len(text) <= 4000:
-                blocks.append(_evidence_context(cards))
-        else:
-            blocks.append(f"[图片材料：{attachment['original_filename']}，由模型直接查看]")
+        if attachment['kind'] == 'image':
+            blocks.append(f"[图片材料：{attachment_alias(attachment_id, 'image')}，由模型直接查看]")
         summaries.append(
             {
                 "id": attachment["id"],
@@ -347,12 +378,22 @@ def attachment_context(
                     else attachment.get("vision_status", "not_requested")
                 ),
                 "metadata": attachment.get("metadata", {}),
-                "evidence": cards if attachment["kind"] == "document" else [],
-                "source_revision": targets[0]["source_revision"] if attachment["kind"] == "document" and targets else None,
+                "evidence": [],
+                "source_revision": None,
             }
         )
     if requested_vision_ids.difference(seen_ids):
         raise HTTPException(status_code=422, detail="图片直传附件必须同时随消息发送")
+    documents = [s for s in summaries if s['kind'] == 'document']
+    if documents:
+        preview, cards, targets, _, _ = attachment_document_context(conversation_id, documents)
+        blocks.append(preview)
+        revisions = {t['attachment_id']: t['source_revision'] for t in targets}
+        for summary in documents:
+            summary['source_revision'] = revisions.get(summary['id'])
+            summary['evidence'] = [c for c in cards if c['attachment_id'] == summary['id']]
+        if len(documents) == 1 and cards and '[[cite:' not in preview:
+            blocks.append(_evidence_context(cards))
     return "\n\n".join(blocks), summaries, image_urls
 
 

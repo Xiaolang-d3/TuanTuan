@@ -64,6 +64,10 @@ export type AgentRunResult = {
   } | null;
   progress?: RunProgress;
   evidence?: import("./local-evidence").LocalEvidence[];
+  attachment_readings?: Array<{
+    attachment_id: string; source_revision: string; status: "full" | "partial" | "unavailable";
+    excerpt_count: number; page_count?: number; incomplete?: boolean;
+  }>;
   citations?: Array<{ citation_id: string; status: "verified" | "unverified" }>;
   image_generation_prompt?: string | null;
   assets?: ChatAttachment[];
@@ -117,6 +121,7 @@ export type ChatMessage = {
   content: string;
   created_at: string;
   payload?: {
+    skill_binding?: { id: string; auto_selected?: boolean };
     image_edit_pending?: boolean;
     image_proposal?: ChatImageProposal;
     agent?: AgentRunResult;
@@ -186,6 +191,7 @@ export type ChatRetryDraft = {
   runId?: string;
   runAcknowledged?: boolean;
   rewindMessageId?: number;
+  attachmentRetry?: { assistantId: number; skillId: string | null };
   progress?: RunProgress;
   reason?: "send_failed" | "interrupted";
 };
@@ -241,6 +247,8 @@ export type ChatContextOptions = {
 
 export type ChatWorkspaceProps = ResultServices & {
   readingScope?: string;
+  /** 仅在本地有草稿引用时，按会话重新校验附件。 */
+  onListDraftAttachments?: (id: number, signal: AbortSignal) => Promise<ChatAttachment[]>;
   revisions?: import("./AnswerVersions").RevisionActions;
   libraryReferences?: { id: number; title: string }[];
   loadReference?: (id: number) => Promise<string>;
@@ -309,7 +317,7 @@ export type ChatWorkspaceProps = ResultServices & {
   onRemoveConversation: (conversation: Conversation) => void;
   attachmentBusy: boolean;
   attachmentConfig: AttachmentConfig | null;
-  onUploadAttachment: (file: File) => Promise<ChatAttachment>;
+  onUploadAttachment: (file: File, signal?: AbortSignal, onParsing?: () => void) => Promise<ChatAttachment>;
   onEditGeneratedImage?: import("./ImageEditor").EditGeneratedImage;
   onLoadAttachment?: (attachment: ChatAttachment, signal?: AbortSignal) => Promise<{ file: Blob; parsedText?: string }>;
   onLoadAttachmentThumbnail?: (attachment: ChatAttachment, signal?: AbortSignal) => Promise<Blob>;

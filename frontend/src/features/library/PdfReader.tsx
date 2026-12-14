@@ -3,10 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import {
   getDocument,
   GlobalWorkerOptions,
+  TextLayer,
   type PDFDocumentProxy,
   type RenderTask
 } from "pdfjs-dist/legacy/build/pdf.mjs";
 import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
+import { excerptRange } from "../chat/local-evidence";
 import "./pdf-reader.css";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
@@ -35,7 +37,28 @@ class LocalBinaryDataFactory {
   }
 }
 
-export default function PdfReader({ bytes, title, initialPage = 1 }: { bytes: Uint8Array; title: string; initialPage?: number }) {
+// PDF.js 将一行拆成多个文本节点。按整页偏移截取交集，保留每个节点的原始排版。
+function markExcerpt(runs: HTMLElement[], excerpt: string) {
+  const range = excerptRange(runs.map(run => run.textContent).join(""), excerpt);
+  if (!range) return false;
+  let offset = 0;
+  for (const run of runs) {
+    const text = run.textContent || "";
+    const start = Math.max(0, range.start - offset);
+    const end = Math.min(text.length, range.end - offset);
+    offset += text.length;
+    if (start >= end) continue;
+    const mark = document.createElement("mark");
+    mark.textContent = text.slice(start, end);
+    run.replaceChildren(text.slice(0, start), mark, text.slice(end));
+  }
+  return true;
+}
+
+/** 显示 bytes 对应的 PDF，以 title 标注页面，仅在 initialPage 唯一匹配 excerpt 时高亮。 */
+export default function PdfReader({ bytes, title, initialPage = 1, excerpt }: { bytes: Uint8Array; title: string; initialPage?: number; excerpt?: string }) {
+  const layerHost = useRef<HTMLDivElement>(null);
+  const [location, setLocation] = useState("");
   const [document, setDocument] = useState<PDFDocumentProxy | null>(null);
   const [page, setPage] = useState(1),
     [zoom, setZoom] = useState(1),
@@ -78,14 +101,20 @@ export default function PdfReader({ bytes, title, initialPage = 1 }: { bytes: Ui
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
+    if (frame.current) frame.current.scrollTop = 0;
+  }, [page]);
+  useEffect(() => {
     if (!document || !width || !canvas.current) return;
     let active = true,
       task: RenderTask | undefined;
+    const host = layerHost.current;
+    let layer: TextLayer | undefined;
+    setLocation("");
     setRendering(true);
     setError("");
     void document
       .getPage(page)
-      .then((pdfPage) => {
+      .then(async (pdfPage) => {
         if (!active || !canvas.current) return;
         const natural = pdfPage.getViewport({ scale: 1 });
         const viewport = pdfPage.getViewport({ scale: (width / natural.width) * zoom });
@@ -100,7 +129,34 @@ export default function PdfReader({ bytes, title, initialPage = 1 }: { bytes: Ui
           viewport,
           transform: density === 1 ? undefined : [density, 0, 0, density, 0, 0]
         });
-        return task.promise;
+        await task.promise;
+        if (!active || !excerpt || !host) return;
+        if (initialPage < 1 || initialPage > document.numPages) {
+          setLocation("原文件中没有引用页，请核对提取文字。");
+          return;
+        }
+        if (page !== initialPage) return;
+        // 扫描件或文本层解析失败时保留画布，仅提示页码。
+        const fallback = `仅定位到第 ${page} 页，未能唯一匹配摘录。`;
+        try {
+          const textContentSource = await pdfPage.getTextContent();
+          if (!active) return;
+          const container = host.ownerDocument.createElement("div");
+          container.className = "fl-pdf-text";
+          container.style.setProperty("--total-scale-factor", String(viewport.scale * viewport.userUnit));
+          host.append(container);
+          layer = new TextLayer({ container, textContentSource, viewport });
+          await layer.render();
+          if (!active) return;
+          if (!markExcerpt(layer.textDivs, excerpt)) {
+            setLocation(fallback);
+            return;
+          }
+          setLocation(`已在第 ${page} 页高亮摘录。`);
+          container.querySelector("mark")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+        } catch {
+          if (active) setLocation(fallback);
+        }
       })
       .catch((reason) => {
         if (active && reason?.name !== "RenderingCancelledException") setError("这一页无法显示，可下载原文件查看。");
@@ -111,8 +167,10 @@ export default function PdfReader({ bytes, title, initialPage = 1 }: { bytes: Ui
     return () => {
       active = false;
       task?.cancel();
+      layer?.cancel();
+      host?.replaceChildren();
     };
-  }, [document, page, width, zoom]);
+  }, [document, page, width, zoom, initialPage, excerpt]);
   return (
     <div className="fl-pdf-reader">
       <nav className="fl-pdf-controls" aria-label="PDF 阅读控制">
@@ -155,7 +213,14 @@ export default function PdfReader({ bytes, title, initialPage = 1 }: { bytes: Ui
           <Plus size={16} />
         </button>
       </nav>
-      <div ref={frame} className="fl-pdf-pages">
+      {location && <p className="fl-pdf-location" role="status">{location}</p>}
+      <div ref={frame} className="fl-pdf-pages" role="region" aria-label="PDF 页面" tabIndex={0}
+        onKeyDown={event => {
+          if (!document || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          setPage(current => Math.max(1, Math.min(document.numPages, current + (event.key === "ArrowLeft" ? -1 : 1))));
+        }}>
         {error && (
           <p role="alert" className="fl-empty">
             {error}
@@ -166,7 +231,10 @@ export default function PdfReader({ bytes, title, initialPage = 1 }: { bytes: Ui
             正在显示 PDF…
           </p>
         )}
-        <canvas hidden={Boolean(error)} ref={canvas} role="img" aria-label={`${title}，第 ${page} 页`} />
+        <div className="fl-pdf-sheet" hidden={Boolean(error)}>
+          <canvas ref={canvas} role="img" aria-label={`${title}，第 ${page} 页`} />
+          <div ref={layerHost} aria-hidden="true" />
+        </div>
       </div>
     </div>
   );
