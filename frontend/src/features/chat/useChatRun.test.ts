@@ -708,6 +708,32 @@ describe("useChatRun rAF delta batching", () => {
     await act(async () => { emit("onStateSnapshotEvent", { event: { snapshot } }); finish(); });
   });
 
+  it("首字不等待上一帧思考，网络空档后的大段文字仍分帧展示", async () => {
+    const request = vi.fn<(callback: FrameRequestCallback) => number>().mockReturnValue(1);
+    vi.stubGlobal("requestAnimationFrame", request);
+    const { result, finish } = setup();
+    act(() => { void result.current.sendChatMessage("测试"); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+    act(() => {
+      emit("onReasoningMessageContentEvent", { event: { messageId: "reasoning:think", delta: "分析" }, reasoningMessageBuffer: "" });
+      request.mock.calls[0][0](16);
+      emit("onTextMessageContentEvent", { event: { delta: "答" } });
+      request.mock.calls[1][0](24);
+    });
+    expect(result.current.chatMessages[1].content).toBe("答");
+    const delta = "测试文本".repeat(150);
+    act(() => {
+      emit("onTextMessageContentEvent", { event: { delta } });
+      request.mock.calls[2][0](524);
+    });
+    const first = result.current.chatMessages[1].content;
+    expect(first.length).toBeGreaterThan(1);
+    expect(first.length).toBeLessThan(delta.length);
+    act(() => request.mock.calls[3][0](650));
+    expect(result.current.chatMessages[1].content).toBe("答" + delta);
+    await act(async () => { emit("onStateSnapshotEvent", { event: { snapshot } }); finish(); });
+  });
+
   it("publishes the full burst on the first frame with reduced motion", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true }));
     const request = vi.fn<(callback: FrameRequestCallback) => number>().mockReturnValue(1);

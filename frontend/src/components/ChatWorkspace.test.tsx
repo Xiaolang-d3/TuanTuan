@@ -2,6 +2,7 @@ import { createRef, type ComponentProps } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatWorkspace } from "./ChatWorkspace";
+import { createAssistantStream } from "../features/chat/assistantStream";
 import type { AgentRunResult, ChatMessage, ChatRetryDraft, ChatAttachment, ChatComposerDraft, ChatWorkspaceProps } from "../features/chat/types";
 import type { DocumentReviewService } from "../features/chat/document-review-service";
 import { ExtensionPreviewProvider } from "../features/extensions/ExtensionPreviewContext";
@@ -2363,6 +2364,23 @@ describe("ChatWorkspace", () => {
     await waitFor(() => expect(screen.getAllByRole("region", { name: "思考与执行过程" })).toHaveLength(1));
     expect(props.view.container.querySelectorAll(".message.assistant")).toHaveLength(1);
     expect(props.view.container.querySelector(".chat-composer .run-process")).not.toBeInTheDocument();
+  });
+
+  it("等待时忽略空白，首段正文出现后原位更新状态并保留已显示段落", () => {
+    const stream = createAssistantStream(-1, message.created_at);
+    renderChat([message, stream.message], { chatBusy: true });
+    act(() => stream.text.publish(" \n"));
+    const status = screen.getByRole("status");
+    const turn = status.closest(".message.assistant");
+    expect(turn).toHaveAttribute("data-response-phase", "waiting");
+    expect(screen.queryByRole("region", { name: "输出结果" })).not.toBeInTheDocument();
+    act(() => stream.text.publish("第一段"));
+    expect(screen.getByRole("status")).toBe(status);
+    expect(status).toHaveTextContent("正在回答");
+    expect(turn).toHaveAttribute("data-response-phase", "answering");
+    const paragraph = screen.getByText("第一段");
+    act(() => stream.text.publish("第一段\n\n第二段"));
+    expect(screen.getByText("第一段")).toBe(paragraph);
   });
 
   it("does not append a second placeholder after the terminal assistant arrives while busy clears", () => {

@@ -76,7 +76,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
   const pendingReasoningRef = useRef(new Map<string, { round: number; message: string }>());
   const rafIdRef = useRef<number | null>(null);
   const activeStream = useRef<ReturnType<typeof createAssistantStream> | null>(null);
-  const lastFrame = useRef<number | null>(null);
+  const lastFrame = useRef<{ time: number; backlog: boolean } | null>(null);
 
   function flushPendingDeltas(apply = false, frameTime?: number) {
     if (rafIdRef.current !== null) {
@@ -91,14 +91,16 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       return;
     }
     const pending = pendingTextDeltaRef.current;
-    // 以约 96ms 为追赶窗口，慢帧一次消费更多积压，快速帧合并小片段。
-    const elapsed = frameTime === undefined || lastFrame.current === null ? 16 : frameTime - lastFrame.current;
+    // 首段正文不受上一帧思考进度的节流影响。仅在仍有积压时按慢帧追赶，排除网络空档。
+    const previous = lastFrame.current;
+    const elapsed = frameTime === undefined || !previous ? 16 : frameTime - previous.time;
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    if (frameTime !== undefined && !reduced && elapsed < 14 && pending.length < 1024) return;
-    const end = Math.max(48, Math.ceil(pending.length * elapsed / 96));
+    if (!reduced && elapsed < 14 && pending.length < 1024 && (!pending || stream.text.get().trimStart())) return;
+    const budget = previous?.backlog ? elapsed : Math.min(16, elapsed);
+    const end = Math.max(48, Math.ceil(pending.length * budget / 96));
     const count = frameTime === undefined || reduced ? pending.length
       : end + (/[\uD800-\uDBFF]/.test(pending[end - 1]) ? 1 : 0);
-    lastFrame.current = frameTime ?? null;
+    lastFrame.current = frameTime === undefined ? null : { time: frameTime, backlog: pending.length > count };
     pendingTextDeltaRef.current = pending.slice(count);
     if (pending) stream.text.publish(stream.text.get() + pending.slice(0, count));
     let agent = stream.agent.get();

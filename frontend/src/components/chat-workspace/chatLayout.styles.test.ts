@@ -49,10 +49,23 @@ describe("mobile composer", () => {
 });
 
 describe("conversation reading layout", () => {
-  it("keeps the reading column aligned and spaces adjacent paragraphs", () => {
-    expect(rule(chat, ".assistant-page .chat-workspace.is-page.has-history")).toContain("--chat-column: 46rem");
+  it("aligns the 800px reading column and preserves default paragraph spacing", () => {
+    expect(rule(chat, ".assistant-page .chat-workspace.is-page.has-history")).toContain("--chat-column: 800px");
     expect(rule(chat, ".chat-workspace.is-page .chat-thread-content")).toContain("max-width: var(--chat-column)");
-    expect(rule(chat, ".chat-workspace.is-page .message-markdown > p + p")).toContain("margin-block-start: .9em");
+    expect(chat).not.toContain(".chat-workspace.is-page .message-markdown > p + p");
+  });
+
+  it("keeps suggestions quiet until interaction and preserves touch targets", () => {
+    expect(rule(chat, ".chat-workspace .chat-followups .followup-action")).toContain("background: transparent");
+    expect(rule(chat, ".chat-workspace .chat-followups .followup-action:is(:hover,:focus-visible,:active)")).toContain("var(--reading-soft");
+    expect(chat).toContain(".chat-workspace .chat-followups .followup-action { min-height: 44px; }");
+  });
+
+  it("animates outgoing messages without replaying history or changing the scroll area", () => {
+    const motion = chat.slice(chat.indexOf("@media (prefers-reduced-motion: no-preference)"));
+    expect(rule(motion, '.chat-workspace .chat-thread .message.user[data-message-id^="-"]')).toContain("animation: message-arrival");
+    expect(chat).not.toContain(".message.is-latest { animation: message-arrival");
+    expect(rule(chat, ".chat-workspace.is-page.has-history .chat-thread-surface::after")).toContain("pointer-events: none");
   });
 
   it("contains wide content in the existing code and table scroll areas", () => {

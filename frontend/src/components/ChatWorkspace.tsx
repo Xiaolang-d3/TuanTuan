@@ -20,6 +20,7 @@ import { ResultDialog } from "../features/chat/ResultDialog";
 import { ResultActionsContext } from "../features/chat/result-types";
 import type { AgentRunResult, AttachmentTransferActions, ChatAttachment, ChatClarification, ChatClarificationOption, ChatMessage, ChatWorkspaceProps } from "../features/chat/types";
 import { PresentationChat } from "../features/extensions/PresentationChat";
+import { ChatActionHints } from "./chat-workspace/ChatActionHints";
 import { ChatComposer } from "./chat-workspace/ChatComposer";
 import { ChatComposerStatus } from "./chat-workspace/ChatComposerStatus";
 import { ChatShortcutHelpDialog } from "./chat-workspace/ChatShortcutHelpDialog";
@@ -77,6 +78,7 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
   const { pendingAttachments, previewUrls, localFiles, removingAttachmentId } = attachments;
   const attachmentBusy = props.attachmentBusy || attachments.restoringDraft || Boolean(removingAttachmentId);
   const conversationId = props.currentConversationId;
+  const workspaceRef = useRef<HTMLElement>(null);
   const scope = JSON.stringify([props.readingScope, conversationId]);
   const enabled = props.density === "page" && !!conversationId;
   const [commands, setCommands] = useState(false);
@@ -314,7 +316,8 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
   ) : null;
 
   return (
-    <section data-spacing={dense ? "compact" : "comfortable"} data-input-state={clarification ? "waiting" : props.chatBusy ? "busy" : "idle"} className={`chat-workspace ${props.density === "dock" ? "is-dock" : "is-page"} ${props.creationComposer ? "is-creation-chat" : ""} ${props.focused ? "is-focused" : ""} ${hasConversationContent ? "has-history" : "is-empty"} ${props.chatBusy ? "is-running" : ""} ${researchPanelOpen ? "has-research-panel" : ""}`}>
+    <section ref={workspaceRef} data-spacing={dense ? "compact" : "comfortable"} data-input-state={clarification ? "waiting" : props.chatBusy ? "busy" : "idle"} className={`chat-workspace ${props.density === "dock" ? "is-dock" : "is-page"} ${props.creationComposer ? "is-creation-chat" : ""} ${props.focused ? "is-focused" : ""} ${hasConversationContent ? "has-history" : "is-empty"} ${props.chatBusy ? "is-running" : ""} ${researchPanelOpen ? "has-research-panel" : ""}`}>
+      <ChatActionHints key={conversationId} root={workspaceRef} />
       <ResearchPanelActionsContext.Provider value={researchPanelActions}>
       <RevisionContext.Provider value={props.chatBusy ? undefined : props.revisions}>
       <ReadingScope.Provider value={scope}>

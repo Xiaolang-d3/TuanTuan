@@ -440,7 +440,7 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
   const activeTitle = stopping ? "正在停止" : isAnalyzing ? "正在分析" : isPlanning ? "正在规划"
     : planStep?.title || (liveEntry?.tool === "ask_user" ? "等待确认" : agent?.progress?.message)
       || (liveEntry && !["agent_run_state", "model_provider", "agent_tool"].includes(liveEntry.tool) ? liveEntry.text : undefined)
-      || (entries.length ? "正在处理" : "正在分析");
+      || (entries.length ? "正在处理" : content.trim() ? "正在回答" : "正在分析");
   const timeline = entries.flatMap(entry => {
     if (entry.event.data?.uncertain_previous_execution === true) return [{ ...entry, text: "已阻止重复写入" }];
     if (["agent_thinking", "model_provider", "agent_tool", "agent_loop_guard"].includes(entry.tool)
@@ -991,6 +991,7 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
   const failed = source.payload?.agent?.status === "failed";
   const streamingAnswer = agent?.events.some(event => event.tool_name === "agent_run_state" && event.data?.streaming_answer === true);
   const draftPending = isActiveAssistant && !streamingAnswer && planStepsFromAgent(agent, true).length > 0;
+  const showAnswer = !draftPending && Boolean(resultContent.trim());
   const assets = source.payload?.agent?.assets ?? [];
   const presentation = agent?.events.some(event => event.tool_name === "create_presentation" && event.status === "done");
   const imagePending = isImagePending(agent, isActiveAssistant, stopping);
@@ -1048,6 +1049,7 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
       data-message-id={source.id}
       data-turn-date={source.created_at}
       data-stage={agent?.plan?.route}
+      data-response-phase={source.role === "assistant" && isActiveAssistant ? showAnswer ? "answering" : "waiting" : undefined}
       data-turn-kind={assets.length || proposal ? "图片" : presentation ? "演示文稿" : attachments.length ? "附件" : undefined}
       className={`message ${source.role}${state.isLast ? " is-latest" : ""}`}
       tabIndex={-1}
@@ -1059,11 +1061,11 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
         {source.role === "assistant" ? (
           <>
             <RunProcess agent={agent} streaming={isActiveAssistant} stopping={stopping && isActiveAssistant}
-              content={resultContent} imageDeliveryPending={imageDeliveryPending}
+              content={draftPending ? "" : resultContent} imageDeliveryPending={imageDeliveryPending}
               imageDurationMs={proposal ? currentProposal?.durationMs ?? null : undefined} />
             {agent?.attachment_readings?.length ? <AttachmentReadings readings={agent.attachment_readings} evidence={localEvidence} /> : null}
             {imagePending ? <section className="message-image-output" aria-label="输出结果">{resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}<ImageGenerationProgress /></section> : assets.length ? <section className="message-image-output" aria-label="输出结果">{blocks.length ? blocks.map((block, index) => block.type === "image" ? imageBlock(block.asset_id) : <MarkdownContent key={`text-${index}`} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{block.text}</MarkdownContent>) : resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}{assets.filter(asset => !seenAssets.has(asset.id)).map(asset => imageBlock(asset.id))}</section> : <>
-              {resultContent && !draftPending ? <section className="message-result message-dialog" aria-label="输出结果"><MarkdownContent shopping={shopping} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent></section> : null}
+              {showAnswer ? <section className="message-result message-dialog" aria-label="输出结果"><MarkdownContent shopping={shopping} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent></section> : null}
             </>}
             {webAnswer && (
               <WebAnswerLinks links={answerLinks} partial={partialWebAnswer} last={state.isLast} onOpen={openResearch} />

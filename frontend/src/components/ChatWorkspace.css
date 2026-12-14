@@ -227,10 +227,11 @@
   visibility: visible;
   pointer-events: none;
   transform: none;
-  transition: opacity .14s ease;
+  transition: opacity .15s ease 80ms;
 }
 
 .chat-workspace .chat-thread .message:is(.is-latest, :hover, :focus-within) .message-actions {
+  transition-delay: 0s;
   opacity: 1;
   pointer-events: auto;
 }
@@ -1809,8 +1810,9 @@
 .assistant-page .chat-workspace.has-history .message-markdown { line-height: 1.65; }
 .assistant-page .chat-workspace.has-history .message-markdown p { margin-block: .5em; }
 .assistant-page .chat-workspace.has-history .message-markdown :is(ul, ol) { margin-block: .5em; }
-.assistant-page .chat-workspace.has-history .message-markdown li { margin-block: .2em; line-height: 1.65; }
-.assistant-page .chat-workspace.has-history .message-markdown :is(h1, h2, h3) { margin-block: 1.05em .45em; }
+.assistant-page .chat-workspace.has-history .message-markdown li { margin-block: .3em; line-height: 1.65; }
+.assistant-page .chat-workspace.has-history .message-markdown li > p { margin-block: .25em; }
+.assistant-page .chat-workspace.has-history .message-markdown :is(h1, h2, h3) { margin-block: 1.15em .4em; }
 .assistant-page .chat-workspace.has-history .message-markdown > :first-child { margin-top: 0; }
 .assistant-page .chat-workspace.has-history .message-markdown > :last-child { margin-bottom: 0; }
 .assistant-page .chat-workspace.has-history .run-process { margin-bottom: 6px; }
