@@ -175,6 +175,160 @@ class ChatStreamingApiTest(unittest.TestCase):
         self.with_runtime(Runtime(), lambda: self.run_ag_ui(cid, "继续核对", "context-4", forwarded={"contextOptions": options}))
         self.assertIn("较早" * 200, [item.content for item in seen[-1]["history"]])
 
+    def test_context_preview_matches_next_history_without_writing(self) -> None:
+        from app.chat.contracts import ContextOptions
+        from app.chat.service import agent_history
+
+        cid = create_conversation("压缩预览")["id"]
+        hidden = save_chat_message("user", "去掉这个问题", conversation_id=cid)
+        save_chat_message("assistant", "去掉这条回答" * 40, conversation_id=cid)
+        pinned = save_chat_message("user", "保留" * 130, conversation_id=cid)
+        save_chat_message("assistant", "固定回答" * 60, conversation_id=cid)
+        question = save_chat_message("user", "问题" * 100, conversation_id=cid)
+        answer = save_chat_message("assistant", "回答" * 120, conversation_id=cid)
+        save_chat_message("user", "最近" * 110, conversation_id=cid)
+        with db.connect() as conn:
+            conn.execute("UPDATE conversations SET summary='去掉旧摘要' WHERE id=?", (cid,))
+        original = self.client.get(f"/chat/messages?conversation_id={cid}").json()
+        options = ContextOptions(excluded_turns=[hidden["id"]], pinned_turns=[hidden["id"], pinned["id"]])
+        response = self.client.post("/chat/context/preview", json={
+            "conversation_id": cid, "context_options": options.model_dump(),
+        })
+        self.assertEqual(response.status_code, 200)
+        preview = response.json()
+        self.assertEqual(self.client.get(f"/chat/messages?conversation_id={cid}").json(), original)
+        self.assertNotIn("去掉", response.text)
+        self.assertIn("用户目标：最近", preview["summary"])
+        self.assertIn("Agent结论：固定回答", preview["summary"])
+        self.assertEqual(preview["changes"], [
+            {"message_id": row["id"], "role": row["role"], "before": row["content"],
+             "after": row["content"][:180] + "…（已压缩）"} for row in (question, answer)
+        ])
+        current = save_chat_message("user", "继续", conversation_id=cid)
+        for compact, key in [(False, "before_chars"), (True, "after_chars")]:
+            options.compact = compact
+            history = agent_history(cid, current["id"], options=options)
+            self.assertEqual(preview[key], sum(len(item.content) for item in history))
+
+    def test_context_preview_counts_selected_documents_without_copying_them_into_summary(self) -> None:
+        cid = create_conversation("文档预览")["id"]
+        uploaded = self.client.post("/attachments", data={"conversation_id": str(cid), "kind": "document"},
+                                    files={"file": ("source.txt", "仅附件可见".encode(), "text/plain")}).json()
+        attachment = self.client.post(f"/attachments/{uploaded['id']}/parse").json()
+        question = save_chat_message("user", "看附件", {"attachments": [{"id": attachment["id"]}]}, cid)
+        save_chat_message("user", "继续", conversation_id=cid)
+        payload = {"conversation_id": cid, "context_options": {"compact": True}, "content": "继续看附件"}
+        preview = self.client.post("/chat/context/preview", json=payload).json()
+        self.assertEqual(preview["changes"], [])
+        self.assertGreater(preview["after_chars"], len(question["content"] + "继续"))
+        self.assertEqual(preview["summary"], "用户目标：看附件\n用户目标：继续")
+        draft = self.client.post("/attachments", data={"conversation_id": str(cid), "kind": "document"},
+                                 files={"file": ("new.txt", b"new", "text/plain")}).json()
+        for override in [{"content": "忽略附件"}, {"context_options": {"excluded_attachments": [attachment["id"]]}},
+                         {"attachment_ids": [draft["id"]], "content": "分析新材料"}]:
+            result = self.client.post("/chat/context/preview", json={**payload, **override}).json()
+            self.assertEqual(result["after_chars"], len(question["content"] + "继续"))
+
+    def test_context_preview_limits_summary_to_complete_recent_lines(self) -> None:
+        cid = create_conversation("长摘要")["id"]
+        pinned = save_chat_message("user", "固定" * 120, conversation_id=cid)
+        save_chat_message("assistant", "固定回复" * 60, conversation_id=cid)
+        for index in range(12):
+            save_chat_message("user", f"问题{index} " + "字" * 180, conversation_id=cid)
+        payload = {"conversation_id": cid, "context_options": {"pinned_turns": [pinned["id"]]}}
+        preview = self.client.post("/chat/context/preview", json=payload).json()
+        self.assertLessEqual(len(preview["summary"]), 2400)
+        self.assertTrue(preview["summary"].startswith("用户目标："))
+        self.assertIn("问题11 ", preview["summary"])
+        self.assertEqual(len(preview["changes"]), 11)
+        with patch("app.chat.service.get_agent_settings", return_value={"conversation_memory_enabled": False}):
+            disabled = self.client.post("/chat/context/preview", json=payload)
+        self.assertEqual(disabled.json(), {**disabled.json(), "before_chars": 0, "after_chars": 0, "changes": [], "summary": ""})
+        self.assertIn("已关闭", str(disabled.json()["warnings"]))
+
+    def test_excluded_reply_at_window_edge_does_not_join_older_pin(self):
+        from app.chat.contracts import ContextOptions
+        from app.chat.service import agent_history
+
+        cid = create_conversation("窗口边界")["id"]
+        pin = save_chat_message("user", "固定", conversation_id=cid)
+        save_chat_message("assistant", "固定的回答", conversation_id=cid)
+        hidden = save_chat_message("user", "排除", conversation_id=cid)
+        save_chat_message("assistant", "不能带入的回答", conversation_id=cid)
+        save_chat_message("user", "最近一轮", conversation_id=cid)
+        options = ContextOptions(pinned_turns=[pin["id"]], excluded_turns=[hidden["id"]])
+        settings = {"conversation_memory_enabled": True, "context_message_limit": 2, "summary_enabled": False}
+        with patch("app.chat.service.get_agent_settings", return_value=settings):
+            preview = self.client.post("/chat/context/preview", json={
+                "conversation_id": cid, "context_options": options.model_dump(),
+            }).json()
+            current = save_chat_message("user", "继续", conversation_id=cid)
+            history = agent_history(cid, current["id"], options=options)
+        self.assertEqual([m.content for m in history], ["固定", "固定的回答", "最近一轮"])
+        self.assertNotIn("不能带入", preview["summary"])
+        self.assertEqual(preview["before_chars"], sum(len(m.content) for m in history))
+
+    def test_snapshot_includes_boundary_without_restoring_later_messages(self):
+        from app.chat.contracts import ContextOptions
+        from app.chat.service import agent_history
+
+        cid = create_conversation("任务节点")["id"]
+        save_chat_message("user", "原始需求", conversation_id=cid)
+        node = save_chat_message("assistant", "第一版", conversation_id=cid)
+        later = save_chat_message("user", "后来的修改", conversation_id=cid)
+        options = ContextOptions(history_until=node["id"], snapshot_summary="节点备注", pinned_turns=[later["id"]])
+        with db.connect() as conn:
+            conn.execute("UPDATE conversations SET summary='未来摘要' WHERE id=?", (cid,))
+        current = save_chat_message("user", "继续", conversation_id=cid)
+        history = agent_history(cid, current["id"], options=options)
+        self.assertEqual([m.role for m in history], ["assistant", "user", "assistant"])
+        self.assertEqual([m.content for m in history[1:]], ["原始需求", "第一版"])
+        self.assertIn("节点备注", history[0].content)
+        self.assertNotIn("未来摘要", str(history))
+        payload = {"conversation_id": cid, "context_options": options.model_dump(), "content": "继续"}
+        preview = self.client.post("/chat/context/preview", json=payload).json()
+        self.assertEqual(preview["before_chars"], sum(len(m.content) for m in history))
+        self.assertNotIn("后来的修改", str(preview))
+        self.assertGreater(preview["estimated_tokens"], 0)
+        self.assertTrue(preview["warnings"])
+        self.client.post(f"/conversations/{cid}/context/reset")
+        cleared = self.client.post("/chat/context/preview", json=payload).json()
+        self.assertEqual(cleared["before_chars"], 0)
+        self.assertTrue(cleared["warnings"])
+
+    def test_auto_preview_agrees_with_execution_and_keeps_pinned_and_latest(self):
+        from app.chat.contracts import ContextOptions
+        from app.chat.service import agent_history
+
+        cid = create_conversation("自动精简")["id"]
+        keep = save_chat_message("user", "固定", conversation_id=cid)
+        save_chat_message("user", "无关内容" * 500, conversation_id=cid)
+        save_chat_message("assistant", "旧回答", conversation_id=cid)
+        save_chat_message("user", "最近的问题", conversation_id=cid)
+        options = ContextOptions(auto_compact=True, pinned_turns=[keep["id"]])
+        payload = {"conversation_id": cid, "context_options": options.model_dump(), "content": "继续写报告"}
+        with patch("app.chat.service.resolve_limit", return_value=100):
+            preview = self.client.post("/chat/context/preview", json=payload).json()
+            current = save_chat_message("user", payload["content"], conversation_id=cid)
+            history = agent_history(cid, current["id"], options=options)
+        self.assertEqual([m.content for m in history], ["固定", "最近的问题"])
+        self.assertEqual(preview["before_chars"], sum(len(m.content) for m in history))
+        self.assertEqual(preview["context_limit"], 100)
+        self.assertTrue(any(not i["included"] and "自动" in i["reason"] for i in preview["items"]))
+
+    def test_context_preview_respects_cutoff_and_validates_inputs(self) -> None:
+        cid = create_conversation("预览边界")["id"]
+        old = save_chat_message("user", "清空前", conversation_id=cid)
+        self.client.post(f"/conversations/{cid}/context/reset")
+        payload = {"conversation_id": cid, "context_options": {"pinned_turns": [old["id"]]}}
+        result = self.client.post("/chat/context/preview", json=payload)
+        self.assertEqual(result.json(), {**result.json(), "before_chars": 0, "after_chars": 0, "changes": [], "summary": ""})
+        self.assertTrue(result.json()["warnings"])
+        missing = self.client.post("/chat/context/preview", json={**payload, "conversation_id": cid + 999})
+        self.assertEqual(missing.status_code, 404)
+        invalid = self.client.post("/chat/context/preview", json={**payload, "context_options": {"compact": "true"}})
+        self.assertEqual(invalid.status_code, 422)
+
     def test_history_skips_only_the_excluded_document(self) -> None:
         from unittest.mock import patch
         from app.chat.service import _history_message

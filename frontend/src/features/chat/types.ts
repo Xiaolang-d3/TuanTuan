@@ -61,6 +61,8 @@ export type AgentRunResult = {
     context_limit: number | null;
     history_count: number;
     memory_ids: number[];
+    /** 请求中可分类的文本字符数，不能直接换算为模型上报的 Token。 */
+    breakdown?: Record<string, number> | null;
   } | null;
   progress?: RunProgress;
   evidence?: import("./local-evidence").LocalEvidence[];
@@ -191,7 +193,7 @@ export type ChatRetryDraft = {
   runId?: string;
   runAcknowledged?: boolean;
   rewindMessageId?: number;
-  attachmentRetry?: { assistantId: number; skillId: string | null };
+  attachmentRetry?: { assistantId: number; skillId: string | null; compact?: boolean };
   progress?: RunProgress;
   reason?: "send_failed" | "interrupted";
 };
@@ -235,8 +237,39 @@ export type ServiceModelCatalog = {
   discoveredAt?: string;
 };
 
+/** 下轮引用的定位信息，由后端重新确认访问范围及正文。 */
+export type ContextReference = {
+  kind: "web" | "document" | "turn";
+  conversation_id: number;
+  message_id: number;
+  source_id: string;
+};
+
+/** 按当前选择组装历史，对比压缩效果并返回可编辑的摘要草稿。 */
+export type ContextPreview = {
+  before_chars: number;
+  after_chars: number;
+  changes: { message_id: number; role: "user" | "assistant"; before: string; after: string }[];
+  summary: string;
+  estimated_tokens?: number;
+  context_limit?: number | null;
+  items?: { kind: "history" | "memory" | "attachment" | "reference" | "summary"; label: string; included: boolean; reason: string }[];
+  suggestions?: { kind: "topic" | "conflict"; reason: string; turn_ids: number[]; memory_ids: number[] }[];
+  warnings?: string[];
+};
+
+/** 服务端分别限制每类上下文排除列表的长度。 */
+export const contextExcludeLimit = 500;
+
 /** 按会话管理发送给本地内核的历史和记忆偏好。 */
 export type ChatContextOptions = {
+  /** 已合并进排除列表，服务端接收本轮后从偏好中移除。 */
+  once?: { turn_ids: number[]; memory_ids: number[] };
+  auto_compact?: boolean;
+  retry_compact?: boolean;
+  history_until?: number | null;
+  snapshot_summary?: string;
+  references?: ContextReference[];
   pause_memory: boolean;
   compact: boolean;
   pinned_turns?: number[];
@@ -255,6 +288,12 @@ export type ChatWorkspaceProps = ResultServices & {
   otherConversations?: { id: number; title: string }[];
   contextOptions?: ChatContextOptions;
   onContextChange?: (options: ChatContextOptions) => void;
+  contextPreferences?: ReturnType<typeof import("./useContextPreferences").useContextPreferences>;
+  onRetryCompact?: (question: ChatMessage, assistantId: number) => Promise<void>;
+  onEditMemory?: (id: number, summary: string) => Promise<void>;
+  onDeleteMemory?: (id: number) => Promise<void>;
+  onPreviewContext?: (options: ChatContextOptions, content: string, attachments: string[], vision?: string[], signal?: AbortSignal) => Promise<ContextPreview>;
+  onStartFromSummary?: (draft: string) => Promise<boolean>;
   onLoadMemory?: () => Promise<import("../../types").MemoryOverview>;
   /** 渲染共享工作区工具，可指定打开包含当前对话操作的搜索面板。 */
   renderWorkspaceActions?: (openSearch?: () => void) => ReactNode;

@@ -3009,13 +3009,29 @@ it("切换会话后清除上一条回答的阅读视图和追问", async () => {
   expect(await screen.findByText("其他回答")).toBeVisible();
 });
 
+it("已有上下文偏好时，清空草稿后圆环仍显示上次实测", async () => {
+  const agent: AgentRunResult = { status: "done", events: [], rounds: 1, provider: "test", platform: "test",
+    answer_context: { input_tokens: 900, context_limit: 1000, history_count: 2, memory_ids: [] } };
+  const chat = renderChat([message, { ...assistantMessage("回答"), payload: { agent } }]);
+  chat.view.rerender(<ChatWorkspace {...chat}
+    contextOptions={{ compact: true, pause_memory: false, excluded_turns: [], excluded_attachments: [] }}
+    onPreviewContext={async () => ({ estimated_tokens: 230, context_limit: 1000, before_chars: 0, after_chars: 0, changes: [], summary: "" })} />);
+  const input = screen.getByLabelText("输入消息");
+  const ring = screen.getByLabelText("查看回答上下文");
+  fireEvent.change(input, { target: { value: "继续" } });
+  await waitFor(() => expect(ring).toHaveAccessibleDescription("下轮预估 23%"));
+  fireEvent.change(input, { target: { value: "" } });
+  expect(ring).toHaveAccessibleDescription("已用 90%");
+});
+
 it("未上报用量时不推算占比，也不展示不完整的建议", async () => {
   const agent: AgentRunResult = { status: "done", events: [], rounds: 1, provider: "test", platform: "test" };
   renderChat([message, { ...assistantMessage('正文\n\n~~~choices\n{"title":"接下来可以","items":[\n~~~'), payload: { agent } }]);
   expect(screen.queryByText("暂时无法显示快捷选项")).toBeNull();
   fireEvent.click(screen.getByLabelText("查看回答上下文"));
   const panel = await screen.findByRole("dialog", { name: "回答上下文" });
-  expect(panel).toHaveTextContent("未知 / 上限未知");
+  expect(panel).toHaveTextContent("未记录输入用量");
+  expect(screen.queryByRole("progressbar", { name: "上下文占用" })).toBeNull();
   expect(panel).not.toHaveTextContent("%");
 });
 

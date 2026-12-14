@@ -185,7 +185,7 @@ for (const width of [1280, 390]) {
     await expect(page.getByText("无关记忆")).toHaveCount(0);
     await page.getByText("暂停此条").click();
     await expect(page.getByText("恢复使用")).toBeVisible();
-    await page.getByText("管理上下文").click();
+    await page.getByRole("tab", { name: "管理", exact: true }).click();
     await page.getByRole("button", { name: "固定", exact: true }).first().click();
     await expect(page.getByRole("button", { name: "已固定" })).toBeVisible();
     await page.getByLabel("压缩历史", { exact: true }).check();

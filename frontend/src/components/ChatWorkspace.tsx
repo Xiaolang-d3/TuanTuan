@@ -68,7 +68,7 @@ export function clarificationFromAgent(run?: AgentRunResult): ChatClarification 
 type ChatWorkspaceContentProps = ChatWorkspaceProps & {
   attachments: Pick<ReturnType<typeof useConversationAttachments>,
     "pendingAttachments" | "previewUrls" | "localFiles" | "restoringDraft" | "draftRecovery" | "removingAttachmentId"
-    | "removePendingAttachment" | "clearSubmittedAttachments"
+    | "removePendingAttachment" | "clearSubmittedAttachments" | "visionAttachmentIds"
   >;
   attachmentInput: ReturnType<typeof useComposerAttachments>;
   webSearchActive: boolean;
@@ -419,6 +419,7 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
           attachmentInput={attachmentInput}
           quickPresentation={quickPresentation}
           pendingAttachments={pendingAttachments}
+          visionAttachmentIds={attachments.visionAttachmentIds}
           attachmentBusy={attachmentBusy}
           restoringDraft={attachments.restoringDraft}
           removingAttachmentId={removingAttachmentId}
@@ -430,7 +431,13 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
           hasClarification={Boolean(clarification)}
           webSearchActive={webSearchActive}
           modelFeedback={hasConversationContent ? null : modelFeedback}
-          notices={<>{attachments.draftRecovery}<ChatComposerStatus {...props} clarification={clarification} webSearchActive={webSearchActive} /></>}
+          notices={<>{attachments.draftRecovery}<ChatComposerStatus {...props} clarification={clarification} webSearchActive={webSearchActive}
+            onRefineQuestion={(text, reselect) => {
+              const current = getText();
+              if (current !== text && !current.endsWith(`\n${text}`)) setText(current ? `${current}\n${text}` : text);
+              props.chatInputRef.current?.focus();
+              if (reselect) attachmentInput.attachmentInputRef.current?.click();
+            }} /></>}
           onOpenThreadSearch={() => setThreadSearchOpen((open) => !open)}
           onOpenShortcuts={() => setShortcutHelpOpen(true)}
           attachmentPreview={expandedPreview ? (

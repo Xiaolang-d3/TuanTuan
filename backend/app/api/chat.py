@@ -9,12 +9,13 @@ from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse, FileResponse, Response
 from pydantic import ValidationError
 from .dependencies import require_conversation
-from ..chat.contracts import ChatMessageIn, RestoreChatMessagesIn
+from ..chat.contracts import ChatMessageIn, ContextPreview, ContextPreviewIn, RestoreChatMessagesIn
 from ..chat.conversations import end_active_task, reset_conversation_kernel_state
 from ..db import connect, json_dump, row_to_dict, rows_to_dicts
 from ..agent.snapshots import clear_run_snapshot
 from ..chat.service import (
     default_conversation_id as _default_conversation_id,
+    preview_context,
     refresh_conversation_summary as _refresh_conversation_summary,
 )
 from fastapi import APIRouter
@@ -83,6 +84,13 @@ def chat_message_save(message_id: int, payload: SaveArtifactIn) -> dict[str, Any
         raise HTTPException(status_code=code, detail=str(exc)) from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail="本地文件保存失败，请检查磁盘空间后重试") from exc
+
+
+@router.post("/chat/context/preview")
+def chat_context_preview(payload: ContextPreviewIn) -> ContextPreview:
+    """比较指定对话启用压缩前后的历史，找不到对话时返回 404。"""
+    require_conversation(payload.conversation_id)
+    return preview_context(payload)
 
 
 @router.get("/chat/messages")

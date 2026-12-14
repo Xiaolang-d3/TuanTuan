@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Body, HTTPException
 
 from ..agent.memory import service as memory_service
 from ..agent.memory.service import MemoryLimitError
@@ -49,6 +49,21 @@ def memory_items_post(payload: MemoryItemIn) -> dict[str, Any]:
         item = memory_service.add_memory_item(payload.kind, payload.summary)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _public_item(item)
+
+
+@router.patch("/items/{item_id}")
+def memory_items_patch(
+    item_id: int,
+    summary: str = Body(embed=True, min_length=1, max_length=memory_service.MAX_MEMORY_SUMMARY_CHARS),
+) -> dict[str, object]:
+    """按编号修改当前工作区的记忆并返回脱敏条目，空白内容报 400，条目不存在报 404。"""
+    try:
+        item = memory_service.update_memory_item(item_id, summary=summary)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if item is None:
+        raise HTTPException(status_code=404, detail="记忆不存在")
     return _public_item(item)
 
 

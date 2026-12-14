@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from copy import deepcopy
 from typing import Any, Callable, Literal
 
@@ -201,13 +202,23 @@ def bind_text_model(connection: dict[str, Any], *, catalog: dict[str, Any], reso
     return result
 
 
-def bind_vision_model(connection: dict[str, Any], *, catalog: dict[str, Any], resolve: Callable, profile_id: str | None = None) -> dict[str, Any]:
+def select_vision_profile(catalog: dict, profile_id: str | None, executor_id: str | None) -> dict:
+    """按显式选择、视觉默认和执行档案的顺序返回看图候选及可用性。"""
     from ..models.selection import select_model_for_purpose
 
+    if profile_id:
+        selected = select_model_for_purpose(catalog, "vision", profile_id)
+        if selected["eligible"]:
+            return selected
+    return select_model_for_purpose(
+        catalog, "vision", catalog.get("purpose_defaults", {}).get("vision"), preferred_profile_id=executor_id,
+    )
+
+
+def bind_vision_model(connection: dict[str, Any], *, catalog: dict[str, Any], resolve: Callable, profile_id: str | None = None) -> dict[str, Any]:
+    """为执行阶段绑定可用的看图候选，指定的默认模型不可用时抛出 ValueError。"""
     default_id = catalog.get("purpose_defaults", {}).get("vision")
-    selected = select_model_for_purpose(catalog, "vision", profile_id) if profile_id else None
-    if not selected or not selected["eligible"]:
-        selected = select_model_for_purpose(catalog, "vision", default_id, preferred_profile_id=connection.get("profile_id"))
+    selected = select_vision_profile(catalog, profile_id, connection.get("profile_id"))
     if not selected["eligible"]:
         if default_id:
             raise ValueError(f"图像理解默认模型当前不可用，请在模型配置中更换或设为自动选择。{selected['error']}")
@@ -221,6 +232,31 @@ def bind_vision_model(connection: dict[str, Any], *, catalog: dict[str, Any], re
     return _replace_executor(connection, {**chosen, "vision_status": "supported"}, reason)
 
 
+def model_context_limit(connection: dict) -> int | None:
+    """读取绑定档案的容量，未配置时仅采信同连接版本、同模型的本地目录记录。"""
+    from ..models.catalog_discovery import _public_cached_entry
+    from ..platform_models import PREFIX, is_platform_id, platform_db_path
+
+    if connection.get("context_limit") is not None:
+        return connection["context_limit"]
+    source = connection.get("connection_id")
+    revision = connection.get("connection_revision")
+    name = connection.get("model_name")
+    if not source or not revision or not name:
+        return None
+    # 目录容量只用于展示和预估，不启用按字节限制请求的硬性校验。
+    try:
+        with settings.connect(platform_db_path() if is_platform_id(source) else None) as conn:
+            row = conn.execute(
+                "SELECT metadata_json FROM model_catalog_entries "
+                "WHERE connection_id=? AND connection_revision=? AND model_id=?",
+                (source.removeprefix(PREFIX), revision, name),
+            ).fetchone()
+    except sqlite3.Error:
+        return None
+    return (_public_cached_entry(name, row[0]) or {}).get("context_window") if row else None
+
+
 class ModelRouter:
     def __init__(self, connections: dict[str, dict[str, Any]], providers: dict[str, Any], *, strict_capabilities: bool = False) -> None:
         self._connections = deepcopy(connections)
@@ -229,8 +265,18 @@ class ModelRouter:
 
     @property
     def execution_context_limit(self) -> int | None:
-        """返回执行模型配置的上下文上限，未配置时返回 None。"""
-        return self._connections["execute"].get("context_limit")
+        """返回本次执行绑定的上下文容量，未知时返回 None。"""
+        return model_context_limit(self._connections["execute"])
+
+    def answer_context_limit(self, metadata: dict) -> int | None:
+        """检查回答的模型身份，回退或与本轮绑定不符时不展示原模型容量。"""
+        executor = self._connections["execute"]
+        if metadata.get("fallback_from_profile_id") or any(
+            metadata.get(f"answered_{key}") and metadata[f"answered_{key}"] != executor.get(key)
+            for key in ("profile_id", "model_name")
+        ):
+            return None
+        return self.execution_context_limit
 
     def select(self, stage: str, request: ModelRequest, *, streaming: bool = False) -> tuple[Any, dict[str, Any]]:
         provider, selection, _ = self._select(stage, request, streaming=streaming, compact=False)

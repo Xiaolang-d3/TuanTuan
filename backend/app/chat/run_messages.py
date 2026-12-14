@@ -37,16 +37,23 @@ class RunMessages:
 
 
 def load_retry_user(store: AgentRunStore, conversation_id: int, payload: ChatMessageIn) -> dict[str, Any]:
-    """从最后一次运行取回原消息，非执行前的规划失败或输入不符时返回 409。"""
+    """从会话最后一次失败的运行取回原提问，输入不符或已执行工具时返回 409。"""
     run = store.latest_for_conversation(conversation_id)
     if (not run or run["assistant_message_id"] != payload.retry_assistant_message_id or run["status"] != "failed"
             or run["kernel"] != "tuantuan" or run["cancel_requested"] or run["parent_run_id"]):
-        raise HTTPException(409, "只能重试当前对话最后一次规划失败的消息")
+        raise HTTPException(409, "只能重试当前对话最后一次失败的消息")
     result = run["result"]
-    if (not result or result.status != "failed" or result.rounds or result.assets or not result.error
-            or result.error.code == "plan_validation_failed" or not result.events
+    if (not result or result.status != "failed" or result.assets or not result.error
+            or store.list_tool_executions(run["run_id"])):
+        raise HTTPException(409, "本次运行不支持重试")
+    compact_retry = payload.context_options and payload.context_options.retry_compact
+    if compact_retry:
+        # 执行阶段的首次模型请求也可能超限，已执行工具的任务不能重放。
+        if result.error.code not in {"model_context_limit", "context_window_exceeded"} or result.rounds > 1:
+            raise HTTPException(409, "本次运行不支持压缩重试")
+    elif (result.rounds or result.error.code == "plan_validation_failed" or not result.events
             or result.events[-1].tool_name != "agent_planner" or result.events[-1].tool_call_id != "agent-plan"
-            or result.events[-1].status != "failed" or store.list_tool_executions(run["run_id"])):
+            or result.events[-1].status != "failed"):
         raise HTTPException(409, "本次运行不支持重试")
     with connect(store.db_path) as conn:
         user = row_to_dict(conn.execute(
@@ -56,7 +63,7 @@ def load_retry_user(store: AgentRunStore, conversation_id: int, payload: ChatMes
     if not user or user["content"] != payload.content or user["payload"].get("chat_image_request_id"):
         raise HTTPException(409, "原消息不可用或内容已变更")
     attachments = user["payload"].get("attachments", [])
-    if not attachments or payload.attachment_ids != [item["id"] for item in attachments]:
+    if (not compact_retry and not attachments) or payload.attachment_ids != [item["id"] for item in attachments]:
         raise HTTPException(409, "请使用原消息的附件重试")
     images = [item for item in attachments if item["kind"] == "image"]
     if (any(item.get("vision_status") != "consented" for item in images)
@@ -112,6 +119,7 @@ def prepare_run_messages(
         saved = saved_payload.get("context_options")
         history = agent_history(
             conversation_id, user_message["id"], options=ContextOptions.model_validate(saved) if saved else None,
+            model_profile_id=model_selection.get("profile_id"),
         ) if restore_history else []
         return RunMessages(task_id, user_message, agent_input, history, [])
 
@@ -122,13 +130,13 @@ def prepare_run_messages(
     if retry_user:
         original = retry_user["payload"]
         if any(old["kind"] == "document" and (not old.get("source_revision") or old["source_revision"] != new["source_revision"])
-               for old, new in zip(original["attachments"], attachment_summaries, strict=True)):
+               for old, new in zip(original.get("attachments", []), attachment_summaries, strict=True)):
             raise HTTPException(409, "原附件版本已变更，请重新发送")
         if original.get("skill_binding") != skill_binding or original.get("web_search_options") != search_options.model_dump(mode="json"):
             raise HTTPException(409, "原消息的技能或搜索选项已变更")
     user_payload: dict[str, Any] = {}
     if payload.context_options:
-        user_payload["context_options"] = payload.context_options.model_dump()
+        user_payload["context_options"] = payload.context_options.model_dump(exclude_unset=True)
     if image_proposal is not None:
         user_payload["chat_image_request_id"] = image_proposal["request_id"]
         if "image_edit_source" in image_proposal:
@@ -181,7 +189,10 @@ def prepare_run_messages(
     if retry_user:
         saved = retry_user["payload"].get("context_options")
         options = ContextOptions.model_validate(saved) if saved else None
-    history = agent_history(conversation_id, user_message["id"], options=options)
+        if payload.context_options and payload.context_options.retry_compact:
+            # 仅改变本次历史压缩策略，保留原轮的记忆排除、引用和快照，不覆盖历史记录。
+            options = (options or ContextOptions()).model_copy(update={"compact": True, "auto_compact": True})
+    history = agent_history(conversation_id, user_message["id"], options=options, model_profile_id=model_selection.get("profile_id"))
     return RunMessages(task_id, user_message, agent_input, history, image_urls)
 
 
