@@ -57,7 +57,7 @@ from .brief_delivery import (
 )
 from .capability_resolver import attachment_only_request, forbids_public_web, is_mixed_run, requests_knowledge_proposal, requests_public_web
 from .completion import contract_criteria, validate_completion, verify_contract
-from .context_manager import WorkingMemory
+from .context_manager import WorkingMemory, request_text_breakdown
 from .citations import (
     MAX_REPAIR_CONTEXT_CHARS, PATCH_FAILURE_MESSAGES, StreamingWebCitationBuffer, canonical_url, cited_urls,
     evaluate_citation_patches, evidence_cards, local_citation_ids, normalize_web_citations, render_web_references,
@@ -3862,14 +3862,15 @@ class AgentRuntime:
                     type="cancelled" if cancelled.status == "cancelled" else "completed", result=cancelled,
                 ))
             except Exception as exc:
+                overflow = isinstance(exc, ModelProviderError) and exc.code in {"model_context_limit", "context_window_exceeded"}
                 failed = AgentRunResult(
-                    content="Agent 流式执行发生未知异常。",
+                    content=str(exc) if overflow else "Agent 流式执行发生未知异常。",
                     provider=self._model_provider,
                     model_selection=deepcopy(effective_selection),
                     platform=platform_name or self._platform_name,
                     rounds=0,
                     status="failed",
-                    error=ToolError(code="stream_failed", message=str(exc)),
+                    error=ToolError(code=exc.code if overflow else "stream_failed", message=str(exc)),
                 )
                 if self._run_store is not None:
                     failed = self._run_store.finish(execution_id, failed) or failed
@@ -4051,8 +4052,8 @@ class AgentRuntime:
             # 只统计压缩后实际发出的执行请求。回退模型不能沿用原模型的容量。
             self._answer_context.get([]).append(AnswerContext(
                 input_tokens=response.usage.input_tokens if response.usage and response.usage.input_tokens else None,
-                context_limit=self._model_router.execution_context_limit
-                if self._model_router and not response.provider_metadata.get("fallback_from_profile_id") else None,
+                context_limit=self._model_router.answer_context_limit(response.provider_metadata) if self._model_router else None,
+                breakdown=request_text_breakdown(request),
                 history_count=sum(1 for message in request.messages if message.payload.get("optional_history")),
                 memory_ids=[item for message in request.messages for item in message.memory_ids],
             ))

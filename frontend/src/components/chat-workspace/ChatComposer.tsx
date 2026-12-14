@@ -50,11 +50,12 @@ const WELCOME_STARTERS = [
 type QueuedPrompt = { text: string; web: boolean; options?: WebSearchOptions };
 
 type ChatComposerProps = Pick<ChatWorkspaceProps,
-  "onSend" | "onAttachmentInvalid" | "revisions" | "libraryReferences" | "loadReference" | "otherConversations" | "contextOptions" | "onContextChange" | "messages" | "sendError" | "latestAgent" | "onLoadMemory" | "additionalServiceModels" | "attachmentBusy" | "chatBusy" | "chatInputRef" | "currentConversationId"
+  "onSend" | "onAttachmentInvalid" | "revisions" | "libraryReferences" | "loadReference" | "otherConversations" | "contextOptions" | "onContextChange" | "onPreviewContext" | "onStartFromSummary" | "messages" | "sendError" | "latestAgent" | "onLoadMemory" | "additionalServiceModels" | "attachmentBusy" | "chatBusy" | "chatInputRef" | "currentConversationId"
   | "currentModelName" | "defaultModelName" | "density" | "modelConfigured" | "modelProfiles" | "modelProfileUnavailable"
   | "recentModels" | "modelSelectionBusy" | "modelSettings" | "modelUnavailable" | "onComposerDraftConsumed" | "onDiscoverServiceModels"
   | "onDraftFilesChange" | "onModelProfileChange" | "onOpenLibrary" | "onOpenModelSettings" | "onSelectSkill"
   | "onServiceModelChange" | "onWebSearchChange" | "selectedModelProfileId" | "selectedSkillId" | "serviceModels"
+  | "contextPreferences" | "onEditMemory" | "onDeleteMemory" | "visible"
   | "sessionContext" | "taskCancelBusy" | "webSearchAvailable" | "webSearchOptions"
 > & {
   composer: Pick<ReturnType<typeof useConversationComposer>,
@@ -66,6 +67,7 @@ type ChatComposerProps = Pick<ChatWorkspaceProps,
     | "pptAttachmentProblem" | "submitQuickPpt" | "retryQuickCheck"
   >;
   pendingAttachments: ChatAttachment[];
+  visionAttachmentIds: string[];
   previewUrls: Record<string, string>;
   onPreviewAttachment: (attachment: ChatAttachment) => void;
   restoringDraft?: boolean;
@@ -84,7 +86,7 @@ type ChatComposerProps = Pick<ChatWorkspaceProps,
 
 /** 渲染对话页欢迎区、附件状态、共用输入框与工具底栏。 */
 export function ChatComposer(props: ChatComposerProps) {
-  const { composer, attachmentInput, quickPresentation, currentConversationId: conversationId, webSearchActive } = props;
+  const { composer, attachmentInput, quickPresentation, currentConversationId: conversationId, webSearchActive, onPreviewContext } = props;
   const aui = useAui();
   const composerText = useAuiState((state) => state.composer.text);
   const [expanded, setExpanded] = useState(false);
@@ -454,8 +456,16 @@ export function ChatComposer(props: ChatComposerProps) {
                   setQueue(items => [...items, { text: composerText, web: webSearchActive, options: props.webSearchOptions }]);
                   composer.setText("");
                 }}><ListPlus size={17} /></button>}
-              {!quickMode && props.hasMessages && !props.chatBusy && props.latestAgent &&
+              {!quickMode && !props.chatBusy && (props.hasMessages && props.latestAgent || conversationId && onPreviewContext) &&
                 <AnswerContextPanel key={conversationId} agent={props.latestAgent} revisions={props.revisions} onLoadMemory={props.onLoadMemory}
+                  conversationId={conversationId ?? undefined} contextPreferences={props.contextPreferences}
+                  otherConversations={props.otherConversations} onEditMemory={props.onEditMemory} onDeleteMemory={props.onDeleteMemory}
+                  editing={Boolean(composerText.trim() || props.pendingAttachments.length || !props.latestAgent)}
+                  draftKey={props.visible === false ? undefined : JSON.stringify([composerText, props.pendingAttachments.map(file => file.id),
+                    props.visionAttachmentIds, props.selectedModelProfileId, props.currentModelName, props.messages.at(-1)?.id])}
+                  onPreviewContext={onPreviewContext && conversationId ? ((options, signal) => onPreviewContext(options, composerText,
+                    props.pendingAttachments.map(file => file.id), props.visionAttachmentIds, signal)) : undefined}
+                  onStartFromSummary={props.onStartFromSummary}
                   messages={props.messages} contextOptions={props.contextOptions} onContextChange={props.onContextChange} />}
         </>}
         modelPicker={modelPicker}

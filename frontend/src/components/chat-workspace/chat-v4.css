@@ -106,14 +106,10 @@
   .chat-workspace .composer-tools-bar .composer-tool { min-width: 36px; min-height: 40px; }
 }
 .chat-workspace .chat-context-trigger {
-  position: relative; color: var(--reading-accent, var(--color-text-secondary)); gap: 5px; font-size: 12px;
+  position: relative; color: var(--reading-accent, var(--color-text-secondary)); padding: 3px;
+  min-width: 44px; min-height: 44px;
 }
 .chat-context-trigger i { position: absolute; right: 0; top: 2px; background: currentColor; width: 5px; height: 5px; border-radius: 50%; }
-.chat-context-popup svg { vertical-align: -3px; margin-right: 4px; }
-.chat-context-settings label { display: flex; align-items: start; gap: 6px; margin: 10px 0; }
-.chat-context-settings small { color: var(--color-text-secondary); }
-.chat-context-settings h4 { margin: 12px 0 4px; }
-.chat-context-settings button { display: block; margin-top: 12px; padding: 7px 12px; border: none; border-radius: 8px; background: var(--color-surface-subtle); color: inherit; cursor: pointer; }
 .chat-workspace .creation-submit:not(:disabled) { color: white; background: #265ee4; }
 .chat-workspace .creation-submit:hover:not(:disabled) { background: #194fc9; }
 /* 沿用原有流光角度、渐变和六秒周期。执行反馈仅作用于对话输入框。 */
@@ -199,7 +195,6 @@
 }
 @media(max-width:759px) {
   .reader-panel { position: absolute; inset: 0 auto 0 0; z-index: 3; box-shadow: var(--shadow-md); }
-  .chat-workspace .chat-context-trigger span { display: none; }
   .chat-reader > header { padding: 8px 4px; gap: 1px; }
   .chat-reader > header button { padding: 7px 5px; min-height: 40px; }
   .chat-workspace.is-page .message-markdown { font-size: 15px; }
@@ -286,14 +281,14 @@
   padding: 10px 14px; margin: 0 8px 6px; background: var(--color-surface); border-radius: 14px;
   border: 1px solid var(--color-border); max-height: 140px; overflow: auto;
 }
-.pending-prompts small, .reference-menu small, .context-goal small { font-size: 12px; color: var(--color-text-muted); }
-.pending-prompts > div, .answer-versions, .revision-dialog header, .context-turn { display: flex; align-items: center; gap: 6px; }
+.pending-prompts small, .reference-menu small { font-size: 12px; color: var(--color-text-muted); }
+.pending-prompts > div, .answer-versions, .revision-dialog header { display: flex; align-items: center; gap: 6px; }
 .pending-prompts span, .reference-menu .composer-slash-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; font-size: 14px; }
-.pending-prompts button, .answer-versions button, .revision-dialog button, .context-branch, .context-link {
+.pending-prompts button, .answer-versions button, .revision-dialog button {
   display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: 8px;
   background: transparent; font-size: 13px; color: var(--color-text-secondary); padding: 8px; cursor: pointer;
 }
-:is(.pending-prompts,.answer-versions,.revision-dialog) button:hover, .context-branch:hover, .context-link:hover { background: var(--color-surface-subtle); color: var(--color-text); }
+:is(.pending-prompts,.answer-versions,.revision-dialog) button:hover { background: var(--color-surface-subtle); color: var(--color-text); }
 .answer-versions { color: var(--color-text-secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
 .answer-versions button:disabled { opacity: .4; cursor: default; }
 .revision-dialog {
@@ -309,14 +304,6 @@
 .revision-columns .message-markdown { clear: both; padding-top: 15px; overflow-wrap: anywhere; line-height: 1.85; font-size: 15px; }
 .message-selection-toolbar { width: max-content; max-width: calc(100vw - 18px); overflow-x: auto; scrollbar-width: thin; }
 .message-selection-toolbar button { flex-shrink: 0; white-space: nowrap; }
-.chat-context-popup { width: min(370px,calc(100vw - 20px)); border-radius: 18px; }
-.chat-context-popup progress { width: 100%; height: 9px; accent-color: #497bee; }
-.context-goal { padding: 10px 12px; background: var(--color-surface-subtle); border-radius: 12px; overflow-wrap: anywhere; }
-.chat-context-popup .context-goal p { margin: 3px 0; }
-.context-branch,.context-link { color: var(--color-brand-strong); }
-.context-turn { border-bottom: 1px solid var(--color-border); }
-.chat-context-settings .context-turn button { margin: 0; white-space: nowrap; flex: none; }
-.chat-context-settings .context-turn button[aria-pressed="true"] { color: var(--color-brand-strong); background: var(--color-brand-soft); }
 .chat-workspace .composer-slash-menu.reference-menu { max-height: min(320px,38dvh); overflow: auto; border-radius: 16px; }
 .reference-menu strong { display: block; padding: 8px 12px; font-size: 13px; }
 .reference-menu small { min-width: 56px; }
@@ -326,7 +313,7 @@
   .chat-workspace .chat-jump-latest { transition: background-color .12s, border-color .12s; }
   .chat-action-hint { animation: chat-reveal .12s ease-out; }
   .chat-workspace .message-icon-action, .chat-workspace .followup-action { transition: background-color .14s, color .14s; }
-  .chat-workspace .pending-prompts, .reference-menu, .chat-context-popup { animation: reader-reveal .16s ease-out; }
+  .chat-workspace .pending-prompts, .reference-menu { animation: reader-reveal .16s ease-out; }
 }
 .chat-workspace.is-page.has-history .chat-thread-surface::after {
   content: ""; position: absolute; inset: auto 0 0; height: 14px; pointer-events: none;

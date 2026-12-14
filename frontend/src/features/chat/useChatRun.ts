@@ -4,7 +4,8 @@ import { createApiClient, fetchWithTimeout } from "../../api/client";
 import { sessionHeaders } from "../../api/sessionHeaders";
 import { createClientId } from "../../api/clientId";
 import { interruptedRunRetryDraft, type DurableAgentRunSummary } from "../../durable-agent-run";
-import type { ChatContextOptions, AgentRunResult, ChatAttachment, ChatMessage, ChatRetryDraft, RunProgress, WebSearchOptions, WebSearchSourcePreference, WebSearchTopic } from "../../features/chat/types";
+import { useContextPreferences } from "./useContextPreferences";
+import type { AgentRunResult, ChatAttachment, ChatMessage, ChatRetryDraft, RunProgress, WebSearchOptions, WebSearchSourcePreference, WebSearchTopic } from "../../features/chat/types";
 import { webSearchOptionsFromMessage, webSearchConfigurationIssue } from "./webSearchOptions";
 import { chatAttachmentKind } from "./attachment-formats";
 import { startFirstTextTiming } from "./first-text-timing";
@@ -37,15 +38,12 @@ function mergeAgentEvent(
 }
 
 
-type Options = { apiBase: string; accessToken: string; fetchJson: ReturnType<typeof createApiClient>; currentConversationId: number | null; currentConversationIdRef: RefObject<number | null>; modelProfileId?: string | null; preserveSendErrorOnConversationChange?: boolean; setErrorMessage: (message: string) => void; setNoticeMessage: (message: string) => void; refreshConversations: () => Promise<unknown>; onLibraryChanged: () => Promise<void> };
+type Options = { contextScope?: string; apiBase: string; accessToken: string; fetchJson: ReturnType<typeof createApiClient>; currentConversationId: number | null; currentConversationIdRef: RefObject<number | null>; modelProfileId?: string | null; preserveSendErrorOnConversationChange?: boolean; setErrorMessage: (message: string) => void; setNoticeMessage: (message: string) => void; refreshConversations: () => Promise<unknown>; onLibraryChanged: () => Promise<void> };
 
 /** 管理当前会话的历史记录、流式发送、重试及取消操作。 */
-export function useChatRun({ apiBase, accessToken, fetchJson, currentConversationId, currentConversationIdRef, modelProfileId, selectedSkillId, webSearchEnabled = false, webSearchOptions, preserveSendErrorOnConversationChange = false, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged }: Options & { selectedSkillId?: string | null; webSearchEnabled?: boolean; webSearchOptions?: WebSearchOptions }) {
-  const [preferences, setPreferences] = useState<Record<number, ChatContextOptions>>({});
-  const contextOptions = currentConversationId ? preferences[currentConversationId] : undefined;
-  const onContextChange = (options: ChatContextOptions) => {
-    if (currentConversationId) setPreferences(current => ({ ...current, [currentConversationId]: options }));
-  };
+export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, currentConversationId, currentConversationIdRef, modelProfileId, selectedSkillId, webSearchEnabled = false, webSearchOptions, preserveSendErrorOnConversationChange = false, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged }: Options & { selectedSkillId?: string | null; webSearchEnabled?: boolean; webSearchOptions?: WebSearchOptions }) {
+  const contextPreferences = useContextPreferences(contextScope, currentConversationId);
+  const { contextOptions, onContextChange } = contextPreferences;
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
 
   const [chatBusy, setChatBusy] = useState(false);
@@ -63,7 +61,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
   const sendingRef = useRef(false);
   const stoppedAgent = useRef<HttpAgentType | null>(null);
   const [tracking, setTracking] = useState<string>();
-  const recovery = useRef<{ runId: string; partial?: ChatMessage; draft?: ChatRetryDraft; syncing?: boolean } | null>(null);
+  const recovery = useRef<{ runId: string; partial?: ChatMessage; draft?: ChatRetryDraft; syncing?: boolean; acknowledge?: () => void } | null>(null);
   const refreshRevision = useRef(0);
   const foregroundSync = useRef<(() => void) | null>(null);
   const setErrorMessageRef = useRef(setErrorMessage);
@@ -142,7 +140,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
   }, [currentConversationId, preserveSendErrorOnConversationChange]);
 
   const refreshChat = useCallback(async (conversationId = currentConversationId, shouldApply?: () => boolean,
-    live?: { runId: string; partial: ChatMessage; finish: () => void }) => {
+    live?: { runId: string; partial: ChatMessage; acknowledge: () => void; finish: () => void }) => {
     if (!conversationId) return;
     const revision = ++refreshRevision.current;
     const pending = live ?? recovery.current;
@@ -167,6 +165,8 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       setSendError("未找到原任务，已保留当前内容。请刷新对话核对状态。");
       return;
     }
+    // 回执前断线，只有原运行已绑定用户消息时才算发送成功。
+    if (pending && run?.user_message_id) pending.acknowledge?.();
     const stopped = run?.status === "cancelled" || run?.cancel_requested;
     const running = run && !stopped && (run.status === "running" || run.status === "queued");
     if (pending && running) {
@@ -355,6 +355,20 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     const { HttpAgent } = await import("@ag-ui/client");
     const conversationId = targetConversationId;
     const executionRunId = runIdOverride ?? createClientId();
+    const selectedContext = currentConversationId === conversationId ? contextOptions : undefined;
+    // 仅本轮标记由本机消费，服务端只接收已合并的排除列表。
+    const { once: _once, ...wireContext } = selectedContext ?? {};
+    const requestContext = attachmentRetry?.compact
+      ? { ...wireContext, compact: true, auto_compact: true, retry_compact: true }
+      : selectedContext && wireContext;
+    // 服务端确认收到新问题才消耗本轮选择，重放历史请求不消耗下一轮引用。
+    function acknowledgeMessage() {
+      if (runAcknowledged) return;
+      runAcknowledged = true;
+      if (selectedContext && !attachmentRetry && !(runIdOverride && (retryChatDraft?.runAcknowledged || retryChatDraft?.reason === "interrupted"))) {
+        contextPreferences.consumeOnce();
+      }
+    }
     refreshRevision.current++;
     recovery.current = null;
     setTracking(undefined);
@@ -421,6 +435,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       if (!isCurrentRun()) return;
       flushPendingDeltas(false);
       activeStream.current = null;
+      acknowledgeMessage();
       const { userMessage, assistantMessage } = snapshot.tuantuan;
       if (snapshot.tuantuan.status === "done" || snapshot.tuantuan.status === "waiting_user") {
         timing.receive(assistantMessage.content);
@@ -486,7 +501,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       checking = true;
       try {
         await refreshChat(conversationId, canCheck, {
-          runId: executionRunId, partial: optimisticAssistant,
+          runId: executionRunId, partial: optimisticAssistant, acknowledge: acknowledgeMessage,
           finish: () => {
             // 流可能挂起，只有原任务已到终态才关闭本地订阅。
             terminalReceived = true;
@@ -520,7 +535,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
         if (event.name === "tuantuan.cancelled") stoppedAgent.current = agent;
         if (event.name === "tuantuan.user_message") {
           const userMessage = event.value as ChatMessage;
-          runAcknowledged = true;
+          acknowledgeMessage();
           if (userMessage.payload?.web_search_options) {
             const resolved = webSearchOptionsFromMessage(userMessage);
             searchOptions = resolved;
@@ -635,7 +650,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
           tools: [],
           context: [],
           forwardedProps: { conversationId, modelProfileId: selectedModelProfileId, client: "tuantuan-web", attachmentIds, visionAttachmentIds,
-            ...(preferences[conversationId] ? { contextOptions: preferences[conversationId] } : {}),
+            ...(requestContext ? { contextOptions: requestContext } : {}),
             ...(attachmentRetry ? { retryAssistantMessageId: attachmentRetry.assistantId, skillId: attachmentRetry.skillId }
               : selectedSkillId === undefined ? {} : { skillId: selectedSkillId }),
             webSearch,
@@ -681,7 +696,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       };
       const networkFailure = !streamError && (error instanceof TypeError || !navigator.onLine);
       if (runAcknowledged || partial || networkFailure || (runIdOverride && retryChatDraft?.reason === "interrupted")) {
-        recovery.current = { runId: executionRunId, partial, draft };
+        recovery.current = { runId: executionRunId, partial, draft, acknowledge: acknowledgeMessage };
         setTracking(executionRunId);
         setRetryChatDraft({ ...draft, syncOnly: true });
         setSendError("网络连接中断，正在同步原任务。");
@@ -701,7 +716,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     }
   }
 
-  async function retryAttachment(question: ChatMessage, assistantId: number) {
+  async function retryAttachment(question: ChatMessage, assistantId: number, compact = false) {
     const attachments = question.payload?.attachments ?? [];
     const search = webSearchOptionsFromMessage(question);
     if (search.enabled && !webSearchEnabled) {
@@ -712,7 +727,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     await sendChatMessage(question.content, attachments.map(item => item.id),
       attachments.filter(item => item.kind === "image" && item.vision_status === "consented").map(item => item.id),
       search.enabled, search.topic, search.source_preference, undefined, undefined, undefined, undefined,
-      search.provider, undefined, search, { assistantId, skillId: skill?.auto_selected ? null : skill?.id ?? null });
+      search.provider, undefined, search, { assistantId, skillId: skill?.auto_selected ? null : skill?.id ?? null, compact });
   }
 
   async function retryChatMessage(draft: ChatRetryDraft) {
@@ -817,5 +832,6 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
   useEffect(() => () => {
     chatAgentRef.current?.abortRun();
   }, []);
-  return { contextOptions, onContextChange, chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, setSendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, setTaskCancelBusy, chatAttachmentBusy, setChatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, retryAttachment, stopChatGeneration, rewindChatToUserMessage, editChatMessage, regenerateChatMessage, deleteChatTurn, cancelCurrentTask };
+  const retryCompact = (question: ChatMessage, assistantId: number) => retryAttachment(question, assistantId, true);
+  return { contextPreferences, contextOptions, onContextChange, retryCompact, chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, setSendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, setTaskCancelBusy, chatAttachmentBusy, setChatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, retryAttachment, stopChatGeneration, rewindChatToUserMessage, editChatMessage, regenerateChatMessage, deleteChatTurn, cancelCurrentTask };
 }

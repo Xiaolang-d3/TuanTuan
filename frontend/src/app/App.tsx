@@ -33,7 +33,7 @@ import { AppIdentityMenu } from "../components/AppIdentityMenu";
 import { AppTopBar } from "../components/AppTopBar";
 import { ActionButton } from "../components/ui/ActionButton";
 import { Dialog, DialogContent, DialogClose } from "../components/ui/Dialog";
-import type { AttachmentConfig, ChatAttachment } from "../features/chat/types";
+import type { AttachmentConfig, ChatAttachment, ContextPreview } from "../features/chat/types";
 import type { ArtifactManifest } from "../features/chat/result-types";
 import { StoredCreationEntry } from "../features/home/CreationEntry";
 import { ComposerModelPicker } from "../features/chat/ComposerModelPicker";
@@ -258,7 +258,7 @@ export function App({
   const conversationWebSearch = useConversationWebSearch(apiBase, user, currentConversationId);
   const webSearchAvailable = capabilities?.web_research?.enabled === true;
   const webSearchEnabled = webSearchAvailable && conversationWebSearch.enabled;
-  const { contextOptions, onContextChange, chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, chatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, retryAttachment, stopChatGeneration, deleteChatTurn, cancelCurrentTask } = useChatRun({ apiBase, accessToken, fetchJson, selectedSkillId, currentConversationId, currentConversationIdRef, webSearchEnabled, webSearchOptions: conversationWebSearch.options, modelProfileId: currentConversation?.model_profile_id ?? null, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged: refreshLibrary });
+  const { contextOptions, contextPreferences, retryCompact, onContextChange, chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, chatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, retryAttachment, stopChatGeneration, deleteChatTurn, cancelCurrentTask } = useChatRun({ contextScope: JSON.stringify([apiBase, user.id, userEmail]), apiBase, accessToken, fetchJson, selectedSkillId, currentConversationId, currentConversationIdRef, webSearchEnabled, webSearchOptions: conversationWebSearch.options, modelProfileId: currentConversation?.model_profile_id ?? null, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged: refreshLibrary });
   const [attachmentConfig, setAttachmentConfig] = useState<AttachmentConfig | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -1134,8 +1134,22 @@ export function App({
             readingScope={creationScope}
             onListDraftAttachments={(id, signal) => fetchJson<ChatAttachment[]>(`/conversations/${id}/attachments`, { signal, cache: "no-store" })}
             contextOptions={contextOptions}
+            contextPreferences={contextPreferences}
+            onRetryCompact={retryCompact}
             onContextChange={onContextChange}
+            onPreviewContext={({ once: _once, ...options }, content, attachments, vision, signal) => fetchJson<ContextPreview>("/chat/context/preview", {
+              signal, method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ conversation_id: currentConversationId, context_options: options, content,
+                model_profile_id: currentConversation?.model_profile_id ?? null, attachment_ids: attachments, vision_attachment_ids: vision })
+            })}
+            onStartFromSummary={async draft => Boolean(await createNewConversation({ onlyIfUnchanged: true,
+              beforeActivate: id => composerDrafts.set(id, draft)
+            }))}
             onLoadMemory={() => fetchJson<import("../types").MemoryOverview>("/memory")}
+            onEditMemory={async (id, summary) => { await fetchJson(`/memory/items/${id}`, {
+              method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ summary })
+            }); }}
+            onDeleteMemory={async id => { await fetchJson(`/memory/items/${id}`, { method: "DELETE" }); }}
             visible={activeView === "chat" || assistantOpen}
             documentReviewService={documentReviewService}
             density={activeView === "chat" ? "page" : "dock"}

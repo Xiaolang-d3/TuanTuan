@@ -1,10 +1,57 @@
 """Account for model context and project optional messages before dispatch."""
 from __future__ import annotations
 
+import json
+from collections import Counter
 from dataclasses import dataclass
 
 from ..domain import AgentMessage, ModelRequest
+from .egress_policy import SEARCH_TOOL_NAME
 from .research_context import reduce_old_web_excerpts
+from .web_react import LOCAL_READ_TOOLS
+
+
+def request_text_breakdown(request: ModelRequest) -> dict[str, int]:
+    """按来源返回压缩后请求的文本字符数，排除图片、内部标记和协议层追加的内容。"""
+    from ..library.document_context import ATTACHMENT_PREFIX
+
+    counts: Counter[str] = Counter()
+    for tool in request.tools:
+        counts["tools"] += len(tool.name) + len(tool.description) + len(json.dumps(tool.input_schema, ensure_ascii=False))
+
+    # 从后向前找到本轮问题，之前的对话（包括固定、澄清轮次）属于历史。
+    found_question = False
+    for message in reversed(request.messages):
+        payload = message.payload
+        if message.role == "tool" or payload.get("retained_evidence"):
+            # 工具回执发送 JSON，保留的历史证据则已嵌入正文，两者不能重复计入。
+            text = json.dumps(payload, ensure_ascii=False) if message.role == "tool" else message.content
+            tool_name = payload.get("tool_name")
+            if tool_name == SEARCH_TOOL_NAME:
+                counts["web"] += len(text)
+                continue
+            if tool_name in LOCAL_READ_TOOLS or (payload.get("retained_evidence") and payload.get("evidence")):
+                counts["documents"] += len(text)
+                continue
+            counts["tools" if message.role == "tool" else "other"] += len(text)
+            continue
+        if message.role == "system":
+            counts["memory" if message.memory_ids else "system"] += len(message.content)
+            continue
+        if payload.get("skill_binding") or payload.get("citation_repair"):
+            counts["other"] += len(message.content)
+            continue
+        if message.role == "user":
+            # 同一条用户消息可同时包含问题和本地解析的附件正文。
+            prefix, _, _ = message.content.partition(ATTACHMENT_PREFIX)
+            counts["documents"] += len(message.content) - len(prefix)
+            counts["history" if found_question else "question"] += len(prefix)
+            found_question = True
+            continue
+        for call in payload.get("tool_calls", []):
+            counts["tools"] += len(call["name"]) + len(json.dumps(call.get("arguments", {}), ensure_ascii=False))
+        counts["history" if found_question else "other"] += len(message.content)
+    return {group: size for group, size in counts.items() if size}
 
 
 @dataclass(frozen=True)
