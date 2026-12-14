@@ -167,9 +167,11 @@ export function PromptComposer({
     if (!input) return;
     const viewportHeight = window.visualViewport?.height;
     if (viewportHeight) input.closest<HTMLElement>(".chat-workspace, .home-page--creation")?.style.setProperty("--composer-viewport-height", `${viewportHeight}px`);
-    // 测量前取消旧动画，避免动画中的高度影响 scrollHeight 和下一次换行。
-    const previous = heightMotion.current?.playState === "running" ? input.offsetHeight : lastHeight.current;
-    heightMotion.current?.cancel();
+    // 测量时临时移除动画对高度的影响，同一行继续输入时保持原进度。
+    const motion = heightMotion.current?.playState === "running" ? heightMotion.current : null;
+    const previous = motion ? input.offsetHeight : lastHeight.current;
+    const effect = motion?.effect;
+    if (motion) motion.effect = null;
     const style = window.getComputedStyle(input);
     const min = Number.parseFloat(style.minHeight) || 40;
     const max = Number.parseFloat(style.maxHeight) || Math.min(240, window.innerHeight * 0.3);
@@ -178,14 +180,19 @@ export function PromptComposer({
     const height = Math.max(min, input.scrollHeight);
     const next = Math.min(max, height);
     input.style.height = `${next}px`;
+    input.style.overflowY = height > max ? "auto" : "hidden";
+    if (height > max) input.scrollTop = scrollTop;
+    if (motion && effect && next === lastHeight.current) {
+      motion.effect = effect;
+      return;
+    }
+    motion?.cancel();
     lastHeight.current = next;
     if (previous && previous !== next && input.animate && window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) {
       heightMotion.current = input.animate([previous, next].map(size => ({
         height: size + "px", minHeight: size + "px", maxHeight: size + "px"
       })), { duration: 160, easing: "cubic-bezier(.2,.72,.2,1)" });
     }
-    input.style.overflowY = height > max ? "auto" : "hidden";
-    if (height > max) input.scrollTop = scrollTop;
   }, [resolvedInputRef]);
 
   const scheduleResize = useCallback(() => {
