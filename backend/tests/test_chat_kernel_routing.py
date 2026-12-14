@@ -307,6 +307,62 @@ class KernelRoutingTest(unittest.TestCase):
         with self.assertRaises(KernelUnavailable):
             resolve_kernel_runtime("dsh", FakeAgentRuntime())
 
+    def test_edit_fork_copies_only_message_attachments_and_keeps_originals(self) -> None:
+        from app.attachments.service import AttachmentStore, create_attachment, delete_attachment, get_attachment, parse_attachment
+        from app.chat.service import attachment_context
+
+        store = AttachmentStore(local_root=Path(self._temp_dir.name) / "objects")
+        source = create_conversation("带附件的问题")["id"]
+        buffer = BytesIO()
+        Image.new("RGB", (1, 1)).save(buffer, format="PNG")
+        with patch("app.attachments.service.get_attachment_store", return_value=store):
+            doc = create_attachment(source, "document", "note.txt", b"text for review")["id"]
+            image = create_attachment(source, "image", "photo.png", buffer.getvalue())["id"]
+            parse_attachment(doc)
+            parse_attachment(image)
+            _, summaries, _ = attachment_context(source, [doc], [])
+            summaries.append({"id": image, "kind": "image", "vision_status": "consented"})
+            with connect() as conn:
+                question = conn.execute(
+                    "INSERT INTO chat_messages (conversation_id, task_id, role, content, payload_json) VALUES (?, ?, 'user', '原问题', ?)",
+                    (source, ensure_active_task(source), json.dumps({"attachments": summaries})),
+                ).lastrowid
+            body = {"kernel": "tuantuan", "before_message_id": question, "restore_attachments": True}
+            url = f"/conversations/{source}/fork"
+            response = self.client.post(url, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            branch = response.json()
+            self.assertIn("draft_attachments", branch)
+            copied_doc, copied_image = branch["draft_attachments"]
+            self.assertNotEqual(copied_doc["id"], doc)
+            self.assertNotEqual(copied_image["id"], image)
+            self.assertEqual(copied_image["vision_status"], "consented")
+            self.assertNotIn("object_key", copied_image)
+            _, copied, _ = attachment_context(branch["id"], [copied_doc["id"]], [])
+            self.assertEqual(copied[0]["source_revision"], summaries[0]["source_revision"])
+            delete_attachment(copied_image["id"])
+            self.assertEqual(store.get(get_attachment(image)["object_key"]), buffer.getvalue())
+            self.assertEqual(self.client.post(f"/conversations/{branch['id']}/fork", json=body).status_code, 400)
+            original_image = summaries[-1]
+            for invalid in (
+                {**original_image, "vision_status": "not_requested"},
+                {**summaries[0], "source_revision": "different"},
+                {**summaries[0], "id": copied_doc["id"]},
+            ):
+                with connect() as conn:
+                    conn.execute("UPDATE chat_messages SET payload_json=? WHERE id=?",
+                                 (json.dumps({"attachments": [invalid]}), question))
+                self.assertEqual(self.client.post(url, json=body).status_code, 400)
+            with connect() as conn:
+                conn.execute("UPDATE chat_messages SET payload_json=? WHERE id=?",
+                             (json.dumps({"attachments": summaries}), question))
+            delete_attachment(image)
+            before = set(store.local_root.rglob("*.txt"))
+            self.assertEqual(self.client.post(url, json=body).status_code, 400)
+            self.assertEqual(set(store.local_root.rglob("*.txt")), before)
+            with connect() as conn:
+                self.assertEqual(conn.execute("SELECT count(*) FROM conversations WHERE title='带附件的问题（分支）'").fetchone()[0], 1)
+
     def test_fork_endpoint_leaves_running_source_task_in_place(self) -> None:
         self.enable_dsh()
         source = create_conversation("运行中的方案")

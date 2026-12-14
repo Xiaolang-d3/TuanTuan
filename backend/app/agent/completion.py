@@ -136,11 +136,15 @@ def verify_contract(
             status = "unsatisfied" if searched or (not contract.offline_after_round and "search_public_web" in done) else "satisfied"
         elif criterion.kind == "attachments":
             method = "authorized_source"
-            references = tuple(dict.fromkeys(card["citation_id"] for message in messages
-                             for card in message.payload.get("evidence", ()) if isinstance(card, dict)
-                             and (card.get("attachment_id"), card.get("source_revision")) in (contract.attachment_scope or ())
-                             and card.get("citation_id")))
-            status = "satisfied" if references else "unverifiable"
+            required = set(contract.attachment_scope or ())
+            covered = {card['citation_id']: (card.get('attachment_id'), card.get('source_revision'))
+                       for message in messages if message.role == 'user' or (
+                           message.role == 'tool' and message.payload.get('status') == 'done')
+                       for card in message.payload.get('evidence', ()) if isinstance(card, dict)
+                       and (card.get('attachment_id'), card.get('source_revision')) in required
+                       and card.get('citation_id') and card.get('excerpt')}
+            references = tuple(covered)
+            status = 'satisfied' if required and required == set(covered.values()) else 'unverifiable'
         elif criterion.kind == "evidence":
             method = "evidence_review"
             key = criterion.id.removeprefix("evidence:")

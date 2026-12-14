@@ -235,11 +235,12 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     };
   }, [tracking, syncRun]);
 
-  async function uploadChatAttachment(file: File): Promise<ChatAttachment> {
+  async function uploadChatAttachment(file: File, signal?: AbortSignal, onParsing?: () => void): Promise<ChatAttachment> {
     if (!currentConversationId) throw new Error("请先选择一个对话");
     const kind = chatAttachmentKind(file.name);
     if (!kind) throw new Error("仅支持图片（PNG、JPG、WEBP）或文档（PDF、DOCX、TXT、MD）");
-    setChatAttachmentBusy(true);
+    // 并发队列自行维护每个文件的状态，避免某个请求结束时提前解锁发送。
+    if (!signal) setChatAttachmentBusy(true);
     setErrorMessage("");
     let uploadedAttachmentId = "";
     try {
@@ -247,22 +248,27 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       uploadForm.append("conversation_id", String(currentConversationId));
       uploadForm.append("kind", kind);
       uploadForm.append("file", file);
-      const attachment = await fetchJson<ChatAttachment>("/attachments", { method: "POST", body: uploadForm });
+      const attachment = await fetchJson<ChatAttachment>("/attachments", { method: "POST", body: uploadForm, signal });
       uploadedAttachmentId = attachment.id;
+      signal?.throwIfAborted();
+      onParsing?.();
       const parseForm = new FormData();
       parseForm.append("mode", "fast");
-      const parsed = await fetchJson<ChatAttachment>(`/attachments/${attachment.id}/parse`, { method: "POST", body: parseForm });
+      const parsed = await fetchJson<ChatAttachment>(`/attachments/${attachment.id}/parse`, { method: "POST", body: parseForm, signal });
+      signal?.throwIfAborted();
+      if (parsed.parse_status !== "parsed") throw new Error("附件解析失败，请重试。");
       setNoticeMessage(kind === "document" ? "文档已添加" : "图片已添加");
       return parsed;
     } catch (error) {
       if (uploadedAttachmentId) {
         void fetchJson(`/attachments/${uploadedAttachmentId}`, { method: "DELETE" }).catch(() => undefined);
       }
+      if (signal) throw error;
       const message = error instanceof Error ? error.message : "附件上传或解析失败";
       setErrorMessage(message);
       throw new Error(message);
     } finally {
-      setChatAttachmentBusy(false);
+      if (!signal) setChatAttachmentBusy(false);
     }
   }
 
@@ -310,6 +316,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     expectedWebSearchProvider?: string,
     historyOverride?: ChatMessage[],
     webSearchOptionsOverride?: WebSearchOptions,
+    attachmentRetry?: ChatRetryDraft["attachmentRetry"],
   ) {
     const submittedAt = performance.now();
     const content = contentOverride.trim();
@@ -337,7 +344,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       } catch (error) {
         setSendError(error instanceof Error ? error.message : "无法核对原任务的搜索服务");
         setRetryChatDraft({ content, modelProfileId: selectedModelProfileId, attachmentIds, visionAttachmentIds, webSearch, webSearchTopic, webSearchSourcePreference,
-          webSearchOptions: searchOptions, webSearchProvider: expectedWebSearchProvider, ...(runIdOverride ? { runId: runIdOverride } : {}), ...(rewindMessageId !== undefined ? { rewindMessageId } : {}), reason: "send_failed" });
+          attachmentRetry, webSearchOptions: searchOptions, webSearchProvider: expectedWebSearchProvider, ...(runIdOverride ? { runId: runIdOverride } : {}), ...(rewindMessageId !== undefined ? { rewindMessageId } : {}), reason: "send_failed" });
         return false;
       }
     }
@@ -370,7 +377,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     setNoticeMessage("");
     const stream = createAssistantStream(optimisticAssistantId, optimisticMessage.created_at);
     const optimisticAssistant = stream.message;
-    setChatMessages((current) => [...(historyOverride ?? current), optimisticMessage, optimisticAssistant]);
+    setChatMessages(current => attachmentRetry ? [...current, optimisticAssistant] : [...(historyOverride ?? current), optimisticMessage, optimisticAssistant]);
     timing.attach(optimisticAssistant);
     let terminalReceived = false;
     let streamError: string | null = null;
@@ -418,7 +425,11 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
         timing.attach(assistantMessage);
       }
       if (currentConversationIdRef.current === conversationId) {
-        setChatMessages((current) => [
+        // 同一问题可以有多次尝试，保留提问和旧失败记录的顺序。
+        setChatMessages(current => attachmentRetry ? [
+          ...current.filter(item => item.id !== optimisticAssistantId && item.id !== assistantMessage.id),
+          assistantMessage
+        ] : [
           ...current.filter((message) => ![
             optimisticId,
             optimisticAssistantId,
@@ -453,7 +464,8 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       agentId: "tuantuan",
       threadId: String(conversationId),
       initialMessages: [
-        ...(historyOverride ?? chatMessages).map((message) => ({
+        // 重试由服务端按原消息恢复历史，只发送一次问题，避免夹带失败回答。
+        ...(attachmentRetry ? [] : historyOverride ?? chatMessages).map((message) => ({
           id: String(message.id),
           role: message.role,
           content: message.content
@@ -622,7 +634,8 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
           context: [],
           forwardedProps: { conversationId, modelProfileId: selectedModelProfileId, client: "tuantuan-web", attachmentIds, visionAttachmentIds,
             ...(preferences[conversationId] ? { contextOptions: preferences[conversationId] } : {}),
-            ...(selectedSkillId === undefined ? {} : { skillId: selectedSkillId }),
+            ...(attachmentRetry ? { retryAssistantMessageId: attachmentRetry.assistantId, skillId: attachmentRetry.skillId }
+              : selectedSkillId === undefined ? {} : { skillId: selectedSkillId }),
             webSearch,
             ...(webSearchTopic === undefined ? {} : { webSearchTopic }),
             ...(webSearchSourcePreference === undefined ? {} : { webSearchSourcePreference }),
@@ -652,6 +665,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       const draft: ChatRetryDraft = {
         content,
         modelProfileId: selectedModelProfileId,
+        attachmentRetry,
         attachmentIds,
         visionAttachmentIds,
         webSearch,
@@ -685,6 +699,20 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     }
   }
 
+  async function retryAttachment(question: ChatMessage, assistantId: number) {
+    const attachments = question.payload?.attachments ?? [];
+    const search = webSearchOptionsFromMessage(question);
+    if (search.enabled && !webSearchEnabled) {
+      setSendError("原问题使用了联网搜索，请先开启联网搜索再重试。");
+      return;
+    }
+    const skill = question.payload?.skill_binding;
+    await sendChatMessage(question.content, attachments.map(item => item.id),
+      attachments.filter(item => item.kind === "image" && item.vision_status === "consented").map(item => item.id),
+      search.enabled, search.topic, search.source_preference, undefined, undefined, undefined, undefined,
+      search.provider, undefined, search, { assistantId, skillId: skill?.auto_selected ? null : skill?.id ?? null });
+  }
+
   async function retryChatMessage(draft: ChatRetryDraft) {
     if (draft.syncOnly) return syncRun();
     if (draft.reason === "interrupted" && draft.partialContent) {
@@ -695,7 +723,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
     const reconnecting = Boolean(draft.runId && (draft.runAcknowledged || draft.reason === "interrupted"));
     // Before an acknowledgement the server may still need to create the run.
     // In that case only the current session setting can authorize search.
-    const searchEnabled = reconnecting ? draft.webSearch === true : webSearchEnabled;
+    const searchEnabled = reconnecting ? draft.webSearch === true : webSearchEnabled && (!draft.attachmentRetry || draft.webSearch === true);
     const preserveSearchOptions = reconnecting || (searchEnabled && draft.webSearch === true);
     return sendChatMessage(
       draft.content, draft.attachmentIds, draft.visionAttachmentIds, searchEnabled,
@@ -703,7 +731,7 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
       preserveSearchOptions ? draft.webSearchSourcePreference : undefined,
       undefined, draft.runId, draft.rewindMessageId, draft.modelProfileId,
       preserveSearchOptions ? draft.webSearchProvider : undefined,
-      undefined, preserveSearchOptions ? draft.webSearchOptions : webSearchOptions,
+      undefined, preserveSearchOptions ? draft.webSearchOptions : webSearchOptions, draft.attachmentRetry,
     );
   }
 
@@ -787,5 +815,5 @@ export function useChatRun({ apiBase, accessToken, fetchJson, currentConversatio
   useEffect(() => () => {
     chatAgentRef.current?.abortRun();
   }, []);
-  return { contextOptions, onContextChange, chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, setSendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, setTaskCancelBusy, chatAttachmentBusy, setChatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, stopChatGeneration, rewindChatToUserMessage, editChatMessage, regenerateChatMessage, deleteChatTurn, cancelCurrentTask };
+  return { contextOptions, onContextChange, chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, setSendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, setTaskCancelBusy, chatAttachmentBusy, setChatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, retryAttachment, stopChatGeneration, rewindChatToUserMessage, editChatMessage, regenerateChatMessage, deleteChatTurn, cancelCurrentTask };
 }

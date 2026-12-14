@@ -25,6 +25,7 @@ class ChatMessageIn(BaseModel):
     skill_id: str | None = Field(default=None, min_length=1, max_length=100)
     content: str = Field(min_length=1)
     conversation_id: int | None = None
+    retry_assistant_message_id: int | None = Field(default=None, strict=True, gt=0)
     model_profile_id: str | None = Field(default=None, min_length=1, max_length=120)
     attachment_ids: list[str] = Field(default_factory=list, max_length=8)
     vision_attachment_ids: list[str] = Field(default_factory=list, max_length=4)

@@ -4,7 +4,7 @@ import { ArrowUpRight, FileText, Library, Paperclip, X } from "lucide-react";
 import { createApiClient, fetchWithTimeout } from "../../api/client";
 import { sessionHeaders } from "../../api/sessionHeaders";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "../../components/ui/Dialog";
-import { locatorLabel, type LocalEvidence, type LocalSourceOriginal, type LocalSourcePreview } from "./local-evidence";
+import { excerptRange, locatorLabel, type LocalEvidence, type LocalSourceOriginal, type LocalSourcePreview } from "./local-evidence";
 import "./results.css";
 import "./local-citation.css";
 
@@ -66,6 +66,24 @@ export function LocalCitation({ evidence, loaders }: { evidence: LocalEvidence; 
   </Dialog>;
 }
 
+function ExtractedText({ text, excerpt }: { text: string; excerpt: string }) {
+  const range = excerptRange(text, excerpt);
+  const mark = useRef<HTMLElement>(null);
+  useEffect(() => {
+    mark.current?.scrollIntoView?.({ block: "nearest" });
+  }, [text, excerpt]);
+  if (!text.trim()) return <p role="status">引用版本没有可核对的提取文字。</p>;
+  return <>
+    {!range && <p role="status" className="local-source-notice">无法唯一定位摘录，请对照下方文字核对。</p>}
+    <pre className="local-source-text">{range ? <>{text.slice(0, range.start)}<mark ref={mark}>{text.slice(range.start, range.end)}</mark>{text.slice(range.end)}</> : text}</pre>
+  </>;
+}
+
+function hasPdf(preview: LocalSourcePreview) {
+  return preview.locator.kind === "pdf_page" && !!preview.locator.page
+    && preview.original.available && preview.original.mime_type === "application/pdf";
+}
+
 function LocalCitationDialog({ evidence, loadPreview, loadOriginal }: { evidence: LocalEvidence } & CitationLoaders) {
   const [preview, setPreview] = useState<LocalSourcePreview | null>(null);
   const [bytes, setBytes] = useState<Uint8Array | null>(null);
@@ -81,7 +99,7 @@ function LocalCitationDialog({ evidence, loadPreview, loadOriginal }: { evidence
         const data = await loadPreview(evidence, abort.signal);
         if (abort.signal.aborted) return;
         setPreview(data);
-        if (data.locator.kind === "pdf_page" && data.original.available && data.original.mime_type === "application/pdf") {
+        if (hasPdf(data)) {
           try {
             const file = await loadOriginal(data.original, abort.signal);
             const buffer = await file.arrayBuffer();
@@ -107,16 +125,24 @@ function LocalCitationDialog({ evidence, loadPreview, loadOriginal }: { evidence
         <div><DialogTitle>{evidence.title}</DialogTitle><DialogDescription><LocalSourceIdentity evidence={evidence} /></DialogDescription></div>
         <DialogClose ref={closeButton} type="button" aria-label="关闭来源"><X size={19} aria-hidden="true" /></DialogClose>
       </header>
-      <div className="local-source-body">
+      <div className="local-source-body" role="region" aria-label="来源正文" tabIndex={0}>
+        <div className="local-context-detail">
+          <p className="local-source-caption"><FileText size={14} aria-hidden="true" />来源摘录</p>
+          <blockquote tabIndex={0}>{evidence.excerpt}</blockquote>
+          {preview && !preview.is_current && <p role="status" className="local-source-notice">来源已有更新，提取文字来自引用时的版本。{bytes && "原文件可能已变化，请对照核实。"}</p>}
+        </div>
         {error ? <><p role="alert">{error}</p><button type="button" onClick={() => setAttempt(value => value + 1)}>重新加载</button></> : !preview ? <p role="status">正在读取引用版本…</p> : <>
-          <div className="local-context-detail">
-            <p className="local-source-caption"><FileText size={14} aria-hidden="true" />回答采用的片段</p>
-            <blockquote>{evidence.excerpt}</blockquote>
-            {!preview.is_current ? <p className="local-source-notice">来源已有更新，当前展示引用时的版本。</p> : null}
-          </div>
-          {bytes ? <><p className="local-source-caption">已定位到原文件{locatorLabel(preview.locator)}，可对照摘录核对。</p><Suspense fallback={<p role="status">正在加载阅读器…</p>}><PdfReader bytes={bytes} title={evidence.title} initialPage={preview.locator.page} /></Suspense></> : <>
-            <p className="local-source-caption">引用版本中的提取文字</p><pre className="local-source-text"><mark>{preview.text}</mark></pre>
-            {!preview.original.available ? <p className="local-source-notice">{preview.original.reason}</p> : preview.locator.kind === "pdf_page" && !originalError ? <p role="status">正在加载原文件…</p> : null}
+          {bytes ? <>
+            <Suspense fallback={<p role="status">正在加载阅读器…</p>}>
+              <PdfReader bytes={bytes} title={evidence.title} initialPage={preview.locator.page} excerpt={evidence.excerpt} />
+            </Suspense>
+            <details><summary>引用版本中的提取文字</summary><ExtractedText text={preview.text} excerpt={evidence.excerpt} /></details>
+          </> : <>
+            {!preview.original.available && <p role="status" className="local-source-notice">{preview.original.reason || "原文件不可用"}</p>}
+            {preview.locator.kind === "pdf_page" && !preview.locator.page && <p role="status">缺少引用页码，请核对提取文字。</p>}
+            {hasPdf(preview) && !originalError ? <p role="status">正在加载原文件…</p> : null}
+            <p className="local-source-caption">引用版本中的提取文字</p>
+            <ExtractedText text={preview.text} excerpt={evidence.excerpt} />
           </>}
           {originalError ? <p role="alert">原文件加载失败，仍可核对提取文字。{originalError}<button type="button" onClick={() => setAttempt(value => value + 1)}>重新加载</button></p> : null}
         </>}

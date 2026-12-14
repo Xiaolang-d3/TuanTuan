@@ -36,6 +36,35 @@ class RunMessages:
     image_urls: list[str]
 
 
+def load_retry_user(store: AgentRunStore, conversation_id: int, payload: ChatMessageIn) -> dict[str, Any]:
+    """从最后一次运行取回原消息，非执行前的规划失败或输入不符时返回 409。"""
+    run = store.latest_for_conversation(conversation_id)
+    if (not run or run["assistant_message_id"] != payload.retry_assistant_message_id or run["status"] != "failed"
+            or run["kernel"] != "tuantuan" or run["cancel_requested"] or run["parent_run_id"]):
+        raise HTTPException(409, "只能重试当前对话最后一次规划失败的消息")
+    result = run["result"]
+    if (not result or result.status != "failed" or result.rounds or result.assets or not result.error
+            or result.error.code == "plan_validation_failed" or not result.events
+            or result.events[-1].tool_name != "agent_planner" or result.events[-1].tool_call_id != "agent-plan"
+            or result.events[-1].status != "failed" or store.list_tool_executions(run["run_id"])):
+        raise HTTPException(409, "本次运行不支持重试")
+    with connect(store.db_path) as conn:
+        user = row_to_dict(conn.execute(
+            "SELECT * FROM chat_messages WHERE id=? AND conversation_id=? AND role='user'",
+            (run["user_message_id"], conversation_id),
+        ).fetchone())
+    if not user or user["content"] != payload.content or user["payload"].get("chat_image_request_id"):
+        raise HTTPException(409, "原消息不可用或内容已变更")
+    attachments = user["payload"].get("attachments", [])
+    if not attachments or payload.attachment_ids != [item["id"] for item in attachments]:
+        raise HTTPException(409, "请使用原消息的附件重试")
+    images = [item for item in attachments if item["kind"] == "image"]
+    if (any(item.get("vision_status") != "consented" for item in images)
+            or set(payload.vision_attachment_ids) != {item["id"] for item in images}):
+        raise HTTPException(409, "请重新确认原消息的看图授权")
+    return user
+
+
 def prepare_run_messages(
     payload: ChatMessageIn,
     conversation_id: int,
@@ -45,6 +74,7 @@ def prepare_run_messages(
     recovery: RunRecovery,
     *,
     effective_content: str,
+    retry_user: dict[str, Any] | None = None,
     prepared_attachments: tuple[str, list[dict[str, Any]], list[str]] | None,
     skill_binding: dict[str, Any] | None,
     search_options: WebSearchOptions,
@@ -63,16 +93,39 @@ def prepare_run_messages(
         task_id = int(persisted_run.get("task_id") or 0) or None
         user_message = cached_execution["user_message"] if cached_execution is not None else recovered_user_message
         agent_input = str(persisted_run.get("user_content") or payload.content)
-        saved = user_message.get("payload", {}).get("context_options")
+        saved_payload = user_message.get("payload", {})
+        if persisted_run["status"] == "interrupted" and saved_payload.get("attachments"):
+            from ..attachments.service import attachment_alias
+            from ..library.document_context import ATTACHMENT_PREFIX
+
+            # 旧运行可能已保存含原文件名的预览与证据，仅更新交给内核的副本。
+            request, marker, preview = agent_input.partition(ATTACHMENT_PREFIX)
+            attachments = []
+            for item in saved_payload["attachments"]:
+                alias = attachment_alias(item["id"], item.get("kind", "document"))
+                if name := item.get("original_filename"):
+                    preview = preview.replace(f"[脱敏资料：{name}]", f"[脱敏资料：{alias}]", 1)
+                    preview = preview.replace(f"[图片材料：{name}，由模型直接查看]", f"[图片材料：{alias}，由模型直接查看]", 1)
+                attachments.append({**item, "evidence": [{**card, "title": alias} for card in item.get("evidence", [])]})
+            agent_input = request + marker + preview
+            user_message = {**user_message, "payload": {**saved_payload, "attachments": attachments}}
+        saved = saved_payload.get("context_options")
         history = agent_history(
             conversation_id, user_message["id"], options=ContextOptions.model_validate(saved) if saved else None,
         ) if restore_history else []
         return RunMessages(task_id, user_message, agent_input, history, [])
 
-    task_id = ensure_active_task(conversation_id)
+    task_id = retry_user["task_id"] if retry_user else ensure_active_task(conversation_id)
     attachment_text, attachment_summaries, image_urls = prepared_attachments or attachment_context(
         conversation_id, payload.attachment_ids, payload.vision_attachment_ids
     )
+    if retry_user:
+        original = retry_user["payload"]
+        if any(old["kind"] == "document" and (not old.get("source_revision") or old["source_revision"] != new["source_revision"])
+               for old, new in zip(original["attachments"], attachment_summaries, strict=True)):
+            raise HTTPException(409, "原附件版本已变更，请重新发送")
+        if original.get("skill_binding") != skill_binding or original.get("web_search_options") != search_options.model_dump(mode="json"):
+            raise HTTPException(409, "原消息的技能或搜索选项已变更")
     user_payload: dict[str, Any] = {}
     if payload.context_options:
         user_payload["context_options"] = payload.context_options.model_dump()
@@ -90,6 +143,19 @@ def prepare_run_messages(
     agent_input = with_attachment_context(effective_content, attachment_text)
     try:
         with connect(run_store.db_path) as conn:
+            if retry_user:
+                # 在同一写事务中检查最新运行并创建重试，防止不同 runId 并发重试同一条消息。
+                conn.execute("BEGIN IMMEDIATE")
+                latest = conn.execute(
+                    """SELECT r.assistant_message_id, c.context_cutoff_message_id,
+                              (SELECT MAX(id) FROM chat_messages WHERE conversation_id=c.id) AS last_id
+                       FROM agent_execution_runs r JOIN conversations c ON c.id=r.conversation_id
+                       WHERE c.id=? ORDER BY r.rowid DESC LIMIT 1""", (conversation_id,),
+                ).fetchone()
+                if (not latest or latest["assistant_message_id"] != payload.retry_assistant_message_id
+                        or latest["last_id"] != payload.retry_assistant_message_id
+                        or latest["context_cutoff_message_id"] >= retry_user["id"]):
+                    raise HTTPException(409, "对话已更新，请刷新后重试")
             run_store.start_run(
                 run_id,
                 conversation_id=conversation_id,
@@ -101,14 +167,21 @@ def prepare_run_messages(
                 route_kind=route_kind,
                 connection=conn,
             )
-            user_message = save_chat_message(
+            if retry_user:
+                run_store.bind_messages(run_id, user_message_id=retry_user["id"], connection=conn)
+            user_message = retry_user or save_chat_message(
                 "user", payload.content, user_payload, conversation_id, task_id,
                 image_proposal=image_proposal, run_id=run_id, connection=conn,
             )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    maybe_title_from_first_message(conversation_id, payload.content)
-    history = agent_history(conversation_id, user_message["id"], options=payload.context_options)
+    if not retry_user:
+        maybe_title_from_first_message(conversation_id, payload.content)
+    options = payload.context_options
+    if retry_user:
+        saved = retry_user["payload"].get("context_options")
+        options = ContextOptions.model_validate(saved) if saved else None
+    history = agent_history(conversation_id, user_message["id"], options=options)
     return RunMessages(task_id, user_message, agent_input, history, image_urls)
 
 

@@ -44,7 +44,7 @@ from .image_assets import (
 from .chat_image_edit import chat_edit_source, explicit_image_edit
 from .image_followup import is_image_repeat, resolve_image_followup
 from .image_skill import IMAGE_SKILL_ID, prepare_image_skill, run_image_skill
-from .run_messages import RunMessages, persist_run_result, prepare_run_messages
+from .run_messages import RunMessages, load_retry_user, persist_run_result, prepare_run_messages
 from .run_recovery import (
     RunRecovery, can_backfill_assistant_message, load_builtin_parent_snapshot, load_run_recovery, resolve_run_resume,
 )
@@ -354,8 +354,13 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
             raise HTTPException(status_code=409, detail="当前对话无法恢复这次图片任务")
         if (legacy_operation is not None or pending_proposal) and persisted_run.get("cancel_requested"):
             raise HTTPException(status_code=409, detail="本次任务已取消")
-    fresh_builtin = persisted_run is None and resume_snapshot is None and conversation_kernel == 'tuantuan'
-    image_skill_selected = persisted_run is None and conversation_kernel == 'tuantuan' and payload.skill_id == IMAGE_SKILL_ID
+    retry_user = None
+    if payload.retry_assistant_message_id is not None and persisted_run is None:
+        if conversation_kernel != "tuantuan" or resume_snapshot is not None or resume.abandon_snapshot:
+            raise HTTPException(409, "当前对话状态已变更，无法重试")
+        retry_user = load_retry_user(run_store, conversation_id, payload)
+    fresh_builtin = persisted_run is None and retry_user is None and resume_snapshot is None and conversation_kernel == 'tuantuan'
+    image_skill_selected = persisted_run is None and retry_user is None and conversation_kernel == 'tuantuan' and payload.skill_id == IMAGE_SKILL_ID
     image_skill_request = None
     if recovered_user is not None and persisted_run.get('route_kind') == 'image_skill':
         image_skill_request = (recovered_user.get('payload') or {}).get('image_skill_request')
@@ -459,7 +464,7 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
 
     messages = prepare_run_messages(
         payload, conversation_id, conversation_kernel, run_store, run_id, recovery,
-        effective_content=effective_content, prepared_attachments=prepared_attachments,
+        effective_content=effective_content, prepared_attachments=prepared_attachments, retry_user=retry_user,
         skill_binding=skill_binding, search_options=search_options, model_selection=model_selection,
         route_kind=("image_skill" if image_skill_request else _IMAGE_PROPOSAL_ROUTE if proposal_only
                     else "chat" if conversation_kernel == "tuantuan" else ""),

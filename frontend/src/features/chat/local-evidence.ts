@@ -15,6 +15,24 @@ export type LocalSourceOriginal = {
 export type LocalSourcePreview = {
   title: string; locator: BlockLocator; text: string; model_text: string; is_current: boolean; original: LocalSourceOriginal;
 };
+/** 在 text 中忽略排版空白查找 excerpt，返回唯一匹配的原文 UTF-16 半开区间，否则返回 null。 */
+export function excerptRange(text: string, excerpt: string) {
+  const needle = excerpt.replace(/\s/g, "");
+  if (!needle) return null;
+  const compact = text.replace(/\s/g, "");
+  const index = compact.indexOf(needle);
+  if (index < 0 || compact.indexOf(needle, index + 1) >= 0) return null;
+
+  // 保留原文换行和缩进，按与 slice 相同的 UTF-16 单位回映偏移。
+  let start = 0, seen = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (/\s/.test(text[i])) continue;
+    if (seen === index) start = i;
+    if (++seen === index + needle.length) return { start, end: i + 1 };
+  }
+  return null;
+}
+
 export function locatorLabel(locator: BlockLocator): string {
   if (locator.kind === "pdf_page" && locator.page) return `第 ${locator.page} 页`;
   if (locator.kind === "docx_paragraph" && locator.paragraph) return `第 ${locator.paragraph} 段`;

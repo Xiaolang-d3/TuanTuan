@@ -23,11 +23,11 @@ export const COMPOSER_CHAR_COUNT_THRESHOLD = 180_000;
 
 const CLIPBOARD_FILE_PATTERN = /\.(png|jpe?g|webp|pdf|docx|txt|md)$/;
 
-function extractSupportedClipboardFiles(clipboardFiles: File[]): File[] {
+function extractSupportedClipboardFiles(clipboardFiles: File[], includeUnsupported = false): File[] {
   return clipboardFiles.flatMap((clipboardFile, index) => {
     const filename = clipboardFile.name.toLowerCase();
     const accepted = clipboardFile.type.startsWith("image/") || CLIPBOARD_FILE_PATTERN.test(filename);
-    if (!accepted) return [];
+    if (!accepted) return includeUnsupported ? [clipboardFile] : [];
     if (clipboardFile.name) return [clipboardFile];
     const extension = clipboardFile.type.split("/")[1] || "png";
     const suffix = clipboardFiles.length > 1 ? `-${index + 1}` : "";
@@ -101,6 +101,7 @@ export type PromptComposerProps = {
   actionTools?: ReactNode;
   dropHint?: string;
   convertLongPaste?: boolean;
+  reportUnsupportedFiles?: boolean;
   onInputKeyDownCapture?: React.KeyboardEventHandler<HTMLTextAreaElement>;
   voice?: PromptComposerVoice;
   submit: PromptComposerSubmit;
@@ -133,7 +134,7 @@ export function PromptComposer({
   leadingTools,
   extraTools,
   webSearch,
-  modelPicker, expanded, inputMenu, actionTools, dropHint, convertLongPaste, onInputKeyDownCapture,
+  modelPicker, expanded, inputMenu, actionTools, dropHint, convertLongPaste, reportUnsupportedFiles, onInputKeyDownCapture,
   voice,
   submit,
   keepHintVisible = false,
@@ -278,7 +279,7 @@ export function PromptComposer({
 
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
     if (!onSelectFiles || dropDisabled) return;
-    const supported = extractSupportedClipboardFiles(Array.from(event.clipboardData?.files ?? []));
+    const supported = extractSupportedClipboardFiles(Array.from(event.clipboardData?.files ?? []), reportUnsupportedFiles);
     if (!supported.length && convertLongPaste && !event.clipboardData.files?.length) {
       const text = event.clipboardData.getData?.("text/plain");
       if (text && text.length >= 4000) {
