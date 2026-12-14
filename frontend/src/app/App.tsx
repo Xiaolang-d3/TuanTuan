@@ -258,7 +258,7 @@ export function App({
   const conversationWebSearch = useConversationWebSearch(apiBase, user, currentConversationId);
   const webSearchAvailable = capabilities?.web_research?.enabled === true;
   const webSearchEnabled = webSearchAvailable && conversationWebSearch.enabled;
-  const { contextOptions, onContextChange, chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, chatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, stopChatGeneration, deleteChatTurn, cancelCurrentTask } = useChatRun({ apiBase, accessToken, fetchJson, selectedSkillId, currentConversationId, currentConversationIdRef, webSearchEnabled, webSearchOptions: conversationWebSearch.options, modelProfileId: currentConversation?.model_profile_id ?? null, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged: refreshLibrary });
+  const { contextOptions, onContextChange, chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, chatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, retryAttachment, stopChatGeneration, deleteChatTurn, cancelCurrentTask } = useChatRun({ apiBase, accessToken, fetchJson, selectedSkillId, currentConversationId, currentConversationIdRef, webSearchEnabled, webSearchOptions: conversationWebSearch.options, modelProfileId: currentConversation?.model_profile_id ?? null, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged: refreshLibrary });
   const [attachmentConfig, setAttachmentConfig] = useState<AttachmentConfig | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -284,9 +284,10 @@ export function App({
     const original = chatMessages.find(message => message.id === before);
     branching.current = true;
     try {
-      const target = await fetchJson<Conversation>("/conversations/" + currentConversationId + "/fork", {
+      const restoreAttachments = regenerate && Boolean(original?.payload?.attachments?.length);
+      const { draft_attachments: attachments, ...target } = await fetchJson<Conversation & { draft_attachments?: ChatAttachment[] }>("/conversations/" + currentConversationId + "/fork", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kernel: currentConversation?.kernel ?? "tuantuan", before_message_id: before })
+        body: JSON.stringify({ kernel: currentConversation?.kernel ?? "tuantuan", before_message_id: before, restore_attachments: restoreAttachments })
       });
       setConversations(items => [target, ...items]);
       if (currentConversationIdRef.current !== currentConversationId) return;
@@ -297,10 +298,11 @@ export function App({
         const next = [...versions.filter(items => items !== previous), [...group, { conversation: target.id, question: null }]];
         setVersions(next);
         writeStorageItem(versionsKey, JSON.stringify(next));
-        if (!original.payload?.attachments?.length) branchSend.current = { id: target.id, content: draft ?? original.content };
-        if (original.payload?.attachments?.length) {
+        if (!restoreAttachments) branchSend.current = { id: target.id, content: draft ?? original.content };
+        if (restoreAttachments) {
           composerDrafts.set(target.id, draft ?? original.content);
-          setNoticeMessage("已保留原回答，请在新分支重新添加附件后发送。");
+          if (attachments?.length) setLibraryAttachments({ conversationId: target.id, attachments });
+          setNoticeMessage(attachments?.length ? "已保留原对话，可在新分支编辑问题和附件后发送。" : "未能恢复附件，请重新添加后发送。");
         }
       }
       if (!regenerate && draft && before) composerDrafts.set(target.id, draft);
@@ -1130,6 +1132,7 @@ export function App({
         <Suspense fallback={<PageLoading label="正在加载对话…" />}>
           <ChatWorkspace
             readingScope={creationScope}
+            onListDraftAttachments={(id, signal) => fetchJson<ChatAttachment[]>(`/conversations/${id}/attachments`, { signal, cache: "no-store" })}
             contextOptions={contextOptions}
             onContextChange={onContextChange}
             onLoadMemory={() => fetchJson<import("../types").MemoryOverview>("/memory")}
@@ -1225,7 +1228,7 @@ export function App({
             onEdit={(id, text) => branch(id, text, true)}
             onRegenerate={id => branch(id, undefined, true)}
             revisions={currentConversationId ? {
-              current: currentConversationId, groups: versions, messages: chatMessages, branch, select: selectConversation,
+              current: currentConversationId, groups: versions, messages: chatMessages, branch, retryAttachment, select: selectConversation,
               load: id => fetchJson<VersionMessage[]>("/chat/messages?conversation_id=" + id),
               save: async text => {
                 try { await createPastedSource(text.slice(0, 30), text, "redacted"); }

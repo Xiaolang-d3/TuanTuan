@@ -273,6 +273,7 @@ class AgentRunResult(BaseModel):
     """对话执行结果，未调用模型的任务没有上下文统计。"""
 
     answer_context: AnswerContext | None = None
+    attachment_readings: list[dict[str, str | int | bool]] = Field(default_factory=list)
     content: str
     provider: str
     platform: str

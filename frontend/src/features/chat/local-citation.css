@@ -5,15 +5,22 @@
 .local-source-backdrop, .local-source-backdrop + .ui-dialog-viewport { z-index: 175; }
 .local-source-backdrop { backdrop-filter: none; }
 .local-source-dialog > header { gap: 16px; }
-.local-source-dialog h2 { overflow-wrap: anywhere; }
+.local-source-dialog > header > div { min-width: 0; }
+.local-source-dialog h2 { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.local-source-body summary { cursor: pointer; padding-block: 10px; }
+.local-source-dialog :is([tabindex], summary):focus-visible { outline: 2px solid var(--color-brand); outline-offset: -2px; }
 .local-source-body { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: auto; padding: 20px; }
 .local-source-body > :not(.fl-pdf-reader) { flex: none; }
 .local-source-body .fl-pdf-reader { flex: 1; height: auto; min-height: 240px; --fl-panel: var(--color-surface); --fl-line: var(--color-border); --fl-soft: var(--color-surface-subtle); --fl-muted: var(--color-text-secondary); }
 .local-source-body .fl-pdf-controls { color: var(--color-text); }
-.local-source-body blockquote { max-width: 75ch; margin: 6px 0 0; padding: 0; border: 0; color: var(--color-text); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+.local-source-body blockquote { max-height: 18dvh; overflow: auto; max-width: 75ch; margin: 6px 0 0; padding: 0; border: 0; color: var(--color-text); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
 .local-source-caption, .local-source-notice { margin: 8px 0; color: var(--color-text-secondary); font-size: 13px; line-height: 1.6; }
 .local-source-text { margin: 8px 0 20px; max-width: 75ch; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.7; }
-.local-source-text mark { color: var(--color-text); background: color-mix(in srgb, var(--color-brand) 12%, var(--color-surface)); }
+.local-source-text mark { color: var(--color-text); background: color-mix(in srgb, var(--color-brand) 20%, var(--color-surface)); text-decoration: underline; text-underline-offset: 3px; }
+@media (max-width: 640px) {
+  .local-source-dialog > header, .local-source-body, .local-context-detail { padding: 12px; }
+  .local-source-dialog button { min-width: 44px; min-height: 44px; }
+}
 .local-source-body > [role=alert] { color: var(--color-danger); }
 .local-source-body > [role=alert] button { margin-inline-start: 8px; }
 .local-context-positioner { z-index: 174; }

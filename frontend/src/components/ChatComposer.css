@@ -296,6 +296,22 @@
   color: var(--color-text-secondary);
   background: var(--color-surface-subtle);
 }
+.chat-workspace .composer-upload-list {
+  max-height: 144px;
+  overflow: auto;
+}
+.chat-workspace .composer-upload-list .composer-attachment-status > span:first-child {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-workspace .composer-upload-list [role="alert"] {
+  max-width: 48%;
+  overflow-wrap: anywhere;
+  color: var(--color-danger);
+}
 .chat-workspace .composer-attachment-status {
   display: flex;
   align-items: center;

@@ -197,6 +197,7 @@ function fencedMermaid(source: string): string {
 
 function renderChat(messages: ChatMessage[] = [message], extras: {
   creationComposer?: boolean;
+  revisions?: ChatWorkspaceProps["revisions"];
   documentReviewService?: DocumentReviewService;
   voiceInput?: ChatWorkspaceProps["voiceInput"];
   onLoadResults?: ChatWorkspaceProps["onLoadResults"];
@@ -229,6 +230,7 @@ function renderChat(messages: ChatMessage[] = [message], extras: {
 } = {}) {
   const props = {
     creationComposer: extras.creationComposer,
+    revisions: extras.revisions,
     documentReviewService: extras.documentReviewService,
     imageProposals: extras.imageProposals,
     voiceInput: extras.voiceInput,
@@ -663,6 +665,44 @@ describe("ChatWorkspace", () => {
     expect(screen.getAllByRole("button", { name: "预览 生成图片.png" })).toHaveLength(1);
     const output = p.view.container.querySelector(".message-image-output")!;
     expect([...output.children].map(child => child.tagName)).toEqual(["DIV", "FIGURE", "DIV"]);
+  });
+
+  it("阅读详情按文件区分完整、片段和未提供正文，展示原名并允许打开原件", () => {
+    const attachments = ["简历.pdf", "岗位说明.docx", "扫描件.pdf"].map((original_filename, index) => ({
+      id: String(index), original_filename, kind: "document" as const, parse_status: "parsed" as const, source_revision: "v1"
+    }));
+    const answer: ChatMessage = { ...assistantMessage("已对照岗位要求"), payload: { agent: {
+      provider: "test", platform: "local", rounds: 1, status: "done", events: [], attachment_readings: [
+        { attachment_id: "0", source_revision: "v1", status: "full", excerpt_count: 2, page_count: 2 },
+        { attachment_id: "1", source_revision: "v1", status: "partial", excerpt_count: 3, incomplete: true },
+        { attachment_id: "2", source_revision: "v1", status: "unavailable", excerpt_count: 0 }
+      ]
+    } } };
+    renderChat([{ ...message, payload: { attachments } }, answer], { onLoadAttachment: vi.fn().mockResolvedValue({ file: new Blob() }) });
+    const summary = screen.getByText("附件阅读范围 · 3 份");
+    expect(summary.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(summary);
+    expect(screen.getByText("已提供完整正文 · 2 页")).toBeVisible();
+    expect(screen.getByText("已提供 3 个片段 · 解析不完整")).toBeVisible();
+    expect(screen.getByText("未提供正文")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "打开原件 岗位说明.docx" }));
+    expect(screen.getByRole("dialog", { name: "岗位说明.docx 预览" })).toBeVisible();
+  });
+
+  it("最新的附件规划失败可在原会话重试", () => {
+    const retryAttachment = vi.fn();
+    const question: ChatMessage = { ...message, payload: { attachments: [
+      { id: "a", kind: "document", parse_status: "parsed", original_filename: "简历.pdf", source_revision: "v1" }
+    ] } };
+    const failed: ChatMessage = { ...assistantMessage("分析超时"), payload: { agent: {
+      provider: "test", platform: "local", rounds: 0, status: "failed", error: { code: "request_timeout", message: "超时", retryable: true },
+      events: [{ round: 0, tool_call_id: "agent-plan", tool_name: "agent_planner", status: "failed", message: "超时" }]
+    } } };
+    const messages = [question, failed];
+    const props = renderChat(messages, { revisions: { current: 1, groups: [], messages, retryAttachment, select: vi.fn(), load: vi.fn(), branch: vi.fn(), save: vi.fn() } });
+    fireEvent.click(screen.getByRole("button", { name: "用原附件重试" }));
+    expect(retryAttachment).toHaveBeenCalledWith(question, failed.id);
+    expect(props.onRegenerate).not.toHaveBeenCalled();
   });
 
   it("replaces the image-slot animation with the image preview in the same result container", async () => {
@@ -1579,6 +1619,36 @@ describe("ChatWorkspace", () => {
     await waitFor(() => expect(input).toHaveValue("资讯分析草稿"));
     expect(consumed).toHaveBeenCalledOnce();
     expect(p.onSend).not.toHaveBeenCalled();
+  });
+
+  it("opens an attached question directly as a branch draft instead of submitting text alone", async () => {
+    const original = { ...message, payload: { attachments: [{ id: "old", kind: "document", original_filename: "原件.txt", parse_status: "parsed" } as const] } };
+    const p = renderChat([original]);
+    const branch = vi.fn();
+    p.view.rerender(<ChatWorkspace {...p} messages={[original]} revisions={{
+      current: 1, messages: [original], groups: [], load: vi.fn(), select: vi.fn(), save: vi.fn(), branch,
+    }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑消息" }));
+    expect(branch).toHaveBeenCalledWith(original.id, original.content, true);
+    expect(p.onSend).not.toHaveBeenCalled();
+  });
+
+  it("removes and appends branch files while preserving image consent on send", async () => {
+    const p = renderChat([], { libraryAttachments: { conversationId: 1, attachments: [
+      { id: "copy", kind: "document", original_filename: "副本.txt", parse_status: "parsed" },
+      { id: "photo", kind: "image", original_filename: "配图.png", parse_status: "parsed", vision_status: "consented" },
+    ] } });
+    p.view.rerender(<ChatWorkspace {...p} libraryAttachments={null} />);
+    const remove = await screen.findByRole("button", { name: "移除 副本.txt" });
+    fireEvent.click(remove);
+    await waitFor(() => expect(remove).not.toBeInTheDocument());
+    expect(p.onRemoveAttachment).toHaveBeenCalledWith("copy");
+    p.onUploadAttachment.mockResolvedValue({ id: "new", kind: "document", original_filename: "新增.txt", parse_status: "parsed" });
+    fireEvent.change(p.view.container.querySelector("input[type=file]")!, { target: { files: [new File(["正文"], "新增.txt", { type: "text/plain" })] } });
+    await screen.findByRole("button", { name: "移除 新增.txt" });
+    fireEvent.change(screen.getByRole("textbox", { name: "输入消息" }), { target: { value: "新问题" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(p.onSend).toHaveBeenCalledWith("新问题", ["photo", "new"], ["photo"], false));
   });
 
   it("consumes library attachments once without clearing the composer or requeueing on conversation switches", async () => {

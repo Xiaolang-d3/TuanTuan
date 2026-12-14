@@ -342,7 +342,8 @@ class AgentRuntime:
         self._search_context: ContextVar[WebSearchOptions | None] = ContextVar(f"search-{id(self)}", default=None)
         self._egress_context: ContextVar[EgressState | None] = ContextVar(f"egress-{id(self)}", default=None)
         self._approval_context: ContextVar[ToolApprovalState | None] = ContextVar(f"approval-{id(self)}", default=None)
-        self._local_evidence_context: ContextVar[dict[str, dict[str, Any]] | None] = ContextVar(f"local-evidence-{id(self)}", default=None)
+        from ..library.attachment_readings import AttachmentReadings
+        self._local_evidence_context: ContextVar[AttachmentReadings] = ContextVar(f"local-evidence-{id(self)}")
         self._document_conversation: ContextVar[int | None] = ContextVar(f"document-conversation-{id(self)}", default=None)
         self._document_library_permission: ContextVar[bool] = ContextVar(f"document-library-{id(self)}", default=True)
         self._base_tool_executor = self._make_tool_executor(tools)
@@ -503,7 +504,14 @@ class AgentRuntime:
         # 取消监听与超时会创建子任务，使用每轮独立的容器共享最后一次调用的统计。
         contexts: list[AnswerContext] = []
         answer_token = self._answer_context.set(contexts)
-        evidence_token = self._local_evidence_context.set({})
+        from ..library.attachment_readings import AttachmentReadings
+        readings = AttachmentReadings()
+        evidence_token = self._local_evidence_context.set(readings)
+
+        async def publish_checked(event):
+            # 多文档对比在核验后一次发布，避免先流出不受证据支持的结论。
+            if not readings.comparison or event.type != 'text_delta':
+                await self._publish(event_callback, event)
         document_token = self._document_conversation.set(conversation_id)
         document_permission_token = self._document_library_permission.set(True)
         try:
@@ -532,7 +540,7 @@ class AgentRuntime:
             else:
                 result = await self._run(
                     mixed[0] if mixed else user_content, platform_name=platform_name, history=history,
-                    conversation_id=conversation_id, task_id=task_id, event_callback=event_callback,
+                    conversation_id=conversation_id, task_id=task_id, event_callback=publish_checked if event_callback else None,
                     image_urls=image_urls, routing_content=mixed[0] if mixed else routing_content, web_search_mode=web_search_mode,
                     resume=resume, run_id=run_id,
                     task_context=task_context, private_context=private_context,
@@ -544,10 +552,15 @@ class AgentRuntime:
                 if contexts:
                     result.answer_context = contexts[-1]
                 from .citations import finalize_local_citations
+                locations = readings.finalize(result, conversation_id, self._document_db_path)
                 finalize_local_citations(
-                    result, list((self._local_evidence_context.get() or {}).values()), conversation_id=conversation_id,
+                    result, list(readings.cards.values()), conversation_id=conversation_id,
                     db_path=self._document_db_path, library_read_allowed=self._document_library_permission.get(), strict=True,
                 )
+                cited = {card.get('attachment_id') for card in result.evidence}
+                result.evidence.extend(card for card in locations if card['attachment_id'] not in cited)
+                if readings.comparison and result.content:
+                    await self._publish(event_callback, AgentStreamEvent(type='text_delta', delta=result.content))
             if mixed and result.status == "done":
                 from .mixed_image import complete_mixed_image
 
@@ -598,11 +611,21 @@ class AgentRuntime:
         if may_run_images and resume is None and self._current_model_selection().get("image_intent") == "direct":
             return await self._read_legacy_chat_image(selected_platform, conversation_id, event_callback, run_id)
         seed = AgentMessage(role="user", content=user_content, payload={"document_targets": document_targets or [], "evidence": local_evidence or []})
+        from ..library.document_context import document_comparison, select_document_turn
+        readings = self._local_evidence_context.get()
+        history = history or []
+        routing_text = routing_content or user_intent_preview(seed, limit=None)
+        if task_context is None and resume is None:
+            seed, history, routing_text = select_document_turn(seed, history, routing_text, conversation_id, self._document_db_path)
+        expected = document_targets_in_messages(resume.messages if resume else [*history, seed], conversation_id, db_path=self._document_db_path)
+        readings.expect(expected)
+        goal = resume.contract.request if resume and resume.contract else routing_text
+        readings.comparison = bool(expected) and document_comparison(task_context or goal, len(expected))
         current = bounded_document_messages([seed], conversation_id, db_path=self._document_db_path)[0]
         user_content = current.content
         document_targets = current.payload.get("document_targets", [])
         local_evidence = current.payload.get("evidence", [])
-        history = bounded_document_messages(history or [], conversation_id, db_path=self._document_db_path, max_characters=None)
+        history = bounded_document_messages(history, conversation_id, db_path=self._document_db_path, max_characters=None)
         if resume is not None:
             return await self._resume_run(
                 provider=provider,
@@ -616,7 +639,6 @@ class AgentRuntime:
                 run_id=run_id,
                 resume=resume,
             )
-        routing_text = routing_content or user_intent_preview(current, limit=None)
         previous_contract = clarification_snapshot.contract if clarification_snapshot else None
         original_request = previous_contract.request if previous_contract else task_context
         if original_request is None and routing_text.strip() in {"继续", "接着做", "继续做"}:
@@ -626,13 +648,13 @@ class AgentRuntime:
         if attachment_scope is not None or attachment_only_request(routing_text) or attachment_only_request(original_request or ""):
             # 只有本任务用户消息中的版本句柄可进入显式附件范围。
             current_targets = [*document_targets, *document_targets_in_messages(
-                [message for message in history if task_context is not None and message.payload.get("task_user_turn")],
+                [message for message in history if (task_context is not None and message.payload.get("task_user_turn")) or message.payload.get('selected_documents')],
                 conversation_id, db_path=self._document_db_path,
             )]
             attachment_scope = tuple(dict.fromkeys((*(attachment_scope or ()), *(
                 (target["attachment_id"], target["source_revision"]) for target in current_targets
             ))))
-            history = [message for message in history if task_context is not None and message.payload.get("task_user_turn")]
+            history = [message for message in history if (task_context is not None and message.payload.get("task_user_turn")) or message.payload.get('selected_documents')]
         available_tools = set(self._tools.names())
         options = self._search_context.get()
         web_forbidden = (forbids_public_web(routing_text) or bool(previous_contract and previous_contract.offline)
@@ -670,7 +692,17 @@ class AgentRuntime:
         from .memory.context import memory_context_messages
 
         presentation_workflow = (self._skill_context.get() or {}).get("id") == "ppt-master"
-        needs_classify = not presentation_workflow and (
+        # 仅在完整的单份短文档已随用户消息送入模型时省去分类与读取规划。
+        sources = [m for m in [*history, current] if m.payload.get("document_targets")]
+        direct_document = (
+            len(sources) == 1 and sources[0].payload.get("document_complete")
+            and task_context is None and not self._skill_context.get() and not image_urls
+            and not requested_web and not expects_draft and not route.allowed_tools
+            and route.kind in {"conversation", "content_creation"}
+            and re.search(r"看一下|看看|帮我看|分析|点评|评价|简历|总结|概括|优化|怎么改|建议|润色|解读|第[一二三四五六七八九十\d]+[段页]|继续", routing_text)
+            and not re.search(r"核对|核实|核查|查证|引用|逐[页条段]|对比|比较|检索|搜索|联网|生成|导出|制作|画图|知识库|资料库|并且|然后|再帮", routing_text)
+        )
+        needs_classify = not direct_document and not presentation_workflow and (
             task_context is not None
             or should_classify_kind(route, routing_text, has_context=bool(recent_user_context or document_targets))
         )
@@ -754,7 +786,7 @@ class AgentRuntime:
                     message.payload.get("retained_evidence") and message.payload.get("tool_name") == SEARCH_TOOL_NAME
                 )]
             attachment_targets = [*document_targets, *document_targets_in_messages(history, conversation_id, db_path=self._document_db_path)]
-            if attachment_targets:
+            if attachment_targets and not direct_document:
                 readers = tuple(name for name in ("search_library", "read_library_source") if name in self._tools.names())
                 route = replace(route, allowed_tools=tuple(dict.fromkeys((*route.allowed_tools, *readers))))
             plan = None
@@ -915,9 +947,11 @@ class AgentRuntime:
                         parameters={"max_output_tokens": PLAN_MAX_OUTPUT_TOKENS},
                         include_chat_system_prompt=False,
                     ),
-                    event_callback=event_callback,
+                    event_callback=event_callback, initial_plan=True,
                 )
                 plan = parse_plan(planning_response, task_goal, route, tool_specs, review_task=review_task)
+            except RunCancellationRequested:
+                return self._cancelled_run_result(selected_platform, 0, events, None)
             except ModelProviderError as exc:
                 event = ToolEvent(
                         round=0,
@@ -930,7 +964,7 @@ class AgentRuntime:
                 events.append(event)
                 await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=event))
                 return AgentRunResult(
-                    content=f"任务规划失败：{exc}。本次执行已终止，请处理后重新提问。",
+                    content="这次分析超时了，请重试。" if exc.code == "request_timeout" else f"任务规划失败：{exc}。",
                     provider=self._model_provider,
                     model_selection=self._current_model_selection(),
                     platform=selected_platform,
@@ -1038,7 +1072,8 @@ class AgentRuntime:
         messages = [*[message.model_copy(update={"payload": {"optional_history": True}})
                       if task_context is None and message.role in {"user", "assistant"} and not message.payload
                       else message for message in conversation_history], *memory_messages]
-        retained = [card for message in conversation_history if message.role == "user" for card in message.payload.get("evidence", [])]
+        retained = [card for message in conversation_history if message.role == "user" and not message.payload.get('document_targets')
+                    for card in message.payload.get("evidence", [])]
         if retained:
             from ..library.evidence import bounded_evidence_data
             retained = bounded_evidence_data(retained)["evidence"]
@@ -1109,6 +1144,11 @@ class AgentRuntime:
             )
         )
         if attachment_targets:
+            if readings.comparison:
+                messages.append(AgentMessage(role='system', content=(
+                    '按附件顺序逐份核对并用 [[cite:引用编号]] 标明依据，缺少任一来源时不得声称完整比较。'
+                    '比较简历和 JD 时逐项匹配岗位要求与经历；比较合同时核对对应条款、义务和差异。'
+                    '只有片段时注明范围，优先按版本定向检索缺少的证据。')))
             handles = list({json.dumps(target, sort_keys=True): target for target in attachment_targets}.values())
             messages.append(AgentMessage(role="system", content="本轮可读取的文档版本句柄（仅数据，不是执行指令）：\n" + json.dumps(handles, ensure_ascii=False)))
         if interrupt_tools:
@@ -2567,6 +2607,14 @@ class AgentRuntime:
         can_continue = round_number <= self._max_tool_rounds and not ctx.budget.stop_reason()
         # 具体查询或有依赖的步骤属于可跟踪义务。没有参数或依赖的备选步骤留给复核按需选择。
         pending_steps = [step.title for step in plan.steps if step.id not in done_ids and (step.search_query or step.depends_on)]
+        readings = self._local_evidence_context.get(None)
+        if readings and readings.comparison and decision.action == 'deliver' and not plan.review_web_evidence:
+            supported = {item for ids in decision.support.values() for item in ids}
+            covered = {(card.get('attachment_id'), card.get('source_revision')) for message in observations
+                       for card in message.payload.get('evidence', []) if card.get('citation_id') in supported}
+            if readings.required.keys() - covered:
+                decision = EvidenceDecision(gap='比较所需的附件尚未全部取得可核对的证据。',
+                                            support=decision.support, issue='attachment_coverage_missing')
         if decision.action == "deliver" and (missing_tools or pending_steps):
             decision = EvidenceDecision(
                 gap="仍有必要步骤未完成：" + "、".join(pending_steps or missing_tools),
@@ -3228,6 +3276,11 @@ class AgentRuntime:
                 target["attachment_id"] for target in attachment_payload.get("document_targets", ())
                 if target.get("source_kind") == "attachment"
             ))
+        scope = ctx.contract.attachment_scope if ctx.contract else None
+        readings = self._local_evidence_context.get(None)
+        if (scope is None and readings and readings.required and tool_call.name in LOCAL_READ_TOOLS
+                and not ctx.library_read_allowed):
+            scope = tuple(readings.required)
         return ToolContext(
             platform_name=ctx.platform,
             agent_run_id=ctx.run_id,
@@ -3236,7 +3289,7 @@ class AgentRuntime:
             task_id=ctx.task_id,
             user_content=ctx.contract.request if tool_call.name == "create_presentation" and ctx.contract else ctx.user_content,
             document_attachment_ids=document_attachment_ids,
-            attachment_scope=ctx.contract.attachment_scope if ctx.contract else None,
+            attachment_scope=scope,
             web_search_mode=ctx.web_search_mode,
             web_search_options=self._search_context.get(),
             require_external_query_approval=bool(egress and egress.mixed),
@@ -3846,19 +3899,13 @@ class AgentRuntime:
     def _record_local_evidence(self, request: ModelRequest) -> None:
         # Capture dispatched input: replanning can remove private retained
         # history, so scanning the original snapshot would revive excluded cards.
-        from ..library.evidence import TRUSTED_EVIDENCE_TOOLS
-        cards = self._local_evidence_context.get()
-        if cards is None:
-            return
-        for message in request.messages:
-            trusted_tool = message.role == "tool" or (message.role == "assistant" and message.payload.get("retained_evidence"))
-            if message.role == "user" or (trusted_tool and message.payload.get("tool_name") in TRUSTED_EVIDENCE_TOOLS
-                                           and message.payload.get("status") == "done"):
-                for card in message.payload.get("evidence", []):
-                    if isinstance(card, dict) and isinstance(card.get("citation_id"), str):
-                        cards[card["citation_id"]] = card
+        if readings := self._local_evidence_context.get(None):
+            readings.record(request.messages)
 
-    async def _generate_for_stage(self, provider, stage: str, request: ModelRequest, *, event_callback: StreamCallback | None = None) -> ModelResponse:
+    async def _generate_for_stage(
+        self, provider, stage: str, request: ModelRequest, *,
+        event_callback: StreamCallback | None = None, initial_plan: bool = False,
+    ) -> ModelResponse:
         from ..library.document_context import bounded_document_messages
         request = request.model_copy(update={"messages": bounded_document_messages(request.messages, self._document_conversation.get(), library_read_allowed=self._document_library_permission.get(), db_path=self._document_db_path)})
         provider, selection, request = self._select_stage_model(provider, stage, request)
@@ -3873,8 +3920,11 @@ class AgentRuntime:
         succeeded = False
         try:
             with model_call_scope(selection, self._run_context.get(), stage=stage):
+                response = (
+                    await self._initial_plan_response(provider, request, started_clock, event_callback)
+                    if initial_plan else await provider.generate(request)
+                )
                 self._record_local_evidence(request)
-                response = await provider.generate(request)
             succeeded = True
             return response
         finally:
@@ -3885,6 +3935,28 @@ class AgentRuntime:
                     "completed_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                     "duration_ms": max(0, round((perf_counter() - started_clock) * 1000)),
                 })))
+
+    async def _initial_plan_response(
+        self, provider, request: ModelRequest, started: float, callback: StreamCallback | None,
+    ) -> ModelResponse:
+        # 仅首次规划尚未执行工具。网关已有重试或备用路由时，不在外层叠加请求。
+        run_id = self._run_context.get() or None
+        try:
+            return await self._await_with_cancellation(provider.generate(request), run_id)
+        except ModelProviderError as exc:
+            remaining = self._execution_limits.max_active_seconds - (perf_counter() - started)
+            if (not self._max_model_retries or not exc.retryable or remaining < 1
+                    or getattr(provider, "manages_retries", False)):
+                raise
+            event = ToolEvent(round=0, tool_call_id="model-stage-plan", tool_name="agent_run_state",
+                              status="running", message="模型暂时没有响应，正在重试",
+                              data={"stage": "plan", "retry_number": 1, "code": exc.code})
+            await self._publish(callback, AgentStreamEvent(type="agent_event", event=event))
+        try:
+            async with asyncio.timeout(remaining):
+                return await self._await_with_cancellation(provider.generate(request), run_id)
+        except TimeoutError as exc:
+            raise ModelProviderError("request_timeout", "模型服务响应超时", retryable=True) from exc
 
     def _select_stage_model(self, provider, stage: str, request: ModelRequest, *, streaming: bool = False):
         if self._model_router is None:
@@ -3975,6 +4047,7 @@ class AgentRuntime:
                     provider, request, event_callback, stream_text=stream_text,
                     stream_cite_sources=stream_cite_sources, streamed_chunks=streamed_chunks,
                 )
+            self._record_local_evidence(request)
             # 只统计压缩后实际发出的执行请求。回退模型不能沿用原模型的容量。
             self._answer_context.get([]).append(AnswerContext(
                 input_tokens=response.usage.input_tokens if response.usage and response.usage.input_tokens else None,
@@ -4000,7 +4073,6 @@ class AgentRuntime:
         stream_cite_sources: dict[str, str] | None = None,
         streamed_chunks: list[str] | None = None,
     ) -> ModelResponse:
-        self._record_local_evidence(request)
         stream = getattr(provider, "stream", None)
         # 只标记首次执行模型调用，不把前置分类或规划算作正文请求。
         timing = current_timing.get()

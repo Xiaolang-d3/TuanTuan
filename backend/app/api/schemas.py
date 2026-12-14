@@ -101,6 +101,7 @@ class ConversationForkIn(BaseModel):
     """可指定从哪条历史提问之前分出新对话。"""
 
     before_message_id: int | None = Field(default=None, gt=0)
+    restore_attachments: bool = False
     kernel: Literal["tuantuan", "dsh"]
 
 

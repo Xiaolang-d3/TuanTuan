@@ -26,7 +26,8 @@ export type RevisionActions = {
   messages: ChatMessage[];
   load: (conversation: number) => Promise<ChatMessage[]>;
   select: (conversation: number) => void;
-  branch: (before?: number, draft?: string) => Promise<void>;
+  branch: (before?: number, draft?: string, regenerate?: boolean) => Promise<void>;
+  retryAttachment?: (question: ChatMessage, assistantId: number) => Promise<void>;
   save: (text: string) => Promise<void>;
 };
 
@@ -39,7 +40,7 @@ export function AnswerVersions({ actions, answer }: { actions: RevisionActions; 
   const [showDiff, setShowDiff] = useState(false);
   const [error, setError] = useState("");
   if (!actions.groups.length) return null;
-  const question = actions.messages[actions.messages.findIndex(item => item.id === answer) - 1];
+  const question = actions.messages.slice(0, actions.messages.findIndex(item => item.id === answer)).reverse().find(item => item.role === "user");
   const group = actions.groups.find(items => items.some(item => item.conversation === actions.current &&
     (item.question === question?.id || item.question === null && question === actions.messages[0])));
   if (!group) return null;
@@ -51,7 +52,8 @@ export function AnswerVersions({ actions, answer }: { actions: RevisionActions; 
       setComparison(await Promise.all(items.map(async link => {
         const messages = link.conversation === actions.current ? actions.messages : await actions.load(link.conversation);
         const pos = link.question === null ? 0 : messages.findIndex(item => item.id === link.question);
-        const reply = messages[pos + 1];
+        const end = messages.findIndex((item, index) => index > pos && item.role === "user");
+        const reply = messages[end < 0 ? messages.length - 1 : end - 1];
         return pos >= 0 && reply?.role === "assistant" ? reply.content.split(/\n(?:~~~|\x60{3})choices/)[0] : null;
       })));
     } catch {

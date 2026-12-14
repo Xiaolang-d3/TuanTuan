@@ -42,6 +42,11 @@ class StoredAttachment:
     sha256: str
 
 
+def attachment_alias(attachment_id: str, kind: AttachmentKind = "document") -> str:
+    """根据服务端附件 ID 和类型生成稳定的模型展示名，避免传出原文件名。"""
+    return f"{'图片' if kind == 'image' else '文档'}-{attachment_id[:8]}"
+
+
 def validate_attachment(kind: AttachmentKind, filename: str, content: bytes) -> str:
     suffix = Path(filename).suffix.lower()
     if suffix not in ALLOWED_SUFFIXES[kind]:
@@ -519,7 +524,7 @@ def index_attachment(attachment_id: str, *, db_path: str | Path | None = None, v
     revision = version["revision"]
     original = (attachment.get("metadata") or {}).get("privacy_mode") == "original"
     return index_chunks(ATTACHMENT_SOURCE_TYPE, attachment_id, [
-        {"title": attachment["original_filename"], "content": block["text"] if original else block["model_text"],
+        {"title": attachment_alias(attachment_id), "content": block["text"] if original else block["model_text"],
          "metadata": {"attachment_id": attachment_id, "conversation_id": attachment["conversation_id"],
                       "source_revision": revision, "block_id": block["block_id"], "locator": block["locator"]}}
         for block in version["blocks"]], db_path, connection=connection)
