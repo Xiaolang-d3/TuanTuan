@@ -15,6 +15,7 @@ import {
 import { ArrowUp, Globe, LoaderCircle, Mic, Plus, Square } from "lucide-react";
 import { CHAT_ATTACHMENT_ACCEPT } from "../features/chat/attachment-formats";
 import { ComposerSlashMenu, filterSlashCommands, matchSlashQuery } from "./chat-workspace/ComposerSlashMenu";
+import type { WebSearchOptions } from "../features/chat/types";
 import "./PromptComposer.css";
 
 export const MAX_COMPOSER_TEXT_LENGTH = 200_000;
@@ -35,6 +36,7 @@ function extractSupportedClipboardFiles(clipboardFiles: File[]): File[] {
 }
 
 export type PromptComposerWebSearch = {
+  strategy?: WebSearchOptions["strategy"];
   enabled: boolean;
   available: boolean;
   disabled?: boolean;
@@ -162,6 +164,8 @@ export function PromptComposer({
   const resizeInput = useCallback(() => {
     const input = resolvedInputRef.current;
     if (!input) return;
+    const viewportHeight = window.visualViewport?.height;
+    if (viewportHeight) input.closest<HTMLElement>(".chat-workspace, .home-page--creation")?.style.setProperty("--composer-viewport-height", `${viewportHeight}px`);
     // 测量前取消旧动画，避免动画中的高度影响 scrollHeight 和下一次换行。
     const previous = heightMotion.current?.playState === "running" ? input.offsetHeight : lastHeight.current;
     heightMotion.current?.cancel();
@@ -194,6 +198,7 @@ export function PromptComposer({
   useLayoutEffect(() => {
     const input = resolvedInputRef.current;
     if (!input) return;
+    const workspace = input.closest<HTMLElement>(".chat-workspace, .home-page--creation");
     let width = input.getBoundingClientRect().width;
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(entries => {
       const next = entries[0]?.borderBoxSize?.[0]?.inlineSize ?? input.getBoundingClientRect().width;
@@ -204,6 +209,7 @@ export function PromptComposer({
     window.visualViewport?.addEventListener("resize", scheduleResize);
     return () => {
       heightMotion.current?.cancel();
+      workspace?.style.removeProperty("--composer-viewport-height");
       observer?.disconnect();
       window.removeEventListener("resize", scheduleResize);
       window.visualViewport?.removeEventListener("resize", scheduleResize);
@@ -327,11 +333,11 @@ export function PromptComposer({
             aria-label="联网搜索"
             aria-pressed={webSearchActive}
             disabled={webSearch.disabled || !webSearch.available}
-            title={webSearch.title ?? (webSearch.available ? "允许按需联网搜索" : "联网搜索服务未启用")}
+            title={webSearchActive && webSearch.strategy === "required" ? "强制联网搜索" : webSearch.title ?? (webSearch.available ? "允许按需联网搜索" : "联网搜索服务未启用")}
             onClick={() => webSearch.onChange(!webSearchActive)}
           >
             <Globe size={16} aria-hidden="true" />
-            <span>联网搜索</span>
+            <span>{webSearchActive ? webSearch.strategy === "required" ? "强制联网" : "智能联网" : "联网搜索"}</span>
           </button>
         ) : null}
         {extraTools}

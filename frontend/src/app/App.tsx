@@ -258,7 +258,7 @@ export function App({
   const conversationWebSearch = useConversationWebSearch(apiBase, user, currentConversationId);
   const webSearchAvailable = capabilities?.web_research?.enabled === true;
   const webSearchEnabled = webSearchAvailable && conversationWebSearch.enabled;
-  const { contextOptions, onContextChange, chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, chatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, stopChatGeneration, deleteChatTurn, cancelCurrentTask } = useChatRun({ apiBase, accessToken, fetchJson, selectedSkillId, currentConversationId, currentConversationIdRef, webSearchEnabled, modelProfileId: currentConversation?.model_profile_id ?? null, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged: refreshLibrary });
+  const { contextOptions, onContextChange, chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, chatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, stopChatGeneration, deleteChatTurn, cancelCurrentTask } = useChatRun({ apiBase, accessToken, fetchJson, selectedSkillId, currentConversationId, currentConversationIdRef, webSearchEnabled, webSearchOptions: conversationWebSearch.options, modelProfileId: currentConversation?.model_profile_id ?? null, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged: refreshLibrary });
   const [attachmentConfig, setAttachmentConfig] = useState<AttachmentConfig | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -334,7 +334,8 @@ export function App({
   } = agentPreferences;
   const homeCreation = useHomeCreation({
     fetchJson, userEmail, creationScope, databaseReady, chatBusy, clearChatMessages: () => setChatMessages([]),
-    webSearchAvailable, selectNewConversationWebSearch: (id, enabled) => conversationWebSearch.setEnabled(enabled, id),
+    webSearchAvailable, selectNewConversationWebSearch: (id, enabled, options) => options
+      ? conversationWebSearch.setOptions(options, id) : conversationWebSearch.setEnabled(enabled, id),
     selectNewConversationSkill: (id, skillId) => setChatSkillSelection({ id: skillId, scope: skillSelectionScopeFor(id) }),
     setErrorMessage, setNoticeMessage, navigateRoute, currentConversationId, conversationBusy, setConversationBusy,
     invalidateConversationReads, setConversations, selectConversation
@@ -586,7 +587,8 @@ export function App({
     if (autoSendDraftRef.current?.conversationId === conversationId) {
       const draft = claimAutoSend(true);
       if (draft) {
-        void sendChatMessage(draft.content, [], [], draft.webSearch, undefined, undefined, conversationId);
+        void sendChatMessage(draft.content, [], [], draft.webSearch, undefined, undefined, conversationId,
+          undefined, undefined, undefined, undefined, undefined, draft.webSearchOptions);
         return;
       }
     }
@@ -595,7 +597,8 @@ export function App({
     ]).then(() => {
       // 工作台直接发送的消息要等历史加载完成后再发，否则会被这次刷新覆盖。
       const draft = claimAutoSend(true);
-      if (draft) void sendChatMessage(draft.content, [], [], draft.webSearch, undefined, undefined, conversationId);
+      if (draft) void sendChatMessage(draft.content, [], [], draft.webSearch, undefined, undefined, conversationId,
+          undefined, undefined, undefined, undefined, undefined, draft.webSearchOptions);
     }).catch((error: unknown) => {
       claimAutoSend(false);
       setErrorMessage(error instanceof Error ? error.message : "切换对话失败");
@@ -885,7 +888,9 @@ export function App({
                 onOpen={homeCreation.openCreationWorkspace}
                 webSearchEnabled={homeCreation.preferences.webSearch}
                 webSearchAvailable={webSearchAvailable}
-                onWebSearchChange={enabled => homeCreation.updateForm(form => ({ ...form, webSearch: enabled }))}
+                onWebSearchChange={enabled => homeCreation.updateForm(form => ({ ...form, webSearch: enabled,
+                  webSearchOptions: form.webSearchOptions && { ...form.webSearchOptions, enabled } }))}
+                webSearchStrategy={homeCreation.preferences.webSearchOptions?.strategy}
                 skillPicker={<SkillPicker
                   side="bottom"
                   disabled={!databaseReady || conversationBusy || chatBusy}
@@ -1036,6 +1041,13 @@ export function App({
             >
               {appRoute.page === "overview" ? (
                 <SettingsOverview
+                  webSearchSettings={{
+                    enabled: homeCreation.preferences.webSearch,
+                    options: homeCreation.preferences.webSearchOptions,
+                    capabilities: capabilities?.web_research,
+                    onChange: options => homeCreation.updateForm(form => ({ ...form, webSearch: options.enabled, webSearchOptions: options })),
+                    conversation: currentConversationId ? { options: conversationWebSearch.options, onChange: conversationWebSearch.setOptions } : undefined,
+                  }}
                   accountEmail={user.qq_only ? "QQ 登录" : user.email}
                   accountName={user.display_name}
                   modelName={savedAgentSettings.model_name}
@@ -1152,6 +1164,7 @@ export function App({
             webSearchEnabled={webSearchEnabled}
             webSearchAvailable={webSearchAvailable}
             onWebSearchChange={conversationWebSearch.setEnabled}
+            webSearchOptions={conversationWebSearch.options}
             libraryAttachments={libraryAttachments}
             onLibraryAttachmentsConsumed={() => setLibraryAttachments(null)}
             composerDraft={homeCreation.conversationDraft}
@@ -1201,7 +1214,8 @@ export function App({
             onAttachmentInvalid={setErrorMessage}
             onSuggestedAction={handleSuggestedAction}
             onCancelTask={() => void cancelCurrentTask()}
-            onSend={sendChatMessage}
+            onSend={(content, attachments, vision, enabled, topic, preference, options) => sendChatMessage(
+              content, attachments, vision, enabled, topic, preference, undefined, undefined, undefined, undefined, undefined, undefined, options)}
             onRetry={retryChatMessage}
             onStop={stopChatGeneration}
             onEdit={(id, text) => branch(id, text, true)}

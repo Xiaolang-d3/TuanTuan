@@ -238,6 +238,7 @@
 .chat-workspace .message-footer {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -250,8 +251,9 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0 8px;
+  gap: 4px 8px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .chat-workspace .message-footer .web-sources-panel {
@@ -466,8 +468,8 @@
   margin: 4px 0 0;
 }
 
-@media (hover: none), (pointer: coarse) {
-  .chat-workspace .chat-thread .message.user .user-message-actions {
+@media (hover: none), (any-pointer: coarse) {
+  .chat-workspace .chat-thread .message .message-actions {
     opacity: 1;
     pointer-events: auto;
   }
@@ -1744,7 +1746,7 @@
 @media (max-width: 600px), (pointer: coarse) {
   .chat-workspace .chat-thread .message .message-actions .message-icon-action { width: 40px; height: 40px; }
 }
-@media (pointer: coarse) {
+@media (any-pointer: coarse) {
   .chat-workspace .chat-thread .message .message-actions .message-icon-action { width: 44px; height: 44px; }
 }
 .chat-workspace .message-copy-feedback:empty { width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); }

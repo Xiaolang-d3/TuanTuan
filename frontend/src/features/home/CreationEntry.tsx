@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { WebSearchOptions } from "../chat/types";
 import type { HomeDraftStore } from "../../app/homeDraftStore";
 import { flushSync } from "react-dom";
 import { Bot, GalleryThumbnails, Library, Presentation, Video } from "lucide-react";
@@ -29,6 +30,7 @@ type CreationEntryProps = {
   onDraftCommit?: () => void;
   onOpen: (text: string) => void;
   webSearchEnabled: boolean;
+  webSearchStrategy?: WebSearchOptions["strategy"];
   webSearchAvailable: boolean;
   onWebSearchChange: (enabled: boolean) => void;
   skillPicker?: ReactNode;
@@ -54,7 +56,7 @@ export function StoredCreationEntry({ draftStore, ...props }: Omit<CreationEntry
 
 export function CreationEntry({
   workspace, accountKey, draft, files, onFiles, onDraft, onDraftCommit, onOpen, onOpenVideo, onOpenSkills, onOpenWorks, onOpenLibrary, voiceInput, ready, busy,
-  webSearchEnabled, webSearchAvailable, onWebSearchChange,
+  webSearchEnabled, webSearchAvailable, webSearchStrategy, onWebSearchChange,
   skillPicker, modelPicker, modelIssue,
 }: CreationEntryProps) {
   const draftInput = useRef<HTMLTextAreaElement>(null);
@@ -188,8 +190,9 @@ export function CreationEntry({
   const webSearch = useMemo(() => ({
     enabled: webSearchEnabled, available: webSearchAvailable, disabled: controlsDisabled,
     title: webSearchAvailable ? "允许新对话按需联网搜索" : "联网搜索服务未启用",
+    strategy: webSearchStrategy,
     onChange: onWebSearchChange,
-  }), [webSearchEnabled, webSearchAvailable, controlsDisabled, onWebSearchChange]);
+  }), [webSearchEnabled, webSearchAvailable, webSearchStrategy, controlsDisabled, onWebSearchChange]);
   const voiceControls = useMemo(() => ({
     listening: voice.listening, disabled: controlsDisabled, title: voiceLabel,
     iconRef: voiceIconRef, onToggle: toggleVoice,

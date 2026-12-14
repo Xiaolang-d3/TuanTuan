@@ -1,7 +1,7 @@
 /* 正文与输入框共用阅读宽度，保留已有抽屉布局和小窗。 */
 .assistant-page .chat-workspace.is-page.has-history {
-  --chat-column: 800px;
-  --chat-message-gutter: max(18px, calc((100% - 800px) / 2));
+  --chat-column: 46rem;
+  --chat-message-gutter: max(18px, calc((100% - var(--chat-column)) / 2));
   --chat-gutter: var(--chat-message-gutter);
   --reading-accent: #215bd2;
   --reading-soft: #eef4ff;
@@ -14,7 +14,24 @@
   padding-inline: var(--chat-message-gutter);
 }
 
-.chat-workspace.is-page .chat-thread-content { max-width: 800px; margin-inline: auto; }
+.chat-workspace.is-page .chat-thread-content {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: var(--chat-column);
+  margin-inline: auto;
+}
+.chat-workspace.is-page .message-markdown > p + p { margin-block-start: .9em; }
+.chat-workspace .message-markdown :is(.chat-code-scroll, .chat-table-scroll) {
+  overscroll-behavior-x: contain;
+  max-width: 100%;
+}
+.chat-workspace .message-markdown .chat-table-toolbar { flex-wrap: wrap; max-width: 100%; }
+@media (any-pointer: coarse) {
+  .chat-workspace .message-markdown :is(.chat-code-actions, .chat-table-toolbar) {
+    position: static;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
 .chat-workspace.is-page .chat-thread .message.user .message-dialog {
   background: var(--reading-soft); color: var(--color-text);
   border: 0; box-shadow: none; border-radius: 18px 18px 5px 18px;
@@ -50,7 +67,7 @@
 }
 .table-fullscreen header { display: flex; align-items: center; justify-content: space-between; }
 .table-fullscreen.message-markdown header h2 { color: var(--color-text); font-size: 18px; margin: 0; }
-@media (hover: hover) and (pointer: fine) {
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
   .chat-workspace .message-markdown .chat-table-toolbar {
     position: absolute; right: 0; bottom: 100%; margin: 0; padding: 3px;
     background: var(--color-surface); border-radius: 9px; box-shadow: var(--shadow-md); z-index: 2;
@@ -148,9 +165,14 @@
   .chat-workspace .creation-entry-actions { gap: 0; }
   .chat-workspace .creation-entry-tools { flex-wrap: nowrap; gap: 0; }
 }
-@media(max-width:380px) {
+@container prompt (max-width: 460px) {
   .chat-workspace .creation-entry-footer { flex-wrap: wrap; }
-  .chat-workspace .creation-entry-actions { flex-shrink: 0; }
+  .chat-workspace .creation-entry-actions {
+    max-width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .chat-workspace .creation-entry-actions .creation-entry-model { min-width: 44px; }
 }
 
 .reader-percent { font-variant-numeric: tabular-nums; font-weight: 400; margin-inline-start: 6px; }
@@ -183,8 +205,33 @@
 .chat-workspace .followup-heading button:hover { background: var(--color-surface-subtle); }
 .step-meter { font-size: 12px; color: var(--color-text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .chat-workspace .run-trace-summary { gap: 8px; }
+/* 软键盘可能只缩小视觉视口，保留工具栏和附件各自的滚动空间。 */
+.assistant-page .chat-workspace.is-page:focus-within {
+  max-height: min(100%, var(--composer-viewport-height, 100dvh));
+}
+@media (max-width: 759px), (max-height: 560px), (any-pointer: coarse) {
+  /* 斜杠菜单绝对定位到表单外，此时不能裁切。 */
+  .chat-workspace.is-page.has-history .chat-main > .chat-composer:not(:has(.composer-slash-menu)) {
+    max-height: calc(var(--composer-viewport-height, 100dvh) - 56px);
+    overflow-y: auto;
+    scroll-padding-block-end: 56px;
+  }
+  .chat-workspace.is-page .creation-entry-footer {
+    position: sticky;
+    bottom: 0;
+    background: var(--creation-background);
+  }
+}
+.chat-workspace .chat-composer .composer-attachments {
+  max-height: clamp(56px, calc(var(--composer-viewport-height, 100dvh) * .16), 132px);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
 .chat-workspace .chat-composer[data-expanded="true"] .creation-entry-form textarea {
-  min-height: min(46dvh,480px); max-height: min(46dvh,480px); line-height: 1.8;
+  --expanded-height: clamp(72px, min(calc(var(--composer-viewport-height, 100dvh) * .46), calc(var(--composer-viewport-height, 100dvh) - 260px)), 480px);
+  min-height: var(--expanded-height);
+  max-height: var(--expanded-height);
+  line-height: 1.8;
 }
 .chat-workspace .creation-entry-actions :is(.compose-expand,.queue-send) {
   display: grid; place-items: center; width: 32px; height: 34px; border-radius: 10px; border: 0;

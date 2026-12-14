@@ -121,6 +121,29 @@ it("protects all twelve templates and reports failed saves", () => {
   expect(screen.getAllByRole("article")).toHaveLength(12);
 });
 
+it("首页只显示联网开关，不提供设置入口", () => {
+  render(<CreationEntry {...props()} webSearchEnabled webSearchStrategy="required" />);
+  expect(screen.queryByLabelText("联网设置")).toBeNull();
+  expect(screen.getByLabelText("联网搜索")).toHaveTextContent("强制联网");
+});
+
+it("同步输入区的可见视口高度并在卸载后清理", async () => {
+  const viewport = Object.assign(new EventTarget(), { height: 360 });
+  vi.stubGlobal("visualViewport", viewport);
+  try {
+    const view = render(<div className="home-page--creation"><CreationEntry {...props()} /></div>);
+    const root = view.container.querySelector<HTMLElement>(".home-page--creation")!;
+    await vi.waitFor(() => expect(root.style.getPropertyValue("--composer-viewport-height")).toBe("360px"));
+    viewport.height = 280;
+    viewport.dispatchEvent(new Event("resize"));
+    await vi.waitFor(() => expect(root.style.getPropertyValue("--composer-viewport-height")).toBe("280px"));
+    view.unmount();
+    expect(root.style.getPropertyValue("--composer-viewport-height")).toBe("");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 function props() {
   return {
     draft: "", files: [] as File[], onFiles: vi.fn(), onDraft: vi.fn(), onOpen: vi.fn(),

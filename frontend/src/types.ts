@@ -125,6 +125,8 @@ export type AgentCapabilities = {
     supported_topics?: Array<"auto" | "general" | "news" | "finance">;
     supports_auto_parameters?: boolean;
     supports_technical_preference?: boolean;
+    supports_time_range?: boolean;
+    supports_include_domains?: boolean;
   };
 };
 

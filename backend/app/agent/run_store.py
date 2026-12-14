@@ -503,15 +503,25 @@ class AgentRunStore:
             ).fetchone()
         return bool(row and row["cancel_requested"])
 
-    def interrupt_run(self, run_id: str) -> bool:
-        """断流时保留未取消的运行，供同一请求恢复。"""
+    def interrupt_run(self, run_id: str, *, partial_content: str = "") -> bool:
+        """标记断流并保存已向客户端输出的正文，返回本次是否切换了运行状态。"""
         with connect(self._db_path) as conn:
-            return bool(conn.execute(
+            changed = conn.execute(
                 """UPDATE agent_execution_runs
                    SET status='interrupted', stop_reason='stream_disconnected', updated_at=CURRENT_TIMESTAMP
                    WHERE run_id=? AND status IN ('queued','running') AND cancel_requested=0""",
                 (run_id,),
-            ).rowcount)
+            ).rowcount
+            # 内层运行时可能已将任务标为中断，只有外层流处理器拥有已展示的正文。
+            if partial_content:
+                conn.execute(
+                    """UPDATE agent_execution_runs
+                       SET checkpoint_json = json_set(checkpoint_json, '$.partial_content', ?)
+                       WHERE run_id=? AND status='interrupted' AND cancel_requested=0
+                         AND stop_reason='stream_disconnected' AND json_valid(checkpoint_json)""",
+                    (partial_content, run_id),
+                )
+            return bool(changed)
 
     def interrupt_active_runs(self) -> int:
         with connect(self._db_path) as conn:
@@ -670,6 +680,10 @@ class AgentRunStore:
             if timestamp is not None:
                 run[field] = timestamp.isoformat(timespec="milliseconds")
         raw_checkpoint = run.get("checkpoint")
+        if isinstance(raw_checkpoint, dict):
+            partial = raw_checkpoint.pop("partial_content", None)
+            if run.get("status") == "interrupted" and partial:
+                run["partial_content"] = partial
         raw_result = run.get("result")
         run["progress"] = read_image_progress(run, raw_checkpoint)
         binding_only = isinstance(raw_checkpoint, dict) and raw_checkpoint.get("binding_only") is True

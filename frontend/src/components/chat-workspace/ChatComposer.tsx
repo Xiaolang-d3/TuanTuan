@@ -6,7 +6,7 @@ import { CHAT_ATTACHMENT_ACCEPT, DOCUMENT_ATTACHMENT_ACCEPT, chatAttachmentKind 
 import { ComposerModelPicker } from "../../features/chat/ComposerModelPicker";
 import { AnswerContextPanel } from "./AnswerContextPanel";
 import { ChatContextChips } from "../../features/chat/MessagePresentation";
-import type { ChatAttachment, ChatWorkspaceProps } from "../../features/chat/types";
+import type { ChatAttachment, ChatWorkspaceProps, WebSearchOptions } from "../../features/chat/types";
 import { SkillPicker } from "../../features/extensions/SkillPicker";
 import { ComposerResources } from "../ComposerResources";
 import { PromptComposer } from "../PromptComposer";
@@ -46,13 +46,15 @@ const WELCOME_STARTERS = [
   }
 ];
 
+type QueuedPrompt = { text: string; web: boolean; options?: WebSearchOptions };
+
 type ChatComposerProps = Pick<ChatWorkspaceProps,
   "onSend" | "onAttachmentInvalid" | "revisions" | "libraryReferences" | "loadReference" | "otherConversations" | "contextOptions" | "onContextChange" | "messages" | "sendError" | "latestAgent" | "onLoadMemory" | "additionalServiceModels" | "attachmentBusy" | "chatBusy" | "chatInputRef" | "currentConversationId"
   | "currentModelName" | "defaultModelName" | "density" | "modelConfigured" | "modelProfiles" | "modelProfileUnavailable"
   | "recentModels" | "modelSelectionBusy" | "modelSettings" | "modelUnavailable" | "onComposerDraftConsumed" | "onDiscoverServiceModels"
   | "onDraftFilesChange" | "onModelProfileChange" | "onOpenLibrary" | "onOpenModelSettings" | "onSelectSkill"
   | "onServiceModelChange" | "onWebSearchChange" | "selectedModelProfileId" | "selectedSkillId" | "serviceModels"
-  | "sessionContext" | "taskCancelBusy" | "webSearchAvailable"
+  | "sessionContext" | "taskCancelBusy" | "webSearchAvailable" | "webSearchOptions"
 > & {
   composer: Pick<ReturnType<typeof useConversationComposer>,
     "voiceListening" | "voiceError" | "voiceIconRef" | "toggleVoice" | "hasIncomingDraft" | "importIncomingDraft" | "setText"
@@ -84,8 +86,8 @@ export function ChatComposer(props: ChatComposerProps) {
   const aui = useAui();
   const composerText = useAuiState((state) => state.composer.text);
   const [expanded, setExpanded] = useState(false);
-  const [queue, setQueue] = useState<{ text: string; web: boolean }[]>([]);
-  const [removed, setRemoved] = useState<{ text: string; web: boolean }>();
+  const [queue, setQueue] = useState<QueuedPrompt[]>([]);
+  const [removed, setRemoved] = useState<QueuedPrompt>();
   useEffect(() => {
     if (!removed) return;
     const timer = window.setTimeout(() => setRemoved(undefined), 5000);
@@ -111,7 +113,9 @@ export function ChatComposer(props: ChatComposerProps) {
     const [next, ...rest] = queue;
     running.current = true;
     setQueue(rest);
-    void props.onSend(next.text, [], [], next.web).then(sent => {
+    const sending = next.options ? props.onSend(next.text, [], [], next.web, undefined, undefined, next.options)
+      : props.onSend(next.text, [], [], next.web);
+    void sending.then(sent => {
       if (sent === false && current.current === conversationId) setQueue(items => [next, ...items]);
     }).finally(() => { running.current = false; });
   }, [props.chatBusy, props.messages, props.onSend, props.sendError, queue, conversationId]);
@@ -388,6 +392,7 @@ export function ChatComposer(props: ChatComposerProps) {
         }
         webSearch={!quickMode && props.onWebSearchChange ? {
           enabled: webSearchActive,
+          strategy: props.webSearchOptions?.strategy,
           available: props.webSearchAvailable !== false,
           disabled: !conversationId || props.webSearchAvailable === false,
           title: props.webSearchAvailable === false ? "联网搜索服务未启用" : "允许当前对话接下来的回复按需联网搜索",
@@ -401,7 +406,7 @@ export function ChatComposer(props: ChatComposerProps) {
               {props.chatBusy && !quickMode && composerText.trim() && <button type="button" className="queue-send"
                 disabled={!!props.pendingAttachments.length || hasDraftFiles || props.attachmentBusy}
                 title="本轮完成后发送这条文字" aria-label="加入发送队列" onClick={() => {
-                  setQueue(items => [...items, { text: composerText, web: webSearchActive }]);
+                  setQueue(items => [...items, { text: composerText, web: webSearchActive, options: props.webSearchOptions }]);
                   composer.setText("");
                 }}><ListPlus size={17} /></button>}
               {!quickMode && props.hasMessages && !props.chatBusy && props.latestAgent &&

@@ -335,6 +335,9 @@ def _ag_ui_web_search_fields(payload: RunAgentInput) -> dict[str, Any]:
         "webSearch": "web_search",
         "webSearchMode": "web_search_mode",
         "webSearchTopic": "web_search_topic",
+        "webSearchStrategy": "web_search_strategy",
+        "webSearchTimeRange": "web_search_time_range",
+        "webSearchIncludeDomains": "web_search_include_domains",
         "webSearchSourcePreference": "web_search_source_preference",
         "webSearchProvider": "web_search_provider",
     }

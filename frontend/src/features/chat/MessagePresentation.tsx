@@ -2,9 +2,10 @@ import { WorkbenchContext, documentItem } from "./workbench";
 import { AnswerVersions, RevisionContext } from "./AnswerVersions";
 import "./run-process.css";
 import "./research-sources.css";
+import "./web-research.css";
 import { WebAnswerLinks, citedWebLinks } from "./WebAnswerLinks";
 import { webSourceLabel } from "./webSourceLabel";
-import { MarkdownContent, SourceFavicon, sourceDomain, type WebSource } from "./ChatMarkdown";
+import { canonicalCitationUrl, MarkdownContent, SourceFavicon, sourceDomain, type WebSource } from "./ChatMarkdown";
 export type { WebSource } from "./ChatMarkdown";
 import type { AgentRunResult, ChatAttachment, ChatClarification, ChatImageProposalServices, ChatMessage, ChatSessionContext } from "./types";
 import type { LocalEvidence } from "./local-evidence";
@@ -24,7 +25,7 @@ import { SelectionQuoteToolbar, type SelectionAnchorRect } from "./SelectionQuot
 import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { ActionBarPrimitive, ComposerPrimitive, MessagePrimitive, type AppendMessage, type ThreadPrimitive } from "@assistant-ui/react";
 import { ArrowUp, BookOpen, Check, CheckCircle2, ChevronRight, Circle, CircleAlert, CircleHelp, Copy, FolderPlus, LoaderCircle, Minus, Pencil, RefreshCw, Search, Trash2, X, PanelRightOpen } from "lucide-react";
-import { FollowUpContext } from "../../components/ChatWorkspaceChoices";
+import { AnswerFollowUps, FollowUpContext } from "../../components/ChatWorkspaceChoices";
 import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "../../components/ui/Dialog";
 import { readStorageItem, writeStorageItem } from "../../storage";
 import { BookMarked, List, SlidersHorizontal, Star } from "lucide-react";
@@ -85,8 +86,9 @@ function RunErrorNote({ run, content }: { run?: AgentRunResult; content: string 
   return <p className="run-process-error">{errorMessage}</p>;
 }
 
+/** 按检索顺序返回有效来源，同一链接后续读取到原文时保留首次编号。 */
 export function webSourcesFromAgent(agent?: AgentRunResult): WebSource[] {
-  return (agent?.events
+  const sources = agent?.events
     .filter((event) => ["search_public_web", "research_company"].includes(event.tool_name))
     .flatMap((event) => Array.isArray(event.data?.sources) ? event.data.sources : [])
     .filter((item): item is WebSource => {
@@ -95,8 +97,14 @@ export function webSourcesFromAgent(agent?: AgentRunResult): WebSource[] {
       return typeof candidate.title === "string"
         && typeof candidate.url === "string"
         && /^https?:\/\//.test(candidate.url) && URL.canParse(candidate.url);
-    }) ?? [])
-    .filter((item, index, all) => all.findIndex((candidate) => candidate.url === item.url) === index);
+    }) ?? [];
+  const unique = new Map<string, WebSource>();
+  for (const source of sources) {
+    const key = canonicalCitationUrl(source.url) + new URL(source.url).hash;
+    const previous = unique.get(key);
+    if (!previous || (!previous.evidence_excerpt && source.evidence_excerpt)) unique.set(key, source);
+  }
+  return [...unique.values()];
 }
 
 type ResearchPanelActions = {
@@ -323,6 +331,16 @@ function runPhase(event: AgentRunResult["events"][number]) {
   return "执行任务";
 }
 
+function searchProgress(text: string, event: AgentRunResult["events"][number], total?: number) {
+  const query = eventArguments(event).query ?? event.data?.query;
+  const count = total ?? event.data?.source_count ?? (Array.isArray(event.data?.sources) ? event.data.sources.length : undefined);
+  const keyword = typeof query === "string" && !text.includes(query.trim()) ? query.trim() : "";
+  // 兼容已在结果消息中写明数量的公开资料和公司检索记录。
+  const quantity = typeof count === "number" && !text.includes(`${count} 个来源`) && !text.includes(`${count} 条公开`)
+    ? `${count} 个来源` : "";
+  return [text, keyword, quantity].filter(Boolean).join(" · ");
+}
+
 function processEntries(agent: AgentRunResult | undefined, streaming: boolean) {
   const steps = planStepsFromAgent(agent, streaming);
   const events = latestEvents(agent);
@@ -446,10 +464,12 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
       : null;
   }
 
-  const sourceCount = (completed || partial) && entries.some(entry => entry.tool === "search_public_web")
+  const searching = streaming && !stopping && liveEntry?.tool === "search_public_web";
+  const sourceCount = (completed || partial || searching) && entries.some(entry => entry.tool === "search_public_web")
     ? webSourcesFromAgent(agent).length : 0;
   const summarizing = liveEntry?.event.data?.streaming_answer && liveEntry.event.data.source_count;
-  const title = streaming ? (summarizing && !stopping ? liveEntry.text : activeTitle)
+  const title = searching ? searchProgress(planStep?.title || liveEntry.text, liveEntry.event, sourceCount || undefined)
+    : streaming ? (summarizing && !stopping ? liveEntry.text : activeTitle)
     : sourceCount ? `${terminalTitle} · ${sourceCount} 个来源` : terminalTitle || "思考与执行过程";
   const status = streaming ? stopping || !planStep || planStep.status === "pending" ? "running" : planStep.status
     : !completed && agent?.status === "done" ? "unknown" : agent?.status ?? "unknown";
@@ -458,7 +478,7 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
       <TraceCollapsible open={expanded} onOpenChange={open => setDisclosure(open ? phase : null)}>
         <div className="run-trace-summary">
           <RunTraceLine title={title} status={status} elapsed={elapsed} summary />
-          {streaming && <LiveDuration />}
+          {streaming && <LiveDuration startedAt={searching ? liveEntry.event.started_at : undefined} />}
           {steps.length > 0 && <small className="step-meter">步骤 {steps.filter(step => step.status === "done").length} / {steps.length}</small>}
           {hasDetails && <TraceCollapsibleTrigger aria-label={`${expanded ? "收起" : "展开"}思考与执行过程`} />}
         </div>
@@ -473,7 +493,12 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
             const entryStatus = entry.status === "waiting_approval" ? "blocked"
               : entry.status === "running" && (!streaming || stopping) ? agent?.status === "cancelled" || stopping ? "cancelled" : "blocked"
                 : entry.status;
-            return <li key={entry.id}><RunTraceLine title={entry.text} status={entryStatus} /></li>;
+            const search = entry.tool === "search_public_web";
+            return <li key={entry.id}><RunTraceLine
+              title={search ? searchProgress(entry.text, entry.event) : entry.text}
+              elapsed={search ? completedDuration(entry.event.duration_ms) : undefined}
+              status={entryStatus}
+            /></li>;
           })}</ol>}
         </TraceCollapsibleContent>}
       </TraceCollapsible>
@@ -574,6 +599,7 @@ function WebSourcesPanel({ sources, onOpen }: { sources: WebSource[]; onOpen?: (
   );
 }
 
+/** 展示本轮来源，并定位到 selectedSource 指定的原文摘录。 */
 export function ResearchPanel({
   open,
   agent,
@@ -605,9 +631,12 @@ export function ResearchPanel({
     if (!open || !scroll || !selected) return;
     const bounds = scroll.getBoundingClientRect();
     const item = selected.getBoundingClientRect();
-    if (item.top < bounds.top) scroll.scrollTop += item.top - bounds.top - 12;
-    else if (item.bottom > bounds.bottom) scroll.scrollTop += item.bottom - bounds.bottom + 12;
-  }, [open, selectedSource, sources.length]);
+    if (item.top < bounds.top || item.height >= bounds.height) {
+      scroll.scrollTop += item.top - bounds.top - 12;
+      return;
+    }
+    if (item.bottom > bounds.bottom) scroll.scrollTop += item.bottom - bounds.bottom + 12;
+  }, [open, activeSource]);
 
   if (!open) return null;
   return (
@@ -633,7 +662,7 @@ export function ResearchPanel({
                 const selected = source === activeSource;
                 return (
                   <div className={`research-source-item${selected ? " is-active" : ""}`} key={`${source.url}-${index}`}>
-                    <a className="research-source-link" href={source.url} target="_blank" rel="noreferrer" aria-label={source.title}>
+                    <a className="research-source-link" href={source.url} target="_blank" rel="noreferrer" aria-label={source.title} aria-current={selected || undefined}>
                       <span className="research-source-number">{index + 1}</span>
                       <span className="research-source-copy">
                         <span className="research-source-meta">
@@ -643,6 +672,11 @@ export function ResearchPanel({
                         <strong title={source.title}>{source.title}</strong>
                       </span>
                     </a>
+                    {selected && <div className="research-evidence">
+                      {source.evidence_excerpt?.trim()
+                        ? <><small>原文摘录</small><mark>{source.evidence_excerpt}</mark></>
+                        : <small>{source.snippet?.trim() && !source.content?.trim() ? "仅有搜索摘要" : "未定位到原文段落"}，点击标题查看原文</small>}
+                    </div>}
                   </div>
                 );
               })}
@@ -1021,6 +1055,9 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
             {webAnswer && (
               <WebAnswerLinks links={answerLinks} partial={partialWebAnswer} last={state.isLast} onOpen={openResearch} />
             )}
+            {state.isLast && !isActiveAssistant && !uncertainWrite && !proposal && !assets.length && !shopping && !answerLinks.length &&
+              (!agent || agent.status === "done" && agent.stop_reason !== "partial_result") &&
+              <AnswerFollowUps key={source.id} content={resultContent} />}
             {source.id > 0 && !isActiveAssistant && (!agent || agent.status === "done") && proposal && imageProposals ? (
               <ImageProposal
                 key={`${source.id}:${proposal.request_id}`}
@@ -1101,12 +1138,15 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
   );
 }, areChatTurnPropsEqual);
 
-function LiveDuration() {
-  const [started] = useState(Date.now);
-  const [seconds, setSeconds] = useState(0);
+function LiveDuration({ startedAt }: { startedAt?: string | null }) {
+  const [mounted] = useState(Date.now);
+  const [now, setNow] = useState(Date.now);
+  const started = startedAt ? Date.parse(startedAt) : NaN;
+  const timed = Number.isFinite(started);
+  const seconds = Math.max(0, Math.floor((now - (timed ? started : mounted)) / 1000));
   useEffect(() => {
-    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [started]);
-  return <small className="step-meter" title="本次查看已等待时间">{seconds} 秒</small>;
+  }, []);
+  return <small className="step-meter" title={timed ? "本次检索耗时" : "本次查看已等待时间"}>{seconds} 秒</small>;
 }

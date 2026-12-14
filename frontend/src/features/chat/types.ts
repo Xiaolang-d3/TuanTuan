@@ -12,7 +12,19 @@ export type WebSearchOptions = {
   enabled: boolean;
   topic: WebSearchTopic;
   source_preference: WebSearchSourcePreference;
+  strategy?: "auto" | "required";
+  time_range?: "day" | "week" | "month" | "year" | null;
+  include_domains?: string[];
   provider?: string;
+};
+
+/** 设置页分别编辑首页和已选对话的联网条件。 */
+export type WebSearchSettings = {
+  enabled: boolean;
+  conversation?: { options: WebSearchOptions; onChange: (options: WebSearchOptions) => void };
+  options?: WebSearchOptions;
+  capabilities?: AgentCapabilities["web_research"];
+  onChange: (options: WebSearchOptions) => void;
 };
 
 export type ModelSelection = {
@@ -111,6 +123,9 @@ export type ChatMessage = {
     model_selection?: ModelSelection;
     attachments?: ChatAttachment[];
     web_search?: boolean;
+    web_search_strategy?: WebSearchOptions["strategy"];
+    web_search_time_range?: WebSearchOptions["time_range"];
+    web_search_include_domains?: string[];
     web_search_topic?: WebSearchTopic;
     web_search_source_preference?: WebSearchSourcePreference;
     web_search_options?: WebSearchOptions;
@@ -165,6 +180,9 @@ export type ChatRetryDraft = {
   webSearchTopic?: WebSearchTopic;
   webSearchSourcePreference?: WebSearchSourcePreference;
   webSearchProvider?: string;
+  webSearchOptions?: WebSearchOptions;
+  partialContent?: string;
+  syncOnly?: boolean;
   runId?: string;
   runAcknowledged?: boolean;
   rewindMessageId?: number;
@@ -264,6 +282,7 @@ export type ChatWorkspaceProps = ResultServices & {
   currentConversationId: number | null;
   webSearchEnabled?: boolean;
   webSearchAvailable?: boolean;
+  webSearchOptions?: WebSearchOptions;
   onWebSearchChange?: (enabled: boolean) => void;
   libraryAttachments?: { conversationId: number; attachments: ChatAttachment[] } | null;
   onLibraryAttachmentsConsumed?: () => void;
@@ -298,7 +317,7 @@ export type ChatWorkspaceProps = ResultServices & {
   onAttachmentInvalid: (message: string) => void;
   onSuggestedAction: () => void;
   onCancelTask: () => void;
-  onSend: (content: string, attachmentIds?: string[], visionAttachmentIds?: string[], webSearch?: boolean, webSearchTopic?: WebSearchTopic, webSearchSourcePreference?: WebSearchSourcePreference) => Promise<void | boolean>;
+  onSend: (content: string, attachmentIds?: string[], visionAttachmentIds?: string[], webSearch?: boolean, webSearchTopic?: WebSearchTopic, webSearchSourcePreference?: WebSearchSourcePreference, webSearchOptions?: WebSearchOptions) => Promise<void | boolean>;
   onRetry?: (draft: ChatRetryDraft) => Promise<void | boolean>;
   onStop: () => Promise<void>;
   onEdit: (userMessageId: number, content: string) => Promise<void>;

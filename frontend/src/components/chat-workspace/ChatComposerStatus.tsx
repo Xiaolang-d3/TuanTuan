@@ -14,6 +14,8 @@ type ChatComposerStatusProps = Pick<ChatWorkspaceProps,
 /** 在输入区呈现当前任务的澄清、确认和恢复操作。 */
 export function ChatComposerStatus(props: ChatComposerStatusProps) {
   const { clarification, webSearchActive } = props;
+  const continuation = props.retryDraft?.reason === "interrupted" && props.retryDraft.partialContent;
+  const syncOnly = props.retryDraft?.syncOnly;
   return (
     <>
       {clarification && !props.chatBusy ? (
@@ -47,16 +49,17 @@ export function ChatComposerStatus(props: ChatComposerStatusProps) {
         <section
           className="chat-retry-prompt"
           role={props.modelUnavailable || props.sendError ? "alert" : undefined}
-          aria-label={props.modelUnavailable ? "模型服务不可用" : props.retryDraft?.reason === "interrupted" ? "任务恢复提示" : "消息发送失败"}
+          aria-label={props.modelUnavailable ? "模型服务不可用" : syncOnly || props.retryDraft?.reason === "interrupted" ? "任务恢复提示" : "消息发送失败"}
         >
           <TriangleAlert size={14} />
           <span>{props.modelUnavailable || props.sendError
-            ? `${props.modelUnavailable || props.sendError}${props.retryDraft ? " 输入内容已保留。" : ""}`
+            ? `${props.modelUnavailable || props.sendError}${props.retryDraft && !syncOnly ? " 输入内容已保留。" : ""}`
+            : continuation ? "服务端中断，已保留部分回答。续写将发送一条新消息。"
             : props.retryDraft?.reason === "interrupted"
               ? props.retryDraft.progress ? `上次中断时${props.retryDraft.progress.message}` : "上次任务意外中断，可从最近检查点继续"
               : "上一条消息未发送成功"}</span>
           {props.modelUnavailable ? <button type="button" onClick={props.onOpenModelSettings}>去设置模型</button> : null}
-          {props.retryDraft && !props.chatBusy ? <button type="button" onClick={() => {
+          {props.retryDraft && !props.chatBusy && (props.onRetry || (!syncOnly && props.retryDraft.reason !== "interrupted")) ? <button type="button" onClick={() => {
             const draft = props.retryDraft;
             if (!draft) return;
             if (props.onRetry) {
@@ -65,7 +68,7 @@ export function ChatComposerStatus(props: ChatComposerStatusProps) {
             }
             void props.onSend(draft.content, draft.attachmentIds, draft.visionAttachmentIds, webSearchActive,
               webSearchActive ? draft.webSearchTopic : undefined, webSearchActive ? draft.webSearchSourcePreference : undefined);
-          }}><RefreshCw size={12} />{props.retryDraft.reason === "interrupted" ? "继续执行" : "重试"}</button> : null}
+          }}><RefreshCw size={12} />{syncOnly ? "同步状态" : continuation ? "续写" : props.retryDraft.reason === "interrupted" ? "继续执行" : "重试"}</button> : null}
           {props.retryDraft ? <details><summary>查看保留的内容</summary><p style={{ whiteSpace: "pre-wrap" }}>{props.retryDraft.content}</p></details> : null}
         </section>
       ) : null}

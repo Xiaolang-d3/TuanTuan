@@ -165,6 +165,7 @@ def _durable_run_payload(run: dict[str, Any]) -> dict[str, Any]:
         "model_selection": public_model_selection(run.get("model_selection")),
         "stop_reason": run.get("stop_reason"),
         "cancel_requested": bool(run.get("cancel_requested")),
+        **({"partial_content": run["partial_content"]} if run.get("partial_content") else {}),
         "can_resume": resumable,
         **({"progress": run["progress"]} if run.get("progress") else {}),
         "parent_run_id": run.get("parent_run_id"),
@@ -778,7 +779,7 @@ async def _execute_run(
                     error=ToolError(code="stream_disconnected_before_checkpoint", message=message),
                 ), "error")
                 return
-            run_store.interrupt_run(run_id)
+            run_store.interrupt_run(run_id, partial_content=partial_content)
             return
         if (context.image_skill_request is not None or (recovery.persisted_run or {}).get('route_kind') == 'image_skill') and (
             recovery.cached_execution is not None or recovery.recovering_terminal_result

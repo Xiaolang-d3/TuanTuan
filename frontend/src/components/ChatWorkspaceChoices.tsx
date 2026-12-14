@@ -158,6 +158,26 @@ export function parseChoicesSpec(raw: string): ChoicesSpec | null {
   };
 }
 
+/** 为没有快捷选项的已完成回答提取主题，沿用现有追问草稿交互。 */
+export function AnswerFollowUps({ content }: { content: string }) {
+  const draft = useContext(FollowUpContext);
+  if (!draft || /^(?:`{3,}|~{3,})\s*choices\b/im.test(content)) return null;
+  // 代码、链接地址和表格行不能作为提问主题。
+  const text = content.replace(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^\1\s*$|$(?![\s\S]))/gm, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)|https?:\/\/\S+/g, "$1").replace(/[*_`]/g, "").trim();
+  if (text.length < 20 || /^[{[]/.test(text)) return null;
+  const headings = [...text.matchAll(/^#{1,4}\s+(.+)$/gm)].map(match => match[1].trim());
+  const topic = (headings[0] || text.split(/[。！？\n，：]/)[0]).replace(/^[-\d.、\s]+/, "").slice(0, 32);
+  if (topic.length < 2 || topic.includes("|")) return null;
+  const subject = `「${topic}」`;
+  const items = /^```(?:python|ts|js|go|sql|rust|java|sh|bash|cpp)/im.test(content)
+    ? [`为${subject}补充边界测试`, `举例说明${subject}容易出错的地方`, `给出${subject}的最小可运行示例`]
+    : /行程|旅行|游览|出行/.test(text)
+      ? [`估算${subject}的人均预算`, `把${subject}整理成按小时安排的路线`, `为${subject}准备雨天备选方案`]
+      : [`用实例解释${subject}`, headings[1] ? `展开说明「${headings[1].slice(0, 32)}」` : `分析${subject}的适用条件和局限`, `把${subject}整理成执行清单`];
+  return <ChatWorkspaceChoices source={JSON.stringify({ title: "接下来可以", items })} />;
+}
+
 /** 渲染回答内可点击的快捷分支或分组筛选选择块。 */
 export function ChatWorkspaceChoices({
   source,
