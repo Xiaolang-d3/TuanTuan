@@ -1,9 +1,10 @@
 import { useAui, useAuiState } from "@assistant-ui/store";
 import { flushTapSync } from "@assistant-ui/tap";
-import { Expand, Shrink, ListPlus, FileText, ImagePlus, Keyboard, Plug, Search, X } from "lucide-react";
+import { Expand, Shrink, ListPlus, FileText, ImagePlus, Keyboard, LoaderCircle, Plug, Search, X } from "lucide-react";
 import { useState, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { CHAT_ATTACHMENT_ACCEPT, DOCUMENT_ATTACHMENT_ACCEPT, chatAttachmentKind } from "../../features/chat/attachment-formats";
 import { ComposerModelPicker } from "../../features/chat/ComposerModelPicker";
+import { DocumentAttachmentButton } from "../../features/chat/DocumentAttachmentButton";
 import { AnswerContextPanel } from "./AnswerContextPanel";
 import { ChatContextChips } from "../../features/chat/MessagePresentation";
 import type { ChatAttachment, ChatWorkspaceProps, WebSearchOptions } from "../../features/chat/types";
@@ -68,7 +69,8 @@ type ChatComposerProps = Pick<ChatWorkspaceProps,
   previewUrls: Record<string, string>;
   uploadingPreview: { filename: string; url: string } | null;
   onPreviewAttachment: (attachment: ChatAttachment) => void;
-  onRemovePendingAttachment: (attachmentId: string) => Promise<void>;
+  removingAttachmentId?: string;
+  onRemovePendingAttachment: (attachmentId: string) => Promise<boolean>;
   hasConversationContent: boolean;
   hasMessages: boolean;
   hasClarification: boolean;
@@ -165,6 +167,7 @@ export function ChatComposer(props: ChatComposerProps) {
     || !composerText.trim();
 
   const sendTitle = hasDraftFiles ? "请先上传或移除草稿附件"
+    : props.removingAttachmentId ? "附件移除后即可发送"
     : props.attachmentBusy ? "资料处理完成后即可发送"
     : props.modelSelectionBusy ? "模型选择保存后即可发送"
     : props.modelProfileUnavailable ? "当前模型已停用，请切换模型"
@@ -202,58 +205,72 @@ export function ChatComposer(props: ChatComposerProps) {
     onOpenSettings={props.onOpenModelSettings}
   />;
 
-  function removeAttachment(button: HTMLButtonElement, remove: () => void) {
-    const tile = button.closest("article")!;
-    if (tile.animate && window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) {
-      tile.animate([{ opacity: 1 }, { opacity: .4, scale: ".96" }], { duration: 130, easing: "ease-out" });
+  async function removeAttachment(button: HTMLButtonElement, attachmentId: string) {
+    const hadFocus = document.activeElement === button;
+    if (!await props.onRemovePendingAttachment(attachmentId)) return;
+    if (hadFocus && (document.activeElement === button || document.activeElement === document.body)) {
+      props.chatInputRef.current?.focus({ preventScroll: true });
     }
-    remove();
+  }
+
+  const pendingImages = props.pendingAttachments.filter(attachment => attachment.kind === "image");
+  const pendingDocuments = props.pendingAttachments.filter(attachment => attachment.kind === "document");
+
+  function renderDraftAttachments(kind: "image" | "document") {
+    if (conversationId === null || !hasDraftFiles) return null;
+    const tiles = draftFiles.map((file, index) => {
+      const isImage = chatAttachmentKind(file.name) === "image";
+      if (isImage !== (kind === "image")) return null;
+      return (
+        <article key={index} className="composer-file-attachment composer-draft-file">
+          <span className="composer-draft-file-name">{file.name}</span>
+          {quickMode && chatAttachmentKind(file.name) !== "document" ? <small>PPT 不支持此附件</small>
+            : <ActionButton size="sm" disabled={Boolean(props.attachmentBusy || props.chatBusy || quickBusy)} onClick={() => void uploadDraftFile(index)} aria-label={`上传 ${file.name}`}>上传附件</ActionButton>}
+          <ActionButton size="sm" disabled={Boolean(props.attachmentBusy || quickBusy)} onClick={() => props.onDraftFilesChange?.(conversationId, draftFiles.filter((_, itemIndex) => itemIndex !== index))} aria-label={`移除草稿附件 ${file.name}`}>移除</ActionButton>
+        </article>
+      );
+    }).filter(tile => tile !== null);
+    if (!tiles.length) return null;
+    return <div className="composer-attachments" role="group" aria-label={kind === "image" ? "尚未上传的草稿图片" : "尚未上传的草稿附件"}>{tiles}</div>;
+  }
+
+  function renderRemoveAttachment(attachment: ChatAttachment) {
+    const removing = attachment.id === props.removingAttachmentId;
+    return <button className="composer-attachment-remove" type="button" disabled={quickBusy || (props.attachmentBusy && !removing)}
+      aria-busy={removing || undefined} aria-disabled={removing || undefined}
+      onClick={event => { if (!removing) void removeAttachment(event.currentTarget, attachment.id); }}
+      aria-label={`移除 ${attachment.original_filename}`} title={removing ? "正在移除附件" : "移除附件"}>
+      {removing ? <LoaderCircle size={11} className="spinning" aria-hidden="true" /> : <X size={11} aria-hidden="true" />}
+    </button>;
   }
 
   const composerHeader = (
     <>
-      {hasDraftFiles && conversationId !== null && (
-        <div className="composer-attachments" aria-label="尚未上传的草稿附件">
-          {draftFiles.map((file, index) => (
-            <article key={index} className="composer-file-attachment composer-draft-file">
-              <span className="composer-draft-file-name">{file.name}</span>
-              {quickMode && chatAttachmentKind(file.name) !== "document" ? <small>PPT 不支持此附件</small>
-                : <ActionButton size="sm" disabled={Boolean(props.attachmentBusy || props.chatBusy || quickBusy)} onClick={() => void uploadDraftFile(index)} aria-label={`上传 ${file.name}`}>上传附件</ActionButton>}
-              <ActionButton size="sm" disabled={Boolean(props.attachmentBusy || quickBusy)} onClick={() => props.onDraftFilesChange?.(conversationId, draftFiles.filter((_, itemIndex) => itemIndex !== index))} aria-label={`移除草稿附件 ${file.name}`}>移除</ActionButton>
-            </article>
-          ))}
-          <p className="composer-draft-file-hint">请先上传或移除草稿附件，再发送消息。</p>
-        </div>
-      )}
-      {props.uploadingPreview ? (
-        <div className="composer-attachments" aria-label="正在处理的附件">
-          <article className="composer-image-attachment uploading">
-            <img className="composer-attachment-preview" src={props.uploadingPreview.url} alt={`${props.uploadingPreview.filename} 预览`} />
-          </article>
-        </div>
-      ) : null}
-      {props.pendingAttachments.length ? (
-        <div className="composer-attachments" aria-label="待发送附件">
-          {props.pendingAttachments.map((attachment) => (
-            <article key={attachment.id} className={attachment.kind === "image" ? "composer-image-attachment" : "composer-file-attachment"}>
-              {attachment.kind === "image" && props.previewUrls[attachment.id]
-                ? <button
-                  type="button"
-                  className="composer-attachment-preview-button"
-                  onClick={() => props.onPreviewAttachment(attachment)}
-                  aria-label={`查看 ${attachment.original_filename}`}
-                ><img className="composer-attachment-preview" src={props.previewUrls[attachment.id]} alt={`${attachment.original_filename} 预览`} /></button>
-                : <button type="button" className="composer-file-preview-button" onClick={() => props.onPreviewAttachment(attachment)} aria-label={`预览 ${attachment.original_filename}`} title={`预览 ${attachment.original_filename}`}>
-                  <span className="composer-attachment-icon">{attachment.kind === "document" ? <FileText size={15} /> : <ImagePlus size={15} />}</span>
-                  <span><strong>{attachment.original_filename}</strong><small>点击预览 · 随本轮发送</small></span>
-                </button>}
-              <button className="composer-attachment-remove" type="button" disabled={quickBusy} onClick={event => removeAttachment(event.currentTarget, () => void props.onRemovePendingAttachment(attachment.id))} aria-label={`移除 ${attachment.original_filename}`}>
-                <X size={14} />
+      {renderDraftAttachments("image")}
+      {pendingImages.length || props.uploadingPreview ? (
+        <div className="composer-attachments composer-image-strip" role="group" aria-label="待发送图片">
+          {pendingImages.map(attachment => (
+            <article key={attachment.id} className="composer-image-attachment">
+              <button type="button" className="composer-attachment-preview-button" onClick={() => props.onPreviewAttachment(attachment)}
+                aria-label={`${props.previewUrls[attachment.id] ? "查看" : "预览"} ${attachment.original_filename}`} title={attachment.original_filename}>
+                {props.previewUrls[attachment.id] ? (
+                  <img className="composer-attachment-preview" src={props.previewUrls[attachment.id]} alt={`${attachment.original_filename} 预览`} />
+                ) : <span className="composer-image-placeholder"><ImagePlus size={19} aria-hidden="true" /></span>}
               </button>
+              {renderRemoveAttachment(attachment)}
             </article>
           ))}
+          {props.uploadingPreview ? (
+            <article className="composer-image-attachment uploading" aria-label="正在处理的附件" aria-busy="true">
+              <img className="composer-attachment-preview" src={props.uploadingPreview.url} alt={`${props.uploadingPreview.filename} 预览`} />
+            </article>
+          ) : null}
         </div>
       ) : null}
+      {props.attachmentBusy && !props.removingAttachmentId ? (
+        <div className="composer-attachment-status" role="status"><LoaderCircle size={13} className="spinning" aria-hidden="true" />正在添加附件…</div>
+      ) : null}
+      {hasDraftFiles && conversationId !== null ? <p className="composer-draft-file-hint">请先上传或移除草稿附件，再发送消息。</p> : null}
       {quickMode ? (
         <div className="composer-ppt-status">
           <strong>制作 PPT</strong>
@@ -381,6 +398,19 @@ export function ChatComposer(props: ChatComposerProps) {
         dropDisabled={Boolean(props.attachmentBusy)}
         onSelectFiles={(files) => { void selectAttachments(files); }}
         header={composerHeader}
+        inputHeader={<>
+          {renderDraftAttachments("document")}
+          {pendingDocuments.length ? (
+            <div className="composer-attachments" role="group" aria-label="待发送附件">
+              {pendingDocuments.map(attachment => (
+                <article key={attachment.id} className="composer-document-attachment">
+                  <DocumentAttachmentButton filename={attachment.original_filename} onPreview={() => props.onPreviewAttachment(attachment)} />
+                  {renderRemoveAttachment(attachment)}
+                </article>
+              ))}
+            </div>
+          ) : null}
+        </>}
         leadingTools={
           <ComposerResources
             key={conversationId}

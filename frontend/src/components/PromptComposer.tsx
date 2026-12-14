@@ -87,9 +87,10 @@ export type PromptComposerProps = {
   fileInputAriaLabel?: string;
   fileInputRef?: RefObject<HTMLInputElement | null>;
   attachmentDisabled?: boolean;
+  /** 放在输入框上方的内容。 */
   header?: ReactNode;
-  /** 首页可将附件置于输入框内部；其他调用方保持现有布局。 */
-  headerInside?: boolean;
+  /** 放在输入框内、文本区之前的内容。 */
+  inputHeader?: ReactNode;
   children?: ReactNode;
   leadingTools?: ReactNode;
   extraTools?: ReactNode;
@@ -127,7 +128,7 @@ export function PromptComposer({
   fileInputRef,
   attachmentDisabled = false,
   header,
-  headerInside = false,
+  inputHeader,
   children,
   leadingTools,
   extraTools,
@@ -439,7 +440,7 @@ export function PromptComposer({
           }}
         />
       )}
-      {headerInside ? null : header}
+      {header}
       <div className="composer-slash-anchor" data-slash-placement={slashPlacement}>
         {inputMenu}
         {slashOpen ? (
@@ -462,7 +463,7 @@ export function PromptComposer({
             if (submit.mode === "send" && !submit.disabled) onSubmit();
           }}
         >
-          {headerInside ? header : null}
+          {inputHeader}
           <textarea
             ref={resolvedInputRef}
             aria-label={ariaLabel}

@@ -37,7 +37,8 @@
 .chat-attachment-dialog button:disabled { opacity: .45; cursor: not-allowed; }
 .chat-attachment-dialog button:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
 .chat-attachment-dialog .chat-attachment-close { padding: 6px; width: 34px; border-color: transparent; }
-.chat-attachment-note { margin: 0; padding: 10px 20px; font-size: 12px; color: var(--color-text-muted); background: var(--color-surface-subtle); border-bottom: 1px solid var(--color-border); }
+.chat-attachment-note { margin: 0; padding: 10px 20px; max-height: min(40dvh, 360px); overflow: auto; font-size: 12px; color: var(--color-text-muted); background: var(--color-surface-subtle); border-top: 1px solid var(--color-border); }
+.chat-attachment-note .document-review-panel { margin: 0; }
 .chat-attachment-content { display: flex; flex: 1; flex-direction: column; position: relative; min-height: 0; }
 .chat-attachment-body { flex: 1; min-height: 0; overflow: auto; background: var(--color-surface-subtle); }
 .chat-attachment-empty { display: flex; min-height: 200px; align-items: center; justify-content: center; flex-direction: column; gap: 12px; margin: 0; padding: 24px; text-align: center; color: var(--color-text-muted); font-size: 13px; }

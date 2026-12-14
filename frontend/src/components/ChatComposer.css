@@ -274,6 +274,8 @@
   padding: 6px 4px;
   overflow-y: auto;
 }
+.chat-workspace .composer-image-strip { margin-bottom: 4px; padding-inline: 8px; }
+.chat-workspace .creation-prompt-surface > .composer-attachments { margin-bottom: 0; padding-inline: 8px; }
 .chat-workspace .composer-file-attachment {
   grid-template-columns: minmax(0, 1fr) 28px;
   max-width: min(280px, 100%);
@@ -285,21 +287,49 @@
 .chat-workspace .composer-draft-file { display: flex; flex-wrap: wrap; gap: 4px; }
 .chat-workspace .composer-draft-file-name { font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
 .chat-workspace .composer-draft-file-hint { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--color-text-muted); }
-.chat-workspace .composer-file-preview-button { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px; border: 0; background: transparent; text-align: left; cursor: pointer; border-radius: 6px; }
-.chat-workspace .composer-file-preview-button > span:last-child { display: grid; gap: 3px; min-width: 0; }
-.chat-workspace .composer-file-preview-button > .composer-attachment-icon { flex: none; }
-.chat-workspace .composer-file-preview-button:hover strong { color: var(--color-brand-strong); }
-.chat-workspace .composer-file-preview-button:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
-.chat-workspace .composer-attachments strong { color: var(--color-text); font-size: 12px; }
-.chat-workspace .composer-attachments small { color: var(--color-text-muted); font-size: 11px; }
-.chat-workspace .composer-attachment-icon {
-  color: var(--color-brand-strong);
-  background: var(--color-brand-soft);
+.chat-workspace .composer-image-placeholder {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  border: 1px solid var(--color-border);
+  border-radius: inherit;
+  color: var(--color-text-secondary);
+  background: var(--color-surface-subtle);
 }
-.chat-workspace .composer-attachment-remove { width: 28px; height: 28px; }
-.chat-workspace .composer-attachment-remove:focus-visible {
+.chat-workspace .composer-attachment-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px 6px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+.chat-workspace .composer-attachments .composer-attachment-remove {
+  position: absolute;
+  z-index: 1;
+  top: -4px;
+  right: -4px;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--color-border-strong);
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  box-shadow: none;
+}
+.chat-workspace .composer-attachments .composer-attachment-remove::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+}
+.chat-workspace .composer-attachments .composer-attachment-remove:hover:not(:disabled, [aria-disabled="true"]) { color: var(--color-danger); }
+.chat-workspace .composer-attachments .composer-attachment-remove:is(:disabled, [aria-disabled="true"]) { cursor: default; }
+.chat-workspace .composer-attachments .composer-attachment-remove:disabled { opacity: .5; }
+.chat-workspace :is(.composer-attachment-remove, .composer-attachment-preview-button):focus-visible {
   outline: 2px solid var(--color-brand);
   outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-workspace :is(.composer-attachment-remove, .composer-attachment-status) .spinning { animation: none; }
 }
 .chat-workspace .chat-retry-prompt {
   flex-wrap: wrap;

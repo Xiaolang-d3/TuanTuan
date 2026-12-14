@@ -2,7 +2,6 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { toString } from "mdast-util-to-string";
 import { ChatCommands } from "../features/chat/ChatCommands";
 import { readStorageItem, writeStorageItem } from "../storage";
-import { Command } from "lucide-react";
 import { ChatWorkbench } from "../features/chat/ChatWorkbench";
 import { documentItem, WorkbenchContext, type WorkItem } from "../features/chat/workbench";
 import { RevisionContext } from "../features/chat/AnswerVersions";
@@ -13,7 +12,7 @@ import { useContext, useLayoutEffect, useCallback, useEffect, useMemo, useRef, u
 import { AttachmentPreviewContext, AttachmentPreviewDialog } from "../features/chat/AttachmentPreviewDialog";
 import { DocumentReviewPanel } from "../features/chat/DocumentReviewPanel";
 import { AssetOriginalContext, LatestGeneratedImageContext, ProposalGalleryContext } from "../features/chat/GeneratedImage";
-import { AttachmentActionsContext, AttachmentThumbnailContext } from "../features/chat/HistoryAttachment";
+import { AttachmentThumbnailContext } from "../features/chat/HistoryAttachment";
 import { DeleteTurnContext, QuoteSelectionContext, ReadingScope, ResearchPanel, ResearchPanelActionsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
 import { QuickReplyContext } from "../features/chat/ChatMarkdown";
 import { ResultDialog } from "../features/chat/ResultDialog";
@@ -66,18 +65,20 @@ export function clarificationFromAgent(run?: AgentRunResult): ChatClarification 
 
 type ChatWorkspaceContentProps = ChatWorkspaceProps & {
   attachments: Pick<ReturnType<typeof useConversationAttachments>,
-    "pendingAttachments" | "previewUrls" | "localFiles" | "uploadingPreview"
+    "pendingAttachments" | "previewUrls" | "localFiles" | "uploadingPreview" | "removingAttachmentId"
     | "uploadAttachment" | "removePendingAttachment" | "clearSubmittedAttachments"
   >;
   webSearchActive: boolean;
 };
 
 function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWorkspaceContentProps) {
-  const { pendingAttachments, previewUrls, localFiles, uploadingPreview } = attachments;
+  const { pendingAttachments, previewUrls, localFiles, uploadingPreview, removingAttachmentId } = attachments;
+  const attachmentBusy = props.attachmentBusy || Boolean(removingAttachmentId);
   const conversationId = props.currentConversationId;
   const scope = JSON.stringify([props.readingScope, conversationId]);
   const enabled = props.density === "page" && !!conversationId;
   const [commands, setCommands] = useState(false);
+  const openCommands = () => setCommands(true);
   const headings = useMemo(() => !commands ? [] : props.messages.flatMap(message => {
     if (message.role !== "assistant" || !/^ {0,3}(?:#{1,4}\s|(?:=+|-+)\s*$)/m.test(message.content)) return [];
     return fromMarkdown(message.content).children.filter(node => node.type === "heading").filter(node => node.depth <= 4)
@@ -128,20 +129,16 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
     });
   }, [scope]);
   const [presentationContent, setPresentationContent] = useState<{ conversationId: number; hasContent: boolean } | null>(null);
-  const [reviewContent, setReviewContent] = useState<{ conversationId: number | null; hasContent: boolean } | null>(null);
   const [threadSearchOpen, setThreadSearchOpen] = useState(false);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
-  const handleReviewContentChange = useCallback((hasContent: boolean) => {
-    setReviewContent(previous => previous?.conversationId === conversationId && previous.hasContent === hasContent ? previous : { conversationId, hasContent });
-  }, [conversationId]);
   const handlePresentationContentChange = useCallback((conversationId: number, hasContent: boolean) => {
     setPresentationContent(previous => previous?.conversationId === conversationId && previous.hasContent === hasContent ? previous : { conversationId, hasContent });
   }, []);
-  const hasConversationContent = props.creationComposer === true || props.messages.length > 0 || (presentationContent?.conversationId === conversationId && presentationContent.hasContent) || (reviewContent?.conversationId === conversationId && reviewContent.hasContent);
+  const hasConversationContent = props.creationComposer === true || props.messages.length > 0 || (presentationContent?.conversationId === conversationId && presentationContent.hasContent);
   const composer = useConversationComposer(props);
-  const quickPresentation = useQuickPresentationComposer({ ...props, pendingAttachments, onClearSubmittedAttachments: attachments.clearSubmittedAttachments }, composer);
+  const quickPresentation = useQuickPresentationComposer({ ...props, attachmentBusy, pendingAttachments, onClearSubmittedAttachments: attachments.clearSubmittedAttachments }, composer);
   const { presentationService, pptSelected, quickMode, quickBusy, modelScope, submittedJob, reuseQuickPpt } = quickPresentation;
-  const attachmentInput = useComposerAttachments({ ...props, pendingAttachments, onUpload: attachments.uploadAttachment }, quickMode, quickBusy);
+  const attachmentInput = useComposerAttachments({ ...props, attachmentBusy, pendingAttachments, onUpload: attachments.uploadAttachment }, quickMode, quickBusy);
   const {
     expandedPreview, setExpandedPreview, gallery, registerProposalGallery, resultSelection, setResultSelection,
     conversationListOpen, setConversationListOpen, researchPanelOpen, activeResearch,
@@ -287,14 +284,6 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       0,
     )
   ), [props.messages]);
-  const prevReviewAttachmentsRef = useRef<ChatAttachment[]>([]);
-  const reviewAttachments = useMemo(() => {
-    const next = [...props.messages.flatMap(message => message.payload?.attachments ?? []), ...pendingAttachments];
-    const prev = prevReviewAttachmentsRef.current;
-    if (next.length === prev.length && next.every((item, index) => item === prev[index])) return prev;
-    prevReviewAttachmentsRef.current = next;
-    return next;
-  }, [props.messages, pendingAttachments]);
   const attachmentTransferActions = useMemo<AttachmentTransferActions | null>(() => {
     if (!props.onSaveAttachmentToFiles) return null;
     return {
@@ -323,7 +312,6 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       <ProposalGalleryContext.Provider value={registerProposalGallery}>
       <AssetOriginalContext.Provider value={assetOriginalLoader}>
       <AttachmentThumbnailContext.Provider value={attachmentThumbnailLoader}>
-      <AttachmentActionsContext.Provider value={attachmentTransferActions}>
       <ResultActionsContext.Provider value={resultActions}>
       <QuickReplyContext.Provider value={quickReplyValue}>
       <WorkbenchContext.Provider value={enabled ? openWorkbench : null}>
@@ -349,7 +337,6 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
             </div>
           </details>}
           <div className="chat-session-tools" role="toolbar" aria-label="对话操作">
-            {enabled && <button type="button" className="chat-session-tool" aria-label="快捷命令" title="快捷命令 Ctrl + K" onClick={() => setCommands(true)}><Command size={16} /></button>}
             {enabled && <button type="button" className="chat-session-tool desk-toggle" aria-label="对话工作台" title="对话工作台" aria-expanded={!!showDesk}
               onClick={() => {
                 if (active) return setDesk({ ...active, visible: !showDesk });
@@ -388,7 +375,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
               <Download size={16} /><span>导出</span>
             </button>
           </div>
-          {props.workspaceActions}
+          {props.renderWorkspaceActions?.(enabled ? openCommands : undefined)}
         </header>
         <ChatThread
           conversationId={conversationId}
@@ -408,7 +395,6 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           imageProposals={props.imageProposals}
         >
           {presentationService && conversationId ? <PresentationChat service={presentationService} conversationId={conversationId} request={pptSelected && !quickMode ? 1 : 0} refreshSignal={presentationRefreshSignal} visible={props.visible ?? true} hideStoredForm={quickMode} modelScope={modelScope} disabled={Boolean(props.modelSelectionBusy)} submittedJob={submittedJob} onReuseQuick={reuseQuickPpt} onContentChange={handlePresentationContentChange} onOpenModelSettings={handleOpenModelSettings} /> : null}
-          {props.documentReviewService && conversationId ? <DocumentReviewPanel service={props.documentReviewService} conversationId={conversationId} attachments={reviewAttachments} onContentChange={handleReviewContentChange} /> : null}
         </ChatThread>
         <ChatComposer
           {...props}
@@ -416,6 +402,8 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           attachmentInput={attachmentInput}
           quickPresentation={quickPresentation}
           pendingAttachments={pendingAttachments}
+          attachmentBusy={attachmentBusy}
+          removingAttachmentId={removingAttachmentId}
           previewUrls={previewUrls}
           uploadingPreview={uploadingPreview}
           onPreviewAttachment={setExpandedPreview}
@@ -437,6 +425,9 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
               gallery={gallery}
               onNavigate={setExpandedPreview}
               transferActions={expandedPreview.origin !== "generated" ? attachmentTransferActions ?? undefined : undefined}
+              libraryFooter={props.documentReviewService && conversationId && expandedPreview.kind === "document" ? (
+                <DocumentReviewPanel service={props.documentReviewService} conversationId={conversationId} attachment={expandedPreview} />
+              ) : undefined}
               onClose={() => setExpandedPreview(null)}
             />
           ) : null}
@@ -486,7 +477,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           })),
           ...(active?.items ?? []).map(t => ({ label: "切换标签 · " + t.title, run: () => openWorkbench(t) }))
         ]} />}
-      {enabled && active && <ChatWorkbench onCommands={() => setCommands(true)} key={scope} scope={scope} item={active.item} items={active.items} visible={!!showDesk}
+      {enabled && active && <ChatWorkbench onCommands={openCommands} key={scope} scope={scope} item={active.item} items={active.items} visible={!!showDesk}
         onDismiss={id => {
           setClosed({ scope, tabs: [active.items.find(t => t.id === id)!, ...recent.slice(0, 7)] });
           const index = active.items.findIndex(tab => tab.id === id);
@@ -506,7 +497,6 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       />
       {resultSelection ? <ResultDialog key={resultSelection.messageId} {...resultSelection} services={props} onClose={() => setResultSelection(null)} /> : null}
       </ResultActionsContext.Provider>
-      </AttachmentActionsContext.Provider>
       </AttachmentThumbnailContext.Provider>
       </AssetOriginalContext.Provider>
       </ProposalGalleryContext.Provider>
@@ -540,7 +530,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     isRunning: props.chatBusy,
     isDisabled: !props.currentConversationId,
     onNew: async (message) => {
-      if (props.draftFiles?.length) return;
+      if (props.draftFiles?.length || attachments.removingAttachmentId) return;
       const content = textFromAppendMessage(message);
       if (content) {
         const sent = await props.onSend(

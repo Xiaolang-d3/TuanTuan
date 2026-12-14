@@ -1,5 +1,5 @@
 import { createContext, useContext, useState } from "react";
-import { ArrowRight, Check, RefreshCw, EyeOff } from "lucide-react";
+import { ArrowRight, Check, RefreshCw, Lightbulb } from "lucide-react";
 import "./ChatWorkspaceChoices.css";
 import "./chat-rich-skeleton.css";
 
@@ -196,7 +196,6 @@ export function ChatWorkspaceChoices({
     submitted: boolean;
   }>({ source: trimmed, selectedIndex: null, selectedByGroup: {}, submitted: false });
   const [page, setPage] = useState(0);
-  const [hidden, setHidden] = useState(false);
   const [copied, setCopied] = useState(false);
   const activeState = selectionState.source === trimmed
     ? selectionState
@@ -226,16 +225,14 @@ export function ChatWorkspaceChoices({
   if (suggestion) {
     const prompts = [...new Set(spec?.items.map(item => item.send))];
     if (prompts.length < 2) return null;
-    if (hidden) return <button type="button" className="chat-show-followups" onClick={() => setHidden(false)}>显示追问建议</button>;
     // 同一回答提供两批建议；旧回答按具体追问派生另一种任务，不再次请求模型。
     const alternate = prompts.length >= 5 ? prompts.slice(3, 6) : prompts.slice(0, 3).map((text, index) =>
       ["分析可行性与风险", "整理成一页提纲", "列出执行清单"][index] + "：" + text);
     return (
       <section className="chat-followups" aria-label="接下来可以">
         <div className="followup-heading">
-          <strong>接下来可以</strong>
-          <button type="button" aria-label="换一组建议" title="换一组建议" onClick={() => setPage(1 - page)}><RefreshCw size={14} /></button>
-          <button type="button" aria-label="隐藏追问建议" title="隐藏追问建议" onClick={() => setHidden(true)}><EyeOff size={15} /></button>
+          <strong><Lightbulb size={16} aria-hidden="true" />接下来可以</strong>
+          <button type="button" aria-label="换一组建议" title="换一组建议" onClick={() => setPage(1 - page)}><RefreshCw size={14} aria-hidden="true" />换一组</button>
         </div>
         {(page ? alternate : prompts.slice(0, 3)).map((text, index) => (
           <button key={text} type="button" className="followup-action" aria-label={text}
