@@ -65,7 +65,7 @@ from .citations import (
 )
 from .research_context import web_context_messages, web_reference_urls
 from .web_react import (
-    LOCAL_READ_TOOLS, REVIEW_EVENTS, EvidenceDecision, parse_evidence_decision, review_request,
+    LOCAL_READ_TOOLS, REVIEW_EVENTS, EvidenceDecision, parse_evidence_decision, review_request, web_gap_query,
 )
 from .execution_budget import ExecutionBudget, ExecutionLimits
 from .egress_policy import (
@@ -139,18 +139,22 @@ def _extract_web_citation_ids(text: str, web_sources: dict[str, str]) -> tuple[s
     return ids, cited, set(url_to_ids)
 
 
-def _parse_delivery_review_verdict(raw: str) -> tuple[bool, str, str, set[int]]:
+def _parse_delivery_review_verdict(raw: str, block_count: int) -> tuple[bool, str, str, set[int]]:
     review = json.loads(raw)
     if not isinstance(review, dict) or type(review.get("verified")) is not bool:
         raise ValueError("invalid review verdict")
     if review == {"verified": True}:
         return True, "", "", set()
-    if review["verified"] or review.get("reason") != "incomplete":
-        return False, "unsupported_fact", "", set()
-    gap = review.get("gap")
-    blocks = review.get("verified_blocks")
-    return (False, "incomplete", gap.strip()[:240] if isinstance(gap, str) else "",
-            {item for item in blocks if type(item) is int} if isinstance(blocks, list) else set())
+    reason = review.get("reason", "unsupported_fact")
+    if review["verified"] or reason not in ("incomplete", "unsupported_fact"):
+        raise ValueError("invalid review verdict")
+    # 无依据事实可能被复核说明原样复述，不能把它带回交付正文。
+    gap = review.get("gap") if reason == "incomplete" else ""
+    blocks = review.get("verified_blocks") if "reason" in review else []
+    verified = {item for item in blocks if type(item) is int} if isinstance(blocks, list) else set()
+    if reason == "unsupported_fact" and verified.issuperset(range(1, block_count + 1)):
+        raise ValueError("contradictory review verdict")
+    return False, reason, gap.strip()[:240] if isinstance(gap, str) else "", verified
 
 
 _OperationResult = TypeVar("_OperationResult")
@@ -246,6 +250,16 @@ def _drop_tool_from_plan(plan: AgentPlan | None, route: TaskRoute) -> AgentPlan 
 def _same_queries(left: tuple[str, ...], right: list[str]) -> bool:
     return {normalize_query(item) for item in left} == {
         normalize_query(item) for item in right
+    }
+
+
+def _completed_web_queries(messages: list[AgentMessage]) -> set[str]:
+    return {
+        normalize_query(str(message.payload.get("query") or message.payload.get("observed_arguments", {}).get("query")
+                            or message.payload.get("arguments", {}).get("query") or ""))
+        for message in messages
+        if message.role == "tool" and message.payload.get("tool_name") == SEARCH_TOOL_NAME
+        and message.payload.get("status") == "done" and not message.payload.get("replayed")
     }
 
 
@@ -861,6 +875,10 @@ class AgentRuntime:
         )
         # 默认查询仅取路由用的用户请求，避免拼接历史、记忆或附件正文。
         query = understanding.search_query.strip() if understanding else ""
+        # 检索次数与核验项数独立，一次检索也可能需要分别核对多个事实。
+        web_criteria = list(dict.fromkeys(
+            item.strip()[:200] for item in understanding.success_criteria if item.strip()
+        )) if review_web_evidence and understanding else []
         forced_query = refine_web_query(
             routing_text, query if len(query) >= 2 else routing_text.strip()[:500], previous_query,
         ) if force_web else ""
@@ -886,7 +904,7 @@ class AgentRuntime:
                     goal=task_goal.strip()[:300] or "完成当前工作任务",
                     route=route.kind,
                     expected_output=task_goal[:500],
-                    success_criteria=["以可引用的证据回答任务核心问题，标明仍未核实的信息"] if review_task else [],
+                    success_criteria=web_criteria,
                     review_web_evidence=review_web_evidence,
                     review_task_evidence=review_task,
                     steps=[
@@ -1027,7 +1045,7 @@ class AgentRuntime:
                 plan.review_web_evidence = review_web_evidence
                 plan.review_task_evidence = True
                 plan.expected_output = plan.expected_output or task_goal[:500]
-                plan.success_criteria = plan.success_criteria or ["以可引用的证据回答任务核心问题，标明仍未核实的信息"]
+                plan.success_criteria = plan.success_criteria or web_criteria or ["以可引用的证据回答任务核心问题，标明仍未核实的信息"]
             event = ToolEvent(
                     round=0,
                     tool_call_id="agent-plan",
@@ -1773,13 +1791,16 @@ class AgentRuntime:
                 review_task = ctx.plan is not None and (ctx.plan.review_task_evidence or ctx.plan.review_web_evidence)
                 evidence_check = (await self._check_task_observations(ctx, ctx.plan, round_number, completion.missing_tools)
                                   if review_task and not repairing_citations else None)
-                reviewed = bool(evidence_check and evidence_check.data["decision"] in {"answer", "deliver"} and completion.complete)
+                reviewed = bool(evidence_check and evidence_check.data["decision"] in {"answer", "deliver"}
+                                and (not ctx.plan.review_web_evidence or evidence_check.data.get("support")) and completion.complete)
                 pending_call = None
                 if evidence_check and not finalizing and not ctx.budget.stop_reason():
                     pending_call = evidence_check.data.get("next_call")
                     if pending_call is None and evidence_check.data["decision"] == "search":
                         pending_call = {"id": f"web-follow-up-{evidence_check.round}", "name": SEARCH_TOOL_NAME,
                                         "arguments": {"query": evidence_check.data["query"]}}
+                        # 旧快照只保存查询，补齐调用记录后才能按复核指定的步骤归并结果。
+                        evidence_check.data["next_call"] = pending_call
                 if review_task and finalizing and evidence_check is None:
                     ctx.budget.state.finalization_reason = "task_evidence_incomplete"
                     unresolved_error = ToolError(code="task_evidence_incomplete", message="没有取得可核对的工具结果")
@@ -1788,7 +1809,18 @@ class AgentRuntime:
                     partial_code = "web_evidence_incomplete" if ctx.plan.review_web_evidence else "task_evidence_incomplete"
                     ctx.budget.state.finalization_reason = "task_evidence_ready" if reviewed else partial_code
                     if not reviewed:
-                        unresolved_error = ToolError(code=partial_code, message=evidence_check.data["gap"] or "仍有必要步骤未完成")
+                        gap = evidence_check.data["gap"]
+                        if ctx.plan.review_web_evidence:
+                            issue = evidence_check.data.get("review_issue")
+                            gap = {
+                                "review_timeout": "来源复核超时",
+                                "review_provider_error": "来源复核服务暂时不可用",
+                                "invalid_review_response": "来源复核未能完成",
+                                "invalid_review_citation": "复核引文与来源原文不匹配",
+                            }.get(issue, gap.removeprefix("仍待确认：").rstrip("。"))
+                            missing = [item for item in evidence_check.data.get("missing_criteria", []) if item not in gap]
+                            gap = "。".join(filter(None, ("、".join(missing), gap)))
+                        unresolved_error = ToolError(code=partial_code, message=gap or "仍有必要步骤未完成")
                 if pending_call:
                     response = ModelResponse(tool_calls=[ToolCall.model_validate(pending_call)])
                 elif ctx.task_initial_call and not finalizing:
@@ -1862,6 +1894,11 @@ class AgentRuntime:
                         if review_task and (not evidence_check or not evidence_check.data["has_evidence"]):
                             source = "公开证据" if ctx.plan.review_web_evidence else "资料证据"
                             response = ModelResponse(content=f"当前没有可引用的{source}，暂时无法核实这个问题。")
+                        elif evidence_check and ctx.plan.review_web_evidence and not evidence_check.data.get("support"):
+                            # 没有引文通过核对，生成终稿也无法通过下游校验。只展示来源摘录和上面的具体缺口。
+                            response, _ = await self._check_delivery_citations(
+                                ctx, ModelResponse(content=""), evidence_check, model_messages, web_sources, round_number,
+                            )
                         else:
                             try:
                                 response = await self._generate_final_answer(
@@ -2330,6 +2367,8 @@ class AgentRuntime:
             final_content = render_light_web_answer(response.content, web_sources)
             if web_sources and _PRICE_QUERY.search(ctx.user_content) and not _PRICE_CAVEAT_PRESENT.search(final_content):
                 final_content += "\n\n> 注：商品价格与优惠可能随活动实时变化，购买前请以商品详情页为准。"
+        elif ctx.budget.state.finalization_reason == "web_evidence_incomplete":
+            final_content = render_light_web_answer(response.content, web_sources)
         elif web_sources:
             final_content = render_web_references(normalize_web_citations(response.content, web_sources), web_sources)
         else:
@@ -2377,18 +2416,18 @@ class AgentRuntime:
             normalized_answer = normalize_web_citations(response.content, web_sources)
             if normalized_answer != response.content:
                 response = response.model_copy(update={"content": normalized_answer})
-        source_ids = set(web_sources) | local_cards.keys()
         citations, cited_link_urls, allowed_urls = _extract_web_citation_ids(response.content, web_sources)
         support = check.data.get("support", {})
-        valid_ids = citations & source_ids
         evidence = dict(local_cards)
         for message in model_messages:
-            if message.role == "tool" and message.payload.get("context_compacted"):
+            if (message.role == "tool" and message.payload.get("context_compacted")
+                    and message.payload["status"] == "done"):
                 for item in message.payload["sources"]:
-                    if item["source_id"] in web_sources and item["url"] == web_sources[item["source_id"]]:
+                    if item["excerpt"].strip() and item["url"] == web_sources.get(item["source_id"]):
                         evidence[item["source_id"]] = item["excerpt"]
                         if item.get("title"):
                             evidence_titles[item["source_id"]] = " ".join(str(item["title"]).split())
+        valid_ids = citations & evidence.keys()
         if (not response.tool_calls and response.content.strip() and support and web_sources and not local_cards
                 and not ctx.citation_retry_used
                 and (not valid_ids or not (cited_link_urls <= allowed_urls)
@@ -2402,8 +2441,8 @@ class AgentRuntime:
                 if repaired is not None:
                     response = repaired
                     citations, cited_link_urls, allowed_urls = _extract_web_citation_ids(response.content, web_sources)
-                    valid_ids = citations & source_ids
-        gap = "整理后的回答未通过引用校验"
+                    valid_ids = citations & evidence.keys()
+        gap = "整理后的回答未通过引用校验" if response.content.strip() else "未能生成可核对的终稿"
         if (not response.tool_calls and support and valid_ids and set(local_citation_ids(response.content)) <= local_cards.keys()
                 and (not web_sources or cited_link_urls <= allowed_urls)
                 and all(valid_ids.intersection(ids) for ids in support.values())):
@@ -2415,11 +2454,9 @@ class AgentRuntime:
                                      tool_name="agent_delivery_review", status="running", message="正在核对回复与来源")
                 await self._publish(ctx.event_callback, AgentStreamEvent(type="agent_event", event=progress))
                 verified = False
-                reason = "unsupported_fact"
                 review_gap = ""
                 verified_blocks: set[int] = set()
                 blocks = re.split(r"\n\s*\n", response.content.strip())
-                timed_out = False
                 try:
                     raw = await self._delivery_review_json(ctx, [
                         AgentMessage(role="system", content=(
@@ -2428,44 +2465,47 @@ class AgentRuntime:
                             "逐项确认回答完成标为已支持的条件；无缺口时还须核对原始目标中的对象、范围和明确要求。"
                             "不得把引用存在或前一轮判断当作证据。只返回 JSON："
                             "全部通过返回 {\"verified\":true}；"
-                            "存在无依据或冲突事实返回 {\"verified\":false,\"reason\":\"unsupported_fact\"}；"
+                            "存在无依据或冲突事实返回 {\"verified\":false,\"reason\":\"unsupported_fact\",\"verified_blocks\":[]}；"
                             "有次要缺口时返回 {\"verified\":false,\"reason\":\"incomplete\",\"gap\":\"缺口说明\",\"verified_blocks\":[1]}。"
-                            "verified_blocks 只列出 answer_blocks 中所有事实均已逐项核对且脱离其他段落也成立的段落编号。"
+                            "两种未通过情况都用 verified_blocks 列出 answer_blocks 中有引用、所有事实均已逐项核对且脱离其他段落也成立的段落编号。"
                         )),
                         AgentMessage(role="user", content=json.dumps({
                             "goal": ctx.contract.request if ctx.contract else ctx.plan.goal,
                             "criteria": ctx.plan.success_criteria, "support": support,
                             "gap": check.data["gap"], "answer": response.content,
                             "answer_blocks": dict(enumerate(blocks, start=1)),
-                            "excerpts": {key: evidence[key][:800] for key in sorted(valid_ids & evidence.keys())},
+                            # 网页已按本次复核预算压缩，二次截断会丢失靠后的引文。
+                            "excerpts": {key: evidence[key] if key in web_sources else evidence[key][:800]
+                                         for key in sorted(valid_ids)},
                         }, ensure_ascii=False)),
                     ], max_tokens=400, timeout=min(15, remaining))
-                    verified, reason, review_gap, verified_blocks = _parse_delivery_review_verdict(raw)
+                    verified, reason, review_gap, verified_blocks = _parse_delivery_review_verdict(raw, len(blocks))
                 except TimeoutError:
-                    timed_out = True
+                    reason = "review_timeout"
                 except ModelProviderError as exc:
-                    if exc.code == "request_timeout":
-                        timed_out = True
+                    reason = "review_timeout" if exc.code == "request_timeout" else "review_provider_error"
                 except ValueError:
-                    pass
-                kept_answer = ""
-                if timed_out:
-                    gap = "终稿核验超时，正文结论仍待核实"
-                elif reason == "incomplete" and verified_blocks:
-                    kept_answer = "\n\n".join(
-                        block for number, block in enumerate(blocks, start=1)
-                        if number in verified_blocks and _extract_web_citation_ids(block, web_sources)[0] & valid_ids
-                    )
-                    gap = review_gap or gap
+                    reason = "invalid_review_response"
+                failure = {
+                    "review_timeout": "终稿核验超时",
+                    "review_provider_error": "终稿核验服务暂时不可用",
+                    "invalid_review_response": "终稿核验结果无法解析",
+                }.get(reason)
+                gap = f"{failure}，正文未能通过证据核对" if failure else review_gap or gap
+                kept_answer = "\n\n".join(
+                    block for number, block in enumerate(blocks, start=1)
+                    if number in verified_blocks and (reason == "incomplete" or check.tool_name == "web_evidence_check")
+                    and (block_ids := _extract_web_citation_ids(block, web_sources)[0]) and block_ids <= valid_ids
+                )
                 event = progress.model_copy(update={
                     "status": "done" if verified else "failed",
                     "message": (
                         "回复已核对" if verified
-                        else "终稿核验超时，已保留来源摘录" if timed_out
+                        else f"{failure}，已保留来源摘录" if failure
                         else "部分细节待核实，已保留通过核验的段落" if kept_answer
                         else "回复未通过核对，将交付原文摘录"
                     ),
-                    "data": {"review_issue": "review_timeout" if timed_out else reason},
+                    "data": {"review_issue": reason},
                 })
                 ctx.events.append(event)
                 await self._publish(ctx.event_callback, AgentStreamEvent(type="agent_event", event=event))
@@ -2483,10 +2523,15 @@ class AgentRuntime:
                 tag = f'[{"web" if item in web_sources else "cite"}:{item}]'
                 records.append((title, cleaned, tag))
                 if item in web_sources:
-                    excerpt = cleaned[:140].rstrip()
+                    # 长文开头可能只有导航或背景信息，优先保留复核命中的原文。
+                    if len(cleaned) > 140:
+                        quotes = [entry["quote"] for entry in check.data.get("verified_quotes", [])
+                                  if entry["source_id"] == item]
+                        if quotes:
+                            cleaned = " … ".join(dict.fromkeys(quotes))
                     web_rows.append({
                         "title": title[:120] or "网页来源",
-                        "summary": excerpt + ("…" if len(cleaned) > 140 else ""),
+                        "summary": cleaned[:140].rstrip() + ("…" if len(cleaned) > 140 else ""),
                         "sourceUrl": web_sources[item],
                     })
         if web_rows and len(web_rows) == len(records):
@@ -2582,22 +2627,27 @@ class AgentRuntime:
                              data={"step_id": current_step_id})
         await self._publish(ctx.event_callback, AgentStreamEvent(type="agent_event", event=progress))
         tools = [tool.model_dump(mode="json") for tool in self._tools.definitions() if tool.name in ctx.route.allowed_tools]
-        prior_support = previous_checks[-1].data.get("support", {}) if previous_checks else {}
+        previous = previous_checks[-1].data if previous_checks else {}
+        prior_support = previous.get("support", {})
+        prior_quotes = tuple(previous.get("verified_quotes", ())) if plan.review_web_evidence else ()
         review_plan = plan.model_copy(update={"goal": ctx.contract.request}) if ctx.contract else plan
         messages, excerpts = review_request(review_plan, observations, tools, prior_support)
         ctx.budget.tick()
         remaining = ctx.budget.limits.max_active_seconds - ctx.budget.state.active_seconds
-        decision = EvidenceDecision()
+        raw = ""
+        issue = "review_timeout" if remaining <= 0 else ""
         if remaining > 0:
             try:
                 raw = await self._delivery_review_json(ctx, messages, max_tokens=1000, timeout=min(15, remaining))
-                decision = parse_evidence_decision(raw, excerpts, plan, legacy_web=plan.review_web_evidence)
             except TimeoutError:
-                decision = EvidenceDecision(issue="review_timeout")
-            except ModelProviderError:
-                decision = EvidenceDecision(issue="review_provider_error")
+                issue = "review_timeout"
+            except ModelProviderError as exc:
+                issue = "review_timeout" if exc.code == "request_timeout" else "review_provider_error"
             except ValueError:
-                decision = EvidenceDecision(issue="invalid_review_response")
+                issue = "invalid_review_response"
+        # 复核服务异常时也要按当前可见原文重新匹配上轮引文。
+        decision = parse_evidence_decision(raw, excerpts, plan, legacy_web=plan.review_web_evidence,
+                                           prior_quotes=prior_quotes, issue=issue)
         ctx.budget.tick()
         done_ids = {step.id for step in plan.steps if step.status == "done"}
         seen_queries = {
@@ -2616,10 +2666,18 @@ class AgentRuntime:
                 decision = EvidenceDecision(gap='比较所需的附件尚未全部取得可核对的证据。',
                                             support=decision.support, issue='attachment_coverage_missing')
         if decision.action == "deliver" and (missing_tools or pending_steps):
-            decision = EvidenceDecision(
-                gap="仍有必要步骤未完成：" + "、".join(pending_steps or missing_tools),
-                support=decision.support, issue="planned_steps_pending",
-            )
+            decision = replace(decision, action="partial", issue="planned_steps_pending",
+                               gap="仍有必要步骤未完成：" + "、".join(pending_steps or missing_tools))
+        missing = [item for i, item in enumerate(plan.success_criteria, 1) if i not in decision.support]
+        # 已规划但尚未执行的查询优先。只在预算允许且没有冲突时派生新查询。
+        if (plan.review_web_evidence and decision.action == "partial" and can_continue and missing
+                and SEARCH_TOOL_NAME in ctx.executable_tools and not decision.conflicts and not pending_steps):
+            query = web_gap_query(plan, missing, seen_queries, ctx.user_content)
+            if query:
+                title = "补查" + "、".join(missing)
+                decision = replace(decision, action="replan", title=title[:100], gap=title[:240],
+                                   next_call=ToolCall(id="evidence-follow-up", name=SEARCH_TOOL_NAME,
+                                                      arguments={"query": query}))
         action = decision.next_call
         target = next((step for step in plan.steps if step.id == decision.step_id), None)
         if action:
@@ -2631,8 +2689,9 @@ class AgentRuntime:
                     or (decision.action == "continue" and (target is None or target.tool_name != action.name
                         or action.name not in ctx.executable_tools or not set(target.depends_on) <= done_ids))):
                 action = None
-            elif decision.action == "replan":
-                if ctx.replan_used:
+            # 旧版 search 或 continue 可能指向已完成的查询，补查仍要独立记录和恢复。
+            elif decision.action == "replan" or (plan.review_web_evidence and target.id in done_ids):
+                if ctx.replan_used and not plan.review_web_evidence:
                     action = None
                 else:
                     specs = {spec.name: spec for spec in self._tools.specs()}
@@ -2640,7 +2699,9 @@ class AgentRuntime:
                     replacing = target is not None and target.status != "done" and set(target.depends_on) <= done_ids
                     new_step = AgentPlanStep(id=target.id if replacing else f"review-step-{round_number}",
                                              tool_name=action.name, risk=specs[action.name].risk,
-                                             title=decision.title or specs[action.name].title,
+                                             title=decision.title or (("补查" + "、".join(missing))[:100]
+                                                   if plan.review_web_evidence and missing else specs[action.name].title),
+                                             search_query=action.arguments["query"] if plan.review_web_evidence else "",
                                              expected_result=decision.gap, depends_on=target.depends_on if replacing else [])
                     steps = ([new_step if step.id == target.id else step for step in plan.steps]
                              if replacing else [*plan.steps, new_step])
@@ -2659,12 +2720,12 @@ class AgentRuntime:
                         ctx.events.append(replan)
                         await self._publish(ctx.event_callback, AgentStreamEvent(type="agent_event", event=replan))
             if action is None:
-                decision = EvidenceDecision(gap=decision.gap, support=decision.support, issue="review_action_rejected")
-        if (plan.review_web_evidence and decision.issue and can_continue
+                decision = replace(decision, action="partial", next_call=None, issue="review_action_rejected")
+        if (plan.review_web_evidence and action is None and (decision.issue or (missing and len(plan.success_criteria) > 1)) and can_continue
                 and SEARCH_TOOL_NAME in ctx.route.allowed_tools and SEARCH_TOOL_NAME in ctx.executable_tools):
-            # 复核异常时，只恢复计划中已有查询参数且依赖已满足的公开检索。
+            # 只恢复查询明确、依赖已满足且未执行的计划步骤。
             target = next((step for step in plan.steps if step.tool_name == SEARCH_TOOL_NAME and step.status == "pending"
-                           and step.search_query and set(step.depends_on) <= done_ids
+                           and len(step.search_query.strip()) >= 2 and set(step.depends_on) <= done_ids
                            and normalize_query(step.search_query) not in seen_queries), None)
             if target:
                 action = ToolCall(id=f"evidence-follow-up-{round_number}", name=SEARCH_TOOL_NAME,
@@ -2686,9 +2747,12 @@ class AgentRuntime:
         event = progress.model_copy(update={
             "status": "done",
             "message": {"deliver": "证据已覆盖目标，准备整理回答", "continue": "仍有证据缺口，准备补查",
-                        "replan": "发现证据缺口，已调整后续步骤", "partial": "证据不足，准备交付可核实的结果"}[decision.action],
+                        "replan": "待补查：" + "、".join(missing) if plan.review_web_evidence and missing else "已调整后续步骤",
+                        "partial": "证据不足，准备交付可核实的结果"}[decision.action],
             "data": {"decision": outcome, "gap": decision.gap, "has_evidence": bool(excerpts),
                      **({"review_issue": decision.issue} if decision.issue else {}),
+                     **({"criteria_count": len(plan.success_criteria), "supported_count": len(decision.support),
+                         "missing_criteria": missing, "verified_quotes": decision.verified_quotes} if plan.review_web_evidence else {}),
                      "support": decision.support, "step_id": target.id if action and target else current_step_id,
                      "next_call": action.model_copy(update={"id": f"evidence-follow-up-{round_number}"}).model_dump(mode="json") if action else None},
         })
@@ -2773,7 +2837,11 @@ class AgentRuntime:
         self, ctx: RunContext, response: ModelResponse, round_number: int,
         tool_specs: dict[str, ToolSpec], invalid_argument_retries: int,
     ) -> tuple[AgentRunResult | None, ToolError | None, int]:
-        """按顺序执行一批工具，回传终止结果、轮次错误和累计参数重试次数。"""
+        """执行一批工具并按请求顺序记录结果，回传终止结果、轮次错误和累计参数重试次数。"""
+        fingerprints = self._can_parallelize_tool_batch(ctx, response, tool_specs)
+        if pair := self._planned_web_pair(ctx, response, tool_specs):
+            calls, fingerprints = pair
+            response = response.model_copy(update={"tool_calls": calls})
         selected_platform = ctx.platform
         event_callback = ctx.event_callback
         run_id = ctx.run_id
@@ -2800,7 +2868,7 @@ class AgentRuntime:
             )
         )
         round_error: ToolError | None = None
-        if (fingerprints := self._can_parallelize_tool_batch(ctx, response, tool_specs)) is not None:
+        if fingerprints is not None:
             return await self._run_parallel_tool_batch(
                 ctx, response, round_number, tool_specs, fingerprints, invalid_argument_retries,
             )
@@ -2886,6 +2954,47 @@ class AgentRuntime:
                 break
         return None, round_error, invalid_argument_retries
 
+    def _planned_web_pair(
+        self, ctx: RunContext, response: ModelResponse, tool_specs: dict[str, ToolSpec],
+    ) -> tuple[list[ToolCall], list[str]] | None:
+        """只扩展已持久化的首步，忽略模型自行提出的同批调用。"""
+        plan = ctx.plan
+        initial = ctx.task_initial_call
+        if (not plan or not plan.review_web_evidence or len(plan.steps) < 2
+                or not initial or initial.name != SEARCH_TOOL_NAME or response.tool_calls != [initial]):
+            return None
+        options = self._search_context.get()
+        egress = self._egress_context.get()
+        spec = tool_specs.get(SEARCH_TOOL_NAME)
+        if (not options or not options.enabled or not egress or egress.mixed
+                or ctx.route.allowed_tools != (SEARCH_TOOL_NAME,) or SEARCH_TOOL_NAME not in ctx.executable_tools
+                or not spec or spec.risk != "external_read" or spec.requires_confirmation):
+            return None
+        state, limits = ctx.budget.state, ctx.budget.limits
+        # 两项都要有额度，不能假定首项一定会找到新证据。
+        if (ctx.budget.stop_reason() or state.tool_calls + 2 > limits.max_tool_calls
+                or state.web_search_calls + 2 > limits.max_web_search_calls
+                or state.searches_without_progress + 2 > limits.max_searches_without_progress):
+            return None
+        calls = []
+        queries = _completed_web_queries(ctx.messages)
+        for step in plan.steps:
+            query = step.search_query.strip()
+            normalized = normalize_query(query)
+            if (step.tool_name != SEARCH_TOOL_NAME or step.status != "pending" or step.depends_on
+                    or len(query) < 2 or normalized in queries):
+                continue
+            calls.append(ToolCall(id=f"planned-initial-{step.id}", name=SEARCH_TOOL_NAME, arguments={"query": query}))
+            queries.add(normalized)
+            if len(calls) == 2:
+                break
+        if len(calls) != 2 or calls[0] != initial or calls[0].id == calls[1].id:
+            return None
+        fingerprints = [_tool_call_fingerprint(call.name, call.arguments) for call in calls]
+        if ctx.completed_tool_calls.intersection(fingerprints):
+            return None
+        return calls, fingerprints
+
     def _can_parallelize_tool_batch(
         self, ctx: RunContext, response: ModelResponse, tool_specs: dict[str, ToolSpec],
     ) -> list[str] | None:
@@ -2926,7 +3035,11 @@ class AgentRuntime:
 
         prepared: list[tuple[ToolCall, str, AgentPlanStep | None, dict[str, Any], ToolContext, str, float]] = []
         for tool_call, fingerprint in zip(response.tool_calls, fingerprints):
-            plan_step, step_data = self._resolve_plan_step(ctx, tool_call)
+            # 仅并发检索的调用 ID 由计划生成，不能信任模型自报的步骤 ID。
+            plan_step, step_data = self._resolve_plan_step(
+                ctx, tool_call, planned_step=tool_call.id.removeprefix("planned-initial-")
+                if tool_call.name == SEARCH_TOOL_NAME else None,
+            )
             if plan_step is not None:
                 plan_step.status = "running"
             started_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
@@ -2978,7 +3091,7 @@ class AgentRuntime:
                 fingerprint=fingerprint,
                 on_retry=buffer_retry,
             )
-            result = self._normalize_resumed_result(ctx, tool_call, result)
+            result = self._normalize_tool_result(ctx, tool_call, result)
             completed_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
             duration_ms = max(0, round((perf_counter() - started_clock) * 1000))
             return result, retry_events, completed_at, duration_ms
@@ -3255,10 +3368,13 @@ class AgentRuntime:
                 )
         return None
 
-    def _resolve_plan_step(self, ctx: RunContext, tool_call: ToolCall) -> tuple[AgentPlanStep | None, dict[str, Any]]:
+    def _resolve_plan_step(
+        self, ctx: RunContext, tool_call: ToolCall, *, planned_step: str | None = None,
+    ) -> tuple[AgentPlanStep | None, dict[str, Any]]:
         review_task = ctx.plan is not None and (ctx.plan.review_task_evidence or ctx.plan.review_web_evidence)
-        decision_step = next((event.data.get("step_id") for event in reversed(ctx.events)
-                              if event.tool_name in REVIEW_EVENTS and (event.data.get("next_call") or {}).get("id") == tool_call.id), None)
+        decision_step = planned_step or next((event.data.get("step_id") for event in reversed(ctx.events)
+                                             if event.tool_name in REVIEW_EVENTS
+                                             and (event.data.get("next_call") or {}).get("id") == tool_call.id), None)
         plan_step = next((step for step in ctx.plan.steps if step.tool_name == tool_call.name
                           and (not decision_step or step.id == decision_step)), None) if ctx.plan else None
         step_data = {"step_id": plan_step.id} if review_task and plan_step else {}
@@ -3296,7 +3412,16 @@ class AgentRuntime:
             approved_external_queries=tuple(egress.approved) if egress else (),
         )
 
-    def _normalize_resumed_result(self, ctx: RunContext, tool_call: ToolCall, result: ToolResult) -> ToolResult:
+    def _normalize_tool_result(self, ctx: RunContext, tool_call: ToolCall, result: ToolResult) -> ToolResult:
+        if (tool_call.name == SEARCH_TOOL_NAME and _requires_search(self._search_context.get())
+                and result.status == "done" and not any(
+                    source.get("url", "").startswith(("http://", "https://"))
+                    and str(source.get("excerpt") or source.get("snippet") or source.get("content") or "").strip()
+                    for source in result.data.get("sources", [])
+                )):
+            message = "未找到可用的公开来源"
+            return ToolResult(ok=False, status="failed", message=message,
+                              error=ToolError(code="web_sources_not_found", message=message))
         if not (ctx.resumed and tool_call.name in LOCAL_READ_TOOLS):
             return result
         from ..library.document_context import bounded_document_messages
@@ -3416,16 +3541,7 @@ class AgentRuntime:
             fingerprint=fingerprint,
             started_at=tool_started_at,
         )
-        result = self._normalize_resumed_result(ctx, tool_call, result)
-        if (tool_call.name == SEARCH_TOOL_NAME and _requires_search(self._search_context.get())
-                and result.status == "done" and not any(
-                    source.get("url", "").startswith(("http://", "https://"))
-                    and str(source.get("excerpt") or source.get("snippet") or source.get("content") or "").strip()
-                    for source in result.data.get("sources", [])
-                )):
-            message = "未找到可用的公开来源"
-            result = ToolResult(ok=False, status="failed", message=message,
-                                error=ToolError(code="web_sources_not_found", message=message))
+        result = self._normalize_tool_result(ctx, tool_call, result)
         await self._record_round_tool_result(
             ctx,
             tool_call,
@@ -3531,12 +3647,7 @@ class AgentRuntime:
         if tool_call.name == SEARCH_TOOL_NAME:
             query = normalize_query(str(tool_call.arguments.get("query") or ""))
             repeat_key = _tool_call_fingerprint(tool_call.name, {"query": query})
-            repeated |= bool(query) and any(
-                message.role == "tool" and message.payload.get("tool_name") == SEARCH_TOOL_NAME
-                and message.payload.get("status") == "done" and not message.payload.get("replayed")
-                and normalize_query(str(message.payload.get("query") or message.payload.get("arguments", {}).get("query") or "")) == query
-                for message in messages
-            )
+            repeated |= bool(query) and query in _completed_web_queries(messages)
         if not repeated:
             return fingerprint, False, None
 

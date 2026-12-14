@@ -308,7 +308,7 @@ class SearchPublicWebTool:
                               error=ToolError(code="web_evidence_not_found", message=message))
         result = ToolResult(
             ok=True, status="done", data=data,
-            message=f"已找到 {data['source_count']} 条公开来源，可基于来源回答",
+            message=f"检索完成，找到 {data['source_count']} 条公开来源",
         )
         if cacheable:
             _store_cached_search_result(cache_key, result)

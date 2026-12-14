@@ -342,8 +342,7 @@ function searchProgress(text: string, event: AgentRunResult["events"][number], t
   return [text, keyword, quantity].filter(Boolean).join(" · ");
 }
 
-function processEntries(agent: AgentRunResult | undefined, streaming: boolean) {
-  const steps = planStepsFromAgent(agent, streaming);
+function processEntries(agent: AgentRunResult | undefined, streaming: boolean, steps: TaskStep[]) {
   const events = latestEvents(agent);
   return events.flatMap((event) => {
     // Surface verifiable actions and results, not the provider's raw reasoning.
@@ -385,7 +384,9 @@ const taskStatusLabels: Record<string, string> = {
   pending: "待执行", running: "进行中", done: "已完成", failed: "失败", blocked: "受阻"
 };
 
-function RunTraceLine({ title, status, summary, elapsed }: { title: string; status: string; summary?: boolean; elapsed?: string }) {
+function RunTraceLine({ title, status, summary, elapsed, children }: {
+  title: string; status: string; summary?: boolean; elapsed?: string; children?: ReactNode;
+}) {
   const failed = status === "failed" || status === "blocked";
   const Icon = status === "running" ? LoaderCircle : status === "done" ? CheckCircle2
     : failed ? CircleAlert : status === "cancelled" ? Minus : Circle;
@@ -394,7 +395,8 @@ function RunTraceLine({ title, status, summary, elapsed }: { title: string; stat
     <TraceIcon><Icon size={16} strokeWidth={1.7} /></TraceIcon>
     <TraceTitle>{title}</TraceTitle>
     {elapsed && <TraceDescription>· 用时 {elapsed}</TraceDescription>}
-    {!summary && label && <span className={failed ? undefined : "sr-only"}>{label}</span>}
+    {!summary && label && !(failed && title.endsWith(label)) && <span className={failed ? undefined : "sr-only"}>{label}</span>}
+    {children}
   </TraceLine>;
 }
 
@@ -409,7 +411,7 @@ function completedDuration(ms?: number | null) {
   return [hours && `${hours} 小时`, minutes && `${minutes} 分`, remaining && `${remaining} 秒`].filter(Boolean).join(" ");
 }
 
-/** 展示单行进度和按顺序排列的公开执行记录。
+/** 展示当前进度、来源核验结果和按顺序排列的公开执行记录。
  * @param props.imageDeliveryPending 图片尚未交付时保留执行记录，暂不显示成功摘要。
  * @param props.imageDurationMs 独立图片任务的服务端耗时。null 表示回执没有耗时，undefined 表示使用智能体运行耗时。
  */
@@ -428,11 +430,23 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
 
   if (isImagePending(agent, streaming, stopping)) return null;
   const steps = planStepsFromAgent(agent, streaming);
-  const currentStep = steps.find(step => step.status === "running")
-    ?? steps.find(step => step.status === "failed" || step.status === "blocked")
-    ?? steps.find(step => step.status === "pending") ?? steps.at(-1);
-  const entries = processEntries(agent, streaming);
-  const liveEntry = [...entries].reverse().find(entry => entry.status === "running");
+  const entries = processEntries(agent, streaming, steps);
+  const latest = [...entries].reverse();
+  const liveEntry = latest.find(entry => entry.status === "running");
+  // 来源核验按最近一次完成的复核更新。旧记录没有计数，不能用来源数或检索次数推算。
+  const check = latest.find(entry => entry.tool === "web_evidence_check" && entry.status === "done")?.event.data;
+  const verified = typeof check?.criteria_count === "number" && check.criteria_count > 0 && typeof check.supported_count === "number"
+    ? `来源已核实 ${check.supported_count}/${check.criteria_count} 项` : "";
+  const missing = verified && Array.isArray(check?.missing_criteria)
+    ? check.missing_criteria.filter(item => typeof item === "string").join("、") : "";
+  // 并发检索时标题和查询必须来自同一个调用，补查尚未开始时优先展示指定的目标。
+  const searching = streaming && !stopping && liveEntry?.tool === "search_public_web";
+  const target = searching ? liveEntry.event.data?.step_id
+    : !liveEntry && (check?.decision === "search" || check?.decision === "replan") ? check.step_id : undefined;
+  const currentStep = (target && steps.find(step => step.id === target))
+    || steps.find(step => step.status === "running")
+    || steps.find(step => step.status === "failed" || step.status === "blocked")
+    || steps.find(step => step.status === "pending") || steps.at(-1);
   const currentPhase = liveEntry && runPhase(liveEntry.event);
   const isPlanning = currentPhase === "规划步骤";
   const isAnalyzing = currentPhase === "分析任务";
@@ -441,7 +455,13 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
     : planStep?.title || (liveEntry?.tool === "ask_user" ? "等待确认" : agent?.progress?.message)
       || (liveEntry && !["agent_run_state", "model_provider", "agent_tool"].includes(liveEntry.tool) ? liveEntry.text : undefined)
       || (entries.length ? "正在处理" : content.trim() ? "正在回答" : "正在分析");
+  const partial = agent?.error?.code === "task_evidence_incomplete"
+    || (agent?.error?.code === "web_evidence_incomplete" && agent.stop_reason === "partial_result");
   const timeline = entries.flatMap(entry => {
+    // 部分交付已说明证据缺口，保留工具和终稿的具体错误，省去重复的契约核验提示。
+    if (partial && check && entry.tool === "completion_validator" && entry.status === "failed"
+        && Array.isArray(entry.event.data?.verification)
+        && entry.event.data.verification.every(item => item.status === "satisfied" || item.criterion_id.startsWith("evidence:"))) return [];
     if (entry.event.data?.uncertain_previous_execution === true) return [{ ...entry, text: "已阻止重复写入" }];
     if (["agent_thinking", "model_provider", "agent_tool", "agent_loop_guard"].includes(entry.tool)
         || (entry.tool === "agent_run_state" && entry.event.data?.stage === "execute")) return [];
@@ -449,8 +469,6 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
   });
   const completed = !streaming && !imageDeliveryPending && agent?.status === "done";
   const elapsed = completed ? completedDuration(imageDurationMs === undefined ? agent.duration_ms : imageDurationMs) : undefined;
-  const partial = agent?.error?.code === "task_evidence_incomplete"
-    || (agent?.error?.code === "web_evidence_incomplete" && agent.stop_reason === "partial_result");
   const terminalTitle = completed ? "已完成" : agent?.status === "cancelled" ? "已停止"
     : agent?.status === "waiting_user" ? "等待确认" : agent?.status === "failed"
       ? partial ? "部分结果" : isUncertainWrite(agent) ? "写入结果待核对"
@@ -465,33 +483,41 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
       : null;
   }
 
-  const searching = streaming && !stopping && liveEntry?.tool === "search_public_web";
   const sourceCount = (completed || partial || searching) && entries.some(entry => entry.tool === "search_public_web")
     ? webSourcesFromAgent(agent).length : 0;
   const summarizing = liveEntry?.event.data?.streaming_answer && liveEntry.event.data.source_count;
+  const checking = verified && currentPhase === "核对与交付";
   const title = searching ? searchProgress(planStep?.title || liveEntry.text, liveEntry.event, sourceCount || undefined)
-    : streaming ? (summarizing && !stopping ? liveEntry.text : activeTitle)
+    : streaming ? (liveEntry && !stopping && (checking || summarizing) ? liveEntry.text : activeTitle)
     : sourceCount ? `${terminalTitle} · ${sourceCount} 个来源` : terminalTitle || "思考与执行过程";
-  const status = streaming ? stopping || !planStep || planStep.status === "pending" ? "running" : planStep.status
-    : !completed && agent?.status === "done" ? "unknown" : agent?.status ?? "unknown";
+  const status = streaming ? checking || stopping || !planStep || planStep.status === "pending" ? "running" : planStep.status
+    : partial ? "partial" : !completed && agent?.status === "done" ? "unknown" : agent?.status ?? "unknown";
+  const meter = steps.length > 0 && <small className="step-meter">步骤 {steps.filter(step => step.status === "done").length} / {steps.length}</small>;
   return <section className="run-process run-trace" aria-label="思考与执行过程">
     <Trace>
       <TraceCollapsible open={expanded} onOpenChange={open => setDisclosure(open ? phase : null)}>
         <div className="run-trace-summary">
-          <RunTraceLine title={title} status={status} elapsed={elapsed} summary />
+          <RunTraceLine title={title} status={status} elapsed={elapsed} summary>
+            {verified && <span className="web-evidence-progress">
+              {meter}
+              <span>{verified}</span>
+              {missing && <span>待核实：{missing}</span>}
+            </span>}
+          </RunTraceLine>
           {streaming && <LiveDuration startedAt={searching ? liveEntry.event.started_at : undefined} />}
-          {steps.length > 0 && <small className="step-meter">步骤 {steps.filter(step => step.status === "done").length} / {steps.length}</small>}
+          {!verified && meter}
           {hasDetails && <TraceCollapsibleTrigger aria-label={`${expanded ? "收起" : "展开"}思考与执行过程`} />}
         </div>
         {hasDetails && <TraceCollapsibleContent>
           {steps.length > 0 && <ol className="run-trace-plan" aria-label="任务步骤">{steps.map((step, index) => {
             const stepStatus = step.status === "running" && (!streaming || stopping) ? "unknown" : step.status;
-            return <li key={step.id || index} aria-current={stepStatus === "running" ? "step" : undefined}>
+            return <li key={step.id || index} aria-current={stepStatus === "running" && step === currentStep ? "step" : undefined}>
               <RunTraceLine title={step.title} status={stepStatus} />
             </li>;
           })}</ol>}
           {timeline.length > 0 && <ol className="run-trace-events" aria-label="任务过程">{timeline.map(entry => {
-            const entryStatus = entry.status === "waiting_approval" ? "blocked"
+            const entryStatus = partial && entry.tool === "agent_finalizer" && entry.status === "failed" ? "partial"
+              : entry.status === "waiting_approval" ? "blocked"
               : entry.status === "running" && (!streaming || stopping) ? agent?.status === "cancelled" || stopping ? "cancelled" : "blocked"
                 : entry.status;
             const search = entry.tool === "search_public_web";
@@ -503,7 +529,7 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
           })}</ol>}
         </TraceCollapsibleContent>}
       </TraceCollapsible>
-      {!streaming && <RunErrorNote run={agent} content={content} />}
+      {!streaming && <RunErrorNote run={agent} content={`${title}\n${missing}\n${content}`} />}
     </Trace>
   </section>;
 }

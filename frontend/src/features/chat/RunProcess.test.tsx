@@ -103,6 +103,113 @@ describe("RunProcess", () => {
     expect(within(log).getByText(covered)).toBeVisible();
   });
 
+  it("keeps parallel search titles, queries and progress matched when the second call finishes first", () => {
+    const steps = ["查赛程", "查参与方式"].map(title => ({ id: title, title, tool_name: "search_public_web", status: "pending" }));
+    const planner = event("plan", "已规划步骤", { tool_name: "agent_planner", data: { plan: { steps } } });
+    const searches = steps.map((step, index) => event(step.id, "正在检索", {
+      tool_name: step.tool_name, status: "running", data: { step_id: step.id, query: ["上海站时间", "上海站报名"][index] }
+    }));
+    const events = [planner, ...searches];
+    const view = render(<RunProcess streaming agent={run({ events })} />);
+    expect(screen.getByRole("status")).toHaveTextContent("查参与方式 · 上海站报名");
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    const rows = within(screen.getByRole("list", { name: "任务步骤" })).getAllByRole("listitem");
+    expect(rows[0]).toHaveTextContent("进行中");
+    expect(rows[1]).toHaveTextContent("进行中");
+    expect(rows.filter(row => row.hasAttribute("aria-current"))).toEqual([rows[1]]);
+    view.rerender(<RunProcess streaming agent={run({ events: [...events, { ...searches[1], status: "done" }] })} />);
+    expect(screen.getByRole("status")).toHaveTextContent("查赛程 · 上海站时间");
+    expect(rows[0]).toHaveAttribute("aria-current", "step");
+    expect(rows[1]).toHaveTextContent("已完成");
+    expect(screen.queryByText(/已核实/)).not.toBeInTheDocument();
+  });
+
+  it("separates finished searches from verified goals across a replan, another check and replay", () => {
+    const first = { id: "schedule", title: "查赛程", tool_name: "search_public_web", status: "done", risk: "read_only" } as const;
+    const added = { ...first, id: "join", title: "补查报名公告", status: "pending" } as const;
+    const plan = { goal: "时间和参与方式", route: "web_research", requires_confirmation: false, steps: [first, added] };
+    const planner = event("replan", "已调整计划", { tool_name: "agent_planner", data: { evidence_replan: true, plan } });
+    const check = event("check", "仍有证据缺口", { tool_name: "web_evidence_check", data: {
+      decision: "replan", step_id: added.id, criteria_count: 2, supported_count: 1, missing_criteria: ["参与方式"],
+      support: { 时间: ["W1", "W2"] }, next_call: { query: "内部建议" }
+    } });
+    const events = [planner, check];
+    const view = render(<RunProcess streaming agent={run({ events })} />);
+    expect(screen.getByRole("status")).toHaveTextContent("补查报名公告");
+    expect(screen.getByRole("status")).toHaveTextContent("已核实 1/2 项");
+    expect(screen.getByText("待核实：参与方式")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    const search = event("join", "已检索", { tool_name: first.tool_name, data: { step_id: added.id } });
+    const checking = event("check2", "正在核对检索证据", { tool_name: check.tool_name, status: "running" });
+    view.rerender(<RunProcess streaming agent={run({ events: [...events, search, checking] })} />);
+    expect(screen.getByText("步骤 2 / 2")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("已核实 1/2 项");
+    expect(screen.getByRole("status")).toHaveTextContent(checking.message);
+    expect(screen.getByRole("list", { name: "任务步骤" })).toHaveTextContent("查赛程已完成补查报名公告已完成");
+    expect(view.container.textContent).not.toMatch(/内部建议|W1/);
+    const verified = { ...checking, status: "done", message: "已核对", data: {
+      decision: "answer", criteria_count: 2, supported_count: 2, missing_criteria: []
+    } };
+    const saved = run({ events: [...events, search, verified], plan: { ...plan, steps: [first, { ...added, status: "done" }] } });
+    view.rerender(<RunProcess streaming={false} agent={saved} />);
+    expect(screen.getByRole("status")).toHaveTextContent("已核实 2/2 项");
+    expect(screen.queryByText(/待核实|已核实 1\/2/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "展开思考与执行过程" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("keeps partial delivery neutral and shows an unverified goal once, even when finalization failed", () => {
+    const check = event("check", "准备交付部分结果", { tool_name: "web_evidence_check", data: {
+      decision: "partial", criteria_count: 2, supported_count: 1, missing_criteria: ["参与方式"]
+    } });
+    const finish = event("finish", "已整理已有信息，任务仍有未完成部分", { tool_name: "agent_finalizer", status: "failed" });
+    const contract = event("contract", "仍有任务条件未通过核验", {
+      tool_name: "completion_validator", status: "failed", data: { verification: [
+        { criterion_id: "evidence:1", status: "satisfied" }, { criterion_id: "evidence:2", status: "unverifiable" }
+      ] }
+    });
+    const agent = run({ events: [check, finish, contract], status: "failed", stop_reason: "partial_result",
+      error: { code: "web_evidence_incomplete", message: "参与方式", retryable: false } });
+    const view = render(<RunProcess streaming={false} agent={agent} content="已确认时间。" />);
+    expect(screen.getByRole("status")).toHaveTextContent("部分结果");
+    expect(screen.getByRole("status")).toHaveTextContent("已核实 1/2 项");
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    expect(screen.getAllByText(/参与方式/)).toHaveLength(1);
+    expect(screen.getByText(finish.message)).toBeVisible();
+    expect(screen.queryByText(contract.message)).not.toBeInTheDocument();
+    expect(view.container).not.toHaveTextContent("失败");
+    expect(view.container.querySelector('[data-status="error"]')).toBeNull();
+
+    const other = { ...contract, data: { verification: [{ criterion_id: "file", status: "unsatisfied" }] } };
+    view.rerender(<RunProcess streaming={false} agent={{ ...agent, events: [check, finish, other] }} />);
+    expect(screen.getByText(contract.message)).toBeVisible();
+  });
+
+  it("keeps verified sources independent of a failed draft review without duplicating failure text", () => {
+    const check = event("check", "已覆盖目标", { tool_name: "web_evidence_check", data: {
+      decision: "answer", criteria_count: 2, supported_count: 2, missing_criteria: []
+    } });
+    const review = event("review", "草稿核验失败", { tool_name: "delivery_validator", status: "failed" });
+    const agent = run({ events: [check, review], status: "failed", stop_reason: "partial_result",
+      error: { code: "web_evidence_incomplete", message: "仅交付原文摘录", retryable: false } });
+    render(<RunProcess streaming={false} agent={agent} content="仅交付原文摘录。" />);
+    expect(screen.getByRole("status")).toHaveTextContent("部分结果来源已核实 2/2 项");
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    const log = screen.getByRole("list", { name: "任务过程" });
+    expect(within(log).getAllByRole("listitem")[1]).toHaveTextContent(/^草稿核验失败$/);
+    expect(log.querySelector('[data-status="error"]')).toBeVisible();
+  });
+
+  it("does not infer partial delivery or verification from a failed run with sources", () => {
+    const check = event("check", "未查到可靠资料", { tool_name: "web_evidence_check", data: {
+      decision: "partial", criteria_count: 1, supported_count: 0, missing_criteria: ["报名"], source_count: 3
+    } });
+    const agent = run({ events: [check], status: "failed", error: { code: "web_evidence_incomplete", message: "未查到可靠资料", retryable: false } });
+    render(<RunProcess streaming={false} agent={agent} />);
+    expect(screen.getByRole("status")).toHaveTextContent("生成失败");
+    expect(screen.getByRole("status")).toHaveTextContent("已核实 0/1 项");
+    expect(screen.queryByText("部分结果")).not.toBeInTheDocument();
+  });
+
   it("tracks same-tool steps by ID and shows the task evidence decision and partial outcome", () => {
     const steps: NonNullable<AgentRunResult["plan"]>["steps"] = [
       { id: "notice", title: "查发布公告", tool_name: "search_public_web", risk: "read_only", status: "pending" },
