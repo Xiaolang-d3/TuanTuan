@@ -120,9 +120,9 @@ vi.mock("../components/ChatWorkspace", () => ({
   }
 }));
 vi.mock("../features/home/HomePage", () => ({
-  HomePage: ({ active, creationEntry }: { active?: boolean; creationEntry?: (workspace: null) => { props: { onOpen: (content: string) => void } } }) => {
+  HomePage: ({ active, creationEntry }: { active?: boolean; creationEntry?: { props: { onOpen: (content: string) => void } } }) => {
     state.homeActiveProps.push(active);
-    state.homeCreationOnOpen = creationEntry?.(null).props.onOpen;
+    state.homeCreationOnOpen = creationEntry?.props.onOpen;
     return (
       <section data-testid="mock-home-page" data-active={String(active)}>
         <h2>测试首页</h2>

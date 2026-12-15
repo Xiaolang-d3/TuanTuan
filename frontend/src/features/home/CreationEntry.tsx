@@ -21,7 +21,6 @@ const PLACEHOLDER = "说说你想做什么，或描述想要的画面…";
 const PPT_SHORTCUT_PROMPT = "帮我制作一份演示文稿（PPT），主题是：";
 
 type CreationEntryProps = {
-  workspace?: ReactNode;
   accountKey?: string;
   draft: string;
   files: File[];
@@ -55,7 +54,7 @@ export function StoredCreationEntry({ draftStore, ...props }: Omit<CreationEntry
 }
 
 export function CreationEntry({
-  workspace, accountKey, draft, files, onFiles, onDraft, onDraftCommit, onOpen, onOpenVideo, onOpenSkills, onOpenWorks, onOpenLibrary, voiceInput, ready, busy,
+  accountKey, draft, files, onFiles, onDraft, onDraftCommit, onOpen, onOpenVideo, onOpenSkills, onOpenWorks, onOpenLibrary, voiceInput, ready, busy,
   webSearchEnabled, webSearchAvailable, webSearchStrategy, onWebSearchChange,
   skillPicker, modelPicker, modelIssue,
 }: CreationEntryProps) {
@@ -280,7 +279,6 @@ export function CreationEntry({
           {onOpenLibrary && <button type="button" onClick={onOpenLibrary}><Library size={15} aria-hidden="true" />资料库</button>}
         </div>
       </div>
-      {workspace}
       {inspiration}
     </section>
   );

@@ -49,23 +49,31 @@ export function recordUse(value: Preferences, id: string): Preferences {
   return { ...value, recent: [id, ...value.recent.filter(item => item !== id)].slice(0, recentLimit) };
 }
 
-/** 按近期使用和收藏的分类排列全部文字示例，无有效偏好时按精选优先返回。 */
-export function recommend<T extends { id: string; category: string; featured?: boolean }>(
+/** 按收藏和近期使用排序，图片按作品、文字按分类计分。 */
+export function recommend<T extends { id: string; category: string; image?: string; featured?: boolean }>(
   items: readonly T[], prefs: Preferences,
 ): T[] {
+  const key = (item: T) => item.image ? item.id : item.category;
   const scores = new Map<string, number>();
   if (prefs.personalized) {
     for (const item of items) {
       const index = prefs.recent.indexOf(item.id);
       const weight = (index < 0 ? 0 : recentLimit - index) + (prefs.favorites.includes(item.id) ? recentLimit : 0);
-      if (weight) scores.set(item.category, (scores.get(item.category) ?? 0) + weight);
+      if (weight) scores.set(key(item), (scores.get(key(item)) ?? 0) + weight);
     }
   }
   const ranked = [...items].sort((a, b) =>
-    (scores.get(b.category) ?? 0) - (scores.get(a.category) ?? 0) || Number(!!b.featured) - Number(!!a.featured)
+    (scores.get(key(b)) ?? 0) - (scores.get(key(a)) ?? 0) || Number(!!b.featured) - Number(!!a.featured)
   );
   // 同类占满首屏时，将排序最靠前的其他分类提到第三位。
   const other = ranked.findIndex(item => item.category !== ranked[0].category);
   if (other >= 3) ranked.splice(2, 0, ...ranked.splice(other, 1));
   return ranked;
+}
+
+/** 从作品列表轮取六张。day 为本地日序，page 为当天手动翻页次数。 */
+export function dailyBatch<T>(items: readonly T[], day: number, page: number): T[] {
+  // 16 张作品每天移 7 位，遍历所有起点。手动每次移 6 位，相邻两批不重叠。
+  const start = (day * 7 + page * 6 + 12) % items.length;
+  return Array.from({ length: 6 }, (_, index) => items[(start + index) % items.length]);
 }

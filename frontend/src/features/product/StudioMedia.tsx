@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Image as ImageIcon, X } from "lucide-react";
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "../../components/ui/Dialog";
+import { ChevronLeft, ChevronRight, Image as ImageIcon, Maximize, Minimize, X } from "lucide-react";
 import { failureMessage } from "./useImageWorkspace";
 
 type BlobLoader = (id: string, signal?: AbortSignal) => Promise<Blob>;
@@ -54,4 +55,74 @@ export function StudioDialog({title,children,onClose,editing=false}:{title:strin
     return ()=>{if(d.open&&typeof d.close==="function")d.close();if(opener?.isConnected)opener.focus({preventScroll:true});};
   },[]);
   return <dialog ref={ref} className={`studio-dialog${editing ? " studio-dialog-editing" : ""}`} aria-label={title} onCancel={e=>{e.preventDefault();closeRef.current();}}><div className="studio-dialog-inner"><header className="studio-dialog-head"><h2>{title}</h2><button aria-label="关闭详情" onClick={onClose}><X size={16}/></button></header>{children}</div></dialog>;
+}
+
+type StudioGalleryProps = {
+  title: string;
+  label: string;
+  image: ReactNode;
+  items: { id: string; load: BlobLoader }[];
+  index: number;
+  onSelect: (index: number) => void;
+  onClose: () => void;
+  tools?: ReactNode;
+  children: ReactNode;
+  actions: ReactNode;
+};
+
+/** 作品与图片任务共用的预览。主图由调用方加载，缩略图仅请求当前窗口的受保护资源。 */
+export function StudioGallery({ title, label, image, items, index, onSelect, onClose, tools, children, actions }: StudioGalleryProps) {
+  const [zoomed, setZoomed] = useState(false);
+  const start = Math.max(0, Math.min(index - 2, items.length - 6));
+  const multiple = items.length > 1;
+  function move(step: number) {
+    onSelect((index + step + items.length) % items.length);
+  }
+  return <Dialog open onOpenChange={(open, details) => {
+    if (open) return;
+    if (zoomed && details.reason === "escape-key") {
+      details.cancel();
+      setZoomed(false);
+      return;
+    }
+    onClose();
+  }}>
+    <DialogContent className={`home-dialog inspiration-dialog has-art studio-gallery-dialog${zoomed ? " is-zoomed" : ""}`}
+      backdropClassName="home-modal-backdrop art-backdrop" aria-label={title}
+      onKeyDown={event => {
+        if (!multiple || event.altKey || event.ctrlKey || event.metaKey) return;
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        move(event.key === "ArrowLeft" ? -1 : 1);
+      }}>
+      <div className="art-stage">
+        {image}
+        <button className="art-zoom" aria-label={zoomed ? "退出大图" : "查看原图"} onClick={() => setZoomed(!zoomed)}>
+          {zoomed ? <Minimize size={18} /> : <Maximize size={18} />}
+        </button>
+      </div>
+      {multiple && <>
+        <button className="art-prev" aria-label="上一张" onClick={() => move(-1)}><ChevronLeft /></button>
+        <button className="art-next" aria-label="下一张" onClick={() => move(1)}><ChevronRight /></button>
+      </>}
+      <div className="art-panel" hidden={zoomed}>
+        <header>
+          <DialogTitle>{title}</DialogTitle>
+          <span>{label}</span>
+          {tools}
+          <DialogClose aria-label="关闭详情"><X size={18} /></DialogClose>
+        </header>
+        <div className="studio-detail-info" key={index}>{children}</div>
+        {multiple && <div className="art-strip" role="group" aria-label="选择本轮图片">
+          {items.slice(start, start + 6).map((item, offset) =>
+            <button key={start + offset} aria-pressed={index === start + offset} aria-label={`第 ${start + offset + 1} 张`}
+              onClick={() => onSelect(start + offset)}>
+              <StudioThumb id={item.id} load={item.load} showPlaceholderText={false} />
+            </button>)}
+          <span aria-live="polite">{index + 1}/{items.length}</span>
+        </div>}
+        <footer>{actions}</footer>
+      </div>
+    </DialogContent>
+  </Dialog>;
 }

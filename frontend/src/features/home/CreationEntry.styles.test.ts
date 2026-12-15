@@ -59,7 +59,7 @@ describe("home light-mode contrast styles", () => {
   });
 
   it("preserves enabled icon contrast and focuses the original glow", () => {
-    expect(declarations(scope + " .creation-inspiration-card:not(.is-visual) :is(.creation-inspiration-send, .creation-inspiration-delete):not(:disabled)")).toContain("opacity: 1");
+    expect(declarations(scope + " .creation-inspiration-card:not(.is-visual) .creation-inspiration-delete:not(:disabled)")).toContain("opacity: 1");
     expect(declarations(scope + " .creation-entry-model .model-pill:not(:disabled) .model-pill-caret")).toContain("opacity: 1");
     expect(declarations(scope + " .creation-entry-form:focus-within")).toContain("outline: none");
     expect(declarations(scope + " .creation-entry-form:focus-within::before")).toContain("opacity: .85");
@@ -89,17 +89,17 @@ describe("home inspiration cards", () => {
 
   it("fits recommendations to the workspace without a horizontal carousel", () => {
     expect(declarations(".creation-inspiration")).toContain("container-type: inline-size");
-    expect(styles).toMatch(/@container \(max-width: 683px\)\s*\{\s*\.has-covers .creation-inspiration-card:not\(\.is-visual\)\s*\{\s*grid-column: 1 \/ -1/);
-    expect(styles).toMatch(/@container \(max-width: 479px\)\s*\{\s*\.creation-inspiration-grid.has-covers\s*\{\s*grid-template-columns: minmax\(0, 1fr\)/);
+    expect(declarations(".creation-inspiration-grid.has-covers")).toContain("repeat(3, minmax(0, 1fr))");
+    expect(styles).toMatch(/@container \(max-width: 479px\)\s*\{\s*\.creation-inspiration-grid.has-covers\s*\{\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
     expect(styles).not.toMatch(/\.creation-inspiration-grid\.has-covers\s*\{[^}]*overflow-x/);
   });
 
-  it("uses proportional covers and switches to horizontal thumbnails on phones", () => {
+  it("uses proportional covers and switches to square covers on phones", () => {
     expect(declarations(".creation-inspiration-card.is-visual")).toContain("aspect-ratio: 4 / 3");
     const phone = styles.slice(styles.indexOf("@container (max-width: 479px)"), styles.indexOf("\n.creation-inspiration-icon {"));
-    expect(phone).toContain("aspect-ratio: auto");
-    expect(phone).toContain("position: static");
-    expect(phone).toContain("background: none");
+    expect(phone).toContain("aspect-ratio: 1");
+    expect(styles).toContain("grid-auto-rows: 24cqw");
+    expect(styles).toContain(".is-visual:not(:hover, :focus-within)");
   });
 
   it("lets badges move below the title before it shrinks", () => {

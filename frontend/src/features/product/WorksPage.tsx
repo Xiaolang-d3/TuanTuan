@@ -8,7 +8,7 @@ import { readCreationRecords, type CreationRecord } from "./creationRecordsApi";
 import type { ChatAttachment } from "../chat/types";
 import { createFinalWorksApi, type FinalWork } from "./finalWorksApi";
 import { downloadBlob } from "../chat/result-files";
-import { StudioDialog, StudioOriginal, StudioThumb, useStudioBlob } from "./StudioMedia";
+import { StudioDialog, StudioGallery, StudioOriginal, StudioThumb, useStudioBlob } from "./StudioMedia";
 import { failureMessage, type StudioApi } from "./useImageWorkspace";
 import type { StudioConnection } from "./ImageWorkspacePage";
 import "./ImageWorkspace.css";
@@ -20,7 +20,7 @@ type WorkFilter = keyof typeof filters;
 /** 作品来源：archived 为手动存档的定稿，generated 为生成图片，record 为对话中产出的演示文稿。 */
 type GalleryWork = (FinalWork & { origin: "archived" })
   | { origin: "archived"; id: string; kind: "image"; filename: string; created_at: string; image: StudioWork }
-  | { origin: "generated"; id: string; kind: "image"; filename: string; created_at: string; asset: ChatAttachment }
+  | { origin: "generated"; id: string; kind: "image"; filename: string; created_at: string; asset: ChatAttachment; prompt: string }
   | { origin: "record"; id: string; kind: "presentation"; filename: string; created_at: string; conversation_id: number | null };
 type WorkSnapshot = {
   created: number;
@@ -38,25 +38,31 @@ const sourcesByKind: Record<WorkFilter, WorkSource[]> = {
 const idle = () => Object.fromEntries(sources.map(key => [key, ""])) as Record<WorkSource, string>;
 const busy = () => Object.fromEntries(sources.map(key => [key, true])) as Record<WorkSource, boolean>;
 
-function WorkDetail({ work, load, close }: { work: Extract<GalleryWork, { kind: "image" }>; load: StudioApi["workFile"]; close: () => void }) {
-  const image = useStudioBlob(work.id, load);
+type ImageWork = Extract<GalleryWork, { kind: "image" }>;
+
+function WorkDetail({ work, works, api, select, close }: {
+  work: ImageWork; works: ImageWork[]; api: StudioApi; select: (work: ImageWork) => void; close: () => void;
+}) {
+  const image = useStudioBlob(work.id, work.origin === "generated" ? api.assetFile : api.workFile);
   const asset = work.origin === "generated" ? work.asset : work.image.asset;
   const size = asset.size_bytes ?? image.file?.blob.size;
-  return <StudioDialog title="作品详情" onClose={close}>
-    <div className="studio-work-preview">
-      <StudioOriginal image={image} name={work.filename}/>
-      <div className="studio-detail-info">
-        <h3>{work.filename}</h3>
-        <dl>
-          {asset.width && asset.height ? <><dt>图片尺寸</dt><dd>{asset.width} × {asset.height} 像素</dd></> : null}
-          {size != null && <><dt>文件大小</dt><dd>{new Intl.NumberFormat("zh-CN").format(size)} 字节</dd></>}
-          <dt>{work.origin === "archived" ? "存档时间" : "生成时间"}</dt>
-          <dd><time dateTime={work.created_at}>{new Date(work.created_at).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}</time></dd>
-        </dl>
-      </div>
-      <button className="studio-primary" disabled={!image.file} onClick={() => { if (image.file) downloadBlob(image.file.blob, work.filename); }}><Download size={15}/>下载原图</button>
-    </div>
-  </StudioDialog>;
+  return <StudioGallery title="作品详情" label={work.origin === "generated" ? "生成图片" : "已存档"}
+    image={<StudioOriginal image={image} name={work.filename} />}
+    items={works.map(item => ({ id: item.id, load: item.origin === "generated" ? api.thumbnail : api.workThumbnail }))}
+    index={works.findIndex(item => item.id === work.id && item.origin === work.origin)}
+    onSelect={index => select(works[index])} onClose={close}
+    actions={<button className="art-use" disabled={!image.file} onClick={() => { if (image.file) downloadBlob(image.file.blob, work.filename); }}>
+      <Download size={17} />下载原图
+    </button>}>
+    <h3>{work.filename}</h3>
+    {work.origin === "generated" && work.prompt && <><h4>画面描述</h4><p className="studio-prompt-text">{work.prompt}</p></>}
+    <dl>
+      {asset.width && asset.height ? <><dt>图片尺寸</dt><dd>{asset.width} × {asset.height} 像素</dd></> : null}
+      {size != null && <><dt>文件大小</dt><dd>{new Intl.NumberFormat("zh-CN").format(size)} 字节</dd></>}
+      <dt>{work.origin === "archived" ? "存档时间" : "生成时间"}</dt>
+      <dd><time dateTime={work.created_at}>{new Date(work.created_at).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}</time></dd>
+    </dl>
+  </StudioGallery>;
 }
 
 function FileDetail({ work, api, close }: { work: FinalWork; api: ReturnType<typeof createFinalWorksApi>; close: () => void }) {
@@ -165,7 +171,7 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
       load("generated", async () => {
         const result = await api.history({ limit: 100, status: "done", signal: controller.signal });
         return result.items.flatMap(task => task.assets.filter(asset => asset.kind === "image")
-          .map(asset => ({ origin: "generated" as const, id: asset.id, kind: "image" as const, filename: asset.original_filename, created_at: task.created_at, asset })));
+          .map(asset => ({ origin: "generated" as const, id: asset.id, kind: "image" as const, filename: asset.original_filename, created_at: task.created_at, prompt: task.prompt, asset })));
       }, setGenerated),
       load("presentations", async () => {
         const result = await readCreationRecords(fetchJson, { kind: "presentation", limit: 50, signal: controller.signal });
@@ -250,8 +256,8 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
       </div>
       {visible.length > count && <button onClick={() => setCounts(old => ({ ...old, [filter]: old[filter] + 24 }))}>加载更多作品</button>}
     </div>
-    {active && opened && (opened.origin === "generated" ? <WorkDetail key={`generated:${opened.id}`} work={opened} load={api.assetFile} close={closeWork}/>
-      : opened.origin === "archived" && opened.kind === "image" ? <WorkDetail key={opened.id} work={opened} load={api.workFile} close={closeWork}/>
+    {active && opened && (opened.kind === "image" ? <WorkDetail work={opened} api={api} close={closeWork}
+      works={filter === "image" ? visible.filter(work => work.kind === "image") : [opened]} select={setSelected} />
       : opened.origin === "archived" ? <FileDetail key={`${opened.kind}:${opened.id}`} api={finalApi} work={opened} close={closeWork}/> : null)}
   </section>;
 }

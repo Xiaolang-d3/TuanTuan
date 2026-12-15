@@ -885,8 +885,7 @@ export function App({
               fetchJson={fetchJson}
               accountName={user.display_name?.trim() || (user.qq_only ? "QQ 用户" : userEmail.split("@")[0])}
               accountKey={userEmail}
-              creationEntry={workspace => <StoredCreationEntry
-                workspace={workspace}
+              creationEntry={<StoredCreationEntry
                 accountKey={userEmail}
                 draftStore={homeCreation.draftStore}
                 files={homeCreation.homeFiles}
