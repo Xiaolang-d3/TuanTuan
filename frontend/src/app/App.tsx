@@ -342,6 +342,7 @@ export function App({
     setErrorMessage, setNoticeMessage, navigateRoute, currentConversationId, conversationBusy, setConversationBusy,
     invalidateConversationReads, setConversations, selectConversation
   });
+  const selectHomeSkill = (skillId: string | null) => homeCreation.updateForm(form => ({ ...form, skillId }));
   const autoSendDraftRef = useRef(homeCreation.autoSendDraft);
   autoSendDraftRef.current = homeCreation.autoSendDraft;
   const conversationModels = useConversationModels({
@@ -891,6 +892,9 @@ export function App({
                 files={homeCreation.homeFiles}
                 onFiles={homeCreation.setHomeFiles}
                 onOpen={homeCreation.openCreationWorkspace}
+                imageOptions={imageStudioApi.options}
+                selectedSkillId={homeCreation.preferences.skillId}
+                onSelectSkill={selectHomeSkill}
                 webSearchEnabled={homeCreation.preferences.webSearch}
                 webSearchAvailable={webSearchAvailable}
                 onWebSearchChange={enabled => homeCreation.updateForm(form => ({ ...form, webSearch: enabled,
@@ -900,7 +904,7 @@ export function App({
                   side="bottom"
                   disabled={!databaseReady || conversationBusy || chatBusy}
                   selectedSkillId={homeCreation.preferences.skillId}
-                  onSelectSkill={skillId => homeCreation.updateForm(form => ({ ...form, skillId }))}
+                  onSelectSkill={selectHomeSkill}
                 />}
                 modelPicker={<ComposerModelPicker
                   configured={capabilities?.configured !== false}
@@ -928,7 +932,7 @@ export function App({
                 onOpenWorks={() => navigateRoute({ section: "works" })}
                 onOpenLibrary={() => navigateRoute({ section: "files" })}
                 voiceInput={voiceInput}
-                ready={databaseReady && !conversationModels.modelProfileUnavailable}
+                ready={databaseReady && (homeCreation.preferences.skillId === "imagegen" || !conversationModels.modelProfileUnavailable)}
                 busy={conversationBusy || chatBusy || conversationModels.modelSelectionBusy}
               />}
               onAnalyze={homeCreation.analyzeHomeItem}

@@ -209,3 +209,12 @@ it("draft-only updates preserve the parent render and flush before switching acc
   rerender();
   expect(result.current.form.draft).toBe("未失焦的最新草稿");
 });
+
+it("直接发送视觉作品时使用生图技能，不沿用文字模型或覆盖原草稿", async () => {
+  const { result, options, fetchJson } = setup();
+  act(() => result.current.updateForm(form => ({ ...form, draft: "原稿", skillId: "weekly", modelProfileId: "chat" })));
+  act(() => result.current.openCreationWorkspace("为一款轻冒险游戏做一组 3D 道具展示。", "imagegen"));
+  await waitFor(() => expect(options.selectNewConversationSkill).toHaveBeenCalledWith(11, "imagegen"));
+  expect(JSON.parse(fetchJson.mock.calls[0][1].body)).toEqual({ title: "新对话", kernel: "tuantuan" });
+  expect(result.current.form).toMatchObject({ draft: "原稿", skillId: "weekly" });
+});

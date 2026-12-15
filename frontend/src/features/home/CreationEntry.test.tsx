@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { CreationEntry } from "./CreationEntry";
 
@@ -11,7 +11,8 @@ afterEach(() => {
 
 it("places illustrated recommendations directly after the shortcuts", () => {
   const options = props();
-  render(<CreationEntry {...options} />);
+  const onSelectSkill = vi.fn();
+  render(<CreationEntry {...options} onSelectSkill={onSelectSkill} />);
   const title = screen.getByRole("heading", { name: "让想法成为现实" });
   expect(title.querySelector("img")).toHaveAttribute("alt", "");
   const inspiration = screen.getByRole("region", { name: "探索创作灵感" });
@@ -30,6 +31,7 @@ it("places illustrated recommendations directly after the shortcuts", () => {
   const prompt = dialog.querySelector(".art-text p")!.textContent!;
   fireEvent.click(within(dialog).getByRole("button", { name: "做同款" }));
   expect(options.onDraft).toHaveBeenCalledWith(prompt);
+  expect(onSelectSkill).toHaveBeenCalledWith("imagegen");
   expect(options.onOpen).not.toHaveBeenCalled();
 });
 
@@ -631,4 +633,47 @@ it("reads the latest draft when opening a reused inspiration template form", () 
   fireEvent.change(input, { target: { value: "最新草稿内容" } });
   fireEvent.click(screen.getByRole("button", { name: "将当前草稿存为模板" }));
   expect(screen.getByRole("textbox", { name: "模板名称" })).toHaveValue("最新草稿内容");
+});
+
+it("确认替换后才使用图片生成，取消时不改变草稿和技能", () => {
+  const options = props();
+  const onSelectSkill = vi.fn();
+  render(<CreationEntry {...options} draft="保留原稿" onSelectSkill={onSelectSkill} />);
+  const remix = screen.getAllByRole("button", { name: /^做同款：/ })[0];
+  fireEvent.click(remix);
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(onSelectSkill).not.toHaveBeenCalled();
+  expect(options.onDraft).not.toHaveBeenCalled();
+  fireEvent.click(remix);
+  fireEvent.click(screen.getByRole("button", { name: "替换草稿" }));
+  expect(onSelectSkill).toHaveBeenCalledWith("imagegen");
+  expect(options.onOpen).not.toHaveBeenCalled();
+});
+
+it("图片模型不可用时保留草稿并提供设置入口", async () => {
+  const options = props();
+  const onSelectSkill = vi.fn();
+  const imageOptions = vi.fn().mockResolvedValue({ models: [], default_profile_id: null });
+  render(<CreationEntry {...options} draft="橡木宝箱" selectedSkillId="imagegen" onSelectSkill={onSelectSkill} imageOptions={imageOptions} />);
+  expect(await screen.findByRole("link", { name: "模型设置" })).toHaveAttribute("href", "#/settings/model");
+  expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+  expect(screen.getByLabelText("工作台草稿")).toHaveValue("橡木宝箱");
+  expect(onSelectSkill).not.toHaveBeenCalled();
+  expect(options.onOpen).not.toHaveBeenCalled();
+});
+
+it("读取图片模型失败可重试，重新检查后按原提示词发送", async () => {
+  const options = props();
+  const imageOptions = vi.fn().mockRejectedValueOnce(new Error("服务连接失败")).mockResolvedValue({
+    models: [{ id: "art", name: "图片测试模型", sizes: [] }], default_profile_id: "art",
+  });
+  render(<CreationEntry {...options} draft="灯塔" selectedSkillId="imagegen" imageOptions={imageOptions} />);
+  expect(await screen.findByText("服务连接失败")).toBeVisible();
+  expect(screen.queryByText("暂无可用的图片生成模型")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "重新检查" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
+  expect(screen.queryByText("图片测试模型")).toBeNull();
+  expect(screen.queryByText("图片生成")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  expect(options.onOpen).toHaveBeenCalledWith("灯塔");
 });

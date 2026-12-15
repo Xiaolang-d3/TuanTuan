@@ -369,3 +369,6 @@ button.extension-row-content { cursor: pointer; }
   .extension-file-drop { flex-direction: column; justify-content: center; }
 }
 .presentation-confirmation-frame { display: block; width: 100%; min-height: 640px; border: 0; background: var(--color-surface); }
+
+.composer-image-issue { margin: 6px 8px; font-size: 12px; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.composer-image-issue :is(a, button) { margin-left: 8px; background: none; border: 0; padding: 0; font: inherit; color: var(--color-brand-strong); text-decoration: underline; cursor: pointer; }
