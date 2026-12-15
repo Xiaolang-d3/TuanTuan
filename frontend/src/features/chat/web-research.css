@@ -28,3 +28,20 @@
 .run-trace-summary [data-slot="trace-line"] { min-width: 0; }
 .run-trace-summary .step-meter { flex-shrink: 0; white-space: nowrap; }
 .run-trace-events [data-slot="trace-title"] { overflow-wrap: anywhere; }
+
+.run-trace-summary [data-slot="trace-line"]:has(.web-evidence-progress) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  row-gap: 2px;
+}
+
+.web-evidence-progress {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}

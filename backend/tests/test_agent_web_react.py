@@ -215,6 +215,9 @@ def test_recovery_reuses_checkpointed_decision_and_sends_only_the_follow_up(monk
     resumed_model = ScriptedModel([web_evidence_ready(QUOTES[1], "W2"), ModelResponse(content="已核实。[[web:W2]]"),
                                    FINAL_EVIDENCE_VERIFIED])
     result = asyncio.run(runtime_for(resumed_model, search).run(GOAL, resume=snapshot))
+    searches = [event for event in result.events if event.tool_name == "search_public_web"]
+    assert searches[-1].data["step_id"] == result.plan.steps[1].id
+    assert [step.status for step in result.plan.steps] == ["done", "done"]
     assert result.status == "done" and "https://example.com/source-2" in result.content
     assert search.queries == [FIRST_QUERY, FOLLOW_UP]
     assert len(resumed_model.requests) == 3
