@@ -4,6 +4,7 @@ import { createApiClient } from "../api/client";
 import type { AuthUser } from "../features/auth/session";
 import { avatarPresets, type AvatarPreset } from "../features/settings/avatar-presets";
 import { presetAvatarFile } from "../features/settings/avatar-raster";
+import { BrandWordmark } from "./BrandWordmark";
 import { PresetAvatarPicker } from "../features/settings/PresetAvatarPicker";
 
 type Props = {
@@ -63,7 +64,7 @@ export function AccountOnboardingModal({ apiBase, accessToken, user, onUpdated, 
         <header className="auth-onboarding-header">
           <span className="auth-onboarding-badge"><Sparkles size={16} aria-hidden="true" /></span>
           <div>
-            <h2 id="auth-onboarding-title">欢迎加入 TuanTuan</h2>
+            <h2 id="auth-onboarding-title">欢迎加入 <BrandWordmark /></h2>
             <p>花 5 秒设置昵称和头像，以后也可以在设置中随时更改。</p>
           </div>
           <button type="button" className="auth-onboarding-close" aria-label="跳过资料设置" disabled={busy} onClick={onDismiss}>

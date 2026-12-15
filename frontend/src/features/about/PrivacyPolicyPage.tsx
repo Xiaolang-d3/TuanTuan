@@ -8,7 +8,7 @@ export function PrivacyPolicyPage({ returnHash, signedIn = false }: { returnHash
 
   useEffect(() => {
     const previousTitle = document.title;
-    document.title = "隐私政策｜团团";
+    document.title = "隐私政策｜TuanTuan";
     window.scrollTo(0, 0);
     headingRef.current?.focus({ preventScroll: true });
     return () => { document.title = previousTitle; };

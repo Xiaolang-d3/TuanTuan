@@ -258,7 +258,7 @@ describe("App identity placement", () => {
     renderApp();
     expect(await screen.findByRole("heading", { name: /^消息渠道$/ })).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: /^连接微信$/ })).toBeInTheDocument();
-    await waitFor(() => expect(document.title).toBe("消息渠道｜团团"));
+    await waitFor(() => expect(document.title).toBe("消息渠道｜TuanTuan"));
   });
   it.each(["#/chat/7", "#/chat/library"])("keeps conversation management visible outside hidden page content on %s", async (hash) => {
     const conversation: Conversation = { id: 7, title: "原有对话", summary: "", status: "active", updated_at: "2026-10-14" };
