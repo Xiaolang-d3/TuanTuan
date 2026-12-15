@@ -74,7 +74,9 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
   const [preferences, setPreferences] = useState(() => loadPreferences(accountKey));
   const latest = useRef(preferences);
   const [day, setDay] = useState(localDay);
-  const [page, setPage] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [batchSize, setBatchSize] = useState(6);
+  const gridRef = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<InspirationExample | null>(null);
   const [zoomed, setZoomed] = useState(false);
   const [editingArt, setEditingArt] = useState(false);
@@ -94,7 +96,7 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
     midnight.setHours(24, 0, 0, 0);
     const timer = window.setTimeout(() => {
       setDay(localDay());
-      setPage(0);
+      setOffset(0);
     }, midnight.getTime() - Date.now());
     return () => window.clearTimeout(timer);
   }, [day]);
@@ -140,12 +142,39 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
   const isCustomTab = category === "我的模板";
   const isRecommended = category === "为你推荐";
 
+  useLayoutEffect(() => {
+    const grid = gridRef.current;
+    if (!isRecommended || !grid) return;
+
+    const content = grid.closest(".home-content");
+    const measure = () => {
+      // 拼图用 16 条网格轨道，按实际换行位置区分两列和三列。
+      const first = grid.children[0].getBoundingClientRect();
+      if (!first.height) return;
+      const columns = grid.children[2].getBoundingClientRect().top === first.top ? 3 : 2;
+      const step = grid.children[columns].getBoundingClientRect().top - first.top;
+      // 按页面未滚动时的位置计算，保留首页底部内边距。
+      const top = first.top + window.scrollY + (content?.scrollTop ?? 0);
+      const padding = content ? parseFloat(getComputedStyle(content).paddingBottom) : 0;
+      const rows = 1 + Math.floor((window.innerHeight - top - padding - first.height) / step);
+      setBatchSize(Math.max(6, Math.min(12, rows * columns)));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(grid.closest(".creation-entry")!);
+    return () => {
+      window.removeEventListener("resize", measure);
+      observer?.disconnect();
+    };
+  }, [isRecommended, collapsed]);
+
   function visibleItems() {
     if (isCustomTab) return saved;
     if (category === "最近使用") return preferences.recent.flatMap(id => all.find(item => item.id === id) ?? []);
     if (category === "更多灵感") return covers;
     if (!isRecommended) return examples.filter(item => item.category === category);
-    return recommend(dailyBatch(covers, day, page), preferences);
+    return recommend(dailyBatch(covers, day, offset, batchSize), preferences);
   }
   const visible = visibleItems();
 
@@ -281,11 +310,11 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
             <label className="inspiration-personalize">
               <Switch.Root checked={preferences.personalized} aria-label="个性化推荐" onCheckedChange={personalized => {
                 updatePreferences({ ...preferences, personalized });
-                setPage(0);
+                setOffset(0);
               }}><Switch.Thumb /></Switch.Root>
               <span>个性化<span>推荐</span></span>
             </label>
-            <button type="button" className="inspiration-refresh" onClick={() => setPage(page + 1)}>
+            <button type="button" className="inspiration-refresh" onClick={() => setOffset(offset + batchSize)}>
               <RefreshCw size={15} aria-hidden="true" />换一换
             </button>
           </>}
@@ -303,7 +332,7 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
                 setCategory(item);
                 setFormOpen(false);
                 setCustomError("");
-                setPage(0);
+                setOffset(0);
               }}>
                 {item === "我的模板" && saved.length > 0 ? `我的模板（${saved.length}）` : item}
               </button>
@@ -332,7 +361,7 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
           {visible.length > 0 && <button className="creation-custom-add" type="button" onClick={() => updatePreferences({ ...preferences, recent: [] })}>清空记录</button>}
         </div>}
         {!preview && error}
-        <div aria-live="polite" className={`creation-inspiration-grid${gallery ? " has-covers" : ""}`}>
+        <div ref={gridRef} aria-live="polite" className={`creation-inspiration-grid${gallery ? " has-covers" : ""}`}>
           {visible.map(item => {
             const cover = gallery && item.image;
             const Icon = item.icon ?? Bookmark;

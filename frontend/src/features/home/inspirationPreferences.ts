@@ -71,9 +71,9 @@ export function recommend<T extends { id: string; category: string; image?: stri
   return ranked;
 }
 
-/** 从作品列表轮取六张。day 为本地日序，page 为当天手动翻页次数。 */
-export function dailyBatch<T>(items: readonly T[], day: number, page: number): T[] {
-  // 16 张作品每天移 7 位，遍历所有起点。手动每次移 6 位，相邻两批不重叠。
-  const start = (day * 7 + page * 6 + 12) % items.length;
-  return Array.from({ length: 6 }, (_, index) => items[(start + index) % items.length]);
+/** 按本地日序 day 和累计换过的作品数 offset 循环取出 size 张作品。 */
+export function dailyBatch<T>(items: readonly T[], day: number, offset: number, size: number): T[] {
+  // 16 张作品每天移 7 位，遍历所有起点。手动切换时从上一批末尾继续。
+  const start = (day * 7 + offset + 12) % items.length;
+  return Array.from({ length: size }, (_, index) => items[(start + index) % items.length]);
 }
