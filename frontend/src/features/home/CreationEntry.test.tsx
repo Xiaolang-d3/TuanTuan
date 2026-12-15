@@ -1,37 +1,148 @@
 import { useState } from "react";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { CreationEntry } from "./CreationEntry";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
-it("places the workspace between shortcuts and three illustrated recommendations", () => {
+it("places illustrated recommendations directly after the shortcuts", () => {
   const options = props();
-  render(<CreationEntry {...options} workspace={<h2>继续工作</h2>} />);
+  render(<CreationEntry {...options} />);
   const title = screen.getByRole("heading", { name: "让想法成为现实" });
   expect(title.querySelector("img")).toHaveAttribute("alt", "");
-  const workspace = screen.getByText("继续工作");
-  expect(screen.getByRole("button", { name: "做 PPT" }).compareDocumentPosition(workspace) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  const cards = screen.getAllByRole("article");
-  expect(workspace.compareDocumentPosition(cards[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  for (const card of cards.slice(0, 3)) expect(card.querySelector("img")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: /商品宣传海报/ }));
-  expect(options.onDraft).toHaveBeenCalled();
+  const inspiration = screen.getByRole("region", { name: "探索创作灵感" });
+  expect(screen.getByRole("group", { name: "创作快捷入口" }).parentElement!.nextElementSibling).toBe(inspiration);
+  const cards = within(inspiration).getAllByRole("article");
+  expect(cards).toHaveLength(6);
+  for (const card of cards) expect(card.querySelector("img")).toBeInTheDocument();
+  for (const card of cards) expect(within(card).getByRole("button", { name: /^做同款：/ })).toBeInTheDocument();
+  const titleText = cards[1].querySelector("strong")!.textContent!;
+  fireEvent.click(within(cards[1]).getByRole("button", { name: "预览提示词：" + titleText }));
+  const dialog = screen.getByRole("dialog", { name: titleText });
+  expect(within(dialog).getByRole("img", { name: titleText })).toHaveAttribute("src", cards[1].querySelector("img")!.getAttribute("src"));
+  expect(options.onDraft).not.toHaveBeenCalled();
+  expect(options.onOpen).not.toHaveBeenCalled();
+  expect(within(dialog).queryByRole("textbox")).toBeNull();
+  const prompt = dialog.querySelector(".art-text p")!.textContent!;
+  fireEvent.click(within(dialog).getByRole("button", { name: "做同款" }));
+  expect(options.onDraft).toHaveBeenCalledWith(prompt);
   expect(options.onOpen).not.toHaveBeenCalled();
 });
 
-it("rotates text recommendations without changing the three covers", () => {
+it("作品标题可直接编辑，复制当前提示词并在切换后清除反馈", async () => {
+  const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("denied"));
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    render(<CreationEntry {...props()} />);
+    fireEvent.click(screen.getAllByRole("button", { name: /^预览提示词：/ })[0]);
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.click(dialog.getByRole("button", { name: "编辑" }));
+    expect(dialog.getByLabelText("模板名称")).toHaveValue(dialog.getByRole("img").getAttribute("alt"));
+    fireEvent.change(dialog.getByLabelText("提示词内容"), { target: { value: "自定义光影" } });
+    fireEvent.click(dialog.getByRole("button", { name: "复制提示词" }));
+    expect(await dialog.findByText("已复制")).toBeVisible();
+    expect(writeText).toHaveBeenCalledWith("自定义光影");
+    fireEvent.click(dialog.getByRole("button", { name: "下一张" }));
+    fireEvent.click(dialog.getByRole("button", { name: "复制提示词" }));
+    expect(await dialog.findByText("复制失败，请手动复制")).toBeVisible();
+  } finally {
+    Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
+it("预览在当前分类循环切换，编辑提示词时保留光标操作与各自的草稿", () => {
+  const options = props();
+  render(<CreationEntry {...options} accountKey="preview-navigation" />);
+  fireEvent.click(screen.getByRole("button", { name: "插画" }));
+  const titles = screen.getAllByRole("article").map(card => card.querySelector("strong")!.textContent);
+  fireEvent.click(screen.getAllByRole("button", { name: /^预览提示词：/ })[0]);
+  const dialog = screen.getByRole("dialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "编辑" }));
+  const prompt = within(dialog).getByLabelText("提示词内容");
+  fireEvent.change(prompt, { target: { value: "我的新提示词" } });
+  fireEvent.keyDown(prompt, { key: "ArrowRight" });
+  expect(dialog).toHaveAccessibleName(titles[0]);
+  fireEvent.click(within(dialog).getByRole("button", { name: "上一张" }));
+  expect(dialog).toHaveAccessibleName(titles.at(-1));
+  expect(dialog).not.toHaveTextContent("我的新提示词");
+  fireEvent.keyDown(dialog, { key: "ArrowRight" });
+  expect(dialog).toHaveTextContent("我的新提示词");
+  fireEvent.click(within(dialog).getByRole("button", { name: "下一张" }));
+  expect(dialog).toHaveAccessibleName(titles[1]);
+  fireEvent.keyDown(dialog, { key: "ArrowLeft" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "做同款" }));
+  expect(options.onDraft).toHaveBeenCalledWith("我的新提示词");
+  expect(options.onOpen).not.toHaveBeenCalled();
+});
+
+it("按作品类型筛选，做同款只填入草稿", () => {
+  const options = props();
+  render(<CreationEntry {...options} accountKey="remix" />);
+  expect(screen.queryByRole("button", { name: "代码与研发" })).toBeNull();
+  for (const name of ["摄影", "海报", "插画", "产品设计"]) {
+    fireEvent.click(screen.getByRole("button", { name }));
+    for (const card of screen.getAllByRole("article")) {
+      expect(card).toHaveAttribute("data-category", name);
+      expect(card.querySelector("small")).toBeNull();
+    }
+  }
+  fireEvent.click(screen.getByRole("button", { name: "做同款：鼠尾草精华大片" }));
+  expect(options.onDraft).toHaveBeenCalledWith(expect.stringContaining("鼠尾草绿磨砂滴管瓶"));
+  expect(options.onOpen).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("推荐只展示图片，三批遍历全部作品且相邻批次不重复", () => {
   render(<CreationEntry {...props()} accountKey="rotate" />);
   const titles = () => screen.getAllByRole("article").map(card => card.querySelector("strong")!.textContent);
   const first = titles();
-  fireEvent.click(screen.getByRole("button", { name: "换一换" }));
-  expect(titles().slice(0, 3)).toEqual(first.slice(0, 3));
-  expect(titles().slice(3).every(title => !first.includes(title))).toBe(true);
-  fireEvent.click(screen.getByRole("checkbox", { name: "个性化推荐" }));
+  const covers = new Set(first);
+  const rotate = screen.getByRole("button", { name: "换一换" });
+  for (let i = 1; i <= 4; i++) {
+    const previous = titles();
+    fireEvent.click(rotate);
+    const next = titles();
+    expect(next).toHaveLength(6);
+    expect(document.querySelectorAll("article img")).toHaveLength(6);
+    expect(next.every(title => !previous.includes(title))).toBe(true);
+    next.forEach(title => covers.add(title));
+    expect(covers.size).toBe(Math.min(16, (i + 1) * 6));
+  }
+  fireEvent.click(rotate);
+  fireEvent.click(screen.getByRole("switch", { name: "个性化推荐" }));
   expect(titles()).toEqual(first);
+  fireEvent.click(screen.getByRole("button", { name: "实用模板" }));
+  for (const name of ["效率与分析", "代码与研发", "PPT 与文档"]) {
+    fireEvent.click(screen.getByRole("button", { name }));
+    expect(titles()).toHaveLength(8);
+  }
+});
+
+it("同日重开推荐一致，跨本地午夜自动切换，手动翻页不会带到次日", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 11, 31, 23, 59, 59));
+  const titles = () => screen.getAllByRole("article").map(card => card.querySelector("strong")!.textContent);
+  const mount = () => render(<CreationEntry {...props()} accountKey="daily" />);
+  const view = mount();
+  const first = titles();
+  fireEvent.click(screen.getByRole("button", { name: "换一换" }));
+  const manual = titles();
+  view.unmount();
+  const second = mount();
+  expect(titles()).toEqual(first);
+  act(() => vi.advanceTimersByTime(1000));
+  expect(titles().every(title => !first.includes(title))).toBe(true);
+  expect(titles()).not.toEqual(manual);
+  fireEvent.click(screen.getByRole("button", { name: "换一换" }));
+  act(() => vi.advanceTimersByTime(86_400_000));
+  const thirdDay = titles();
+  second.unmount();
+  mount();
+  expect(titles()).toEqual(thirdDay);
 });
 
 it("records only confirmed use and never persists preview edits in history", () => {
@@ -39,20 +150,25 @@ it("records only confirmed use and never persists preview edits in history", () 
   const options = props();
   render(<CreationEntry {...options} draft="原稿" accountKey="preview" />);
   const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
-  fireEvent.click(screen.getAllByRole("button", { name: "预览提示词" })[0]);
+  const selected = screen.getAllByRole("article")[0].querySelector("strong")!.textContent!;
+  fireEvent.click(screen.getAllByRole("button", { name: /^预览提示词：/ })[0]);
+  click("编辑");
   fireEvent.change(screen.getByRole("textbox", { name: "提示词内容" }), { target: { value: "临时文案" } });
-  click("填入草稿");
+  click("做同款");
   click("取消");
+  click("实用模板");
   click("最近使用");
   expect(screen.queryByRole("article")).toBeNull();
-  click("为你推荐");
-  fireEvent.click(screen.getAllByRole("button", { name: "预览提示词" })[0]);
+  click("返回作品");
+  fireEvent.click(screen.getAllByRole("button", { name: /^预览提示词：/ })[0]);
+  click("编辑");
   fireEvent.change(screen.getByRole("textbox", { name: "提示词内容" }), { target: { value: "临时文案" } });
-  click("填入草稿");
+  click("做同款");
   click("追加到末尾");
   expect(options.onDraft).toHaveBeenCalledWith("原稿\n\n临时文案");
+  click("实用模板");
   click("最近使用");
-  expect(screen.getByRole("article")).toHaveTextContent("治愈系游戏场景");
+  expect(screen.getByRole("article")).toHaveTextContent(selected);
   expect(JSON.stringify(localStorage)).not.toContain("临时文案");
   click("清空记录");
   expect(screen.queryByRole("article")).toBeNull();
@@ -61,12 +177,14 @@ it("records only confirmed use and never persists preview edits in history", () 
 it("keeps legacy templates, pins favorites, edits originals and isolates accounts", () => {
   localStorage.setItem("tuantuan-home-custom-templates:old", JSON.stringify([{ id: "tpl-1", title: "旧模板", prompt: "旧正文" }]));
   const view = render(<CreationEntry {...props()} accountKey="old" />);
+  const selected = screen.getAllByRole("article")[0].querySelector("strong")!.textContent!;
   const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
-  fireEvent.click(screen.getAllByRole("button", { name: "预览提示词" })[0]);
+  fireEvent.click(screen.getAllByRole("button", { name: /^预览提示词：/ })[0]);
   click("收藏模板");
   click("关闭预览");
+  click("实用模板");
   click("我的模板（2）");
-  const favorite = screen.getByText("治愈系游戏场景").closest("article")!;
+  const favorite = screen.getByText(selected).closest("article")!;
   fireEvent.click(within(favorite).getByRole("button", { name: "置顶" }));
   expect(screen.getAllByRole("article")[0]).toBe(favorite);
   click("编辑模板");
@@ -75,20 +193,23 @@ it("keeps legacy templates, pins favorites, edits originals and isolates account
   expect(screen.getByText("新模板")).toBeInTheDocument();
   expect(screen.queryByText("旧模板")).toBeNull();
   view.rerender(<CreationEntry {...props()} accountKey="other" />);
+  click("实用模板");
   click("我的模板");
   expect(screen.queryByRole("article")).toBeNull();
 });
 
-it("saves a copy without changing built-ins and sends only the edited preview", () => {
+it("saves a copy without changing built-ins and sends only the edited preview", async () => {
   const options = props();
   render(<CreationEntry {...options} accountKey="copies" />);
   const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
-  const previewFirst = () => fireEvent.click(screen.getAllByRole("button", { name: "预览提示词" })[0]);
+  const previewFirst = () => fireEvent.click(screen.getAllByRole("button", { name: /^预览提示词：/ })[0]);
   previewFirst();
+  click("编辑");
   const original = screen.getByLabelText<HTMLTextAreaElement>("提示词内容").value;
   fireEvent.change(screen.getByLabelText("模板名称"), { target: { value: "副本" } });
   fireEvent.change(screen.getByLabelText("提示词内容"), { target: { value: "副本正文" } });
-  click("另存模板");
+  click("更多操作");
+  fireEvent.click(await screen.findByRole("menuitem", { name: "另存模板" }));
   expect(screen.getByText("副本")).toBeInTheDocument();
   previewFirst();
   fireEvent.change(screen.getByLabelText("提示词内容"), { target: { value: "临时发送" } });
@@ -101,9 +222,9 @@ it("saves a copy without changing built-ins and sends only the edited preview", 
   click("删除模板");
   click("最近使用");
   expect(screen.queryByRole("article")).toBeNull();
-  click("为你推荐");
+  click("返回作品");
   previewFirst();
-  expect(screen.getByLabelText("提示词内容")).toHaveValue(original);
+  expect(screen.getByRole("dialog")).toHaveTextContent(original);
 });
 
 it("protects all twelve templates and reports failed saves", () => {
@@ -111,6 +232,7 @@ it("protects all twelve templates and reports failed saves", () => {
   const stored = JSON.stringify(Array.from({ length: 12 }, (_, i) => ({ id: `tpl-${i}`, title: `模板${i}`, prompt: "正文" })));
   localStorage.setItem(key, stored);
   render(<CreationEntry {...props()} accountKey="full" />);
+  fireEvent.click(screen.getByRole("button", { name: "实用模板" }));
   fireEvent.click(screen.getByRole("button", { name: "我的模板（12）" }));
   fireEvent.click(screen.getByRole("button", { name: "新建模板" }));
   expect(screen.getByRole("alert")).toHaveTextContent("上限");
@@ -353,23 +475,26 @@ it("exposes all-capability shortcuts and categories, and replaces or appends dra
   expect(input).toHaveValue("帮我制作一份演示文稿（PPT），主题是：");
 
   const filters = screen.getByRole("group", { name: "灵感分类" });
+  fireEvent.click(screen.getByRole("button", { name: "实用模板" }));
   fireEvent.click(within(filters).getByRole("button", { name: "PPT 与文档" }));
-  fireEvent.click(screen.getByRole("button", { name: /长文档提炼与评审/ }));
+  fireEvent.click(screen.getByRole("button", { name: "预览提示词：长文档提炼与评审" }));
+  fireEvent.click(screen.getByRole("button", { name: "填入草稿" }));
   expect(confirmSpy).not.toHaveBeenCalled();
   expect(screen.getByRole("status")).toHaveTextContent("已有草稿，是否使用「长文档提炼与评审」？");
   fireEvent.click(screen.getByRole("button", { name: "追加到末尾" }));
   expect((input as HTMLTextAreaElement).value).toContain("帮我制作一份演示文稿（PPT），主题是：");
-  expect((input as HTMLTextAreaElement).value).toContain("请帮我精读并评审这份方案材料");
+  expect((input as HTMLTextAreaElement).value).toContain("请评审下面这份试点方案");
 
-  fireEvent.click(screen.getByRole("button", { name: /演示文稿制作/ }));
+  fireEvent.click(screen.getByRole("button", { name: "预览提示词：把复盘做成 5 页 PPT" }));
+  fireEvent.click(screen.getByRole("button", { name: "填入草稿" }));
   fireEvent.click(screen.getByRole("button", { name: "替换草稿" }));
-  expect((input as HTMLTextAreaElement).value).toMatch(/^帮我制作一份面向团队的季度工作复盘 PPT/);
+  expect((input as HTMLTextAreaElement).value).toMatch(/^给经营会做一份 5 页/);
 });
 
 it("centers the selected inspiration category and fades only scrollable edges", () => {
   render(<CreationEntry {...props()} />);
   const filters = screen.getByRole("group", { name: "灵感分类" });
-  const category = within(filters).getByRole("button", { name: "视觉创作" });
+  const category = within(filters).getByRole("button", { name: "更多灵感" });
   Object.defineProperties(filters, { clientWidth: { value: 200 }, scrollWidth: { value: 420 } });
   Object.defineProperties(category, { offsetLeft: { value: 270 }, offsetWidth: { value: 60 } });
   fireEvent.scroll(filters);
@@ -377,6 +502,7 @@ it("centers the selected inspiration category and fades only scrollable edges", 
   expect(filters).not.toHaveClass("can-scroll-left");
   fireEvent.click(category);
   expect(filters.scrollLeft).toBe(200);
+  expect(screen.getAllByRole("article")).toHaveLength(16);
   fireEvent.scroll(filters, { target: { scrollLeft: 220 } });
   expect(filters).toHaveClass("can-scroll-left");
   expect(filters).not.toHaveClass("can-scroll-right");
@@ -396,10 +522,12 @@ it("renders skillPicker in composer tools, exposes coding templates, supports qu
   expect(search.parentElement).toContainElement(screen.getByRole("button", { name: "技能" }));
 
   const filters = screen.getByRole("group", { name: "灵感分类" });
+  fireEvent.click(screen.getByRole("button", { name: "实用模板" }));
   fireEvent.click(within(filters).getByRole("button", { name: "代码与研发" }));
-  const card = screen.getByRole("button", { name: /代码评审与重构/ }).closest("article")!;
-  fireEvent.click(within(card).getByRole("button", { name: "直接发送" }));
-  expect(options.onOpen).toHaveBeenCalledWith(expect.stringContaining("评审下面这段代码"));
+  const card = screen.getByRole("button", { name: /预览提示词：找出搜索框的竞态/ }).closest("article")!;
+  fireEvent.click(within(card).getByRole("button", { name: /^预览提示词：/ }));
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "直接发送" }));
+  expect(options.onOpen).toHaveBeenCalledWith(expect.stringContaining("评审这段搜索逻辑"));
 
   fireEvent.click(screen.getByRole("button", { name: "收起" }));
   expect(screen.queryByRole("group", { name: "灵感分类" })).not.toBeInTheDocument();
@@ -435,22 +563,25 @@ it("focuses the draft box on global '/' and saves, quick-sends, persists, and de
   }
 
   const filters = screen.getByRole("group", { name: "灵感分类" });
+  fireEvent.click(screen.getByRole("button", { name: "实用模板" }));
   fireEvent.click(within(filters).getByRole("button", { name: "我的模板" }));
   fireEvent.click(screen.getByRole("button", { name: "将当前草稿存为模板" }));
   fireEvent.change(screen.getByRole("textbox", { name: "模板名称" }), { target: { value: "项目周报" } });
   fireEvent.click(screen.getByRole("button", { name: "保存模板" }));
 
   expect(within(filters).getByRole("button", { name: "我的模板（1）" })).toBeInTheDocument();
-  const card = screen.getByRole("button", { name: /项目周报/ }).closest("article")!;
-  fireEvent.click(within(card).getByRole("button", { name: "直接发送" }));
+  const card = screen.getByRole("button", { name: /预览提示词：项目周报/ }).closest("article")!;
+  fireEvent.click(within(card).getByRole("button", { name: /^预览提示词：/ }));
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "直接发送" }));
   expect(onOpen).toHaveBeenCalledWith("每周项目进展总结：");
 
   view.unmount();
   const remounted = render(<CreationEntry {...props()} accountKey="tpl@example.com" />);
+  fireEvent.click(screen.getByRole("button", { name: "实用模板" }));
   fireEvent.click(within(screen.getByRole("group", { name: "灵感分类" })).getByRole("button", { name: "我的模板（1）" }));
-  const restoredCard = screen.getByRole("button", { name: /项目周报/ }).closest("article")!;
+  const restoredCard = screen.getByRole("button", { name: /预览提示词：项目周报/ }).closest("article")!;
   fireEvent.click(within(restoredCard).getByRole("button", { name: "删除模板" }));
-  expect(screen.queryByRole("button", { name: /项目周报/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /预览提示词：项目周报/ })).not.toBeInTheDocument();
   expect(screen.getByText(/还没有自定义模板/)).toBeInTheDocument();
   remounted.unmount();
   localStorage.clear();
@@ -495,6 +626,7 @@ it("reads the latest draft when opening a reused inspiration template form", () 
   }
   render(<StatefulEntry />);
   const input = screen.getByRole("textbox", { name: "工作台草稿" });
+  fireEvent.click(screen.getByRole("button", { name: "实用模板" }));
   fireEvent.click(within(screen.getByRole("group", { name: "灵感分类" })).getByRole("button", { name: "我的模板" }));
   fireEvent.change(input, { target: { value: "最新草稿内容" } });
   fireEvent.click(screen.getByRole("button", { name: "将当前草稿存为模板" }));

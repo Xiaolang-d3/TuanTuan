@@ -1,15 +1,26 @@
-import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "../../components/ui/Dialog";
-import { loadPreferences, recommend, recordUse, savePreferences, type Preferences } from "./inspirationPreferences";
-import { Eye, Pin, RefreshCw, X, Bookmark, BookmarkPlus, Bug, CalendarRange, ChevronDown, ChevronUp, Code2, FileCode2, FileText, GitBranch, LayoutGrid, Presentation, SendHorizontal, Trash2, type LucideIcon } from "lucide-react";
+import { dailyBatch, loadPreferences, recommend, recordUse, savePreferences, type Preferences } from "./inspirationPreferences";
+import { DropdownMenu, DropdownMenuContent } from "../../components/ui/DropdownMenu";
+import { Switch } from "../../components/ui/Switch";
+import { ArrowUpLeft, Check, Maximize, Minimize, MoreHorizontal, Copy, Pencil, LayoutGrid, Sparkles, Pin, RefreshCw, X, Bookmark, BookmarkPlus, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, SendHorizontal, Trash2 } from "lucide-react";
 import { readStorageItem, writeStorageItem } from "../../storage";
-import readingRoom from "./inspiration/reading-room.webp";
-import skincare from "./inspiration/skincare.webp";
-import treasureChests from "./inspiration/treasure-chests.webp";
+import { galleryCategories, templateCategories, examples, type Category, type InspirationExample } from "./inspirationExamples";
 
-const categories = ["为你推荐", "效率与分析", "代码与研发", "PPT 与文档", "视觉创作", "最近使用", "我的模板"] as const;
-type Category = (typeof categories)[number];
+function CopyPrompt({ prompt }: { prompt: string }) {
+  const [notice, setNotice] = useState("");
+  return <button className="inspiration-copy" type="button" disabled={!prompt.trim()} aria-label={notice || "复制提示词"} aria-live="polite" onClick={async () => {
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setNotice("已复制");
+    } catch {
+      setNotice("复制失败，请手动复制");
+    }
+  }}><Copy size={14} />{notice || "复制"}</button>;
+}
+
 const MAX_CUSTOM_TEMPLATES = 12;
+const covers = examples.filter(item => item.image);
 
 type CustomTemplate = {
   id: string;
@@ -17,122 +28,11 @@ type CustomTemplate = {
   prompt: string;
 };
 
-type InspirationExample = {
-  id: string;
-  category: Exclude<Category, "为你推荐" | "最近使用">;
-  title: string;
-  tag: string;
-  description: string;
-  prompt: string;
-  image?: string;
-  icon?: LucideIcon;
-  featured?: boolean;
-};
-
-const examples: readonly InspirationExample[] = [
-  {
-    category: "效率与分析",
-    id: "trip",
-    title: "出行与日程规划",
-    tag: "时间轴 + 对比",
-    description: "按时间节点规划一日游动线并附避坑要点",
-    icon: CalendarRange,
-    featured: true,
-    prompt: "帮我规划一份上海迪士尼亲子一日高效游玩攻略，优先用时间轴和对比卡片整理。",
-  },
-  {
-    category: "效率与分析",
-    id: "compare",
-    title: "多方案架构对比",
-    tag: "对比卡片 + 图表",
-    description: "结构化拆解优缺点、预算与适用场景",
-    icon: LayoutGrid,
-    featured: true,
-    prompt: "请用对比卡片和数据图表帮我对比几个主流云原生部署方案的成本与适用场景。",
-  },
-  {
-    category: "效率与分析",
-    id: "flow",
-    title: "业务流程与导图",
-    tag: "流程图 / 导图",
-    description: "梳理业务链路、异常处理与知识层级",
-    icon: GitBranch,
-    prompt: "请画一张清晰的流程图说明用户下单到支付回调的完整异步状态流转，并给出关键异常分支。",
-  },
-  {
-    category: "代码与研发",
-    id: "review",
-    title: "代码评审与重构",
-    tag: "Code Review",
-    description: "排查边界条件、性能瓶颈与最小重构方案",
-    icon: Code2,
-    prompt: "请帮我评审下面这段代码的可维护性、边界条件与性能瓶颈，并给出最小改动的重构建议：",
-  },
-  {
-    category: "代码与研发",
-    id: "debug",
-    title: "报错定位与排障",
-    tag: "排障分析",
-    description: "分析错误堆栈、定位根因并给出排查步骤",
-    icon: Bug,
-    prompt: "我遇到了以下报错日志，请帮我分析根因、列出最可能的排查步骤，并给出修复方案：",
-  },
-  {
-    category: "代码与研发",
-    id: "rfc",
-    title: "技术方案 RFC",
-    tag: "架构设计",
-    description: "输出目标、方案对比、接口设计与验证计划",
-    icon: FileCode2,
-    prompt: "请帮我起草一份清晰的技术方案 RFC，包含背景目标、架构权衡、接口设计、风险与验证计划，主题是：",
-  },
-  {
-    category: "PPT 与文档",
-    id: "slides",
-    title: "演示文稿制作",
-    tag: "做 PPT",
-    description: "从主题或资料直接生成结构化演示文稿",
-    icon: Presentation,
-    featured: true,
-    prompt: "帮我制作一份面向团队的季度工作复盘 PPT，包含核心成果、问题复盘、关键数据图表与下季度计划。",
-  },
-  {
-    category: "PPT 与文档",
-    id: "document",
-    title: "长文档提炼与评审",
-    tag: "文档分析",
-    description: "快速提炼核心结论、风险点与行动项",
-    icon: FileText,
-    prompt: "请帮我精读并评审这份方案材料，提炼核心结论、潜在风险、遗漏前提以及可执行行动清单。",
-  },
-  {
-    category: "视觉创作",
-    id: "room",
-    title: "治愈系游戏场景",
-    tag: "游戏美术",
-    description: "暖色阁楼与窗边书架的等距视角插画",
-    image: readingRoom,
-    prompt: "画一张等距视角的治愈系游戏场景。暖色阁楼里有窗边书架、木地板和一张小床，一位角色坐在床上读书。用细密线稿和柔和的午后阳光表现空间层次。",
-  },
-  {
-    category: "视觉创作",
-    id: "poster",
-    title: "商品宣传海报",
-    tag: "电商设计",
-    description: "鼠尾草绿护肤精华竖版产品宣传图",
-    image: skincare,
-    prompt: "为一款护肤精华制作竖版产品图。浅鼠尾草绿的滴管瓶和纸盒摆在浅绿背景前，搭配圆形绿叶与柔和侧光，突出磨砂玻璃和纸盒的材质。",
-  },
-  {
-    category: "视觉创作",
-    id: "treasure",
-    title: "3D 奇幻道具设定",
-    tag: "3D 设计",
-    description: "冷灰背景下的橡木宝箱与发光提灯陈列",
-    image: treasureChests,
-    prompt: "设计一组 3D 奇幻游戏道具。用冷灰背景陈列一组橡木宝箱、发光的黄铜提灯和散落的彩色小饰品，以柔光突出木纹和金属铆钉。",
-  },
-];
+// 按本地日历换算连续日序，避免夏令时使相邻两天相差 23 或 25 小时。
+function localDay() {
+  const now = new Date();
+  return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86_400_000;
+}
 
 function inspirationStorageKey(accountKey?: string) {
   return accountKey ? `tuantuan-home-inspiration-collapsed:${accountKey}` : "";
@@ -173,8 +73,13 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
   const [customTemplates, setCustomTemplates] = useState<CustomTemplate[]>(() => loadCustomTemplates(accountKey));
   const [preferences, setPreferences] = useState(() => loadPreferences(accountKey));
   const latest = useRef(preferences);
+  const [day, setDay] = useState(localDay);
   const [page, setPage] = useState(0);
   const [preview, setPreview] = useState<InspirationExample | null>(null);
+  const [zoomed, setZoomed] = useState(false);
+  const [editingArt, setEditingArt] = useState(false);
+  const [sequence, setSequence] = useState<InspirationExample[]>([]);
+  const edits = useRef(new Map<string, { title: string; prompt: string }>());
   const trigger = useRef<HTMLButtonElement>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -183,6 +88,17 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
   const [customError, setCustomError] = useState("");
 
   const filtersRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const midnight = new Date();
+    midnight.setHours(24, 0, 0, 0);
+    const timer = window.setTimeout(() => {
+      setDay(localDay());
+      setPage(0);
+    }, midnight.getTime() - Date.now());
+    return () => window.clearTimeout(timer);
+  }, [day]);
+
   useLayoutEffect(() => {
     const filters = filtersRef.current;
     if (!filters) return;
@@ -220,18 +136,38 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
   const all = [...custom, ...examples];
   const saved = all.filter(item => item.category === "我的模板" || preferences.favorites.includes(item.id))
     .sort((a, b) => Number(preferences.pinned.includes(b.id)) - Number(preferences.pinned.includes(a.id)));
+  const gallery = galleryCategories.some(item => item === category);
   const isCustomTab = category === "我的模板";
   const isRecommended = category === "为你推荐";
-  const ranked = recommend(examples.filter(item => !item.image), preferences);
 
   function visibleItems() {
     if (isCustomTab) return saved;
     if (category === "最近使用") return preferences.recent.flatMap(id => all.find(item => item.id === id) ?? []);
+    if (category === "更多灵感") return covers;
     if (!isRecommended) return examples.filter(item => item.category === category);
-    // 步长为三，跨过末尾时从头补齐，八个示例都能轮到。
-    return [...examples.filter(item => item.image), ...[0, 1, 2].map(i => ranked[(page * 3 + i) % ranked.length])];
+    return recommend(dailyBatch(covers, day, page), preferences);
   }
   const visible = visibleItems();
+
+  const position = sequence.findIndex(item => item.id === preview?.id);
+  const stripStart = Math.max(0, Math.min(position - 2, sequence.length - 6));
+  const favorited = !!preview && preferences.favorites.includes(preview.id);
+  const canBrowse = !!preview?.image && sequence.length > 1;
+
+  function showPreview(item: InspirationExample) {
+    const draft = edits.current.get(item.id) ?? item;
+    setCustomTitle(draft.title);
+    setCustomPrompt(draft.prompt);
+    setCustomError("");
+    setEditingArt(false);
+    setPreview(item);
+  }
+
+  function browse(offset: number) {
+    if (!preview) return;
+    edits.current.set(preview.id, { title: customTitle, prompt: customPrompt });
+    showPreview(sequence[(position + offset + sequence.length) % sequence.length]);
+  }
 
   function updatePreferences(next: Preferences) {
     if (!savePreferences(next, accountKey)) {
@@ -282,8 +218,7 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
     setFormOpen(true);
   }
 
-  function saveCustomTemplate(event: FormEvent) {
-    event.preventDefault();
+  function saveCustomTemplate() {
     const title = customTitle.trim().slice(0, 40);
     const prompt = customPrompt.trim();
     if (!title || !prompt) {
@@ -310,7 +245,7 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
 
   const error = customError && <p className="creation-custom-error" role="alert">{customError}</p>;
   const form = (
-    <form className="creation-custom-form" onSubmit={saveCustomTemplate}>
+    <form className="creation-custom-form" onSubmit={event => { event.preventDefault(); saveCustomTemplate(); }}>
       <label>模板名称<input maxLength={40} value={customTitle} onChange={event => setCustomTitle(event.target.value)} /></label>
       <label>{preview ? "提示词内容" : "模板提示词"}
         <textarea maxLength={4000} rows={preview ? 7 : 3} value={customPrompt} onChange={event => setCustomPrompt(event.target.value)} />
@@ -318,13 +253,20 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
       {preview && error}
       <div className="creation-draft-confirm-actions">
         {preview && <>
-          <button type="button" className="is-primary" disabled={!customPrompt.trim()} onClick={() => useItem(preview, customPrompt)}>填入草稿</button>
-          {onQuickSend && <button type="button" disabled={quickSendDisabled || !customPrompt.trim()} onClick={() => useItem(preview, customPrompt, true)}>直接发送</button>}
           {preview.category !== "我的模板" && <button type="button" onClick={() => toggleSaved(preview.id, "favorites")}>
+            <Bookmark size={15} fill={preferences.favorites.includes(preview.id) ? "currentColor" : "none"} />
             {preferences.favorites.includes(preview.id) ? "取消收藏" : "收藏模板"}
           </button>}
         </>}
         <button type="submit" className={preview ? "" : "is-primary"}>{preview ? "另存模板" : "保存模板"}</button>
+        {preview && <div className="inspiration-use">
+          <button type="button" className="is-primary" disabled={!customPrompt.trim()} onClick={() => useItem(preview, customPrompt)}>
+            <ArrowUpLeft size={16} />填入草稿
+          </button>
+          {onQuickSend && <button type="button" disabled={quickSendDisabled || !customPrompt.trim()} onClick={() => useItem(preview, customPrompt, true)}>
+            <SendHorizontal size={15} />直接发送
+          </button>}
+        </div>}
         {!preview && <button type="button" onClick={() => { setFormOpen(false); setCustomError(""); }}>取消</button>}
       </div>
     </form>
@@ -333,36 +275,48 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
   return (
     <section className="creation-inspiration" aria-labelledby="creation-inspiration-title">
       <div className="creation-inspiration-head">
-        <h2 id="creation-inspiration-title">探索创作灵感</h2>
+        <h2 id="creation-inspiration-title"><Sparkles size={21} aria-hidden="true" />探索创作灵感</h2>
         <div className="creation-inspiration-right">
-          {!collapsed && (
-            <div ref={filtersRef} className="creation-inspiration-filters" role="group" aria-label="灵感分类">
-              {categories.map(item => (
-                <button key={item} type="button" aria-pressed={item === category} onClick={() => {
-                  setCategory(item);
-                  setFormOpen(false);
-                  setCustomError("");
-                  setPage(0);
-                }}>
-                  {item === "我的模板" && saved.length > 0 ? `我的模板（${saved.length}）` : item}
-                </button>
-              ))}
-            </div>
-          )}
-          <button type="button" className="creation-inspiration-toggle" aria-expanded={!collapsed} onClick={toggleCollapsed}>
-            <span>{collapsed ? "展开" : "收起"}</span>
-            {collapsed ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronUp size={14} aria-hidden="true" />}
+          {!collapsed && isRecommended && <>
+            <label className="inspiration-personalize">
+              <Switch.Root checked={preferences.personalized} aria-label="个性化推荐" onCheckedChange={personalized => {
+                updatePreferences({ ...preferences, personalized });
+                setPage(0);
+              }}><Switch.Thumb /></Switch.Root>
+              <span>个性化<span>推荐</span></span>
+            </label>
+            <button type="button" className="inspiration-refresh" onClick={() => setPage(page + 1)}>
+              <RefreshCw size={15} aria-hidden="true" />换一换
+            </button>
+          </>}
+          <button type="button" className="creation-inspiration-toggle" aria-label={collapsed ? "展开" : "收起"}
+            title={collapsed ? "展开" : "收起"} aria-expanded={!collapsed} onClick={toggleCollapsed}>
+            {collapsed ? <ChevronDown size={18} /> : <ChevronUp size={18} />}
           </button>
         </div>
       </div>
       {!collapsed && <>
-        {isRecommended && <div className="creation-custom-bar inspiration-toolbar">
-          <label><input type="checkbox" checked={preferences.personalized} onChange={event => {
-            updatePreferences({ ...preferences, personalized: event.target.checked });
-            setPage(0);
-          }} />个性化推荐</label>
-          <button type="button" className="creation-custom-add" onClick={() => setPage(page + 1)}><RefreshCw size={14} />换一换</button>
-        </div>}
+        <div className="inspiration-navigation">
+          <div ref={filtersRef} className="creation-inspiration-filters" role="group" aria-label="灵感分类">
+            {(gallery ? galleryCategories : templateCategories).map(item => (
+              <button key={item} type="button" aria-pressed={item === category} onClick={() => {
+                setCategory(item);
+                setFormOpen(false);
+                setCustomError("");
+                setPage(0);
+              }}>
+                {item === "我的模板" && saved.length > 0 ? `我的模板（${saved.length}）` : item}
+              </button>
+            ))}
+          </div>
+          <button type="button" className="inspiration-switch" onClick={() => {
+            setCategory(gallery ? "效率与分析" : "为你推荐");
+            setFormOpen(false);
+            setCustomError("");
+          }}>
+            <LayoutGrid size={14} aria-hidden="true" />{gallery ? "实用模板" : "返回作品"}
+          </button>
+        </div>
         {isCustomTab && <div className="creation-custom-section">
           <div className="creation-custom-bar">
             <button type="button" className="creation-custom-add" onClick={() => openCustomForm()}>
@@ -378,34 +332,33 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
           {visible.length > 0 && <button className="creation-custom-add" type="button" onClick={() => updatePreferences({ ...preferences, recent: [] })}>清空记录</button>}
         </div>}
         {!preview && error}
-        <div className={`creation-inspiration-grid${isRecommended || category === "视觉创作" ? " has-covers" : ""}`}>
+        <div aria-live="polite" className={`creation-inspiration-grid${gallery ? " has-covers" : ""}`}>
           {visible.map(item => {
-            const cover = item.image && (isRecommended || category === "视觉创作");
+            const cover = gallery && item.image;
             const Icon = item.icon ?? Bookmark;
             const personal = item.category === "我的模板";
             const pinned = preferences.pinned.includes(item.id);
             return (
-              <article className={`creation-inspiration-card${cover ? " is-visual" : ""}`} key={item.id}>
-                <button className="creation-inspiration-main" type="button" onClick={() => useItem(item, item.prompt)}>
-                  {cover ? <img src={item.image} alt="" /> : <span className="creation-inspiration-icon" aria-hidden="true"><Icon size={18} /></span>}
-                  <span className="creation-inspiration-copy">
-                    <span className="creation-inspiration-top"><strong>{item.title}</strong><small>{item.tag}</small></span>
-                    <span className="creation-inspiration-desc">{item.description}</span>
-                  </span>
-                </button>
-                <div className="inspiration-actions">
-                  <button type="button" className="inspiration-preview" aria-label="预览提示词" title="预览提示词" onClick={event => {
+              <article className={`creation-inspiration-card${cover ? " is-visual" : ""}`} key={item.id} data-category={item.category} data-work={cover ? item.id : undefined}>
+                <button className="creation-inspiration-main" type="button" aria-haspopup="dialog"
+                  aria-label={`预览提示词：${item.title}`} onClick={event => {
                     trigger.current = event.currentTarget;
                     setFormOpen(false);
                     setEditing(null);
-                    setCustomTitle(item.title);
-                    setCustomPrompt(item.prompt);
-                    setCustomError("");
-                    setPreview(item);
-                  }}><Eye size={15} /></button>
-                  {onQuickSend && <button className="creation-inspiration-send" type="button" aria-label="直接发送" title={`直接发送「${item.title}」`}
-                    disabled={quickSendDisabled} onClick={() => useItem(item, item.prompt, true)}><SendHorizontal size={14} /></button>}
-                </div>
+                    // 固定本次浏览顺序，防止收藏排序或跨日换批时跳到其他作品。
+                    setZoomed(false);
+                    setSequence(item.image ? visible.filter(work => work.image) : []);
+                    edits.current.clear();
+                    showPreview(item);
+                  }}>
+                  {cover ? <img src={item.image} alt="" /> : <span className="creation-inspiration-icon" aria-hidden="true"><Icon size={18} /></span>}
+                  <span className="creation-inspiration-copy">
+                    <span className="creation-inspiration-top"><strong>{item.title}</strong>{!cover && <small>{item.tag}</small>}</span>
+                    {!cover && <span className="creation-inspiration-desc">{item.description}</span>}
+                  </span>
+                </button>
+                {cover && <button type="button" className="inspiration-remix" aria-label={`做同款：${item.title}`}
+                  onClick={() => useItem(item, item.prompt)}>做同款</button>}
                 {isCustomTab && <div className="inspiration-manage">
                   <button type="button" aria-pressed={pinned} onClick={() => toggleSaved(item.id, "pinned")}><Pin size={13} />{pinned ? "取消置顶" : "置顶"}</button>
                   {personal ? <>
@@ -418,10 +371,92 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
           })}
         </div>
       </>}
-      <Dialog open={!!preview} onOpenChange={open => { if (!open) { setPreview(null); setCustomError(""); } }}>
-        {preview && <DialogContent className="home-dialog inspiration-dialog" backdropClassName="home-modal-backdrop" finalFocus={trigger}>
-          <header className="home-dialog-head"><DialogTitle>{preview.title}</DialogTitle><DialogClose aria-label="关闭预览"><X size={18} /></DialogClose></header>
-          {form}
+      <Dialog open={!!preview} onOpenChange={(open, details) => {
+        if (open) return;
+        if (zoomed && details.reason === "escape-key") {
+          details.cancel();
+          setZoomed(false);
+          return;
+        }
+        setPreview(null);
+        setCustomError("");
+      }}>
+        {preview && <DialogContent className={`home-dialog inspiration-dialog${preview.image ? " has-art" : ""}${zoomed && preview.image ? " is-zoomed" : ""}`} backdropClassName={preview.image ? "home-modal-backdrop art-backdrop" : "home-modal-backdrop"} finalFocus={trigger}
+          aria-label={zoomed && preview.image ? preview.title : undefined}
+          onKeyDown={event => {
+            if (!event.currentTarget.contains(event.target as Node) || !canBrowse || event.altKey || event.ctrlKey || event.metaKey || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            event.preventDefault();
+            browse(event.key === "ArrowLeft" ? -1 : 1);
+          }}>
+          {preview.image ? <>
+            <div className="art-stage">
+              <img className="inspiration-art" src={preview.image} alt={preview.title} />
+              <button type="button" className="art-zoom" aria-label={zoomed ? "退出大图" : "查看原图"} onClick={() => setZoomed(!zoomed)}>
+                {zoomed ? <Minimize size={18} /> : <Maximize size={18} />}
+              </button>
+            </div>
+            {canBrowse && <>
+              <button type="button" className="art-prev" aria-label="上一张" onClick={() => browse(-1)}><ChevronLeft /></button>
+              <button type="button" className="art-next" aria-label="下一张" onClick={() => browse(1)}><ChevronRight /></button>
+            </>}
+            <div className="art-panel" hidden={zoomed}>
+              <header>
+                <span>{preview.category}　/　{preview.tag}</span>
+                <button type="button" aria-label={favorited ? "取消收藏" : "收藏模板"} aria-pressed={favorited} onClick={() => toggleSaved(preview.id, "favorites")}>
+                  <Bookmark size={18} fill={favorited ? "currentColor" : "none"} />
+                </button>
+                <DialogClose aria-label="关闭预览"><X size={18} /></DialogClose>
+              </header>
+              <DialogTitle aria-label={preview.title}>
+                {editingArt ? <input aria-label="模板名称" maxLength={40} value={customTitle} onChange={event => setCustomTitle(event.target.value)} /> : customTitle || preview.title}
+              </DialogTitle>
+              <p>{preview.description}</p>
+              <div className="art-tools">
+                <strong>创作提示词</strong>
+                <button type="button" onClick={() => setEditingArt(!editingArt)}>
+                  {editingArt ? <><Check size={16} />完成</> : <><Pencil size={16} />编辑</>}
+                </button>
+                <CopyPrompt key={preview.id + customPrompt} prompt={customPrompt} />
+              </div>
+              <div className="art-text" key={preview.id}>
+                {editingArt ? <textarea autoFocus aria-label="提示词内容" maxLength={4000} value={customPrompt} onChange={event => setCustomPrompt(event.target.value)} />
+                  : <p>{customPrompt || "点击编辑填写提示词"}</p>}
+              </div>
+              {error}
+              {canBrowse && <div className="art-strip" role="group" aria-label="作品缩略图">
+                {sequence.slice(stripStart, stripStart + 6).map((item, index) =>
+                  <button type="button" key={item.id} aria-label={`查看作品：${item.title}`} aria-pressed={item.id === preview.id}
+                    onClick={() => browse(stripStart + index - position)}>
+                    <img alt="" src={item.image} />
+                  </button>
+                )}
+                <span aria-live="polite">{position + 1}/{sequence.length}</span>
+              </div>}
+              <footer>
+                <button className="art-use" type="button" disabled={!customPrompt.trim()} onClick={() => useItem(preview, customPrompt)}>
+                  <Sparkles size={18} />做同款
+                </button>
+                <DropdownMenu.Root modal={false}>
+                  <DropdownMenu.Trigger aria-label="更多操作"><MoreHorizontal size={19} /></DropdownMenu.Trigger>
+                  <DropdownMenuContent className="home-menu" align="end" side="top" sideOffset={8}>
+                    <DropdownMenu.Item nativeButton render={<button type="button" />} onClick={() => saveCustomTemplate()}>
+                      <BookmarkPlus size={16} />另存模板
+                    </DropdownMenu.Item>
+                    {onQuickSend && <DropdownMenu.Item nativeButton render={<button type="button" />} disabled={quickSendDisabled || !customPrompt.trim()} onClick={() => useItem(preview, customPrompt, true)}>
+                      <SendHorizontal size={16} />直接发送
+                    </DropdownMenu.Item>}
+                  </DropdownMenuContent>
+                </DropdownMenu.Root>
+              </footer>
+            </div>
+          </> : <div className="inspiration-editor">
+            <header className="home-dialog-head">
+              <div><small>{preview.tag}</small><DialogTitle>{preview.title}</DialogTitle></div>
+              <DialogClose aria-label="关闭预览"><X size={18} /></DialogClose>
+            </header>
+            {form}
+          </div>}
         </DialogContent>}
       </Dialog>
     </section>

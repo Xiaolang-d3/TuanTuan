@@ -55,3 +55,10 @@ it.each(["recent", "favorites"])("根据 %s 优先展示偏好分类，同时首
   expect(ranked).toHaveLength(items.length);
   expect(ranked).toEqual(expect.arrayContaining(items));
 });
+
+it("同批图片按作品偏好排序，关闭个性化后恢复每日顺序", () => {
+  const covers = ["a", "b", "c"].map(id => ({ id, category: "视觉创作", image: id + ".webp" }));
+  const prefs = { ...defaults, favorites: ["c"], recent: ["b", "c"] };
+  expect(recommend(covers, prefs).map(item => item.id)).toEqual(["c", "b", "a"]);
+  expect(recommend(covers, { ...prefs, personalized: false })).toEqual(covers);
+});
