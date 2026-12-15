@@ -1397,6 +1397,52 @@ test("the creation homepage fills inspiration into the single workbench draft", 
   expect(writes).toEqual([]);
 });
 
+test("image mode follows the remix draft into chat and can be switched off", async ({ page }) => {
+  await mockSkillCenter(page);
+  await page.route("**/image-studio/options", route => route.fulfill({ json: {
+    default_profile_id: "art", models: [{ id: "art", name: "图片测试模型", sizes: [] }],
+  } }));
+  const requests: Array<{ skill: string | null; text: string }> = [];
+  await page.route("**/ag-ui", route => {
+    const { threadId, runId, messages, forwardedProps } = route.request().postDataJSON();
+    const content = messages.at(-1).content;
+    requests.push({ skill: forwardedProps.skillId, text: content });
+    const userMessage = { id: requests.length * 2, role: "user", content, created_at: "2026-09-22T08:00:00Z" };
+    const assistantMessage = { ...userMessage, id: userMessage.id + 1, role: "assistant", content: "已收到" };
+    const events = [{ type: "RUN_STARTED", threadId, runId }, { type: "STATE_SNAPSHOT", snapshot: { tuantuan: { status: "done", userMessage, assistantMessage } } }, { type: "RUN_FINISHED", threadId, runId }];
+    return route.fulfill({ contentType: "text/event-stream", body: events.map(event => "data: " + JSON.stringify(event) + "\n\n").join("") });
+  });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await page.goto("/#/home");
+  await button("更多灵感").click();
+  await button("预览提示词：寻宝人的行囊").hover();
+  await button("做同款：寻宝人的行囊").click();
+  const draft = page.getByLabel("工作台草稿", { exact: true });
+  await expect(draft).toHaveValue(/^为一款轻冒险游戏做一组 3D 道具展示/);
+  const prompt = await draft.inputValue();
+  await expect(button("图片生成")).toHaveCount(0);
+  await expect(button("发送")).toBeEnabled();
+  await expect(page.getByText("图片测试模型", { exact: true })).toHaveCount(0);
+  await expect(button("技能")).toHaveAttribute("data-selected", "true");
+  expect(requests).toEqual([]);
+  await button("发送").click();
+  await expect.poll(() => requests).toEqual([{ skill: "imagegen", text: prompt }]);
+  const input = page.getByRole("textbox", { name: "输入消息", exact: true });
+  await expect(page.getByText("图片生成", { exact: true })).toHaveCount(0);
+  await button("技能").click();
+  await expect(button("生图与改图")).toHaveAttribute("aria-pressed", "true");
+  await button("生图与改图").click();
+  await input.fill("整理一份清单");
+  await button("发送").click();
+  await expect.poll(() => requests[1]).toEqual({ skill: null, text: "整理一份清单" });
+  await expect(button("图片生成")).toHaveCount(0);
+  await button("技能").click();
+  await button("生图与改图").click();
+  await input.fill("清晨的港口");
+  await button("发送").click();
+  await expect.poll(() => requests[2]).toEqual({ skill: "imagegen", text: "清晨的港口" });
+});
+
 test("home voice input edits the workbench draft and finishes before sending", async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: async () => {

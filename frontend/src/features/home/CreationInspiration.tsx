@@ -58,8 +58,8 @@ type CreationInspirationProps = {
   accountKey?: string;
   hasDraft: boolean;
   getCurrentDraft: () => string;
-  onChoose: (prompt: string, title: string, onUsed: () => void) => void;
-  onQuickSend?: (prompt: string) => void;
+  onChoose: (prompt: string, title: string, onUsed: () => void, image: boolean) => void;
+  onQuickSend?: (prompt: string, image: boolean) => void;
   quickSendDisabled?: boolean;
 };
 
@@ -190,8 +190,8 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
     // 草稿确认可能晚于收藏或清空历史，按确认时的最新偏好写入。
     const remember = () => updatePreferences(recordUse(latest.current, item.id));
     setPreview(null);
-    if (!send) return onChoose(prompt, item.title, remember);
-    onQuickSend?.(prompt);
+    if (!send) return onChoose(prompt, item.title, remember, !!item.image);
+    onQuickSend?.(prompt, !!item.image);
     remember();
   }
 

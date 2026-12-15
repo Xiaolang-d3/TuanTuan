@@ -113,7 +113,7 @@ export type AgentRunResult = {
 
 export type ChatImageProposal = Readonly<{ request_id: string; prompt: string }>;
 export type ChatImageProposalServices = {
-  api: Pick<ImageStudioApi, "task">;
+  api: Pick<ImageStudioApi, "task"> & Partial<Pick<ImageStudioApi, "options">>;
   onOpenHistory: () => void;
 };
 

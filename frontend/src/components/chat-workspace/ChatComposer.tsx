@@ -8,7 +8,7 @@ import { DocumentAttachmentButton } from "../../features/chat/DocumentAttachment
 import { AnswerContextPanel } from "./AnswerContextPanel";
 import { ChatContextChips } from "../../features/chat/MessagePresentation";
 import type { ChatAttachment, ChatWorkspaceProps, WebSearchOptions } from "../../features/chat/types";
-import { SkillPicker } from "../../features/extensions/SkillPicker";
+import { SkillPicker, useImageMode } from "../../features/extensions/SkillPicker";
 import { ComposerResources } from "../ComposerResources";
 import { PromptComposer } from "../PromptComposer";
 import { ActionButton } from "../ui/ActionButton";
@@ -50,7 +50,7 @@ const WELCOME_STARTERS = [
 type QueuedPrompt = { text: string; web: boolean; options?: WebSearchOptions };
 
 type ChatComposerProps = Pick<ChatWorkspaceProps,
-  "onSend" | "onAttachmentInvalid" | "revisions" | "libraryReferences" | "loadReference" | "otherConversations" | "contextOptions" | "onContextChange" | "onPreviewContext" | "onStartFromSummary" | "messages" | "sendError" | "latestAgent" | "onLoadMemory" | "additionalServiceModels" | "attachmentBusy" | "chatBusy" | "chatInputRef" | "currentConversationId"
+  "imageProposals" | "onSend" | "onAttachmentInvalid" | "revisions" | "libraryReferences" | "loadReference" | "otherConversations" | "contextOptions" | "onContextChange" | "onPreviewContext" | "onStartFromSummary" | "messages" | "sendError" | "latestAgent" | "onLoadMemory" | "additionalServiceModels" | "attachmentBusy" | "chatBusy" | "chatInputRef" | "currentConversationId"
   | "currentModelName" | "defaultModelName" | "density" | "modelConfigured" | "modelProfiles" | "modelProfileUnavailable"
   | "recentModels" | "modelSelectionBusy" | "modelSettings" | "modelUnavailable" | "onComposerDraftConsumed" | "onDiscoverServiceModels"
   | "onDraftFilesChange" | "onModelProfileChange" | "onOpenLibrary" | "onOpenModelSettings" | "onSelectSkill"
@@ -163,10 +163,14 @@ export function ChatComposer(props: ChatComposerProps) {
   const pptProblem = pptAttachmentProblem
     || (quickMode && [...composerText.trim()].length > 16_000 ? "主题或粘贴内容最多 16,000 字，请精简后发送。" : "");
   const quickDisabled = quickBaseDisabled || Boolean(pptProblem) || (!composerText.trim() && !props.pendingAttachments.length);
+  const imageMode = useImageMode({
+    selectedSkillId: quickMode ? null : props.selectedSkillId,
+    imageOptions: props.imageProposals?.api.options,
+  });
   const normalSendDisabled = threadDisabled
     || sendBlocked
     || Boolean(props.modelSelectionBusy)
-    || Boolean(props.modelProfileUnavailable)
+    || imageMode.blocked || (!imageMode.active && Boolean(props.modelProfileUnavailable))
     || !composerText.trim();
 
   const sendTitle = hasDraftFiles ? "请先上传或移除草稿附件"
@@ -175,7 +179,7 @@ export function ChatComposer(props: ChatComposerProps) {
     : uploads.some(job => job.error) ? "请先处理失败的附件"
     : props.attachmentBusy || uploading ? "资料处理完成后即可发送"
     : props.modelSelectionBusy ? "模型选择保存后即可发送"
-    : props.modelProfileUnavailable ? "当前模型已停用，请切换模型"
+    : !imageMode.active && props.modelProfileUnavailable ? "当前模型已停用，请切换模型"
     : quickMode ? (quickBusy ? "正在提交 PPT" : pptProblem || quickStatus?.reason || "生成 PPT")
     : composerText.trim() ? "发送消息" : "找不到发送的内容";
 
@@ -407,7 +411,7 @@ export function ChatComposer(props: ChatComposerProps) {
         inputRef={props.chatInputRef}
         ariaLabel="输入消息"
         hintId="composer-input-hint"
-        placeholder={quickMode ? "例如：智能体架构设计讲解" : props.hasClarification ? "回答上面的问题，或直接说下一件…" : "说说你想做什么，或描述想要的画面…"}
+        placeholder={imageMode.active ? "描述要生成的画面，或上传参考图并说明修改要求…" : quickMode ? "例如：智能体架构设计讲解" : props.hasClarification ? "回答上面的问题，或直接说下一件…" : "说说你想做什么，或描述想要的画面…"}
         slashEnabled={!quickMode && !props.chatBusy}
         fileInputRef={attachmentInputRef}
         fileAccept={quickMode ? DOCUMENT_ATTACHMENT_ACCEPT : CHAT_ATTACHMENT_ACCEPT}
@@ -450,7 +454,7 @@ export function ChatComposer(props: ChatComposerProps) {
                 aria-label={expanded ? "收起编辑器" : "展开编辑器"} onClick={() => { setExpanded(!expanded); props.chatInputRef.current?.focus(); }}>
                 {expanded ? <Shrink size={16} /> : <Expand size={16} />}
               </button>}
-              {props.chatBusy && !quickMode && composerText.trim() && <button type="button" className="queue-send"
+              {props.chatBusy && !quickMode && !imageMode.active && composerText.trim() && <button type="button" className="queue-send"
                 disabled={!!props.pendingAttachments.length || sendBlocked}
                 title="本轮完成后发送这条文字" aria-label="加入发送队列" onClick={() => {
                   setQueue(items => [...items, { text: composerText, web: webSearchActive, options: props.webSearchOptions }]);
@@ -468,7 +472,7 @@ export function ChatComposer(props: ChatComposerProps) {
                   onStartFromSummary={props.onStartFromSummary}
                   messages={props.messages} contextOptions={props.contextOptions} onContextChange={props.onContextChange} />}
         </>}
-        modelPicker={modelPicker}
+        modelPicker={!imageMode.active && modelPicker}
         voice={{
           listening: voiceListening,
           disabled: props.chatBusy,
@@ -496,7 +500,7 @@ export function ChatComposer(props: ChatComposerProps) {
         keepHintVisible={!props.chatBusy && !props.hasMessages && props.density !== "dock"}
         footerTools={
           <>
-            <SkillPicker selectedSkillId={props.selectedSkillId} onSelectSkill={props.onSelectSkill} />
+            <SkillPicker disabled={quickMode || props.chatBusy} selectedSkillId={props.selectedSkillId} onSelectSkill={props.onSelectSkill} />
             <a className="composer-tool composer-connections-tool" href="#/settings/extensions" aria-label="外部连接" title="管理插件与 MCP 外部连接">
               <Plug size={16} aria-hidden="true" /><span>外部连接</span>
             </a>
@@ -526,6 +530,7 @@ export function ChatComposer(props: ChatComposerProps) {
         }
       >
         <ChatContextChips context={props.sessionContext} />
+        {imageMode.issue}
       </PromptComposer>
       {props.attachmentPreview}
     </div>

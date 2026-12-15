@@ -182,6 +182,7 @@ export function useHomeCreation({
   function openNewChatDraft(content: string, notice: string, skillId?: string, files?: File[], handoff?: Pick<ConversationHandoff, "autoSend" | "webSearch" | "webSearchOptions" | "fromHome" | "modelProfileId" | "onOpened">) {
     return openHomeConversation(signal => fetchJson<Conversation>("/conversations", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: "新对话",
+        ...(skillId === "imagegen" ? { kernel: "tuantuan" } : {}),
         ...(handoff?.modelProfileId !== undefined ? { model_profile_id: handoff.modelProfileId } : {}),
       }), signal,
     }), content, notice, { skillId, files, ...handoff });
@@ -191,7 +192,7 @@ export function useHomeCreation({
    * 工作台发送：对话与生图共用同一入口，统一进入新对话，由团团判断是否生成图片。
    * @param content 输入框内容。
    */
-  function openCreationWorkspace(content: string) {
+  function openCreationWorkspace(content: string, skillOverride?: string | null) {
     if (!databaseReady) return;
     draftStore.flush();
     // 有附件时仍需在对话中上传后再发送；纯文字直接发送，避免二次确认。
@@ -199,12 +200,12 @@ export function useHomeCreation({
     if (sendNow) void import("@ag-ui/client").catch(() => {});
     const notice = sendNow ? "" : activeHomeFiles.length ? "对话草稿已准备，编辑后发送" : "已新建对话";
     const snapshot = draftStore.getSnapshot();
-    const chosenSkillId = snapshot.skillId;
+    const chosenSkillId = skillOverride === undefined ? snapshot.skillId : skillOverride;
     const webSearch = webSearchAvailable && snapshot.webSearch;
     void openNewChatDraft(content, notice, chosenSkillId ?? undefined, activeHomeFiles, {
       autoSend: sendNow,
       fromHome: true,
-      modelProfileId: snapshot.modelProfileId ?? undefined,
+      modelProfileId: chosenSkillId === "imagegen" ? undefined : snapshot.modelProfileId ?? undefined,
       webSearch,
       webSearchOptions: snapshot.webSearchOptions && { ...snapshot.webSearchOptions, enabled: webSearch },
       onOpened: () => {
