@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render as renderComponent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as renderComponent, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthGate, type AuthUser } from "./AuthGate";
@@ -534,7 +534,9 @@ describe("AuthGate", () => {
     expect(screen.queryByLabelText("保持登录")).not.toBeInTheDocument();
     expect(screen.getByText("账户、资料和对话只保存在这台设备上，不是云端账号。")).toBeInTheDocument();
     expect(screen.getByRole("main")).toHaveClass("auth-gate");
-    expect(screen.getByRole("heading", { name: "TuanTuan" })).toBeInTheDocument();
+    const brand = screen.getByRole("heading", { name: "TuanTuan" });
+    expect(within(brand).getByRole("img", { name: "TuanTuan" })).toBeVisible();
+    expect(within(screen.getByText("欢迎回到")).getByRole("img", { name: "TuanTuan" })).toBeVisible();
     expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
     expect(screen.queryByText(/沉淀到你的本地知识库/)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "关于 团团" })).not.toBeInTheDocument();
@@ -1279,7 +1281,8 @@ describe("AuthGate upgrade flows", () => {
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", { name: "创建账号" }));
 
-    expect(await screen.findByRole("heading", { name: "欢迎加入 TuanTuan" })).toBeInTheDocument();
+    const welcome = await screen.findByRole("heading", { name: "欢迎加入 TuanTuan" });
+    expect(within(welcome).getByRole("img", { name: "TuanTuan" })).toBeVisible();
     fireEvent.change(screen.getByLabelText("昵称"), { target: { value: "新同学" } });
     fireEvent.click(screen.getByRole("button", { name: "完成并开始" }));
     expect(await screen.findByText("cookie:reg-session:新同学")).toBeInTheDocument();

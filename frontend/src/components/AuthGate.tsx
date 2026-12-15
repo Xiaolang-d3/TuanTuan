@@ -7,6 +7,7 @@ import { AuthUser, UpdateSession, validateAuthUser, validateSession } from "../f
 import { useAuthSession } from "../features/auth/useAuthSession";
 import { beginQq, canUseQq, clearQqReturn, finishQq, readQqReturn } from "../features/auth/qq";
 import { privacyPolicyHash, publicFeedbackUrl } from "../routing";
+import { BrandWordmark } from "./BrandWordmark";
 import { AccountOnboardingModal } from "./AccountOnboardingModal";
 import { AuthEmailInput } from "./AuthEmailInput";
 import { AuthFlowScene } from "./AuthFlowScene";
@@ -906,7 +907,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
     <AuthGateShell>
       <div className="auth-layout">
         <div className="auth-welcome">
-          <p className="auth-welcome-title">欢迎回到 <strong lang="en">TuanTuan</strong></p>
+          <p className="auth-welcome-title">欢迎回到 <strong lang="en"><BrandWordmark /></strong></p>
           <p className="auth-welcome-copy">让创造与灵感，自然流动</p>
         </div>
         <div className="auth-shell">
@@ -1442,7 +1443,7 @@ function AuthGateShell({ status = false, children }: { status?: boolean; childre
               <path d="M28 12C21 4 13 3 7 8C-4 18 7 29 17 23L36 7C46-1 56 8 52 17C48 26 39 26 31 19"
                 fill="none" stroke="url(#auth-brand-gradient)" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            TuanTuan
+            <BrandWordmark />
           </h1>
         </div>
         <nav className="auth-public-nav" aria-label="公共导航">

@@ -667,7 +667,7 @@ export function App({
   const topbarSection = topbarTitle ? topbarSectionForPage(appRoute.section, topbarTitle) : undefined;
 
   useEffect(() => {
-    document.title = `${documentPageTitle}｜团团`;
+    document.title = `${documentPageTitle}｜TuanTuan`;
   }, [documentPageTitle]);
 
   const openTasks = databaseReady ? () => setTaskCenter({ scope: creationScope, view: "tasks" }) : undefined;
