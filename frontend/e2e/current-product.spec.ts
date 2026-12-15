@@ -1621,6 +1621,31 @@ test("home keeps draft files and uploads only on request", async ({ page }, test
   expect(writes).toEqual(["/conversations", "/attachments", "/attachments", "/attachments/draft-note/parse"]);
 });
 
+test("home recommendations fill complete rows as the viewport changes", async ({ page }) => {
+  await page.setViewportSize({ width: 1239, height: 900 });
+  await page.goto("/#/home");
+  const cards = page.locator(".creation-inspiration article");
+  await expect(cards).toHaveCount(6);
+  const first = await cards.first().getAttribute("data-work");
+  for (const [width, height, count] of [[1239, 1100, 9], [1239, 1261, 12], [375, 1261, 8], [1239, 900, 6]]) {
+    await page.setViewportSize({ width, height });
+    await expect(cards).toHaveCount(count);
+    await expect(cards.first()).toHaveAttribute("data-work", first!);
+    expect(await cards.last().evaluate(card => card.getBoundingClientRect().bottom)).toBeLessThanOrEqual(height);
+  }
+
+  await page.setViewportSize({ width: 375, height: 1261 });
+  await expect(cards).toHaveCount(8);
+  const before = await cards.evaluateAll(items => items.map(item => item.getAttribute("data-work")));
+  await page.getByRole("button", { name: "换一换" }).press("Enter");
+  const after = await cards.evaluateAll(items => items.map(item => item.getAttribute("data-work")));
+  expect(new Set([...before, ...after]).size).toBe(16);
+  await cards.last().getByRole("button", { name: /^预览提示词：/ }).press("Enter");
+  await expect(page.getByRole("dialog").getByText("8/8", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
 test("home and library use current sources and stay usable on narrow screens", async ({ page }) => {
   for (const width of [375, 960, 1280, 1440]) {
     await page.setViewportSize({ width, height: 900 });
