@@ -338,6 +338,7 @@ export type ChatWorkspaceProps = ResultServices & {
   draftFiles?: File[];
   onDraftFilesChange?: (conversationId: number, files: File[]) => void;
   composerDrafts?: Map<number, string>;
+  draftConversationIds?: ReadonlySet<number>;
   onComposerDraftConsumed?: () => void;
   conversations: Conversation[];
   conversationRunStatuses?: Record<number, "running" | "unread">;
@@ -350,7 +351,10 @@ export type ChatWorkspaceProps = ResultServices & {
   chatInputRef: RefObject<HTMLTextAreaElement | null>;
   onLoadMore: () => void;
   onLoadAllHistory?: () => Promise<unknown> | void;
-  onSelectConversation: (conversationId: number) => void;
+  onSelectConversation: (conversationId: number, targetMessageId?: number | null) => void;
+  onPrefetchConversation?: (conversationId: number) => void;
+  revealMessageId?: number | null;
+  onRevealedMessage?: () => void;
   onCreateConversation: () => void;
   onEnsurePresentationConversation?: () => Promise<number>;
   onRenameConversation: (conversation: Conversation) => void;

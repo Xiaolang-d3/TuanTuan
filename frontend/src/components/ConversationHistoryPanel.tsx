@@ -99,21 +99,37 @@ function FolderHeading({ label, folder, renaming, onStartRename, onRename, onRem
   return <h3><span className="conversation-folder-heading">{folder.name}{onRename ? <button type="button" aria-label={`重命名文件夹 ${folder.name}`} onClick={() => onStartRename(folder.id)}>重命名</button> : null}{onRemove ? <button type="button" aria-label={`删除文件夹 ${folder.name}`} onClick={() => onRemove(folder.id)}>删除</button> : null}</span></h3>;
 }
 
-function conversationSubtitle(conversation: Conversation, now = new Date(), runStatus?: "running" | "unread"): string {
+function conversationSubtitle(conversation: Conversation, now = new Date(), runStatus?: "running" | "unread", hasDraft = false): string {
   if (runStatus === "running") return "生成中…";
   if (runStatus === "unread") return "有新回复";
+  if (hasDraft) return "草稿";
   if (conversation.status === "archived") return "已归档";
   return formatConversationTime(conversation.last_message_at || conversation.updated_at, now);
+}
+
+function renderHighlightedSnippet(snippet: string, needle: string) {
+  if (!needle) return snippet;
+  const idx = snippet.toLocaleLowerCase().indexOf(needle.toLocaleLowerCase());
+  if (idx < 0) return snippet;
+  return (
+    <>
+      {snippet.slice(0, idx)}
+      <mark>{snippet.slice(idx, idx + needle.length)}</mark>
+      {snippet.slice(idx + needle.length)}
+    </>
+  );
 }
 
 type Props = {
   conversations: Conversation[];
   runStatuses?: Record<number, "running" | "unread">;
+  draftConversationIds?: ReadonlySet<number>;
   currentConversationId: number | null;
   busy: boolean;
   open?: boolean;
   onClose?: () => void;
-  onSelect: (conversationId: number) => void;
+  onSelect: (conversationId: number, targetMessageId?: number | null) => void;
+  onPrefetch?: (conversationId: number) => void;
   onCreate: () => void;
   onRename: (conversation: Conversation) => void;
   onArchive: (conversation: Conversation) => void;
@@ -153,11 +169,13 @@ export const ConversationHistoryPanel = memo(
 function ConversationHistoryPanelBody({
   conversations,
   runStatuses,
+  draftConversationIds,
   currentConversationId,
   busy,
   open = false,
   onClose,
   onSelect,
+  onPrefetch,
   onCreate,
   onRename,
   onArchive,
@@ -188,6 +206,24 @@ function ConversationHistoryPanelBody({
   const lastQuery = useRef("");
   const seenIds = useRef(new Set<number>());
   const returnFocus = useRef<HTMLElement | null>(null);
+  const prefetchTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => {
+    if (prefetchTimer.current !== undefined) window.clearTimeout(prefetchTimer.current);
+  }, []);
+  function cancelPrefetch() {
+    if (prefetchTimer.current !== undefined) {
+      window.clearTimeout(prefetchTimer.current);
+      prefetchTimer.current = undefined;
+    }
+  }
+  function schedulePrefetch(conversationId: number) {
+    if (!onPrefetch || conversationId === currentConversationId) return;
+    cancelPrefetch();
+    prefetchTimer.current = window.setTimeout(() => {
+      prefetchTimer.current = undefined;
+      onPrefetch(conversationId);
+    }, 120);
+  }
   const [measuredOverlay, setMeasuredOverlay] = useState(false);
   const modal = open && (overlay ?? measuredOverlay);
 
@@ -415,11 +451,33 @@ function ConversationHistoryPanelBody({
             />
             {group.items.map((conversation) => {
               const runStatus = runStatuses?.[conversation.id];
+              const hasDraft = Boolean(draftConversationIds?.has(conversation.id) && conversation.id !== currentConversationId);
+              const snippet = searching ? conversation.match_snippet : undefined;
+              const targetMessageId = searching ? conversation.match_message_id : undefined;
               return (
-              <div className={`conversation-history-item ${conversation.id === currentConversationId ? "active" : ""} ${conversation.status}`} data-run-status={runStatus} key={conversation.id}>
-                <button className="conversation-history-select" title={conversation.title} aria-current={conversation.id === currentConversationId ? "page" : undefined} type="button" onClick={() => { onSelect(conversation.id); closeDrawer(); setOpenMenuId(null); }}>
+              <div className={`conversation-history-item ${conversation.id === currentConversationId ? "active" : ""} ${conversation.status}`} data-run-status={runStatus} data-has-draft={hasDraft ? "true" : undefined} key={conversation.id}>
+                <button
+                  className="conversation-history-select"
+                  title={conversation.title}
+                  aria-current={conversation.id === currentConversationId ? "page" : undefined}
+                  type="button"
+                  onMouseEnter={() => schedulePrefetch(conversation.id)}
+                  onMouseLeave={cancelPrefetch}
+                  onFocus={() => schedulePrefetch(conversation.id)}
+                  onClick={() => {
+                    cancelPrefetch();
+                    if (targetMessageId) onSelect(conversation.id, targetMessageId);
+                    else onSelect(conversation.id);
+                    closeDrawer();
+                    setOpenMenuId(null);
+                  }}
+                >
                   <MessageCircle size={14} />
-                  <span><strong>{conversation.title}</strong><small>{conversationSubtitle(conversation, renderNow, runStatuses?.[conversation.id])}</small></span>
+                  <span>
+                    <strong>{conversation.title}</strong>
+                    {snippet ? <span className="conversation-history-snippet">{renderHighlightedSnippet(snippet, query.trim())}</span> : null}
+                    <small>{conversationSubtitle(conversation, renderNow, runStatus, hasDraft)}</small>
+                  </span>
                 </button>
                 <div className="conversation-history-actions">
                   <DropdownMenu.Root

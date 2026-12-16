@@ -13,6 +13,7 @@ import type { AgentCapabilities } from "../../types";
 import type { RefObject } from "react";
 import { createAssistantStream } from "./assistantStream";
 import { createChatRunStore, createConversationRunEntry } from "./chatRunStore";
+import { createConversationMessageCache, type ChatMessagesPage } from "./conversationMessageCache";
 import { streamRunEvents, trackSseResponseSeq } from "./runEventsStream";
 
 function mergeAgentEvent(
@@ -41,13 +42,6 @@ function mergeAgentEvent(
 
 
 const CHAT_HISTORY_PAGE_SIZE = 40;
-
-type ChatMessagesPage = {
-  messages: ChatMessage[];
-  has_more: boolean;
-  next_before_id: number | null;
-  remaining_count: number;
-};
 
 function normalizeMessagesPage(response: ChatMessage[] | ChatMessagesPage): ChatMessagesPage {
   return Array.isArray(response)
@@ -82,6 +76,10 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
   const loadingOlderRef = useRef(false);
 
   const store = useRef(createChatRunStore()).current;
+  const messageCache = useRef(createConversationMessageCache(10)).current;
+  useEffect(() => {
+    messageCache.clear();
+  }, [apiBase, accessToken, contextScope, messageCache]);
   const conversationRunStatuses = useSyncExternalStore(store.subscribe, store.getStatuses, store.getStatuses);
   const [manualBusy, setManualBusy] = useState(false);
   const chatBusy = manualBusy || (currentConversationId !== null && conversationRunStatuses[currentConversationId] === "running");
@@ -329,6 +327,7 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
               setRetryChatDraft(null);
             }
             store.finishRun(conversationId, entry, !isViewing());
+            messageCache.invalidate(conversationId);
             void Promise.all([refreshConversationsRef.current()]).catch(() => undefined);
             return;
           }
@@ -363,12 +362,25 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
     const initialLive = !live ? store.getRun(conversationId) : undefined;
     const current = () => revision === refreshRevision.current && conversationId === currentConversationIdRef.current
       && (!shouldApply || shouldApply());
+    const cached = !live && !recovery.current ? messageCache.get(conversationId) : null;
+    if (cached) {
+      setHistoryCursor({ beforeId: cached.has_more ? cached.next_before_id : null, remainingCount: cached.remaining_count });
+      setChatMessages(
+        initialLive?.status === "running"
+          ? mergeLiveEntryMessages(cached.messages, initialLive)
+          : cached.messages
+      );
+    }
     const readRun = () => fetchJson<{ run: DurableAgentRunSummary | null }>(`/agent/runs/current?conversation_id=${conversationId}`);
-    const readMessages = async () => normalizeMessagesPage(
-      await fetchJson<ChatMessage[] | ChatMessagesPage>(
-        `/chat/messages?conversation_id=${conversationId}&paged=1&limit=${CHAT_HISTORY_PAGE_SIZE}`
-      )
-    );
+    const readMessages = async () => {
+      const page = normalizeMessagesPage(
+        await fetchJson<ChatMessage[] | ChatMessagesPage>(
+          `/chat/messages?conversation_id=${conversationId}&paged=1&limit=${CHAT_HISTORY_PAGE_SIZE}`
+        )
+      );
+      messageCache.set(conversationId, page);
+      return page;
+    };
     // 断流后先核对原任务。运行期间只读状态，避免反复下载整段历史。
     const [response, history] = await Promise.all([readRun(), pending ? undefined : readMessages()]);
     if (!current()) return history?.messages;
@@ -445,7 +457,46 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
     }
     setRetryChatDraft(previous => previous?.reason === "interrupted" ? null : previous);
     return messages;
-  }, [attachLiveRunEvents, currentConversationId, currentConversationIdRef, fetchJson]);
+  }, [attachLiveRunEvents, currentConversationId, currentConversationIdRef, fetchJson, messageCache]);
+
+  const prefetchConversation = useCallback((conversationId: number) => {
+    if (!conversationId || conversationId === currentConversationIdRef.current || store.getRun(conversationId)?.status === "running") return;
+    void messageCache.prefetch(conversationId, async () => normalizeMessagesPage(
+      await fetchJson<ChatMessage[] | ChatMessagesPage>(
+        `/chat/messages?conversation_id=${conversationId}&paged=1&limit=${CHAT_HISTORY_PAGE_SIZE}`
+      )
+    ));
+  }, [currentConversationIdRef, fetchJson, messageCache, store]);
+
+  const loadMessagesAround = useCallback(async (conversationId: number, messageId: number, shouldApply?: () => boolean) => {
+    if (!conversationId) return [];
+    const revision = ++refreshRevision.current;
+    const isCurrent = () => revision === refreshRevision.current && conversationId === currentConversationIdRef.current
+      && (!shouldApply || shouldApply());
+    const [runRes, page] = await Promise.all([
+      fetchJson<{ run: DurableAgentRunSummary | null }>(`/agent/runs/current?conversation_id=${conversationId}`),
+      fetchJson<ChatMessage[] | ChatMessagesPage>(
+        `/chat/messages?conversation_id=${conversationId}&paged=1&limit=${CHAT_HISTORY_PAGE_SIZE}&around_id=${messageId}`
+      ).then(normalizeMessagesPage),
+    ]);
+    if (!isCurrent()) return page.messages;
+    setHistoryCursor({ beforeId: page.has_more ? page.next_before_id : null, remainingCount: page.remaining_count });
+    const activeEntry = store.getRun(conversationId);
+    if (activeEntry?.status === "running") {
+      activeEntry.flushPendingDeltas(true);
+      setChatMessages(mergeLiveEntryMessages(page.messages, activeEntry));
+      return page.messages;
+    }
+    setChatMessages(page.messages);
+    const run = runRes.run;
+    if (run && run.status !== "cancelled" && !run.cancel_requested && (run.status === "running" || run.status === "queued")) {
+      recovery.current = { runId: run.run_id };
+      setTracking(run.run_id);
+      setSendError("原任务仍在运行，正在同步状态。");
+      void attachLiveRunEvents(conversationId, run, page.messages);
+    }
+    return page.messages;
+  }, [attachLiveRunEvents, currentConversationIdRef, fetchJson, store]);
 
   const syncRun = useCallback(async () => {
     const pending = recovery.current;
@@ -756,6 +807,7 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
         });
       }
       store.finishRun(conversationId, entry, !isViewing());
+      messageCache.invalidate(conversationId);
       if (chatAgentRef.current === agent) chatAgentRef.current = null;
     };
 
@@ -1073,6 +1125,7 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
       `/chat/messages/${userMessageId}/tail?conversation_id=${currentConversationId}`,
       { method: "DELETE" }
     );
+    messageCache.invalidate(currentConversationId);
     await Promise.all([
       refreshChat(currentConversationId),
       refreshConversations(),
@@ -1084,12 +1137,13 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
     setErrorMessageRef.current("");
     try {
       await fetchJson(`/chat/messages/${userMessageId}/turn?conversation_id=${currentConversationId}`, { method: "DELETE" });
+      messageCache.invalidate(currentConversationId);
       await Promise.all([refreshChat(currentConversationId), refreshConversationsRef.current()]);
       setNoticeMessageRef.current("已删除这轮问答");
     } catch (error) {
       setErrorMessageRef.current(error instanceof Error ? error.message : "删除这轮问答失败");
     }
-  }, [currentConversationId, fetchJson, refreshChat]);
+  }, [currentConversationId, fetchJson, messageCache, refreshChat]);
 
   async function replaceChatMessage(userMessageId: number, content?: string) {
     const sourceMessage = chatMessages.find((message) => message.id === userMessageId && message.role === "user");
@@ -1113,6 +1167,7 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
     setErrorMessage("");
     try {
       await fetchJson(`/agent/tasks/current/cancel?conversation_id=${currentConversationId}`, { method: "POST" });
+      if (currentConversationId) messageCache.invalidate(currentConversationId);
       await Promise.all([refreshChat(), refreshConversations()]);
       setNoticeMessage("任务已结束");
     } catch (error) {
@@ -1125,5 +1180,5 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
     store.abortAll();
   }, [store]);
   const retryCompact = (question: ChatMessage, assistantId: number) => retryAttachment(question, assistantId, true);
-  return { contextPreferences, contextOptions, onContextChange, retryCompact, chatMessages, setChatMessages, olderMessageCount: historyCursor.remainingCount, loadOlderMessages, loadAllOlderMessages, chatBusy, setChatBusy: setManualBusy, conversationRunStatuses, modelUnavailable, setModelUnavailable, sendError, setSendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, setTaskCancelBusy, chatAttachmentBusy, setChatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, retryAttachment, stopChatGeneration, rewindChatToUserMessage, editChatMessage, regenerateChatMessage, deleteChatTurn, cancelCurrentTask };
+  return { contextPreferences, contextOptions, onContextChange, retryCompact, chatMessages, setChatMessages, olderMessageCount: historyCursor.remainingCount, loadOlderMessages, loadAllOlderMessages, loadMessagesAround, prefetchConversation, chatBusy, setChatBusy: setManualBusy, conversationRunStatuses, modelUnavailable, setModelUnavailable, sendError, setSendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, setTaskCancelBusy, chatAttachmentBusy, setChatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, retryAttachment, stopChatGeneration, rewindChatToUserMessage, editChatMessage, regenerateChatMessage, deleteChatTurn, cancelCurrentTask };
 }

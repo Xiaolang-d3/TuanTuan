@@ -226,6 +226,8 @@ function renderChat(messages: ChatMessage[] = [message], extras: {
   onPersistComposerDrafts?: () => void;
   onDeleteTurn?: ChatWorkspaceProps["onDeleteTurn"];
   onExportConversation?: () => void;
+  revealMessageId?: number | null;
+  onRevealedMessage?: () => void;
   quickPpt?: boolean;
   conversations?: ChatWorkspaceProps["conversations"];
 } = {}) {
@@ -288,7 +290,9 @@ function renderChat(messages: ChatMessage[] = [message], extras: {
     composerDrafts: extras.composerDrafts,
     onPersistComposerDrafts: extras.onPersistComposerDrafts,
     onDeleteTurn: extras.onDeleteTurn,
-    onExportConversation: extras.onExportConversation
+    onExportConversation: extras.onExportConversation,
+    revealMessageId: extras.revealMessageId,
+    onRevealedMessage: extras.onRevealedMessage,
   };
   const view = render(extras.quickPpt ? <ExtensionPreviewProvider apiBase="/api" accessToken="ppt-test-session"><ChatWorkspace {...props} selectedSkillId="ppt-master" /></ExtensionPreviewProvider> : <ChatWorkspace {...props} />);
   return { ...props, view };
@@ -3118,4 +3122,41 @@ it("切换对话不会将待发文字带入新会话，切回原对话后保留�
   chat.view.rerender(<ChatWorkspace {...chat} currentConversationId={1} chatBusy={false}
     messages={[message]} />);
   await waitFor(() => expect(chat.onSend).toHaveBeenCalledWith("原会话排队问题", [], [], false));
+});
+
+it("在停止输入 300ms 后自动持久化当前会话草稿", () => {
+  vi.useFakeTimers();
+  try {
+    const drafts = new Map<number, string>();
+    const onPersistComposerDrafts = vi.fn();
+    renderChat([message], { composerDrafts: drafts, onPersistComposerDrafts });
+    fireEvent.change(screen.getByRole("textbox", { name: "输入消息" }), { target: { value: "防抖自动保存" } });
+    expect(onPersistComposerDrafts).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(300);
+    expect(drafts.get(conversation.id)).toBe("防抖自动保存");
+    expect(onPersistComposerDrafts).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("命中 revealMessageId 时高亮目标消息并触发回调", () => {
+  vi.useFakeTimers();
+  const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+    cb(0);
+    return 1;
+  });
+  try {
+    const target: ChatMessage = { id: 99, role: "assistant", content: "匹配的历史答案", created_at: "2026-10-10T00:00:05Z" };
+    const onRevealedMessage = vi.fn();
+    renderChat([message, target], { revealMessageId: 99, onRevealedMessage });
+    expect(onRevealedMessage).toHaveBeenCalledTimes(1);
+    const row = document.querySelector<HTMLElement>('[data-message-id="99"]');
+    expect(row?.classList.contains("is-search-target")).toBe(true);
+    vi.advanceTimersByTime(2400);
+    expect(row?.classList.contains("is-search-target")).toBe(false);
+  } finally {
+    raf.mockRestore();
+    vi.useRealTimers();
+  }
 });

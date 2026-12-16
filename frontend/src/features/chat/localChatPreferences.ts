@@ -1,4 +1,4 @@
-import { readStorageItem } from "../../storage";
+import { readStorageItem, removeStorageItem, writeStorageItem } from "../../storage";
 export function readStringMap(storageKey: string): Map<number, string> {
   try {
     const raw = readStorageItem(storageKey);
@@ -15,12 +15,22 @@ export function readStringMap(storageKey: string): Map<number, string> {
   }
 }
 
+const MAX_DRAFT_ENTRIES = 50;
+const MAX_DRAFT_LENGTH = 20_000;
+
 export function writeStringMap(storageKey: string, values: Map<number, string>) {
-  const payload: Record<string, string> = {};
-  for (const [id, text] of values) {
-    if (text) payload[String(id)] = text;
+  const entries = Array.from(values.entries())
+    .filter(([id, text]) => Number.isInteger(id) && id > 0 && text.length > 0)
+    .slice(-MAX_DRAFT_ENTRIES);
+  if (!entries.length) {
+    removeStorageItem(storageKey);
+    return;
   }
-  window.localStorage.setItem(storageKey, JSON.stringify(payload));
+  const payload: Record<string, string> = {};
+  for (const [id, text] of entries) {
+    payload[String(id)] = text.slice(0, MAX_DRAFT_LENGTH);
+  }
+  writeStorageItem(storageKey, JSON.stringify(payload));
 }
 
 export function readIdList(storageKey: string): number[] {

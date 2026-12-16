@@ -98,11 +98,12 @@ def list_chat_messages(
     conversation_id: int | None = None,
     limit: Annotated[int | None, Query(ge=1, le=200)] = None,
     before_id: Annotated[int | None, Query(ge=1)] = None,
+    around_id: Annotated[int | None, Query(ge=1)] = None,
     paged: bool = False,
 ) -> list[dict[str, Any]] | dict[str, Any]:
     resolved_id = conversation_id or _default_conversation_id()
     require_conversation(resolved_id)
-    if not paged and limit is None and before_id is None:
+    if not paged and limit is None and before_id is None and around_id is None:
         with connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY id ASC",
@@ -112,29 +113,51 @@ def list_chat_messages(
 
     page_limit = limit or 40
     with connect() as conn:
-        if before_id is not None:
-            rows = conn.execute(
-                "SELECT * FROM chat_messages WHERE conversation_id = ? AND id < ? ORDER BY id DESC LIMIT ?",
-                (resolved_id, before_id, page_limit + 1),
+        if around_id is not None and conn.execute(
+            "SELECT 1 FROM chat_messages WHERE conversation_id = ? AND id = ?",
+            (resolved_id, around_id),
+        ).fetchone() is not None:
+            older = conn.execute(
+                "SELECT id FROM chat_messages WHERE conversation_id = ? AND id < ? ORDER BY id DESC LIMIT 10",
+                (resolved_id, around_id),
             ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?",
-                (resolved_id, page_limit + 1),
+            start_id = int(older[-1]["id"]) if older else around_id
+            page_rows = conn.execute(
+                "SELECT * FROM chat_messages WHERE conversation_id = ? AND id >= ? ORDER BY id ASC",
+                (resolved_id, start_id),
             ).fetchall()
-        has_more = len(rows) > page_limit
-        page_rows = list(reversed(rows[:page_limit]))
-        next_before_id = int(page_rows[0]["id"]) if (has_more and page_rows) else None
-        remaining_count = (
-            int(
+            remaining_count = int(
                 conn.execute(
                     "SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ? AND id < ?",
-                    (resolved_id, next_before_id),
+                    (resolved_id, start_id),
                 ).fetchone()[0]
             )
-            if paged and has_more and next_before_id is not None
-            else 0
-        )
+            has_more = remaining_count > 0
+            next_before_id = start_id if has_more else None
+        else:
+            if before_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM chat_messages WHERE conversation_id = ? AND id < ? ORDER BY id DESC LIMIT ?",
+                    (resolved_id, before_id, page_limit + 1),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?",
+                    (resolved_id, page_limit + 1),
+                ).fetchall()
+            has_more = len(rows) > page_limit
+            page_rows = list(reversed(rows[:page_limit]))
+            next_before_id = int(page_rows[0]["id"]) if (has_more and page_rows) else None
+            remaining_count = (
+                int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ? AND id < ?",
+                        (resolved_id, next_before_id),
+                    ).fetchone()[0]
+                )
+                if paged and has_more and next_before_id is not None
+                else 0
+            )
     messages = with_generation_prompts(rows_to_dicts(page_rows), resolved_id)
     if not paged:
         return messages

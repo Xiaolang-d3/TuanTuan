@@ -18,6 +18,7 @@ _upgrade_lock = threading.RLock()
 # schema_migrations.name per version. Versions up to 27 were all recorded as
 # 'independent_library' (the v23 library rewrite and its follow-ups).
 _MIGRATION_NAMES = {
+    53: "chat_search_fts_and_run_events",
     52: "model_profile_soft_delete",
     51: "performance_indexes",
     50: "chat_image_proposals",
@@ -215,6 +216,8 @@ def initialize_workspace(db_path: str | Path | None = None) -> None:
                     GROUP BY messages.conversation_id
                     """)
                 conn.execute("DROP TABLE memory_state")
+            if version < 53:
+                conn.execute("INSERT INTO chat_messages_fts(chat_messages_fts) VALUES ('rebuild')")
             conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version, name) VALUES (?, ?)",
                 (DB_SCHEMA_VERSION, migration_name(DB_SCHEMA_VERSION)),

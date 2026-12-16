@@ -25,9 +25,33 @@ export function useConversationComposer(props: ComposerOptions) {
   currentConversationIdRef.current = props.currentConversationId;
 
   const voiceDraftRef = useRef(new VoiceDraftEditor());
-  useEffect(() => aui.subscribe(() => {
-    voiceDraftRef.current.observe(auiRef.current.composer().getState().text);
-  }), [aui]);
+  useEffect(() => {
+    let timer: number | undefined;
+    const unsubscribe = aui.subscribe(() => {
+      const text = auiRef.current.composer().getState().text;
+      voiceDraftRef.current.observe(text);
+      const id = currentConversationIdRef.current;
+      if (!id || loadedDraftConversation.current !== id) return;
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (!text) {
+        if (draftsRef.current.delete(id)) persistDraftsRef.current?.();
+        return;
+      }
+      if (draftsRef.current.get(id) === text) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        if (currentConversationIdRef.current !== id) return;
+        const latest = auiRef.current.composer().getState().text;
+        draftsRef.current.delete(id);
+        if (latest) draftsRef.current.set(id, latest);
+        persistDraftsRef.current?.();
+      }, 300);
+    });
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [aui]);
   const appendVoiceTranscript = useCallback((update: VoiceTranscript) => {
     const current = auiRef.current.composer().getState().text;
     const input = props.chatInputRef.current;
@@ -75,8 +99,8 @@ export function useConversationComposer(props: ComposerOptions) {
     const previous = loadedDraftConversation.current;
     if (previous) {
       const previousText = auiRef.current.composer().getState().text;
+      draftsRef.current.delete(previous);
       if (previousText) draftsRef.current.set(previous, previousText);
-      else draftsRef.current.delete(previous);
       persistDraftsRef.current?.();
     }
     loadedDraftConversation.current = id;

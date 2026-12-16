@@ -1127,3 +1127,47 @@ it("loads all remaining history on loadAllOlderMessages and resets olderMessageC
   expect(result.current.olderMessageCount).toBe(0);
   expect(result.current.chatMessages.map((item) => item.id)).toEqual([9, 10, 11, 12]);
 });
+
+it("renders cached messages immediately while revalidating in background and supports around_id jump", async () => {
+  const { result, fetchJson } = setup();
+  let resolveSecond!: (value: unknown) => void;
+
+  fetchJson.mockImplementation(async (path: string) => {
+    if (path === "/agent/runs/current?conversation_id=1") return { run: null };
+    if (path === "/chat/messages?conversation_id=1&paged=1&limit=40") {
+      if (fetchJson.mock.calls.filter(([p]) => p === "/chat/messages?conversation_id=1&paged=1&limit=40").length === 1) {
+        return { messages: [userMessage, assistantMessage], has_more: false, next_before_id: null, remaining_count: 0 };
+      }
+      return new Promise((resolve) => {
+        resolveSecond = resolve;
+      });
+    }
+    if (path === "/chat/messages?conversation_id=1&paged=1&limit=40&around_id=5") {
+      const targetMsg: ChatMessage = { id: 5, role: "user", content: "历史命中消息", created_at: "2026-10-01T00:00:00Z" };
+      return { messages: [targetMsg, userMessage, assistantMessage], has_more: true, next_before_id: 5, remaining_count: 4 };
+    }
+    return { run: null };
+  });
+
+  await act(() => result.current.refreshChat(1));
+  expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]);
+
+  // Clear local state as App does on switch, then refreshChat(1) applies cached messages synchronously before fetch settles.
+  act(() => result.current.setChatMessages([]));
+  let pendingRefresh!: Promise<unknown>;
+  act(() => {
+    pendingRefresh = result.current.refreshChat(1);
+  });
+  expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]);
+
+  const updatedReply: ChatMessage = { ...assistantMessage, content: "后台校验后的更新内容" };
+  await act(async () => {
+    resolveSecond({ messages: [userMessage, updatedReply], has_more: false, next_before_id: null, remaining_count: 0 });
+    await pendingRefresh;
+  });
+  expect(result.current.chatMessages).toEqual([userMessage, updatedReply]);
+
+  await act(() => result.current.loadMessagesAround(1, 5));
+  expect(result.current.olderMessageCount).toBe(4);
+  expect(result.current.chatMessages[0].id).toBe(5);
+});
