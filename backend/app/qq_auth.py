@@ -16,6 +16,7 @@ from .auth import (
     consume_invite_code_in_tx, current_user, get_account,
 )
 from .config import Settings
+from .workspace import ensure_workspace
 
 
 QQ_HOST = "https://graph.qq.com"
@@ -196,7 +197,7 @@ def finish_flow(
         return {"user": get_account(user_id)}
     with _connect_auth() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        _ensure_workspace_on_login(user_id)
+        _ensure_workspace_on_login(user_id, ensure_fn=ensure_workspace)
     return {
         "access_token": _issue_token(
             user_row, ttl_seconds=ttl_seconds, client=client, user_agent=user_agent,
