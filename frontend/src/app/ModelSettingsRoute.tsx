@@ -1,7 +1,7 @@
 import { lazy } from "react";
 import type { createApiClient } from "../api/client";
 import { PageLoading } from "../components/PageLoading";
-import { AgentKernelSettings } from "../features/settings/AgentKernelSettings";
+const AgentKernelSettings = lazy(() => import("../features/settings/AgentKernelSettings").then((module) => ({ default: module.AgentKernelSettings })));
 import type { useAgentPreferences } from "./useAgentPreferences";
 
 const ModelConnectionManager = lazy(() => import("../features/settings/ModelConnectionManager").then((module) => ({ default: module.ModelConnectionManager })));

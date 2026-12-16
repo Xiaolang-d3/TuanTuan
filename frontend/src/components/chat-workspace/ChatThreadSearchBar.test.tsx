@@ -53,3 +53,22 @@ it("finds matches across messages, navigates next/prev, and cleans highlight on 
   rerender(<ChatThreadSearchBar open={false} contentRef={{ current: content }} messageCount={2} onClose={onClose} />);
   expect(paragraphs[0]).not.toHaveClass("is-search-match-active");
 });
+
+it("offers loading full history inside search when older messages exist", () => {
+  const content = document.createElement("div");
+  const onLoadAll = vi.fn().mockResolvedValue(undefined);
+  render(
+    <ChatThreadSearchBar
+      open
+      contentRef={{ current: content }}
+      messageCount={2}
+      hiddenCount={15}
+      onLoadAll={onLoadAll}
+      onClose={vi.fn()}
+    />
+  );
+  const button = screen.getByRole("button", { name: "加载全部历史以搜索完整对话" });
+  expect(button).toHaveTextContent("加载全部 (+15)");
+  fireEvent.click(button);
+  expect(onLoadAll).toHaveBeenCalledOnce();
+});

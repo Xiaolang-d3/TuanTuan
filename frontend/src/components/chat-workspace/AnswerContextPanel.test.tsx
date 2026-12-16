@@ -132,7 +132,27 @@ it("摘要可在新建前编辑，请求失败后允许重试", async () => {
   fireEvent.click(await screen.findByText("重试"));
   const draft = await screen.findByDisplayValue("整理展览信息");
   fireEvent.change(draft, { target: { value: "只保留展期" } });
+  expect(draft).toBeInTheDocument();
   expect(start).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("带入新对话"));
   expect(start).toHaveBeenCalledWith("只保留展期");
+});
+
+it("弹窗关闭时普通打字仅本地增量估算，不重复请求后端预览", async () => {
+  const load = vi.fn().mockResolvedValue({
+    before_chars: 0, after_chars: 0, changes: [], summary: "", estimated_tokens: 100, context_limit: 1000,
+  });
+  const view = (draftText: string) => <AnswerContextPanel agent={agent} messages={messages} draftKey="stable" draftText={draftText} editing
+    onPreviewContext={load} />;
+  const { rerender } = render(view("hello"));
+  const trigger = screen.getByLabelText("查看回答上下文");
+  await vi.waitFor(() => expect(trigger).toHaveAccessibleDescription("下轮预估 10%"));
+  expect(load).toHaveBeenCalledTimes(1);
+
+  rerender(view("hello " + "团".repeat(100)));
+  await vi.waitFor(() => expect(trigger).toHaveAccessibleDescription("下轮预估 20%"));
+  expect(load).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(trigger);
+  await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
 });

@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
-from typing import Any
+from typing import Annotated, Any
 from uuid import uuid4
 from ag_ui.core import RunAgentInput
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Query, Request
 from fastapi.responses import StreamingResponse, FileResponse, Response
 from pydantic import ValidationError
 from .dependencies import require_conversation
@@ -94,15 +94,56 @@ def chat_context_preview(payload: ContextPreviewIn) -> ContextPreview:
 
 
 @router.get("/chat/messages")
-def list_chat_messages(conversation_id: int | None = None) -> list[dict[str, Any]]:
+def list_chat_messages(
+    conversation_id: int | None = None,
+    limit: Annotated[int | None, Query(ge=1, le=200)] = None,
+    before_id: Annotated[int | None, Query(ge=1)] = None,
+    paged: bool = False,
+) -> list[dict[str, Any]] | dict[str, Any]:
     resolved_id = conversation_id or _default_conversation_id()
     require_conversation(resolved_id)
+    if not paged and limit is None and before_id is None:
+        with connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY id ASC",
+                (resolved_id,),
+            ).fetchall()
+        return with_generation_prompts(rows_to_dicts(rows), resolved_id)
+
+    page_limit = limit or 40
     with connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY id ASC",
-            (resolved_id,),
-        ).fetchall()
-    return with_generation_prompts(rows_to_dicts(rows), resolved_id)
+        if before_id is not None:
+            rows = conn.execute(
+                "SELECT * FROM chat_messages WHERE conversation_id = ? AND id < ? ORDER BY id DESC LIMIT ?",
+                (resolved_id, before_id, page_limit + 1),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?",
+                (resolved_id, page_limit + 1),
+            ).fetchall()
+        has_more = len(rows) > page_limit
+        page_rows = list(reversed(rows[:page_limit]))
+        next_before_id = int(page_rows[0]["id"]) if (has_more and page_rows) else None
+        remaining_count = (
+            int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ? AND id < ?",
+                    (resolved_id, next_before_id),
+                ).fetchone()[0]
+            )
+            if paged and has_more and next_before_id is not None
+            else 0
+        )
+    messages = with_generation_prompts(rows_to_dicts(page_rows), resolved_id)
+    if not paged:
+        return messages
+    return {
+        "messages": messages,
+        "has_more": has_more,
+        "next_before_id": next_before_id,
+        "remaining_count": remaining_count,
+    }
 
 
 @router.delete("/chat/messages/{message_id}/tail")
@@ -416,6 +457,20 @@ def current_durable_agent_run(conversation_id: int | None = None) -> dict[str, A
 @router.post("/agent/runs/{run_id}/cancel")
 def cancel_durable_agent_run(run_id: str) -> dict[str, Any]:
     return execution.cancel_durable_agent_run(run_id)
+
+
+@router.get("/agent/runs/{run_id}/events")
+async def stream_agent_run_events(run_id: str, request: Request, after_seq: int = 0) -> StreamingResponse:
+    resolved_after_seq = max(0, after_seq)
+    if resolved_after_seq == 0:
+        last_event_id = (request.headers.get("last-event-id") or "").strip()
+        if last_event_id.isdigit():
+            resolved_after_seq = int(last_event_id)
+    return execution.stream_run_events(
+        run_id,
+        after_seq=resolved_after_seq,
+        accept=request.headers.get("accept"),
+    )
 
 
 @router.post("/chat-assets/{asset_id}/edits")

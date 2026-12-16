@@ -75,7 +75,11 @@ def resolve_limit(model_profile_id: str | None, vision: bool = False) -> int | N
             profile = profiles[selected["profile_id"]]
     if platform_models.is_platform_id(profile["id"]) and not can_user_access_platform_models(current_user_id()):
         return None
-    return model_context_limit({**profile, "connection_revision": sources[profile["connection_id"]]["revision"]})
+    return model_context_limit({
+        **profile,
+        "connection_revision": sources[profile["connection_id"]]["revision"],
+        "protocol": sources[profile["connection_id"]]["protocol"],
+    })
 
 
 def preview_memory(conversation_id: int, content: str, options: ContextOptions) -> list[AgentMessage]:

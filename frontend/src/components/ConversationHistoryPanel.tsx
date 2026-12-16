@@ -99,14 +99,16 @@ function FolderHeading({ label, folder, renaming, onStartRename, onRename, onRem
   return <h3><span className="conversation-folder-heading">{folder.name}{onRename ? <button type="button" aria-label={`重命名文件夹 ${folder.name}`} onClick={() => onStartRename(folder.id)}>重命名</button> : null}{onRemove ? <button type="button" aria-label={`删除文件夹 ${folder.name}`} onClick={() => onRemove(folder.id)}>删除</button> : null}</span></h3>;
 }
 
-function conversationSubtitle(conversation: Conversation, now = new Date()): string {
-  if (conversation.task_status === "active") return "进行中";
+function conversationSubtitle(conversation: Conversation, now = new Date(), runStatus?: "running" | "unread"): string {
+  if (runStatus === "running") return "生成中…";
+  if (runStatus === "unread") return "有新回复";
   if (conversation.status === "archived") return "已归档";
   return formatConversationTime(conversation.last_message_at || conversation.updated_at, now);
 }
 
 type Props = {
   conversations: Conversation[];
+  runStatuses?: Record<number, "running" | "unread">;
   currentConversationId: number | null;
   busy: boolean;
   open?: boolean;
@@ -150,6 +152,7 @@ export const ConversationHistoryPanel = memo(
 
 function ConversationHistoryPanelBody({
   conversations,
+  runStatuses,
   currentConversationId,
   busy,
   open = false,
@@ -410,11 +413,13 @@ function ConversationHistoryPanelBody({
               onRemove={onRemoveFolder}
               onCancelRename={() => setRenamingFolderId(null)}
             />
-            {group.items.map((conversation) => (
-              <div className={`conversation-history-item ${conversation.id === currentConversationId ? "active" : ""} ${conversation.status}`} key={conversation.id}>
+            {group.items.map((conversation) => {
+              const runStatus = runStatuses?.[conversation.id];
+              return (
+              <div className={`conversation-history-item ${conversation.id === currentConversationId ? "active" : ""} ${conversation.status}`} data-run-status={runStatus} key={conversation.id}>
                 <button className="conversation-history-select" title={conversation.title} aria-current={conversation.id === currentConversationId ? "page" : undefined} type="button" onClick={() => { onSelect(conversation.id); closeDrawer(); setOpenMenuId(null); }}>
                   <MessageCircle size={14} />
-                  <span><strong>{conversation.title}</strong><small>{conversationSubtitle(conversation, renderNow)}</small></span>
+                  <span><strong>{conversation.title}</strong><small>{conversationSubtitle(conversation, renderNow, runStatuses?.[conversation.id])}</small></span>
                 </button>
                 <div className="conversation-history-actions">
                   <DropdownMenu.Root
@@ -451,7 +456,8 @@ function ConversationHistoryPanelBody({
                   </DropdownMenu.Root>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </section>
             ))}
           </section>;

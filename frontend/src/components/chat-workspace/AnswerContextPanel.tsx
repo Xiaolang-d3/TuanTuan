@@ -19,10 +19,19 @@ type PanelProps = Pick<ChatWorkspaceProps, "revisions" | "onLoadMemory" | "conte
   onEditMemory?: ChatWorkspaceProps["onEditMemory"];
   onDeleteMemory?: ChatWorkspaceProps["onDeleteMemory"];
   draftKey?: string;
+  draftText?: string;
   editing?: boolean;
   onPreviewContext?: (options: ChatContextOptions, signal?: AbortSignal) => Promise<ContextPreview>;
 };
 const defaults: ChatContextOptions = { pause_memory: false, compact: false, excluded_turns: [], excluded_attachments: [] };
+
+function estimateDraftTokens(text: string): number {
+  let ascii = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) < 128) ascii++;
+  }
+  return (text.length - ascii) + Math.ceil(ascii / 4);
+}
 const labels: Record<string, string> = {
   question: "当前问题", history: "历史对话", system: "系统指令", memory: "相关记忆",
   tools: "工具调用", web: "联网检索", documents: "附件与资料", other: "其他"
@@ -49,24 +58,35 @@ export function AnswerContextPanel(props: PanelProps) {
   const options = props.contextOptions ?? defaults;
   const load = useRef(props.onPreviewContext);
   useEffect(() => { load.current = props.onPreviewContext; });
+  const draftTokens = estimateDraftTokens(props.draftText ?? "");
+  const draftTokensRef = useRef(draftTokens);
+  draftTokensRef.current = draftTokens;
+  // 弹窗关闭时普通打字复用已有历史基准并在本地增量估算，打开面板或草稿外的配置变更时再请求后端。
   const key = props.draftKey && props.onPreviewContext && (props.editing || open)
-    ? JSON.stringify([props.draftKey, options, revision]) : undefined;
-  const [result, setResult] = useState<{ key: string; preview?: ContextPreview }>();
+    ? JSON.stringify([props.draftKey, options, revision, open ? (props.draftText ?? "") : ""]) : undefined;
+  const [result, setResult] = useState<{ key: string; preview?: ContextPreview; baseDraftTokens: number }>();
   // 回调随工作区渲染重建，只按实际输入变化取消请求，并隔离迟到的结果。
   useEffect(() => {
     if (!key) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
+      const baseDraftTokens = draftTokensRef.current;
       try {
         const preview = await load.current!(options, controller.signal);
-        if (!controller.signal.aborted) setResult({ key, preview });
+        if (!controller.signal.aborted) setResult({ key, preview, baseDraftTokens });
       } catch {
-        if (!controller.signal.aborted) setResult({ key });
+        if (!controller.signal.aborted) setResult({ key, baseDraftTokens });
       }
     }, 300);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [key]);
-  const preview = result?.key === key ? result?.preview : undefined;
+  const basePreview = result?.key === key ? result?.preview : undefined;
+  const preview = basePreview && props.draftText !== undefined && basePreview.estimated_tokens != null
+    ? {
+        ...basePreview,
+        estimated_tokens: Math.max(0, basePreview.estimated_tokens + draftTokens - result!.baseDraftTokens),
+      }
+    : basePreview;
   const live = props.editing && key;
   const tokens = live ? preview?.estimated_tokens : props.agent?.answer_context?.input_tokens;
   const limit = live ? preview?.context_limit : props.agent?.answer_context?.context_limit;

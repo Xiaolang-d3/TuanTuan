@@ -90,7 +90,19 @@ export function ChatComposer(props: ChatComposerProps) {
   const aui = useAui();
   const composerText = useAuiState((state) => state.composer.text);
   const [expanded, setExpanded] = useState(false);
-  const [queue, setQueue] = useState<QueuedPrompt[]>([]);
+  const [queuesByConversation, setQueuesByConversation] = useState<Record<number, QueuedPrompt[]>>({});
+  const queueKey = conversationId ?? 0;
+  const queue = queuesByConversation[queueKey] ?? [];
+  function updateQueue(updater: (items: QueuedPrompt[]) => QueuedPrompt[]) {
+    setQueuesByConversation((map) => {
+      const next = updater(map[queueKey] ?? []);
+      if (!next.length) {
+        const { [queueKey]: _, ...rest } = map;
+        return rest;
+      }
+      return { ...map, [queueKey]: next };
+    });
+  }
   const [removed, setRemoved] = useState<QueuedPrompt>();
   useEffect(() => {
     if (!removed) return;
@@ -102,26 +114,37 @@ export function ChatComposer(props: ChatComposerProps) {
   current.current = conversationId;
   const running = useRef(false);
   const wasBusy = useRef(props.chatBusy);
+  const interruptSendRef = useRef<{ conversationId: number | null; item: QueuedPrompt } | null>(null);
+  function dispatchQueuedPrompt(next: QueuedPrompt) {
+    running.current = true;
+    const sending = next.options ? props.onSend(next.text, [], [], next.web, undefined, undefined, next.options)
+      : props.onSend(next.text, [], [], next.web);
+    void sending.then(sent => {
+      if (sent === false && current.current === conversationId) {
+        setQueuesByConversation((map) => ({ ...map, [queueKey]: [next, ...(map[queueKey] ?? [])] }));
+      }
+    }).finally(() => { running.current = false; });
+  }
   useLayoutEffect(() => {
     wasBusy.current = props.chatBusy;
-    setQueue([]);
     setRemoved(undefined);
     setExpanded(false);
   }, [conversationId]);
   useEffect(() => {
     const finished = wasBusy.current && !props.chatBusy;
     wasBusy.current = props.chatBusy;
+    if (!finished || attachmentInput.sendBlocked || running.current) return;
+    const urgent = interruptSendRef.current;
+    if (urgent && urgent.conversationId === conversationId) {
+      interruptSendRef.current = null;
+      dispatchQueuedPrompt(urgent.item);
+      return;
+    }
     // 仅在本轮正常完成后出队，失败、取消、待确认均保留待发文字供编辑。
-    if (!finished || attachmentInput.sendBlocked || !queue.length || running.current || props.sendError ||
-        props.messages.at(-1)?.payload?.agent?.status !== "done") return;
+    if (!queue.length || props.sendError || props.messages.at(-1)?.payload?.agent?.status !== "done") return;
     const [next, ...rest] = queue;
-    running.current = true;
-    setQueue(rest);
-    const sending = next.options ? props.onSend(next.text, [], [], next.web, undefined, undefined, next.options)
-      : props.onSend(next.text, [], [], next.web);
-    void sending.then(sent => {
-      if (sent === false && current.current === conversationId) setQueue(items => [next, ...items]);
-    }).finally(() => { running.current = false; });
+    updateQueue(() => rest);
+    dispatchQueuedPrompt(next);
   }, [props.chatBusy, props.messages, props.onSend, props.sendError, queue, conversationId, attachmentInput.sendBlocked]);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const threadDisabled = useAuiState((state) => state.thread.isDisabled);
@@ -343,18 +366,27 @@ export function ChatComposer(props: ChatComposerProps) {
 
       {removed && <div role="status" className="pending-prompts">已取消排队
         <button type="button" onClick={() => {
-          setQueue(items => [...items, removed]);
+          updateQueue(items => [...items, removed]);
           setRemoved(undefined);
         }}>撤销</button></div>}
       {queue.length > 0 && <div className="pending-prompts" aria-label="待发消息">
-        <small>{props.chatBusy ? "完成后依次发送" : "队列已暂停，编辑后可重发"} · 切换对话后清空</small>
+        <small>{props.chatBusy ? "完成后依次发送" : "队列已暂停，编辑后可重发"} · 各对话独立保留</small>
         {queue.map((item, index) => <div key={index}>
           <span>{index + 1}. {item.text}</span>
           <button type="button" onClick={() => {
+            updateQueue(items => items.filter((_, i) => i !== index));
+            if (!props.chatBusy) {
+              dispatchQueuedPrompt(item);
+              return;
+            }
+            interruptSendRef.current = { conversationId, item };
+            aui.thread().cancelRun();
+          }}>立即发送</button>
+          <button type="button" onClick={() => {
             applyWelcomeStarter([composerText, item.text].filter(Boolean).join("\n"));
-            setQueue(items => items.filter((_, i) => i !== index));
+            updateQueue(items => items.filter((_, i) => i !== index));
           }}>编辑</button>
-          <button type="button" onClick={() => { setRemoved(item); setQueue(items => items.filter((_, i) => i !== index)); }}>取消排队</button>
+          <button type="button" onClick={() => { setRemoved(item); updateQueue(items => items.filter((_, i) => i !== index)); }}>取消排队</button>
         </div>)}
       </div>}
       <PromptComposer
@@ -457,7 +489,7 @@ export function ChatComposer(props: ChatComposerProps) {
               {props.chatBusy && !quickMode && !imageMode.active && composerText.trim() && <button type="button" className="queue-send"
                 disabled={!!props.pendingAttachments.length || sendBlocked}
                 title="本轮完成后发送这条文字" aria-label="加入发送队列" onClick={() => {
-                  setQueue(items => [...items, { text: composerText, web: webSearchActive, options: props.webSearchOptions }]);
+                  updateQueue(items => [...items, { text: composerText, web: webSearchActive, options: props.webSearchOptions }]);
                   composer.setText("");
                 }}><ListPlus size={17} /></button>}
               {!quickMode && !props.chatBusy && (props.hasMessages && props.latestAgent || conversationId && onPreviewContext) &&
@@ -465,8 +497,9 @@ export function ChatComposer(props: ChatComposerProps) {
                   conversationId={conversationId ?? undefined} contextPreferences={props.contextPreferences}
                   otherConversations={props.otherConversations} onEditMemory={props.onEditMemory} onDeleteMemory={props.onDeleteMemory}
                   editing={Boolean(composerText.trim() || props.pendingAttachments.length || !props.latestAgent)}
-                  draftKey={props.visible === false ? undefined : JSON.stringify([composerText, props.pendingAttachments.map(file => file.id),
+                  draftKey={props.visible === false ? undefined : JSON.stringify([props.pendingAttachments.map(file => file.id),
                     props.visionAttachmentIds, props.selectedModelProfileId, props.currentModelName, props.messages.at(-1)?.id])}
+                  draftText={composerText}
                   onPreviewContext={onPreviewContext && conversationId ? ((options, signal) => onPreviewContext(options, composerText,
                     props.pendingAttachments.map(file => file.id), props.visionAttachmentIds, signal)) : undefined}
                   onStartFromSummary={props.onStartFromSummary}

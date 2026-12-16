@@ -45,6 +45,8 @@ export function ChatThreadSearchBar({
   contentRef,
   messageCount,
   messages,
+  hiddenCount = 0,
+  onLoadAll,
   reveal,
   onClose
 }: {
@@ -52,6 +54,8 @@ export function ChatThreadSearchBar({
   contentRef: RefObject<HTMLDivElement | null>;
   messageCount: number;
   messages?: ChatMessage[];
+  hiddenCount?: number;
+  onLoadAll?: () => Promise<unknown> | void;
   reveal?: ReturnType<typeof useConversationScroll>["reveal"];
   onClose: () => void;
 }) {
@@ -59,6 +63,7 @@ export function ChatThreadSearchBar({
   const activeElementRef = useRef<HTMLElement | null>(null);
   const [query, setQuery] = useState("");
   const [rawIndex, setRawIndex] = useState(0);
+  const [loadingAll, setLoadingAll] = useState(false);
 
   useEffect(() => {
     if (!open) {
@@ -168,6 +173,20 @@ export function ChatThreadSearchBar({
         }}
       />
       <span className="chat-thread-search-count" aria-live="polite">{counterText}</span>
+      {hiddenCount > 0 && onLoadAll ? (
+        <button
+          type="button"
+          className="chat-thread-search-load-all"
+          aria-label="加载全部历史以搜索完整对话"
+          disabled={loadingAll}
+          onClick={() => {
+            setLoadingAll(true);
+            void Promise.resolve(onLoadAll()).finally(() => setLoadingAll(false));
+          }}
+        >
+          {loadingAll ? "加载中…" : `加载全部 (+${hiddenCount})`}
+        </button>
+      ) : null}
       <button type="button" aria-label="上一处" title="上一处 (Shift+Enter)" disabled={!matches.length} onClick={() => step(-1)}>
         <ChevronUp size={15} aria-hidden="true" />
       </button>

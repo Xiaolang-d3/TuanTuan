@@ -3096,13 +3096,26 @@ it("取消排队可以撤销，生成失败不会自动发送", () => {
   expect(chat.onSend).not.toHaveBeenCalled();
 });
 
-it("切换对话不会将待发文字带入新会话", () => {
+it("切换对话不会将待发文字带入新会话，切回原对话后保留其队列并支持立即发送", async () => {
   const chat = renderChat([message], { chatBusy: true });
+  chat.onSend.mockResolvedValue(undefined);
+  chat.onStop.mockResolvedValue(undefined);
   fireEvent.change(screen.getByLabelText("输入消息"), { target: { value: "原会话排队问题" } });
   fireEvent.click(screen.getByLabelText("加入发送队列"));
+
   const agent: AgentRunResult = { status: "done", events: [], rounds: 1, provider: "test", platform: "test" };
   chat.view.rerender(<ChatWorkspace {...chat} currentConversationId={71} chatBusy={false}
     messages={[message, { ...assistantMessage("另一个会话"), payload: { agent } }]} />);
   expect(chat.onSend).not.toHaveBeenCalled();
   expect(screen.queryByLabelText("待发消息")).toBeNull();
+
+  chat.view.rerender(<ChatWorkspace {...chat} currentConversationId={1} chatBusy
+    messages={[message]} />);
+  expect(screen.getByLabelText("待发消息")).toHaveTextContent("原会话排队问题");
+
+  fireEvent.click(within(screen.getByLabelText("待发消息")).getByText("立即发送"));
+  expect(chat.onStop).toHaveBeenCalledOnce();
+  chat.view.rerender(<ChatWorkspace {...chat} currentConversationId={1} chatBusy={false}
+    messages={[message]} />);
+  await waitFor(() => expect(chat.onSend).toHaveBeenCalledWith("原会话排队问题", [], [], false));
 });

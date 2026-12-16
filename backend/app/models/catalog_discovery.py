@@ -8,6 +8,16 @@ from datetime import datetime, timezone
 
 
 _ALL_KINDS = ContextVar("all_catalog_kinds", default=False)
+_CONTEXT_WINDOW_KEYS = ("context_window", "context_length", "max_model_len", "max_context_tokens", "input_token_limit")
+
+
+def _positive_int(data: dict, keys: tuple[str, ...]) -> int | None:
+    """从候选字段中按顺序读取第一个正整数值（排除 bool）。"""
+    for key in keys:
+        value = data.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    return None
 
 
 @contextmanager
@@ -72,10 +82,12 @@ def normalize_catalog(items, *, api_key=""):
                 if api_key and api_key in value:
                     continue
                 entry[key] = value[:160]
-        for key in ("context_window", "max_output_tokens"):
-            value = data.get(key)
-            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-                entry[key] = value
+        context_window = _positive_int(data, _CONTEXT_WINDOW_KEYS)
+        if context_window is not None:
+            entry["context_window"] = context_window
+        max_output = _positive_int(data, ("max_output_tokens",))
+        if max_output is not None:
+            entry["max_output_tokens"] = max_output
         entries.append(entry)
     return entries
 
@@ -160,10 +172,12 @@ def _public_cached_entry(model_id, metadata_json):
             except UnicodeEncodeError:
                 continue
             result[key] = value
-    for key in ("context_window", "max_output_tokens"):
-        value = data.get(key)
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-            result[key] = value
+    context_window = _positive_int(data, _CONTEXT_WINDOW_KEYS)
+    if context_window is not None:
+        result["context_window"] = context_window
+    max_output = _positive_int(data, ("max_output_tokens",))
+    if max_output is not None:
+        result["max_output_tokens"] = max_output
     return result
 
 

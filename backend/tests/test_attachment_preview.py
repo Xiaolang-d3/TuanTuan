@@ -79,3 +79,50 @@ def test_attachment_preview_api_is_private_and_preserves_original(tmp_path, monk
         assert owner.get(endpoint).content == original
         owner.delete(f"/attachments/{attachment_id}").raise_for_status()
         assert owner.get(endpoint).status_code == 404
+
+
+def test_attachment_upload_auto_parse_and_failure_cleanup(tmp_path, monkeypatch):
+    import base64
+    from app import db
+    from app.main import app
+    from api_client import register_authenticated_client
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "auto_parse.db")
+    init_db()
+    with register_authenticated_client(app, email="autoparse@example.test") as owner:
+        conversation_id = owner.get("/conversations").json()[0]["id"]
+        doc = owner.post(
+            "/attachments",
+            data={"conversation_id": conversation_id, "kind": "document", "auto_parse": "true", "parse_mode": "fast"},
+            files={"file": ("readme.txt", "第一行文档内容".encode(), "text/plain")},
+        )
+        assert doc.status_code == 200
+        doc_payload = doc.json()
+        assert doc_payload["parse_status"] == "parsed"
+        assert "第一行文档内容" in (doc_payload.get("parsed_text") or "")
+
+        tiny_png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+        img = owner.post(
+            "/attachments",
+            data={"conversation_id": conversation_id, "kind": "image", "auto_parse": "true"},
+            files={"file": ("pixel.png", tiny_png, "image/png")},
+        )
+        assert img.status_code == 200
+        assert img.json()["parse_status"] == "parsed"
+
+        before_ids = {item["id"] for item in owner.get(f"/conversations/{conversation_id}/attachments").json()}
+
+        def _fail_parse(*_args, **_kwargs):
+            raise ValueError("损坏文件")
+
+        monkeypatch.setattr("app.api.attachments.parse_attachment", _fail_parse)
+        failed = owner.post(
+            "/attachments",
+            data={"conversation_id": conversation_id, "kind": "document", "auto_parse": "true"},
+            files={"file": ("broken.txt", b"broken", "text/plain")},
+        )
+        assert failed.status_code == 422
+        after_ids = {item["id"] for item in owner.get(f"/conversations/{conversation_id}/attachments").json()}
+        assert after_ids == before_ids

@@ -28,7 +28,14 @@ from app.main import app
 from app.models import ModelProviderRegistry
 from app.search_options import WebSearchOptions
 from app.tools import ToolRegistry
-from app.chat.execution import _active_chat_runs, _chat_run_key, cancel_current_agent_task
+from app.chat.execution import (
+    _active_chat_runs,
+    _active_run_hubs,
+    _chat_run_key,
+    cancel_current_agent_task,
+    is_chat_running,
+    stream_run_events,
+)
 from app.chat.service import save_chat_message, with_attachment_context
 from api_client import create_authenticated_client
 
@@ -42,6 +49,7 @@ class ChatStreamingApiTest(unittest.TestCase):
         self.client = create_authenticated_client(app)
 
     def tearDown(self) -> None:
+        _active_run_hubs.clear()
         self.client.close()
         db.DB_PATH = self.original_db_path
         self.temp_dir.cleanup()
@@ -987,6 +995,70 @@ class ChatStreamingApiTest(unittest.TestCase):
         })
         self.assertEqual(response.headers.get("access-control-allow-origin"), "http://127.0.0.1:4173")
 
+    def test_run_events_endpoint_replays_after_last_event_id_and_returns_404_when_missing(self) -> None:
+        missing = self.client.get("/agent/runs/nonexistent-run/events")
+        self.assertEqual(missing.status_code, 404)
+
+        class ReplayRuntime(AgentRuntime):
+            async def run(self, user_content, *, event_callback, **kwargs):
+                await event_callback(AgentStreamEvent(type="text_delta", delta="重放内容"))
+                return AgentRunResult(content="重放内容", provider="manual", platform="manual", rounds=1, status="done")
+
+        conversation_id = self.client.post("/conversations", json={"title": "SSE 重放"}).json()["id"]
+        run_id = "replay-api-run"
+        runtime = ReplayRuntime(ModelProviderRegistry(), ToolRegistry(), "test", "manual", 2, run_store=AgentRunStore())
+        all_events = self.with_runtime(runtime, lambda: self.run_ag_ui(conversation_id, "你好", run_id))
+        self.assertGreater(len(all_events), 3)
+
+        with self.client.stream(
+            "GET",
+            f"/agent/runs/{run_id}/events",
+            headers={"Last-Event-ID": "1"},
+        ) as replay:
+            self.assertEqual(replay.status_code, 200)
+            lines = list(replay.iter_lines())
+        replayed_ids = [int(line[4:]) for line in lines if line.startswith("id: ")]
+        replayed_events = [json.loads(line[6:]) for line in lines if line.startswith("data: ")]
+        self.assertTrue(replayed_ids)
+        self.assertTrue(all(seq > 1 for seq in replayed_ids))
+        self.assertGreater(len(all_events), len(replayed_events))
+        self.assertEqual(replayed_events, all_events[-len(replayed_events):])
+        self.assertTrue(any(event["type"] == "TEXT_MESSAGE_CONTENT" and event["delta"] == "重放内容" for event in replayed_events))
+
+    def test_list_chat_messages_supports_cursor_pagination_and_preserves_legacy_list(self) -> None:
+        conversation_id = self.client.post("/conversations", json={"title": "分页测试"}).json()["id"]
+        saved_ids = [
+            save_chat_message("user" if idx % 2 == 0 else "assistant", f"第{idx + 1}条消息", conversation_id=conversation_id)["id"]
+            for idx in range(5)
+        ]
+
+        legacy = self.client.get("/chat/messages", params={"conversation_id": conversation_id})
+        self.assertEqual(legacy.status_code, 200)
+        self.assertIsInstance(legacy.json(), list)
+        self.assertEqual([item["id"] for item in legacy.json()], saved_ids)
+
+        page1 = self.client.get("/chat/messages", params={"conversation_id": conversation_id, "paged": 1, "limit": 2}).json()
+        self.assertEqual([item["id"] for item in page1["messages"]], saved_ids[-2:])
+        self.assertTrue(page1["has_more"])
+        self.assertEqual(page1["remaining_count"], 3)
+        self.assertEqual(page1["next_before_id"], saved_ids[-2])
+
+        page2 = self.client.get("/chat/messages", params={
+            "conversation_id": conversation_id, "paged": 1, "limit": 2, "before_id": page1["next_before_id"],
+        }).json()
+        self.assertEqual([item["id"] for item in page2["messages"]], saved_ids[1:3])
+        self.assertTrue(page2["has_more"])
+        self.assertEqual(page2["remaining_count"], 1)
+        self.assertEqual(page2["next_before_id"], saved_ids[1])
+
+        page3 = self.client.get("/chat/messages", params={
+            "conversation_id": conversation_id, "paged": 1, "limit": 2, "before_id": page2["next_before_id"],
+        }).json()
+        self.assertEqual([item["id"] for item in page3["messages"]], saved_ids[:1])
+        self.assertFalse(page3["has_more"])
+        self.assertEqual(page3["remaining_count"], 0)
+        self.assertIsNone(page3["next_before_id"])
+
 
 class ChatCancellationTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
@@ -1000,6 +1072,7 @@ class ChatCancellationTest(unittest.IsolatedAsyncioTestCase):
             task.cancel()
         await asyncio.gather(*_active_chat_runs.values(), return_exceptions=True)
         _active_chat_runs.clear()
+        _active_run_hubs.clear()
         db.DB_PATH = self.original_db_path
         self.temp_dir.cleanup()
 
@@ -1033,7 +1106,8 @@ class ChatCancellationTest(unittest.IsolatedAsyncioTestCase):
 
                 async def send(message):
                     body = message.get("body", b"")
-                    if not body.startswith(b"data: ") or json.loads(body[6:])["type"] != "TEXT_MESSAGE_CONTENT":
+                    data_line = next((line for line in body.splitlines() if line.startswith(b"data: ")), None)
+                    if data_line is None or json.loads(data_line[6:])["type"] != "TEXT_MESSAGE_CONTENT":
                         return
                     if explicit_stop:
                         await cancel_current_agent_task(conversation_id)
@@ -1053,6 +1127,11 @@ class ChatCancellationTest(unittest.IsolatedAsyncioTestCase):
                         ChatMessageIn(content="你好", conversation_id=conversation_id), ag_ui_input=request,
                     )
                     await asyncio.wait_for(stream({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send), timeout=5)
+                if not explicit_stop:
+                    worker = _active_chat_runs.get(_chat_run_key(conversation_id))
+                    self.assertIsNotNone(worker)
+                    worker.cancel()
+                    await asyncio.gather(worker, return_exceptions=True)
                 run = store.get_run(run_id)
                 if checkpoint:
                     summary = main_module.current_durable_agent_run(conversation_id)["run"]
@@ -1072,6 +1151,111 @@ class ChatCancellationTest(unittest.IsolatedAsyncioTestCase):
                 with db.connect() as connection:
                     message = connection.execute("SELECT content FROM chat_messages WHERE id = ?", (run["assistant_message_id"],)).fetchone()
                 self.assertEqual(message["content"], run["result"].content)
+
+    async def test_detached_run_continues_across_disconnect_and_replays_events(self) -> None:
+        proceed = asyncio.Event()
+
+        class ResumableRuntime(AgentRuntime):
+            async def run(self, user_content, *, event_callback, **kwargs):
+                await event_callback(AgentStreamEvent(type="text_delta", delta="第一段"))
+                await proceed.wait()
+                await event_callback(AgentStreamEvent(type="text_delta", delta="第二段"))
+                return AgentRunResult(
+                    content="第一段第二段",
+                    provider="manual",
+                    platform="manual",
+                    rounds=1,
+                    status="done",
+                )
+
+        store = AgentRunStore()
+        runtime = ResumableRuntime(ModelProviderRegistry(), ToolRegistry(), "test", "manual", 2, run_store=store)
+        conversation_id = create_conversation("断线重连")["id"]
+        run_id = "detached-replay-run"
+        disconnected = asyncio.Event()
+        first_seq = 0
+
+        async def receive_first():
+            await disconnected.wait()
+            return {"type": "http.disconnect"}
+
+        async def send_first(message):
+            nonlocal first_seq
+            body = message.get("body", b"")
+            lines = body.decode("utf-8", errors="ignore").splitlines()
+            id_line = next((line for line in lines if line.startswith("id: ")), None)
+            data_line = next((line for line in lines if line.startswith("data: ")), None)
+            if id_line and data_line and json.loads(data_line[6:])["type"] == "TEXT_MESSAGE_CONTENT":
+                first_seq = int(id_line[4:])
+                disconnected.set()
+
+        request = RunAgentInput.model_validate({
+            "threadId": str(conversation_id), "runId": run_id, "state": {},
+            "messages": [], "tools": [], "context": [], "forwardedProps": {},
+        })
+        with patch.object(main_module, "get_agent_runtime", return_value=runtime):
+            stream = await main_module.stream_chat_response(
+                ChatMessageIn(content="你好", conversation_id=conversation_id), ag_ui_input=request,
+            )
+            await asyncio.wait_for(stream({"type": "http", "asgi": {"spec_version": "2.3"}}, receive_first, send_first), timeout=5)
+
+        self.assertGreater(first_seq, 0)
+        self.assertTrue(is_chat_running(conversation_id))
+
+        replayed: list[dict] = []
+
+        async def receive_second():
+            await asyncio.Future()
+
+        async def send_second(message):
+            body = message.get("body", b"")
+            for line in body.decode("utf-8", errors="ignore").splitlines():
+                if line.startswith("data: "):
+                    replayed.append(json.loads(line[6:]))
+
+        replay_response = stream_run_events(run_id, after_seq=first_seq)
+        proceed.set()
+        await asyncio.wait_for(
+            replay_response({"type": "http", "asgi": {"spec_version": "2.3"}}, receive_second, send_second),
+            timeout=5,
+        )
+
+        deltas = [item["delta"] for item in replayed if item["type"] == "TEXT_MESSAGE_CONTENT"]
+        self.assertEqual(deltas, ["第二段"])
+        terminal = next(item for item in replayed if item["type"] == "STATE_SNAPSHOT")
+        self.assertEqual(terminal["snapshot"]["tuantuan"]["assistantMessage"]["content"], "第一段第二段")
+        self.assertFalse(is_chat_running(conversation_id))
+
+    async def test_run_event_hub_evicts_oldest_events_on_overflow_and_returns_410(self) -> None:
+        from fastapi import HTTPException
+        from app.chat.execution import _RunEventHub, _active_run_hubs
+
+        conversation_id = create_conversation("缓冲淘汰")["id"]
+        run_id = "hub-overflow-run"
+        request = RunAgentInput.model_validate({
+            "threadId": str(conversation_id), "runId": run_id, "state": {},
+            "messages": [], "tools": [], "context": [], "forwardedProps": {},
+        })
+        hub = _RunEventHub(run_id=run_id, conversation_id=conversation_id, ag_ui_input=request)
+        _active_run_hubs[(0, run_id)] = hub
+
+        for idx in range(2050):
+            hub.put_nowait(("text_delta", {"delta": f"d{idx}"}))
+
+        self.assertTrue(hub.evicted)
+        self.assertGreater(hub.min_seq, 1)
+        self.assertLessEqual(len(hub.events), 2000)
+
+        with self.assertRaises(HTTPException) as exc_info:
+            stream_run_events(run_id, after_seq=1)
+        self.assertEqual(exc_info.exception.status_code, 410)
+
+        resumed = stream_run_events(run_id, after_seq=hub.min_seq - 1)
+        hub.put_nowait(None)
+        chunks: list[str] = []
+        async for chunk in resumed.body_iterator:
+            chunks.append(chunk if isinstance(chunk, str) else chunk.decode("utf-8"))
+        self.assertTrue(any(f"id: {hub.min_seq}\n" in chunk for chunk in chunks))
 
 if __name__ == "__main__":
     unittest.main()

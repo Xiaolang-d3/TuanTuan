@@ -258,7 +258,7 @@ export function App({
   const conversationWebSearch = useConversationWebSearch(apiBase, user, currentConversationId);
   const webSearchAvailable = capabilities?.web_research?.enabled === true;
   const webSearchEnabled = webSearchAvailable && conversationWebSearch.enabled;
-  const { contextOptions, contextPreferences, retryCompact, onContextChange, chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, chatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, retryAttachment, stopChatGeneration, deleteChatTurn, cancelCurrentTask } = useChatRun({ contextScope: JSON.stringify([apiBase, user.id, userEmail]), apiBase, accessToken, fetchJson, selectedSkillId, currentConversationId, currentConversationIdRef, webSearchEnabled, webSearchOptions: conversationWebSearch.options, modelProfileId: currentConversation?.model_profile_id ?? null, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged: refreshLibrary });
+  const { contextOptions, contextPreferences, retryCompact, onContextChange, chatMessages, setChatMessages, olderMessageCount = 0, loadOlderMessages, loadAllOlderMessages, chatBusy, conversationRunStatuses, modelUnavailable, setModelUnavailable, sendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, chatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, retryAttachment, stopChatGeneration, deleteChatTurn, cancelCurrentTask } = useChatRun({ contextScope: JSON.stringify([apiBase, user.id, userEmail]), apiBase, accessToken, fetchJson, selectedSkillId, currentConversationId, currentConversationIdRef, webSearchEnabled, webSearchOptions: conversationWebSearch.options, modelProfileId: currentConversation?.model_profile_id ?? null, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged: refreshLibrary });
   const [attachmentConfig, setAttachmentConfig] = useState<AttachmentConfig | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -470,9 +470,10 @@ export function App({
     const saved = new Set(chatMessages.map(message => message.id));
     return [...chatMessages, ...imageEdits.messages.filter(message => !saved.has(message.id))];
   }, [chatMessages, imageEdits.messages]);
-  const hiddenMessageCount = Math.max(0, displayedChatMessages.length - visibleMessageCount);
-  const visibleChatMessages = useMemo(() => hiddenMessageCount ? displayedChatMessages.slice(hiddenMessageCount) : displayedChatMessages,
-    [displayedChatMessages, hiddenMessageCount]);
+  const localHiddenCount = Math.max(0, displayedChatMessages.length - visibleMessageCount);
+  const hiddenMessageCount = localHiddenCount + olderMessageCount;
+  const visibleChatMessages = useMemo(() => localHiddenCount ? displayedChatMessages.slice(localHiddenCount) : displayedChatMessages,
+    [displayedChatMessages, localHiddenCount]);
   const latestAssistant = useMemo(() => {
     for (let i = chatMessages.length - 1; i >= 0; i--) {
       const message = chatMessages[i];
@@ -567,9 +568,6 @@ export function App({
 
   useEffect(() => {
     if (!currentConversationId) return;
-    chatAgentRef.current?.abortRun();
-    chatAgentRef.current = null;
-    setChatBusy(false);
     setRetryChatDraft(null);
     setVisibleMessageCount(Number(pageMemory.get("chat.count." + currentConversationId) ?? 12));
     setChatMessages([]);
@@ -1197,6 +1195,7 @@ export function App({
             composerDrafts={composerDrafts}
             onComposerDraftConsumed={homeCreation.consumeConversationDraft}
             conversations={conversations}
+            conversationRunStatuses={conversationRunStatuses}
             projects={projects}
             onOpenProjects={openProjects}
             conversationBusy={conversationBusy}
@@ -1208,9 +1207,15 @@ export function App({
             chatInputRef={chatInputRef}
             sessionContext={chatSessionContext}
             onLoadMore={() => {
-              if (currentConversationId) pageMemory.set("chat.count." + currentConversationId, visibleMessageCount + 12);
-              setVisibleMessageCount(visibleMessageCount + 12);
+              const nextCount = visibleMessageCount + 12;
+              if (currentConversationId) pageMemory.set("chat.count." + currentConversationId, nextCount);
+              setVisibleMessageCount(nextCount);
+              if (localHiddenCount <= 12 && olderMessageCount > 0) void loadOlderMessages?.();
             }}
+            onLoadAllHistory={hiddenMessageCount > 0 ? async () => {
+              setVisibleMessageCount(Number.MAX_SAFE_INTEGER);
+              if (olderMessageCount > 0) await loadAllOlderMessages?.();
+            } : undefined}
             onSelectConversation={selectConversation}
             onCreateConversation={() => void createNewConversation()}
             onEnsurePresentationConversation={ensurePresentationConversation}
@@ -1259,7 +1264,16 @@ export function App({
             }}
             otherConversations={conversations.filter(item => item.id !== currentConversationId && item.status === "active")}
             onDeleteTurn={deleteChatTurn}
-            onExportConversation={() => downloadConversationMarkdown(currentConversation?.title || "对话", chatMessages)}
+            onExportConversation={() => {
+              const title = currentConversation?.title || "对话";
+              if (!olderMessageCount || !currentConversationId) {
+                downloadConversationMarkdown(title, chatMessages);
+                return;
+              }
+              void fetchJson<typeof chatMessages>(`/chat/messages?conversation_id=${currentConversationId}`)
+                .then((allMessages) => downloadConversationMarkdown(title, allMessages))
+                .catch(() => downloadConversationMarkdown(title, chatMessages));
+            }}
             onSearchConversations={searchConversations}
             pinnedConversationIds={pinnedConversationIds}
             onTogglePinConversation={togglePinnedConversation}
