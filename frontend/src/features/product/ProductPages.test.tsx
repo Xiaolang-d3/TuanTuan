@@ -14,18 +14,33 @@ function callbacks() {
 }
 
 describe("product pages", () => {
-  it("states video limitations without presenting a generation action", () => {
-    const props = callbacks();
-    render(<VideoPage {...props} />);
-    expect(screen.getByText("视频生成尚未接入。")).toBeInTheDocument();
-    expect(screen.getByText("图生视频的首版范围待定，目前还不能在这里生成视频。")).toBeInTheDocument();
-    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /生成视频/ })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "返回对话" }));
-    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    expect(props.onOpenChat).toHaveBeenCalledTimes(1);
+  it("renders the video workspace connected to real endpoints and navigates to settings or works", async () => {
+    const fetchJson = vi.fn().mockImplementation(async (endpoint: string) => {
+      if (endpoint === "/agent/model-connections") return { connections: [], profiles: [], default_profile_id: null };
+      if (endpoint === "/agent/model-selection/preview") {
+        return { purpose: "video", eligible: false, profile_id: null, connection_id: null, model_name: null, reason: "视频生成接口暂未接入" };
+      }
+      if (endpoint.startsWith("/video-studio/history")) return { items: [], has_more: false };
+      return {};
+    });
+    const props = { ...callbacks(), onOpenWorks: vi.fn() };
+    render(
+      <VideoPage
+        {...props}
+        apiBase="/api"
+        accessToken="session"
+        ready
+        fetchJson={fetchJson as ReturnType<typeof createApiClient>}
+      />,
+    );
+    expect(screen.getByRole("region", { name: "视频创作工作台" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "视频创作", level: 1 })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "尚未配置视频模型" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "生成视频" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "配置模型" }));
+    fireEvent.click(screen.getByRole("button", { name: "我的作品" }));
     expect(props.onOpenSettings).toHaveBeenCalledTimes(1);
-    expect(props.onOpenLibrary).not.toHaveBeenCalled();
+    expect(props.onOpenWorks).toHaveBeenCalledTimes(1);
   });
 
   it("opens and downloads an archived image work", async () => {
