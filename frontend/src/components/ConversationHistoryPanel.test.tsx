@@ -275,4 +275,24 @@ describe("ConversationHistoryPanel", () => {
     expect(screen.queryByTitle("新会话")).not.toBeInTheDocument();
     expect(spy).not.toHaveBeenCalled();
   });
+
+  it("shows running and unread status indicators for background conversations", () => {
+    const { view, ...props } = renderPanel(true);
+    view.rerender(
+      <ConversationHistoryPanel
+        {...props}
+        conversations={[
+          { ...conversation, task_status: "active" },
+          { ...conversation, id: 2, title: "后台完成", task_status: "active" },
+          { ...conversation, id: 3, title: "正常空闲", task_status: "active" },
+        ]}
+        runStatuses={{ 1: "running", 2: "unread" }}
+      />
+    );
+    expect(screen.getByTitle("项目表达练习").closest("[data-run-status='running']")).toBeTruthy();
+    expect(screen.getByText("生成中…")).toBeInTheDocument();
+    expect(screen.getByTitle("后台完成").closest("[data-run-status='unread']")).toBeTruthy();
+    expect(screen.getByText("有新回复")).toBeInTheDocument();
+    expect(screen.getByTitle("正常空闲").closest("[data-run-status]")).toBeNull();
+  });
 });

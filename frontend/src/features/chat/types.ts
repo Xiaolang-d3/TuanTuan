@@ -340,6 +340,7 @@ export type ChatWorkspaceProps = ResultServices & {
   composerDrafts?: Map<number, string>;
   onComposerDraftConsumed?: () => void;
   conversations: Conversation[];
+  conversationRunStatuses?: Record<number, "running" | "unread">;
   conversationBusy: boolean;
   waitingForUser: boolean;
   latestAgent?: AgentRunResult;
@@ -348,6 +349,7 @@ export type ChatWorkspaceProps = ResultServices & {
   chatEndRef: RefObject<HTMLDivElement | null>;
   chatInputRef: RefObject<HTMLTextAreaElement | null>;
   onLoadMore: () => void;
+  onLoadAllHistory?: () => Promise<unknown> | void;
   onSelectConversation: (conversationId: number) => void;
   onCreateConversation: () => void;
   onEnsurePresentationConversation?: () => Promise<number>;

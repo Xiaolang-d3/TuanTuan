@@ -5,9 +5,12 @@ import type { createApiClient } from "../../api/client";
 import type { AgentRunResult, ChatMessage } from "./types";
 import { useChatRun } from "./useChatRun";
 
-const client = vi.hoisted(() => ({ runAgent: vi.fn(), abortRun: vi.fn() }));
+const client = vi.hoisted(() => ({ runAgent: vi.fn(), abortRun: vi.fn(), init: vi.fn() }));
 vi.mock("@ag-ui/client", () => ({
   HttpAgent: class {
+    constructor(config?: unknown) {
+      client.init(config);
+    }
     runAgent = client.runAgent;
     abortRun = client.abortRun;
   }
@@ -42,8 +45,18 @@ const userMessage: ChatMessage = { id: 11, role: "user", content: "测试问题"
 const assistantMessage: ChatMessage = { id: 12, role: "assistant", content: "测试回答", created_at: "2026-10-10T00:00:01Z" };
 const snapshot = { tuantuan: { status: "done", userMessage, assistantMessage } };
 
-beforeEach(() => { client.runAgent.mockReset(); client.abortRun.mockReset(); });
+beforeEach(() => { client.runAgent.mockReset(); client.abortRun.mockReset(); client.init.mockReset(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it("仅发送本轮用户消息给 /ag-ui，不重复上传完整历史", async () => {
+  const { result } = setup();
+  act(() => result.current.setChatMessages([userMessage, assistantMessage]));
+  client.runAgent.mockImplementationOnce(async () => emit("onStateSnapshotEvent", { event: { snapshot } }));
+  await act(() => result.current.sendChatMessage("新问题"));
+  const initConfig = client.init.mock.calls[0][0] as { initialMessages: Array<{ role: string; content: string }> };
+  expect(initConfig.initialMessages).toHaveLength(1);
+  expect(initConfig.initialMessages[0]).toMatchObject({ role: "user", content: "新问题" });
+});
 
 it.each([undefined, null, "selected-id"])("distinguishes inherited, cleared and selected skill in the request: %s", async (selection) => {
   const { result } = setup(selection);
@@ -151,7 +164,7 @@ describe("断线恢复", () => {
       window.dispatchEvent(new Event("online"));
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    expect(fetchJson.mock.calls.map(([path]) => path)).toEqual(["/agent/runs/current?conversation_id=1", "/agent/runs/current?conversation_id=1", "/chat/messages?conversation_id=1"]);
+    expect(fetchJson.mock.calls.map(([path]) => path)).toEqual(["/agent/runs/current?conversation_id=1", "/agent/runs/current?conversation_id=1", "/chat/messages?conversation_id=1&paged=1&limit=40"]);
     expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]);
     expect(result.current.retryChatDraft).toBeNull();
     expect(result.current.sendError).toBeNull();
@@ -299,7 +312,7 @@ describe("useChatRun stream reconciliation", () => {
     expect(original.forwardedProps).not.toHaveProperty("webSearchMode");
     const draft = result.current.retryChatDraft!;
     expect(draft).toMatchObject({ attachmentIds: ["doc-1"], webSearch: true, webSearchTopic: "finance", webSearchSourcePreference: "technical", webSearchProvider: "tavily", runId: original.runId });
-    expect(fetchJson.mock.calls).toEqual([["/agent/runs/current?conversation_id=1"], ["/chat/messages?conversation_id=1"]]);
+    expect(fetchJson.mock.calls).toEqual([["/agent/runs/current?conversation_id=1"], ["/chat/messages?conversation_id=1&paged=1&limit=40"]]);
     fetchJson.mockClear();
     client.runAgent.mockImplementationOnce(async () => emit("onStateSnapshotEvent", { event: { snapshot } }));
     await act(() => result.current.retryChatMessage(draft));
@@ -749,18 +762,92 @@ describe("useChatRun rAF delta batching", () => {
     await act(async () => { emit("onStateSnapshotEvent", { event: { snapshot } }); finish(); });
   });
 
-  it("drops pending updates and blocks late events after leaving and returning", async () => {
-    const { result, currentConversationIdRef, rerender, finish } = setup();
-    act(() => { void result.current.sendChatMessage("测试"); });
-    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
-    act(() => emit("onTextMessageContentEvent", { event: { delta: "旧正文" } }));
+  it("keeps a background run alive across conversation switches, allows concurrent sends, and tracks unread completion", async () => {
+    const runs: Array<{ subscriber: AgentSubscriber; finish: () => void }> = [];
+    const { result, currentConversationIdRef, rerender } = setup();
+    client.runAgent.mockImplementation((_input: unknown, subscriber: AgentSubscriber) => new Promise<void>((resolve) => {
+      runs.push({ subscriber, finish: resolve });
+    }));
+    let pending1!: Promise<void | false>;
+    act(() => { pending1 = result.current.sendChatMessage("会话1问题"); });
+    await waitFor(() => expect(runs).toHaveLength(1));
+    act(() => {
+      runs[0].subscriber.onTextMessageContentEvent?.({ event: { messageId: "a1", delta: "后台正文" } } as never);
+    });
+    expect(result.current.conversationRunStatuses[1]).toBe("running");
+
     currentConversationIdRef.current = 2;
     rerender();
     act(() => result.current.setChatMessages([]));
+    expect(result.current.chatBusy).toBe(false);
+    expect(result.current.conversationRunStatuses[1]).toBe("running");
+    expect(client.abortRun).not.toHaveBeenCalled();
+
+    const user2: ChatMessage = { id: 21, role: "user", content: "会话2问题", created_at: "2026-10-10T00:01:00Z" };
+    const assistant2: ChatMessage = { id: 22, role: "assistant", content: "会话2回答", created_at: "2026-10-10T00:01:01Z" };
+    let pending2!: Promise<void | false>;
+    act(() => { pending2 = result.current.sendChatMessage(user2.content); });
+    await waitFor(() => expect(runs).toHaveLength(2));
+    expect(result.current.conversationRunStatuses).toEqual({ 1: "running", 2: "running" });
+
+    await act(async () => {
+      runs[1].subscriber.onStateSnapshotEvent?.({ event: { snapshot: { tuantuan: { status: "done", userMessage: user2, assistantMessage: assistant2 } } } } as never);
+      runs[1].finish();
+      await pending2;
+    });
+    expect(result.current.chatMessages).toEqual([user2, assistant2]);
+    expect(result.current.conversationRunStatuses).toEqual({ 1: "running" });
+
+    await act(async () => {
+      runs[0].subscriber.onStateSnapshotEvent?.({ event: { snapshot } } as never);
+      runs[0].finish();
+      await pending1;
+    });
+    expect(result.current.chatMessages).toEqual([user2, assistant2]);
+    expect(result.current.conversationRunStatuses).toEqual({ 1: "unread" });
+
     currentConversationIdRef.current = 1;
     rerender();
-    await act(async () => { emit("onStateSnapshotEvent", { event: { snapshot } }); finish(); });
-    expect(result.current.chatMessages).toEqual([]);
+    expect(result.current.conversationRunStatuses).toEqual({});
+  });
+
+  it("merges a live background stream into history when returning to a running conversation", async () => {
+    let finish1!: () => void;
+    let subscriber1!: AgentSubscriber;
+    client.runAgent.mockImplementationOnce((_input: unknown, subscriber: AgentSubscriber) => new Promise<void>((resolve) => {
+      subscriber1 = subscriber;
+      finish1 = resolve;
+    }));
+    const { result, currentConversationIdRef, fetchJson, rerender } = setup();
+    let pending!: Promise<void | false>;
+    act(() => { pending = result.current.sendChatMessage(userMessage.content); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+    act(() => {
+      subscriber1.onCustomEvent?.({ event: { name: "tuantuan.user_message", value: userMessage } } as never);
+      subscriber1.onTextMessageContentEvent?.({ event: { messageId: "a1", delta: "进行中内容" } } as never);
+    });
+
+    currentConversationIdRef.current = 2;
+    rerender();
+    act(() => result.current.setChatMessages([]));
+
+    fetchJson.mockImplementation((path: string) => Promise.resolve(
+      path.startsWith("/chat/messages") ? [userMessage] : { run: null }
+    ));
+    currentConversationIdRef.current = 1;
+    rerender();
+    await act(() => result.current.refreshChat(1));
+    expect(result.current.chatBusy).toBe(true);
+    expect(result.current.chatMessages.map((item) => ({ role: item.role, content: item.content }))).toEqual([
+      { role: "user", content: userMessage.content },
+      { role: "assistant", content: "进行中内容" }
+    ]);
+
+    await act(async () => {
+      subscriber1.onStateSnapshotEvent?.({ event: { snapshot } } as never);
+      finish1();
+      await pending;
+    });
   });
 
   it("coalesces multiple text and reasoning deltas into a single rAF update", async () => {
@@ -921,4 +1008,122 @@ it("下一轮请求携带当前会话的上下文选择", async () => {
   client.runAgent.mockImplementationOnce(async () => emit("onStateSnapshotEvent", { event: { snapshot } }));
   await act(() => result.current.sendChatMessage("继续"));
   expect(client.runAgent.mock.calls[0][0].forwardedProps.contextOptions).toEqual(options);
+});
+
+it("loads paged chat history with cursor pagination and resets on conversation switch", async () => {
+  const olderMsg: ChatMessage = { id: 9, role: "user", content: "更早的问题", created_at: "2026-10-09T00:00:00Z" };
+  const olderReply: ChatMessage = { id: 10, role: "assistant", content: "更早的回答", created_at: "2026-10-09T00:00:01Z" };
+  const { result, fetchJson, currentConversationIdRef, rerender } = setup();
+
+  fetchJson.mockImplementation(async (path: string) => {
+    if (path === "/agent/runs/current?conversation_id=1") return { run: null };
+    if (path === "/chat/messages?conversation_id=1&paged=1&limit=40") {
+      return { messages: [userMessage, assistantMessage], has_more: true, next_before_id: 11, remaining_count: 2 };
+    }
+    if (path === "/chat/messages?conversation_id=1&paged=1&limit=40&before_id=11") {
+      return { messages: [olderMsg, userMessage, olderReply], has_more: false, next_before_id: null, remaining_count: 0 };
+    }
+    return { run: null };
+  });
+
+  await act(() => result.current.refreshChat(1));
+  expect(result.current.olderMessageCount).toBe(2);
+  expect(result.current.chatMessages.map((item) => item.id)).toEqual([11, 12]);
+
+  await act(() => result.current.loadOlderMessages());
+  expect(result.current.olderMessageCount).toBe(0);
+  expect(result.current.chatMessages.map((item) => item.id)).toEqual([9, 10, 11, 12]);
+
+  currentConversationIdRef.current = 2;
+  rerender();
+  expect(result.current.olderMessageCount).toBe(0);
+});
+
+it("sends auto_parse=true on attachment upload and skips /parse when already parsed", async () => {
+  const { result, fetchJson } = setup();
+  const parsedDoc = { id: "doc-auto", kind: "document" as const, original_filename: "notes.txt", parse_status: "parsed" as const };
+  fetchJson.mockResolvedValueOnce(parsedDoc);
+  const onParsing = vi.fn();
+
+  const file = new File(["正文"], "notes.txt", { type: "text/plain" });
+  const uploaded = await act(() => result.current.uploadChatAttachment(file, undefined, onParsing));
+  expect(uploaded).toEqual(parsedDoc);
+  expect(fetchJson).toHaveBeenCalledTimes(1);
+  const [url, init] = fetchJson.mock.calls[0] as [string, RequestInit];
+  expect(url).toBe("/attachments");
+  expect((init.body as FormData).get("auto_parse")).toBe("true");
+  expect((init.body as FormData).get("parse_mode")).toBe("fast");
+  expect(onParsing).not.toHaveBeenCalled();
+
+  const pendingDoc = { id: "doc-legacy", kind: "document" as const, original_filename: "legacy.txt", parse_status: "pending" as const };
+  const parsedLegacy = { ...pendingDoc, parse_status: "parsed" as const };
+  fetchJson.mockResolvedValueOnce(pendingDoc).mockResolvedValueOnce(parsedLegacy);
+  const uploadedLegacy = await act(() => result.current.uploadChatAttachment(file, undefined, onParsing));
+  expect(uploadedLegacy).toEqual(parsedLegacy);
+  expect(onParsing).toHaveBeenCalledOnce();
+  expect(fetchJson).toHaveBeenCalledWith("/attachments/doc-legacy/parse", expect.objectContaining({ method: "POST" }));
+});
+
+it("reconnects to /agent/runs/{runId}/events when refreshChat finds a running task", async () => {
+  const { result, fetchJson } = setup();
+  const encoder = new TextEncoder();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const sseBody = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      controller = ctrl;
+    },
+  });
+  const fetchMock = vi.fn().mockResolvedValue(new Response(sseBody, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  }));
+  vi.stubGlobal("fetch", fetchMock);
+
+  fetchJson.mockImplementation(async (path: string) => {
+    if (path.startsWith("/agent/runs/current")) {
+      return { run: { run_id: "live-run-1", user_message_id: 11, status: "running", can_resume: false, partial_content: "" } };
+    }
+    return { messages: [userMessage], has_more: false, next_before_id: null, remaining_count: 0 };
+  });
+
+  await act(() => result.current.refreshChat(1));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+    "/test-api/agent/runs/live-run-1/events?after_seq=0",
+    expect.objectContaining({ method: "GET" }),
+  ));
+  await waitFor(() => expect(result.current.chatBusy).toBe(true));
+
+  await act(async () => {
+    controller.enqueue(encoder.encode(`id: 2\ndata: ${JSON.stringify({ type: "TEXT_MESSAGE_CONTENT", messageId: "a", delta: "重连增量" })}\n\n`));
+    controller.enqueue(encoder.encode(`id: 3\ndata: ${JSON.stringify({ type: "STATE_SNAPSHOT", snapshot })}\n\n`));
+    controller.close();
+  });
+
+  await waitFor(() => expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]));
+  expect(result.current.chatBusy).toBe(false);
+  expect(result.current.sendError).toBeNull();
+});
+
+it("loads all remaining history on loadAllOlderMessages and resets olderMessageCount", async () => {
+  const olderMsg: ChatMessage = { id: 9, role: "user", content: "更早的问题", created_at: "2026-10-09T00:00:00Z" };
+  const olderReply: ChatMessage = { id: 10, role: "assistant", content: "更早的回答", created_at: "2026-10-09T00:00:01Z" };
+  const { result, fetchJson } = setup();
+
+  fetchJson.mockImplementation(async (path: string) => {
+    if (path === "/agent/runs/current?conversation_id=1") return { run: null };
+    if (path === "/chat/messages?conversation_id=1&paged=1&limit=40") {
+      return { messages: [userMessage, assistantMessage], has_more: true, next_before_id: 11, remaining_count: 2 };
+    }
+    if (path === "/chat/messages?conversation_id=1") {
+      return [olderMsg, olderReply, userMessage, assistantMessage];
+    }
+    return { run: null };
+  });
+
+  await act(() => result.current.refreshChat(1));
+  expect(result.current.olderMessageCount).toBe(2);
+
+  await act(() => result.current.loadAllOlderMessages());
+  expect(result.current.olderMessageCount).toBe(0);
+  expect(result.current.chatMessages.map((item) => item.id)).toEqual([9, 10, 11, 12]);
 });

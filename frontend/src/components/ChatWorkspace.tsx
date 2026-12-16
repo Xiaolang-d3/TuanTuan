@@ -403,6 +403,7 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
           density={props.density}
           hiddenMessageCount={props.hiddenMessageCount}
           onLoadMore={props.onLoadMore}
+          onLoadAllHistory={props.onLoadAllHistory}
           chatEndRef={props.chatEndRef}
           scrolling={scrolling}
           modelFeedback={hasConversationContent ? modelFeedback : null}
@@ -458,6 +459,7 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
         />
         <ConversationHistoryPanel
           conversations={props.conversations}
+          runStatuses={props.conversationRunStatuses}
           currentConversationId={conversationId}
           busy={props.conversationBusy}
           open={conversationListOpen}

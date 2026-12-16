@@ -4,7 +4,8 @@ import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 from ag_ui.core import RunAgentInput
@@ -63,6 +64,96 @@ _PPT_CREATION_REQUEST = re.compile(
     re.IGNORECASE,
 )
 _active_chat_runs: dict[tuple[int, int], asyncio.Task[None]] = {}
+_active_run_hubs: dict[tuple[int, str], "_RunEventHub"] = {}
+_FINISHED_HUB_TTL_SECONDS = 60.0
+_MAX_FINISHED_HUBS = 32
+_MAX_HUB_EVENTS = 2000
+_MAX_HUB_CHARS = 512_000
+
+
+class RunEventBufferEvicted(Exception):
+    """事件缓存超过上限并发生滚动淘汰，需通过数据库重新同步。"""
+
+
+@dataclass
+class _RunEventHub:
+    """将后台执行事件与单条 HTTP SSE 连接解耦，支持断线后按序号重放并续接实时流。"""
+
+    run_id: str
+    conversation_id: int
+    ag_ui_input: RunAgentInput
+    events: list[tuple[int, tuple[str, dict[str, Any]]]] = field(default_factory=list)
+    _subscribers: set[asyncio.Queue[Any]] = field(default_factory=set)
+    _seq: int = 0
+    min_seq: int = 1
+    evicted: bool = False
+    _buffered_chars: int = 0
+    done: bool = False
+    finished_at: float | None = None
+
+    @staticmethod
+    def _event_chars(item: tuple[str, dict[str, Any]]) -> int:
+        if item[0] in {"text_delta", "reasoning_delta"}:
+            return len(str(item[1].get("delta", "")))
+        return 0
+
+    def put_nowait(self, item: tuple[str, dict[str, Any]] | None) -> None:
+        if item is None:
+            self.done = True
+            self.finished_at = time.monotonic()
+            for sub in list(self._subscribers):
+                sub.put_nowait(None)
+            _prune_run_hubs()
+            return
+        self._seq += 1
+        entry = (self._seq, item)
+        self.events.append(entry)
+        self._buffered_chars += self._event_chars(item)
+        while len(self.events) > 1 and (len(self.events) > _MAX_HUB_EVENTS or self._buffered_chars > _MAX_HUB_CHARS):
+            _, removed_item = self.events.pop(0)
+            self._buffered_chars = max(0, self._buffered_chars - self._event_chars(removed_item))
+            self.evicted = True
+            self.min_seq = self.events[0][0]
+        for sub in list(self._subscribers):
+            sub.put_nowait(entry)
+
+    async def put(self, item: tuple[str, dict[str, Any]] | None) -> None:
+        self.put_nowait(item)
+
+    def subscribe(self, after_seq: int = 0) -> asyncio.Queue[Any]:
+        if self.evicted and after_seq + 1 < self.min_seq:
+            raise RunEventBufferEvicted()
+        sub: asyncio.Queue[Any] = asyncio.Queue()
+        for entry in self.events:
+            if entry[0] > after_seq:
+                sub.put_nowait(entry)
+        if self.done:
+            sub.put_nowait(None)
+        else:
+            self._subscribers.add(sub)
+        return sub
+
+    def unsubscribe(self, sub: asyncio.Queue[Any]) -> None:
+        self._subscribers.discard(sub)
+
+
+def _prune_run_hubs() -> None:
+    now = time.monotonic()
+    finished = [
+        (key, hub.finished_at or 0.0)
+        for key, hub in _active_run_hubs.items()
+        if hub.done
+    ]
+    for key, finished_at in finished:
+        if now - finished_at > _FINISHED_HUB_TTL_SECONDS:
+            _active_run_hubs.pop(key, None)
+    remaining = sorted(
+        ((key, hub.finished_at or 0.0) for key, hub in _active_run_hubs.items() if hub.done),
+        key=lambda item: item[1],
+    )
+    while len(remaining) > _MAX_FINISHED_HUBS:
+        key, _ = remaining.pop(0)
+        _active_run_hubs.pop(key, None)
 
 
 def require_conversation(conversation_id: int) -> dict[str, Any]:
@@ -195,6 +286,12 @@ def cancel_durable_agent_run(run_id: str) -> dict[str, Any]:
     if run.get("conversation_id") is not None:
         require_conversation(int(run["conversation_id"]))
     cancelled = store.request_cancel(run_id)
+    hub = _active_run_hubs.get((current_user_id() or 0, run_id))
+    if hub is not None and not hub.done:
+        active_task = _active_chat_runs.get(_chat_run_key(hub.conversation_id))
+        if active_task is not None and not active_task.done():
+            active_task.get_loop().call_soon_threadsafe(active_task.cancel)
+            cancelled = True
     refreshed = store.get_run(run_id)
     return {
         "cancelled": cancelled,
@@ -864,12 +961,51 @@ async def stream_chat_response(
     active = _active_chat_runs.get(run_key)
     if active is not None and not active.done():
         raise HTTPException(status_code=409, detail="当前对话已有正在执行的任务")
-    queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
-    worker = asyncio.create_task(_execute_run(context, queue, run_key))
+    _prune_run_hubs()
+    hub = _RunEventHub(run_id=context.run_id, conversation_id=context.conversation_id, ag_ui_input=ag_ui_input)
+    _active_run_hubs[(current_user_id() or 0, context.run_id)] = hub
+    worker = asyncio.create_task(_execute_run(context, hub, run_key))
     _active_chat_runs[run_key] = worker
+    sub = hub.subscribe(0)
 
     return StreamingResponse(
-        event_stream(queue, worker, ag_ui_input, accept, timing=current_timing.get()),
+        event_stream(
+            sub,
+            worker,
+            ag_ui_input,
+            accept,
+            timing=current_timing.get(),
+            detach_on_disconnect=True,
+            on_close=lambda: hub.unsubscribe(sub),
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+def stream_run_events(run_id: str, *, after_seq: int = 0, accept: str | None = None) -> StreamingResponse:
+    """按 run_id 订阅已启动任务的事件流，支持断线后从指定序号重放并续接。"""
+    hub = _active_run_hubs.get((current_user_id() or 0, run_id))
+    if hub is None:
+        raise HTTPException(status_code=404, detail="运行事件流不可用")
+    require_conversation(hub.conversation_id)
+    try:
+        sub = hub.subscribe(after_seq)
+    except RunEventBufferEvicted as exc:
+        raise HTTPException(status_code=410, detail="运行事件缓存已滚动，请刷新对话同步最新内容") from exc
+    worker = None if hub.done else _active_chat_runs.get(_chat_run_key(hub.conversation_id))
+    return StreamingResponse(
+        event_stream(
+            sub,
+            worker,
+            hub.ag_ui_input,
+            accept,
+            detach_on_disconnect=True,
+            on_close=lambda: hub.unsubscribe(sub),
+        ),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

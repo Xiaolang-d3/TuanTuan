@@ -236,9 +236,10 @@ def test_image_skill_distinguishes_disconnect_and_explicit_stop(recovery_case, e
 
         async def send(message):
             body = message.get('body', b'')
-            if not body.startswith(b'data: '):
+            data_line = next((line for line in body.splitlines() if line.startswith(b'data: ')), None)
+            if data_line is None:
                 return
-            event = json.loads(body[6:])
+            event = json.loads(data_line[6:])
             if event.get('name') != 'tuantuan.agent_event' or event['value']['tool_name'] != 'image_review':
                 return
             await asyncio.wait_for(checking.wait(), timeout=2)
@@ -247,13 +248,21 @@ def test_image_skill_distinguishes_disconnect_and_explicit_stop(recovery_case, e
                 return
             disconnect.set()
 
-        await asyncio.wait_for(stream({'type': 'http', 'asgi': {'spec_version': '2.3'}}, receive, send), timeout=5)
-        with db.connect() as conn:
-            image_id = conn.execute('SELECT id FROM chat_image_assets').fetchone()[0]
-        assert store.get_run(run_id)['status'] == ('cancelled' if explicit_stop else 'interrupted')
-        replay = await _stream_image(conversation, run_id)
-        body = ''.join([part async for part in replay.body_iterator])
-        assert ('已停止等待或检查图片' if explicit_stop else image_id) in body
+        try:
+            await asyncio.wait_for(stream({'type': 'http', 'asgi': {'spec_version': '2.3'}}, receive, send), timeout=5)
+            if not explicit_stop:
+                worker = execution._active_chat_runs.get(execution._chat_run_key(conversation))
+                assert worker is not None and not worker.done()
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+            with db.connect() as conn:
+                image_id = conn.execute('SELECT id FROM chat_image_assets').fetchone()[0]
+            assert store.get_run(run_id)['status'] == ('cancelled' if explicit_stop else 'interrupted')
+            replay = await _stream_image(conversation, run_id)
+            body = ''.join([part async for part in replay.body_iterator])
+            assert ('已停止等待或检查图片' if explicit_stop else image_id) in body
+        finally:
+            execution._active_run_hubs.clear()
 
     asyncio.run(run())
     generate.assert_awaited_once()

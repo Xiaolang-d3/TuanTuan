@@ -1799,6 +1799,7 @@
 .chat-workspace .conversation-history-item:hover .conversation-history-actions,
 .chat-workspace .conversation-history-item:focus-within .conversation-history-actions { opacity: 1; }
 .chat-workspace .conversation-history-select[aria-current="page"] strong { color: var(--color-brand-strong); }
+.chat-workspace .conversation-history-item[data-run-status] small { color: var(--color-brand-strong); font-weight: 500; }
 @media (max-width: 600px) {
   .chat-workspace .conversation-history-actions { opacity: 1; }
   .chat-workspace .conversation-history-actions > button { width: 36px; height: 36px; }

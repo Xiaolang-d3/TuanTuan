@@ -132,3 +132,21 @@ def test_token_estimate_for_empty_ascii_and_mixed_text():
     assert estimate_tokens("") == 0
     assert estimate_tokens("abcde") == 2
     assert estimate_tokens("团团abcd") == 3
+
+
+def test_loaded_litellm_context_limit_fallback_without_cold_start(workspace, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from app.chat.context_budget import resolve_limit
+
+    monkeypatch.setattr("app.models.litellm_core.get_litellm", lambda: pytest.fail("预览不得冷启动 LiteLLM"))
+    with db.connect() as conn:
+        conn.execute("""INSERT INTO model_profiles (id, connection_id, name, model_name, context_limit, capabilities_json)
+                        VALUES ('uncached', 'local', '未缓存', 'deepseek-chat', NULL, '{}')""")
+    monkeypatch.delitem(sys.modules, "litellm", raising=False)
+    assert resolve_limit("uncached") is None
+
+    fake_litellm = SimpleNamespace(get_model_info=lambda candidate: {"max_input_tokens": 128000} if "deepseek-chat" in candidate else None)
+    monkeypatch.setitem(sys.modules, "litellm", fake_litellm)
+    assert resolve_limit("uncached") == 128000
+    assert resolve_limit("default") == 8000

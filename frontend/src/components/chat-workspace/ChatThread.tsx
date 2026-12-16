@@ -11,7 +11,7 @@ import { ChatOutlineNav } from "./ChatOutlineNav";
 import { ChatThreadSearchBar } from "./ChatThreadSearchBar";
 
 type ChatThreadProps = Pick<ChatWorkspaceProps,
-  "chatBusy" | "chatEndRef" | "density" | "hiddenMessageCount" | "imageProposals" | "messages" | "onLoadMore" | "taskCancelBusy"
+  "chatBusy" | "chatEndRef" | "density" | "hiddenMessageCount" | "imageProposals" | "messages" | "onLoadAllHistory" | "onLoadMore" | "taskCancelBusy"
 > & {
   onFollowUp: ((text: string) => void) | null;
   conversationId: ChatWorkspaceProps["currentConversationId"];
@@ -88,6 +88,8 @@ export function ChatThread({ scrolling, modelFeedback, children, ...props }: Cha
           contentRef={scrolling.contentRef}
           messageCount={props.messages.length}
           messages={virtual ? props.messages : undefined}
+          hiddenCount={props.hiddenMessageCount}
+          onLoadAll={props.onLoadAllHistory}
           reveal={scrolling.reveal}
           onClose={props.onCloseSearch}
         />
