@@ -6,9 +6,9 @@ const surfaces = [
   [-80, 860, 180, 925, 360, 735, 620, 820, 860, 890, 1080, 1040, 1370, 1010, 1610, 990, 1830, 920, 2000, 710],
 ];
 const palettes = [
-  [["a", .50], ["b", .64], ["c", .15]],
-  [["a", .76], ["c", .31], ["b", .44]],
-  [["c", .74], ["a", .58], ["b", .44]],
+  [["a", .42], ["b", .56], ["c", .14]],
+  [["a", .68], ["c", .28], ["b", .38]],
+  [["c", .66], ["a", .52], ["b", .36]],
 ] as const;
 const offsets = [0, .55, 1];
 const closure = " L 2000 1160 L -80 1160 Z";
@@ -75,8 +75,20 @@ export function AuthFlowScene() {
             ))}
           </linearGradient>
         ))}
+        <radialGradient id="auth-orb-primary" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="var(--auth-orb-primary)" stopOpacity=".55" />
+          <stop offset="65%" stopColor="var(--auth-orb-primary)" stopOpacity=".16" />
+          <stop offset="100%" stopColor="var(--auth-orb-primary)" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="auth-orb-secondary" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="var(--auth-orb-secondary)" stopOpacity=".42" />
+          <stop offset="65%" stopColor="var(--auth-orb-secondary)" stopOpacity=".12" />
+          <stop offset="100%" stopColor="var(--auth-orb-secondary)" stopOpacity="0" />
+        </radialGradient>
         <filter id="auth-wave-glow" x="-20%" y="-80%" width="140%" height="260%"><feGaussianBlur stdDeviation="12" /></filter>
       </defs>
+      <ellipse className="auth-ambient-orb auth-ambient-orb-primary" cx="460" cy="340" rx="540" ry="420" fill="url(#auth-orb-primary)" />
+      <ellipse className="auth-ambient-orb auth-ambient-orb-secondary" cx="1480" cy="240" rx="480" ry="380" fill="url(#auth-orb-secondary)" />
       {surfaces.map((surface, index) => {
         const path = curve(surface);
         return <g className="auth-wave" key={index}>

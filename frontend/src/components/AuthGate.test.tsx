@@ -133,9 +133,12 @@ describe("AuthGate", () => {
     const requestCode = vi.fn<() => Response | Promise<Response>>(() => Response.json({ ok: true }))
       .mockReturnValueOnce(Response.json({ ok: true }))
       .mockReturnValueOnce(pendingResend);
-    const fetchMock = noCookieOnRestore((input) => String(input).endsWith("/auth/config")
-      ? Response.json({ setup_required: false, email_otp_available: true })
-      : requestCode());
+    const fetchMock = noCookieOnRestore((input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/config") return Response.json({ setup_required: false, email_otp_available: true });
+      if (path === "/auth/email-otp/login/verify") return Response.json({ detail: "验证码错误或已过期" }, { status: 400 });
+      return requestCode();
+    });
     vi.stubGlobal("fetch", fetchMock);
     render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
     const switchToCode = await screen.findByRole("button", { name: "使用邮箱验证码登录" });
@@ -153,7 +156,7 @@ describe("AuthGate", () => {
     expect(requestCode).toHaveBeenCalledTimes(1);
     fireEvent.change(code, { target: { value: "012345" } });
 
-    act(() => vi.advanceTimersByTime(3_000));
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
     expect(screen.getByRole("status")).toBeEmptyDOMElement();
     expect(resend).toHaveAccessibleName("57 秒后可重发");
     act(() => vi.advanceTimersByTime(56_000));
@@ -1389,5 +1392,124 @@ describe("AuthGate upgrade flows", () => {
     });
     expect(screen.getByText("logged-in")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-submits 6-digit email OTP after brief confirmation delay", async () => {
+    const verifyCalls: string[] = [];
+    const user = { id: 101, email: "auto@example.com" };
+    vi.stubGlobal("fetch", noCookieOnRestore((input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/config") return Response.json({ setup_required: false, email_otp_available: true });
+      if (path === "/auth/email-otp/login/request") return Response.json({ ok: true });
+      if (path === "/auth/email-otp/login/verify") {
+        const body = JSON.parse(String(init?.body));
+        verifyCalls.push(body.code);
+        return cookieSession("auto-otp-session", user);
+      }
+      throw new Error(`Unexpected ${path}`);
+    }));
+    render(<AuthGate apiBase={window.location.origin}>{(token) => <div>{token}</div>}</AuthGate>);
+    fireEvent.click(await screen.findByRole("button", { name: "使用邮箱验证码登录" }));
+    fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "auto@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "获取验证码" }));
+    const codeInput = await screen.findByRole("textbox", { name: "邮箱验证码" });
+
+    fireEvent.change(codeInput, { target: { value: "654321" } });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 180));
+    });
+
+    expect(await screen.findByText("cookie:auto-otp-session")).toBeInTheDocument();
+    expect(verifyCalls).toEqual(["654321"]);
+  });
+
+  it("updates visual password strength meter across weak, medium, and strong passwords", async () => {
+    vi.stubGlobal("fetch", noCookieOnRestore((input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/config") return Response.json({ enabled: true, setup_required: false, registration_open: true });
+      throw new Error(`Unexpected ${path}`);
+    }));
+    render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
+    fireEvent.click(await screen.findByRole("button", { name: "切换到注册" }));
+    const passwordInput = screen.getByLabelText("密码");
+
+    expect(document.querySelector(".password-strength-row")).toBeNull();
+
+    fireEvent.change(passwordInput, { target: { value: "short" } });
+    expect(document.querySelector(".password-strength-row")).toHaveAttribute("data-strength", "weak");
+    expect(screen.getByText("强度：弱")).toBeInTheDocument();
+
+    fireEvent.change(passwordInput, { target: { value: "alpha-bravo" } });
+    expect(document.querySelector(".password-strength-row")).toHaveAttribute("data-strength", "medium");
+    expect(screen.getByText("强度：中")).toBeInTheDocument();
+
+    fireEvent.change(passwordInput, { target: { value: "StrongPass123!" } });
+    expect(document.querySelector(".password-strength-row")).toHaveAttribute("data-strength", "strong");
+    expect(screen.getByText("强度：强")).toBeInTheDocument();
+  });
+
+  it("shows and clears the CapsLock hint on password keyboard events and blur", async () => {
+    vi.stubGlobal("fetch", noCookieOnRestore((input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/config") return Response.json({ enabled: true, setup_required: false });
+      throw new Error(`Unexpected ${path}`);
+    }));
+    render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
+    const passwordInput = await screen.findByLabelText("密码");
+
+    expect(screen.queryByText("已开启大写锁定")).not.toBeInTheDocument();
+    fireEvent.keyDown(passwordInput, { key: "A", modifierCapsLock: true });
+    expect(screen.getByText("已开启大写锁定")).toBeInTheDocument();
+
+    fireEvent.keyUp(passwordInput, { key: "CapsLock", modifierCapsLock: false });
+    expect(screen.queryByText("已开启大写锁定")).not.toBeInTheDocument();
+
+    fireEvent.keyDown(passwordInput, { key: "A", modifierCapsLock: true });
+    expect(screen.getByText("已开启大写锁定")).toBeInTheDocument();
+    fireEvent.blur(passwordInput);
+    expect(screen.queryByText("已开启大写锁定")).not.toBeInTheDocument();
+  });
+
+  it("suggests one-click domain typo correction without auto-submitting", async () => {
+    const fetchMock = noCookieOnRestore((input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/config") return Response.json({ enabled: true, setup_required: false, registration_open: true });
+      throw new Error(`Unexpected ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
+    const emailInput = await screen.findByLabelText("邮箱");
+
+    fireEvent.change(emailInput, { target: { value: "reader@gamil.com" } });
+    const suggestionBtn = screen.getByRole("button", { name: "reader@gmail.com" });
+    expect(suggestionBtn).toBeInTheDocument();
+
+    fireEvent.click(suggestionBtn);
+    expect(emailInput).toHaveValue("reader@gmail.com");
+    expect(screen.queryByRole("button", { name: "reader@gmail.com" })).not.toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows confirmation match check only when password meets policy and both fields match", async () => {
+    vi.stubGlobal("fetch", noCookieOnRestore((input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/config") return Response.json({ enabled: true, setup_required: false, registration_open: true });
+      throw new Error(`Unexpected ${path}`);
+    }));
+    render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
+    fireEvent.click(await screen.findByRole("button", { name: "切换到注册" }));
+    const passwordInput = screen.getByLabelText("密码");
+    const confirmInput = screen.getByLabelText("确认密码");
+
+    fireEvent.change(passwordInput, { target: { value: "short" } });
+    fireEvent.change(confirmInput, { target: { value: "short" } });
+    expect(screen.queryByLabelText("两次输入的密码一致")).not.toBeInTheDocument();
+
+    fireEvent.change(passwordInput, { target: { value: "StrongPass123!" } });
+    fireEvent.change(confirmInput, { target: { value: "StrongPass123!" } });
+    expect(screen.getByLabelText("两次输入的密码一致")).toBeInTheDocument();
+
+    fireEvent.change(confirmInput, { target: { value: "StrongPass123" } });
+    expect(screen.queryByLabelText("两次输入的密码一致")).not.toBeInTheDocument();
   });
 });
