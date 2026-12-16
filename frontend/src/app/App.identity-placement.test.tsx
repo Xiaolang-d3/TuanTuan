@@ -85,11 +85,16 @@ beforeEach(() => {
   api.fetchJson.mockReset();
   conversations.refreshConversations.mockResolvedValue([]);
   library.refreshLibrary.mockResolvedValue(undefined);
-  api.fetchJson.mockImplementation(async (path) => {
+  api.fetchJson.mockImplementation(async (path, options) => {
     if (path === "/system/database-status") return { status: "ready" };
     if (path === "/image-studio/options") return { default_profile_id: null, models: [] };
     if (path.startsWith("/image-studio/history")) return { items: [], has_more: false };
     if (path === "/image-studio/works") return { items: [] };
+    if (path === "/agent/model-connections") return { connections: [], profiles: [], default_profile_id: null };
+    if (path === "/agent/model-selection/preview" && String(options?.body ?? "").includes('"video"')) {
+      return { purpose: "video", eligible: false, profile_id: null, connection_id: null, model_name: null, reason: "视频生成接口暂未接入" };
+    }
+    if (path.startsWith("/video-studio/history")) return { items: [], has_more: false };
     if (path === "/channels/weixin") return { connected: false, enabled: false, error: "" };
     if (path === "/agent/settings") return { ...defaultAgentSettings, model_name: "test-model", api_key_configured: true };
     if (path === "/agent/model-monitor?hours=24" || path === "/agent/models/capabilities") return null;
@@ -369,7 +374,7 @@ describe("App identity placement", () => {
     ["#/resources/works", "我的作品", "我的作品", "#/works"],
     ["#/skills", "技能中心", "技能中心", "#/skills"],
     ["#/images", "图片创作", null, "#/images"],
-    ["#/video", "视频", null, "#/video"]
+    ["#/video", "视频创作", null, "#/video"]
   ])("opens %s as an addressable product page", async (hash, heading, label, expectedHash) => {
     window.history.replaceState(null, "", hash);
     const { container } = renderApp();
