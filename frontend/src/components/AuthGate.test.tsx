@@ -1714,4 +1714,85 @@ describe("AuthGate upgrade flows", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "请完成图形验证" })).not.toBeInTheDocument());
     expect(requestAttempt).toBe(0);
   });
+
+  it("hides QQ login entry when setup_required is true", async () => {
+    vi.stubGlobal("fetch", noCookieOnRestore(() => Response.json({
+      enabled: true, setup_required: true, registration_open: true, qq_enabled: true,
+    })));
+    render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
+    await screen.findByRole("heading", { name: "创建本地账户" });
+    expect(screen.queryByRole("button", { name: /QQ/ })).not.toBeInTheDocument();
+  });
+
+  it("stops retrying immediately and displays disabled notice when /auth/me returns 403", async () => {
+    let meCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/me") {
+        meCalls += 1;
+        return Response.json(
+          { detail: "该账号已被停用，请联系管理员" },
+          { status: 403, headers: { "X-Tuantuan-Account-Disabled": "1" } },
+        );
+      }
+      if (path === "/auth/config") return authConfig();
+      throw new Error(`Unexpected ${path}`);
+    }));
+    render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
+    expect(await screen.findByText("该账号已被停用，请联系管理员")).toBeInTheDocument();
+    expect(screen.queryByText(/正在自动重试/)).not.toBeInTheDocument();
+    expect(meCalls).toBe(1);
+  });
+
+  it("clears session and shows disabled notice when logout returns 403", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/me") return cookieSession("active-cookie", { email: "user@example.com" });
+      if (path === "/auth/logout") {
+        return Response.json(
+          { detail: "该账号已被停用，请联系管理员" },
+          { status: 403, headers: { "X-Tuantuan-Account-Disabled": "1" } },
+        );
+      }
+      if (path === "/auth/config") return authConfig();
+      throw new Error(`Unexpected ${path}`);
+    }));
+    render(
+      <AuthGate apiBase={window.location.origin}>
+        {(_token, onLogout) => <button type="button" onClick={onLogout}>退出登录</button>}
+      </AuthGate>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "退出登录" }));
+    expect(await screen.findByText("该账号已被停用，请联系管理员")).toBeInTheDocument();
+  });
+
+  it("pauses sliding session refresh while completing QQ bind return", async () => {
+    window.history.replaceState(null, "", "/?qq_auth=bind#/settings/account");
+    const calls: string[] = [];
+    const expWithin7Days = Math.floor(Date.now() / 1000) + 3 * 86_400;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      calls.push(path);
+      if (path === "/auth/me") {
+        return Response.json(
+          { session_id: "cookie-sid-1", user: { email: "owner@example.com", qq_bound: false }, expires_at: expWithin7Days },
+          { headers: { "X-Tuantuan-Session-Persistent": "1" } },
+        );
+      }
+      if (path === "/auth/qq/finish") {
+        return Response.json({ user: { email: "owner@example.com", qq_bound: true } });
+      }
+      if (path === "/auth/session/refresh") {
+        throw new Error("Should not refresh during QQ bind completion");
+      }
+      return authConfig();
+    }));
+    render(
+      <AuthGate apiBase={window.location.origin}>
+        {(_token, _onLogout, user) => <span>{user.qq_bound ? "QQ已绑定" : "未绑定"}</span>}
+      </AuthGate>,
+    );
+    expect(await screen.findByText("QQ已绑定")).toBeInTheDocument();
+    expect(calls).not.toContain("/auth/session/refresh");
+  });
 });

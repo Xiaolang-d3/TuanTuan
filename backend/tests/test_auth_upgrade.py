@@ -549,3 +549,70 @@ def test_turnstile_csp_cleanup_and_session_id_length(monkeypatch) -> None:
     with db.connect(workspace.auth_db_path()) as conn:
         assert conn.execute("SELECT COUNT(*) FROM auth_password_reset_tokens").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM auth_register_attempts").fetchone()[0] == 0
+
+
+def test_theme_init_script_is_public_and_not_blocked_by_login_middleware() -> None:
+    from app import main as app_main
+
+    assert "/theme-init.js" in app_main._PUBLIC_FRONTEND_FILES
+    client = TestClient(app)
+    response = client.get("/theme-init.js")
+    assert response.status_code != 401
+
+
+def test_disabled_user_request_returns_403_with_disabled_header_and_clears_cookie() -> None:
+    browser = TestClient(app, base_url="https://testserver")
+    admin = browser.post("/auth/bootstrap", json={"email": "admin@example.com", "password": PASSWORD}).raise_for_status().json()
+    admin_headers = {"Authorization": f"Bearer {admin['access_token']}"}
+    user_browser = TestClient(app, base_url="https://testserver")
+    member = user_browser.post(
+        "/auth/register",
+        headers=WEB_PROBE,
+        json={"email": "member@example.com", "password": PASSWORD},
+    ).raise_for_status().json()
+    browser.patch(
+        f"/admin/users/{member['user']['id']}/status",
+        headers=admin_headers,
+        json={"status": "disabled"},
+    ).raise_for_status()
+
+    resp = user_browser.get("/auth/me", headers={"X-Tuantuan-Session": member["session_id"]})
+    assert resp.status_code == 403
+    assert resp.headers.get("x-tuantuan-account-disabled") == "1"
+    assert any("Max-Age=0" in cookie for cookie in resp.headers.get_list("set-cookie"))
+
+
+def test_refresh_web_session_does_not_rotate_once_at_max_expiry(monkeypatch) -> None:
+    clock = [1_800_000_000]
+    monkeypatch.setattr(auth.time, "time", lambda: clock[0])
+    browser = TestClient(app, base_url="https://testserver")
+    browser.post("/auth/bootstrap", json={"email": "owner@example.com", "password": PASSWORD}).raise_for_status()
+
+    login = browser.post(
+        "/auth/login",
+        json={"email": "owner@example.com", "password": PASSWORD, "remember_me": True},
+        headers=WEB_PROBE,
+    ).raise_for_status().json()
+
+    # 第 10 天续期至第 24 天，第 20 天续期至第 30 天上限
+    clock[0] = 1_800_000_000 + 10 * 86_400
+    first_refresh = browser.post(
+        "/auth/session/refresh",
+        headers={"X-Tuantuan-Session": login["session_id"]},
+    ).raise_for_status().json()
+    clock[0] = 1_800_000_000 + 20 * 86_400
+    capped = browser.post(
+        "/auth/session/refresh",
+        headers={"X-Tuantuan-Session": first_refresh["session_id"]},
+    ).raise_for_status().json()
+    assert capped["expires_at"] == 1_800_000_000 + 30 * 86_400
+
+    # 第 24 天再次刷新时已达 max_expires_at，不应继续轮换 Token 或重新签发 Cookie
+    clock[0] = 1_800_000_000 + 24 * 86_400
+    unchanged = browser.post(
+        "/auth/session/refresh",
+        headers={"X-Tuantuan-Session": capped["session_id"]},
+    )
+    assert unchanged.status_code == 200
+    assert unchanged.json()["session_id"] == capped["session_id"]
+    assert unchanged.headers.get_list("set-cookie") == []
