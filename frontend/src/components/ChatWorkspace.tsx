@@ -410,6 +410,8 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
           searchOpen={threadSearchOpen}
           commandsOpen={commands}
           onCloseSearch={() => setThreadSearchOpen(false)}
+          revealMessageId={props.revealMessageId}
+          onRevealedMessage={props.onRevealedMessage}
           imageProposals={props.imageProposals}
         >
           {presentationService && conversationId ? <PresentationChat service={presentationService} conversationId={conversationId} request={pptSelected && !quickMode ? 1 : 0} refreshSignal={presentationRefreshSignal} visible={props.visible ?? true} hideStoredForm={quickMode} modelScope={modelScope} disabled={Boolean(props.modelSelectionBusy)} submittedJob={submittedJob} onReuseQuick={reuseQuickPpt} onContentChange={handlePresentationContentChange} onOpenModelSettings={handleOpenModelSettings} /> : null}
@@ -460,11 +462,13 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
         <ConversationHistoryPanel
           conversations={props.conversations}
           runStatuses={props.conversationRunStatuses}
+          draftConversationIds={props.draftConversationIds}
           currentConversationId={conversationId}
           busy={props.conversationBusy}
           open={conversationListOpen}
           onClose={closeConversationList}
           onSelect={props.onSelectConversation}
+          onPrefetch={props.onPrefetchConversation}
           onCreate={props.onCreateConversation}
           onRename={props.onRenameConversation}
           onArchive={props.onArchiveConversation}

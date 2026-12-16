@@ -12,6 +12,8 @@ export type Conversation = {
   task_status?: "active" | "completed" | "cancelled";
   updated_at: string;
   last_message_at?: string | null;
+  match_message_id?: number | null;
+  match_snippet?: string | null;
 };
 
 /** 知识条目的来源证据记录。 */

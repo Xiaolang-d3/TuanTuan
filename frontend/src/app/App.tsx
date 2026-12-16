@@ -223,7 +223,7 @@ export function App({
     invalidateConversationReads, conversations, setConversations, currentConversation, currentConversationId, currentConversationIdRef,
     selectConversation, loadInitialConversations, openAgentRunConversation, ensurePresentationConversation, conversationBusy, setConversationBusy,
     conversationDialog, setConversationDialog, refreshConversations, searchConversations, createNewConversation, archiveConversation,
-    renameConversation, removeConversation, composerDrafts, persistComposerDrafts, pinnedConversationIds, togglePinnedConversation,
+    renameConversation, removeConversation, composerDrafts, draftConversationIds, persistComposerDrafts, pinnedConversationIds, togglePinnedConversation,
     conversationFolders, conversationFolderAssignments, createConversationFolder, renameConversationFolder, removeConversationFolder, assignConversationFolder
   } = workspaceConversations;
   const {
@@ -258,7 +258,29 @@ export function App({
   const conversationWebSearch = useConversationWebSearch(apiBase, user, currentConversationId);
   const webSearchAvailable = capabilities?.web_research?.enabled === true;
   const webSearchEnabled = webSearchAvailable && conversationWebSearch.enabled;
-  const { contextOptions, contextPreferences, retryCompact, onContextChange, chatMessages, setChatMessages, olderMessageCount = 0, loadOlderMessages, loadAllOlderMessages, chatBusy, conversationRunStatuses, modelUnavailable, setModelUnavailable, sendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, chatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, retryAttachment, stopChatGeneration, deleteChatTurn, cancelCurrentTask } = useChatRun({ contextScope: JSON.stringify([apiBase, user.id, userEmail]), apiBase, accessToken, fetchJson, selectedSkillId, currentConversationId, currentConversationIdRef, webSearchEnabled, webSearchOptions: conversationWebSearch.options, modelProfileId: currentConversation?.model_profile_id ?? null, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged: refreshLibrary });
+  const { contextOptions, contextPreferences, retryCompact, onContextChange, chatMessages, setChatMessages, olderMessageCount = 0, loadOlderMessages, loadAllOlderMessages, loadMessagesAround, prefetchConversation, chatBusy, conversationRunStatuses, modelUnavailable, setModelUnavailable, sendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, chatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, retryAttachment, stopChatGeneration, deleteChatTurn, cancelCurrentTask } = useChatRun({ contextScope: JSON.stringify([apiBase, user.id, userEmail]), apiBase, accessToken, fetchJson, selectedSkillId, currentConversationId, currentConversationIdRef, webSearchEnabled, webSearchOptions: conversationWebSearch.options, modelProfileId: currentConversation?.model_profile_id ?? null, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged: refreshLibrary });
+  const pendingAroundRef = useRef<{ conversationId: number; messageId: number } | null>(null);
+  const [revealTarget, setRevealTarget] = useState<{ conversationId: number; messageId: number } | null>(null);
+  function handleSelectConversation(conversationId: number, targetMessageId?: number | null) {
+    if (conversationId === currentConversationId) {
+      if (targetMessageId) {
+        setVisibleMessageCount(Number.MAX_SAFE_INTEGER);
+        setRevealTarget({ conversationId, messageId: targetMessageId });
+        if (!chatMessages.some((item) => item.id === targetMessageId)) {
+          void loadMessagesAround(conversationId, targetMessageId, () => currentConversationIdRef.current === conversationId);
+        }
+      }
+      return;
+    }
+    if (targetMessageId) {
+      pendingAroundRef.current = { conversationId, messageId: targetMessageId };
+      setRevealTarget({ conversationId, messageId: targetMessageId });
+    } else {
+      pendingAroundRef.current = null;
+      setRevealTarget(null);
+    }
+    selectConversation(conversationId);
+  }
   const [attachmentConfig, setAttachmentConfig] = useState<AttachmentConfig | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -569,9 +591,11 @@ export function App({
   useEffect(() => {
     if (!currentConversationId) return;
     setRetryChatDraft(null);
-    setVisibleMessageCount(Number(pageMemory.get("chat.count." + currentConversationId) ?? 12));
-    setChatMessages([]);
     const conversationId = currentConversationId;
+    const aroundTarget = pendingAroundRef.current?.conversationId === conversationId ? pendingAroundRef.current : null;
+    if (aroundTarget) pendingAroundRef.current = null;
+    setVisibleMessageCount(aroundTarget ? Number.MAX_SAFE_INTEGER : Number(pageMemory.get("chat.count." + currentConversationId) ?? 12));
+    setChatMessages([]);
     if (branchSend.current?.id === conversationId) {
       const request = branchSend.current;
       branchSend.current = null;
@@ -594,7 +618,9 @@ export function App({
       }
     }
     Promise.all([
-      refreshChat(conversationId, () => currentConversationIdRef.current === conversationId),
+      aroundTarget
+        ? loadMessagesAround(conversationId, aroundTarget.messageId, () => currentConversationIdRef.current === conversationId)
+        : refreshChat(conversationId, () => currentConversationIdRef.current === conversationId),
     ]).then(() => {
       // 工作台直接发送的消息要等历史加载完成后再发，否则会被这次刷新覆盖。
       const draft = claimAutoSend(true);
@@ -1193,6 +1219,7 @@ export function App({
             draftFiles={homeCreation.conversationDraftFiles}
             onDraftFilesChange={homeCreation.setConversationDraftFiles}
             composerDrafts={composerDrafts}
+            draftConversationIds={draftConversationIds}
             onComposerDraftConsumed={homeCreation.consumeConversationDraft}
             conversations={conversations}
             conversationRunStatuses={conversationRunStatuses}
@@ -1216,7 +1243,10 @@ export function App({
               setVisibleMessageCount(Number.MAX_SAFE_INTEGER);
               if (olderMessageCount > 0) await loadAllOlderMessages?.();
             } : undefined}
-            onSelectConversation={selectConversation}
+            onSelectConversation={handleSelectConversation}
+            onPrefetchConversation={prefetchConversation}
+            revealMessageId={revealTarget?.conversationId === currentConversationId ? revealTarget.messageId : null}
+            onRevealedMessage={() => setRevealTarget(null)}
             onCreateConversation={() => void createNewConversation()}
             onEnsurePresentationConversation={ensurePresentationConversation}
             onRenameConversation={(conversation) => setConversationDialog({ kind: "rename", conversation })}

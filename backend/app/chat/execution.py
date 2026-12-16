@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 from ag_ui.core import RunAgentInput
@@ -14,7 +17,7 @@ from fastapi.responses import StreamingResponse
 from ..agent import get_agent_runtime
 from .conversations import get_conversation
 from .contracts import ChatMessageIn
-from ..workspace import current_user_id
+from ..workspace import current_user_id, resolve_db_path
 from .conversations import (
     end_active_task,
     reset_conversation_kernel_state,
@@ -46,6 +49,7 @@ from .image_assets import (
 from .chat_image_edit import chat_edit_source, explicit_image_edit
 from .image_followup import is_image_repeat, resolve_image_followup
 from .image_skill import IMAGE_SKILL_ID, prepare_image_skill, run_image_skill
+from .run_event_log import append_run_events, has_run_events, prune_run_events, read_run_events
 from .run_messages import RunMessages, load_retry_user, persist_run_result, prepare_run_messages
 from .run_recovery import (
     RunRecovery, can_backfill_assistant_message, load_builtin_parent_snapshot, load_run_recovery, resolve_run_resume,
@@ -69,6 +73,7 @@ _FINISHED_HUB_TTL_SECONDS = 60.0
 _MAX_FINISHED_HUBS = 32
 _MAX_HUB_EVENTS = 2000
 _MAX_HUB_CHARS = 512_000
+_TERMINAL_STREAM_EVENTS = frozenset({"completed", "cancelled", "error", "result_persist_failed"})
 
 
 class RunEventBufferEvicted(Exception):
@@ -82,6 +87,7 @@ class _RunEventHub:
     run_id: str
     conversation_id: int
     ag_ui_input: RunAgentInput
+    db_path: Path | None = None
     events: list[tuple[int, tuple[str, dict[str, Any]]]] = field(default_factory=list)
     _subscribers: set[asyncio.Queue[Any]] = field(default_factory=set)
     _seq: int = 0
@@ -90,12 +96,52 @@ class _RunEventHub:
     _buffered_chars: int = 0
     done: bool = False
     finished_at: float | None = None
+    _pending_persist: list[tuple[int, str, dict[str, Any]]] = field(default_factory=list)
+    _persist_task: asyncio.Task[None] | None = None
+    _last_persist_at: float = field(default_factory=time.monotonic)
 
     @staticmethod
     def _event_chars(item: tuple[str, dict[str, Any]]) -> int:
         if item[0] in {"text_delta", "reasoning_delta"}:
             return len(str(item[1].get("delta", "")))
         return 0
+
+    async def _drain_persist(self) -> None:
+        if self.db_path is None:
+            self._pending_persist.clear()
+            return
+        while self._pending_persist:
+            batch = self._pending_persist[:]
+            self._pending_persist.clear()
+            self._last_persist_at = time.monotonic()
+            try:
+                await asyncio.to_thread(append_run_events, self.db_path, self.run_id, batch)
+            except Exception:
+                log.warning("Failed to persist run events for %s", self.run_id, exc_info=True)
+
+    def _schedule_persist(self) -> None:
+        if self.db_path is None or not self._pending_persist:
+            return
+        if self._persist_task is not None and not self._persist_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._persist_task = loop.create_task(self._drain_persist())
+
+    async def flush_persisted(self, *, prune: bool = False) -> None:
+        if self.db_path is None:
+            self._pending_persist.clear()
+            return
+        if self._persist_task is not None and not self._persist_task.done():
+            await self._persist_task
+        await self._drain_persist()
+        if prune:
+            try:
+                await asyncio.to_thread(prune_run_events, self.db_path)
+            except Exception:
+                log.warning("Failed to prune run events after %s", self.run_id, exc_info=True)
 
     def put_nowait(self, item: tuple[str, dict[str, Any]] | None) -> None:
         if item is None:
@@ -104,6 +150,7 @@ class _RunEventHub:
             for sub in list(self._subscribers):
                 sub.put_nowait(None)
             _prune_run_hubs()
+            self._schedule_persist()
             return
         self._seq += 1
         entry = (self._seq, item)
@@ -114,6 +161,14 @@ class _RunEventHub:
             self._buffered_chars = max(0, self._buffered_chars - self._event_chars(removed_item))
             self.evicted = True
             self.min_seq = self.events[0][0]
+        if self.db_path is not None:
+            self._pending_persist.append((self._seq, item[0], item[1]))
+            if (
+                item[0] not in {"text_delta", "reasoning_delta"}
+                or len(self._pending_persist) >= 32
+                or (time.monotonic() - self._last_persist_at) >= 0.25
+            ):
+                self._schedule_persist()
         for sub in list(self._subscribers):
             sub.put_nowait(entry)
 
@@ -527,20 +582,46 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
             historical_selection = None
         if historical_selection is not None and not is_bound_selection(historical_selection) and not is_legacy_selection(historical_selection):
             raise HTTPException(status_code=409, detail="运行的模型绑定信息不完整，无法恢复")
-        if is_bound_selection(historical_selection):
-            runtime = require_configured_runtime(selection=historical_selection, allow_chatgpt_subscription=allow_chatgpt_subscription)
-            model_selection = internal_model_selection(historical_selection)
-        else:
-            # Omitted inherits conversation; explicit null selects the account default.
-            profile_id = (getattr(payload, "model_profile_id", None)
-                          if "model_profile_id" in payload.model_fields_set
-                          else conversation.get("model_profile_id"))
-            runtime = require_configured_runtime(
+        parallel_attachments = (
+            prepared_attachments is None
+            and recovered_user is None
+            and bool(payload.attachment_ids)
+            and not payload.vision_attachment_ids
+        )
+        bound_selection = is_bound_selection(historical_selection)
+        profile_id = None if bound_selection else (
+            getattr(payload, "model_profile_id", None)
+            if "model_profile_id" in payload.model_fields_set
+            else conversation.get("model_profile_id")
+        )
+        has_image_input = bool(
+            not bound_selection and historical_selection is None and conversation_kernel == "tuantuan"
+            and prepared_attachments and prepared_attachments[2]
+        )
+        resolve_runtime = (
+            (lambda: require_configured_runtime(selection=historical_selection, allow_chatgpt_subscription=allow_chatgpt_subscription))
+            if bound_selection
+            else (lambda: require_configured_runtime(
                 profile_id,
                 user_content=None if historical_selection is not None else "",
-                has_image_input=bool(historical_selection is None and conversation_kernel == "tuantuan" and prepared_attachments and prepared_attachments[2]),
+                has_image_input=has_image_input,
                 allow_chatgpt_subscription=allow_chatgpt_subscription,
-            )
+            ))
+        )
+        if parallel_attachments:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                att_future = pool.submit(
+                    contextvars.copy_context().run,
+                    attachment_context, conversation_id, payload.attachment_ids, payload.vision_attachment_ids,
+                )
+                runtime_future = pool.submit(contextvars.copy_context().run, resolve_runtime)
+                prepared_attachments = att_future.result()
+                runtime = runtime_future.result()
+        else:
+            runtime = resolve_runtime()
+        if bound_selection:
+            model_selection = internal_model_selection(historical_selection)
+        else:
             if historical_selection is not None:
                 model_selection = internal_model_selection(historical_selection)
             else:
@@ -944,6 +1025,8 @@ async def _execute_run(
     finally:
         if _active_chat_runs.get(run_key) is current_task:
             _active_chat_runs.pop(run_key, None)
+        if isinstance(queue, _RunEventHub):
+            await queue.flush_persisted(prune=True)
         await queue.put(None)
 
 
@@ -962,7 +1045,12 @@ async def stream_chat_response(
     if active is not None and not active.done():
         raise HTTPException(status_code=409, detail="当前对话已有正在执行的任务")
     _prune_run_hubs()
-    hub = _RunEventHub(run_id=context.run_id, conversation_id=context.conversation_id, ag_ui_input=ag_ui_input)
+    hub = _RunEventHub(
+        run_id=context.run_id,
+        conversation_id=context.conversation_id,
+        ag_ui_input=ag_ui_input,
+        db_path=resolve_db_path(),
+    )
     _active_run_hubs[(current_user_id() or 0, context.run_id)] = hub
     worker = asyncio.create_task(_execute_run(context, hub, run_key))
     _active_chat_runs[run_key] = worker
@@ -986,26 +1074,101 @@ async def stream_chat_response(
     )
 
 
-def stream_run_events(run_id: str, *, after_seq: int = 0, accept: str | None = None) -> StreamingResponse:
-    """按 run_id 订阅已启动任务的事件流，支持断线后从指定序号重放并续接。"""
-    hub = _active_run_hubs.get((current_user_id() or 0, run_id))
-    if hub is None:
-        raise HTTPException(status_code=404, detail="运行事件流不可用")
-    require_conversation(hub.conversation_id)
+async def _pump_persisted_run_events(
+    db_path: Path,
+    run_id: str,
+    after_seq: int,
+    queue: asyncio.Queue[Any],
+) -> None:
+    cursor = max(0, int(after_seq))
     try:
-        sub = hub.subscribe(after_seq)
-    except RunEventBufferEvicted as exc:
-        raise HTTPException(status_code=410, detail="运行事件缓存已滚动，请刷新对话同步最新内容") from exc
-    worker = None if hub.done else _active_chat_runs.get(_chat_run_key(hub.conversation_id))
+        while True:
+            rows = await asyncio.to_thread(read_run_events, db_path, run_id, after_seq=cursor)
+            terminal = False
+            for seq, item in rows:
+                cursor = seq
+                queue.put_nowait((seq, item))
+                if item[0] in _TERMINAL_STREAM_EVENTS:
+                    terminal = True
+            if terminal:
+                break
+            run = await asyncio.to_thread(AgentRunStore(db_path).get_run, run_id)
+            if run is None or run.get("status") not in {"running", "queued"}:
+                tail_rows = await asyncio.to_thread(read_run_events, db_path, run_id, after_seq=cursor)
+                for seq, item in tail_rows:
+                    cursor = seq
+                    queue.put_nowait((seq, item))
+                break
+            if not rows:
+                await asyncio.sleep(0.2)
+    finally:
+        queue.put_nowait(None)
+
+
+def stream_run_events(run_id: str, *, after_seq: int = 0, accept: str | None = None) -> StreamingResponse:
+    """按 run_id 订阅已启动任务的事件流，支持内存重放及跨进程/重启后的 SQLite 事件日志续接。"""
+    hub = _active_run_hubs.get((current_user_id() or 0, run_id))
+    if hub is not None:
+        require_conversation(hub.conversation_id)
+        try:
+            sub = hub.subscribe(after_seq)
+        except RunEventBufferEvicted as exc:
+            raise HTTPException(status_code=410, detail="运行事件缓存已滚动，请刷新对话同步最新内容") from exc
+        worker = None if hub.done else _active_chat_runs.get(_chat_run_key(hub.conversation_id))
+        return StreamingResponse(
+            event_stream(
+                sub,
+                worker,
+                hub.ag_ui_input,
+                accept,
+                detach_on_disconnect=True,
+                on_close=lambda: hub.unsubscribe(sub),
+            ),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    run = AgentRunStore().get_run(run_id)
+    if run is None or run.get("conversation_id") is None:
+        raise HTTPException(status_code=404, detail="运行事件流不可用")
+    conversation_id = int(run["conversation_id"])
+    require_conversation(conversation_id)
+    db_path = resolve_db_path()
+    is_active = run.get("status") in {"running", "queued"}
+    if not is_active and not has_run_events(db_path, run_id):
+        raise HTTPException(status_code=404, detail="运行事件流不可用")
+    ag_ui_input = RunAgentInput(
+        threadId=str(conversation_id),
+        runId=run_id,
+        state={},
+        messages=[],
+        tools=[],
+        context=[],
+        forwardedProps={},
+    )
+    sub: asyncio.Queue[Any] = asyncio.Queue()
+
+    async def replay_body():
+        feeder = asyncio.create_task(_pump_persisted_run_events(db_path, run_id, after_seq, sub))
+        try:
+            async for chunk in event_stream(
+                sub,
+                None,
+                ag_ui_input,
+                accept,
+                detach_on_disconnect=True,
+                on_close=feeder.cancel,
+            ):
+                yield chunk
+        finally:
+            feeder.cancel()
+            await asyncio.gather(feeder, return_exceptions=True)
+
     return StreamingResponse(
-        event_stream(
-            sub,
-            worker,
-            hub.ag_ui_input,
-            accept,
-            detach_on_disconnect=True,
-            on_close=lambda: hub.unsubscribe(sub),
-        ),
+        replay_body(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
