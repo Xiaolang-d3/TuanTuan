@@ -558,6 +558,18 @@ CREATE TABLE IF NOT EXISTS final_works (
     UNIQUE(kind, source_id, source_version)
 );
 
+CREATE TABLE IF NOT EXISTS work_item_states (
+    work_key TEXT PRIMARY KEY NOT NULL,
+    custom_title TEXT,
+    starred INTEGER NOT NULL DEFAULT 0 CHECK (starred IN (0, 1)),
+    cover_key TEXT,
+    trashed_at TEXT,
+    purged_at TEXT,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_work_item_states_trashed ON work_item_states(trashed_at);
+CREATE INDEX IF NOT EXISTS idx_work_item_states_starred ON work_item_states(starred);
+
 CREATE TABLE IF NOT EXISTS memory_conversation_state (
     conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
     last_extracted_message_id INTEGER NOT NULL,

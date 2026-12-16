@@ -92,12 +92,23 @@ _SOURCE_JOINS = """
     LEFT JOIN conversations c
         ON link.kind = 'chat' AND c.id = link.source_id AND CAST(c.id AS TEXT) = link.source_id
     LEFT JOIN image_studio_tasks t ON link.kind = 'image' AND t.id = link.source_id
-        AND (t.status <> 'done' OR EXISTS (SELECT 1 FROM chat_image_assets a WHERE a.operation_id = t.id))
+        AND (t.status <> 'done' OR EXISTS (
+            SELECT 1 FROM chat_image_assets a
+            LEFT JOIN image_studio_works tiw ON tiw.asset_id = a.id
+            LEFT JOIN work_item_states tws_a ON tws_a.work_key = 'image_asset:' || a.id
+            LEFT JOIN work_item_states tws_w ON tws_w.work_key = 'image_work:' || tiw.id
+            WHERE a.operation_id = t.id
+              AND (tws_a.work_key IS NULL OR (tws_a.trashed_at IS NULL AND tws_a.purged_at IS NULL))
+              AND (tws_w.work_key IS NULL OR (tws_w.trashed_at IS NULL AND tws_w.purged_at IS NULL))
+        ))
     LEFT JOIN background_jobs j ON link.kind = 'presentation' AND j.id = link.source_id
         AND j.kind IN ('ppt.generate', 'ppt.quick_generate')
+    LEFT JOIN work_item_states p_ws ON link.kind = 'presentation' AND p_ws.work_key = 'presentation:' || j.id
     LEFT JOIN image_studio_works iw ON link.kind = 'image_work' AND iw.id = link.source_id
+    LEFT JOIN work_item_states iw_ws ON link.kind = 'image_work' AND iw_ws.work_key = 'image_work:' || iw.id
     LEFT JOIN library_sources iw_source ON iw_source.id = iw.source_id
     LEFT JOIN final_works fw ON link.kind = 'final_work' AND fw.id = link.source_id AND fw.kind = 'presentation'
+    LEFT JOIN work_item_states fw_ws ON link.kind = 'final_work' AND fw_ws.work_key = 'final_work:' || fw.id
     LEFT JOIN library_sources l
         ON link.kind = 'library' AND l.id = link.source_id AND CAST(l.id AS TEXT) = link.source_id
         AND CASE WHEN json_valid(l.metadata_json)
@@ -107,20 +118,31 @@ _ITEM_COLUMNS = """
     link.kind, link.source_id,
     CASE link.kind
         WHEN 'chat' THEN COALESCE(NULLIF(substr(trim(c.title), 1, 240), ''), '对话')
-        WHEN 'image' THEN COALESCE(NULLIF(substr(trim(t.prompt), 1, 120), ''), '图片创作')
-        WHEN 'presentation' THEN COALESCE(NULLIF(substr(trim(CASE WHEN json_valid(j.request_json)
+        WHEN 'image' THEN COALESCE(
+            (SELECT NULLIF(substr(trim(ia_ws.custom_title), 1, 240), '')
+             FROM chat_image_assets ia
+             JOIN work_item_states ia_ws ON ia_ws.work_key = 'image_asset:' || ia.id
+             WHERE ia.operation_id = t.id AND ia_ws.purged_at IS NULL
+             ORDER BY ia.rowid DESC LIMIT 1),
+            NULLIF(substr(trim(t.prompt), 1, 120), ''),
+            '图片创作'
+        )
+        WHEN 'presentation' THEN COALESCE(NULLIF(substr(trim(p_ws.custom_title), 1, 240), ''), NULLIF(substr(trim(CASE WHEN json_valid(j.request_json)
              THEN CASE WHEN json_type(j.request_json, '$.topic') = 'text'
                        THEN json_extract(j.request_json, '$.topic') END END), 1, 120), ''), '演示文稿')
         WHEN 'library' THEN COALESCE(NULLIF(substr(trim(l.title), 1, 240), ''), '资料')
-        WHEN 'image_work' THEN COALESCE(NULLIF(substr(trim(iw_source.title), 1, 240), ''), '图片作品')
-        WHEN 'final_work' THEN substr(fw.filename, 1, 240)
+        WHEN 'image_work' THEN COALESCE(NULLIF(substr(trim(iw_ws.custom_title), 1, 240), ''), NULLIF(substr(trim(iw_source.title), 1, 240), ''), '图片作品')
+        WHEN 'final_work' THEN COALESCE(NULLIF(substr(trim(fw_ws.custom_title), 1, 240), ''), substr(fw.filename, 1, 240))
     END AS title,
     COALESCE(c.id, t.conversation_id, CASE WHEN json_valid(j.request_json)
         THEN CASE WHEN json_type(j.request_json, '$.conversation_id') = 'integer'
                   THEN json_extract(j.request_json, '$.conversation_id') END END) AS conversation_id
 """
-_IS_LIVE_SOURCE = ("(c.id IS NOT NULL OR t.id IS NOT NULL OR j.id IS NOT NULL "
-                   "OR l.id IS NOT NULL OR iw.id IS NOT NULL OR fw.id IS NOT NULL)")
+_IS_LIVE_SOURCE = ("(c.id IS NOT NULL OR t.id IS NOT NULL "
+                   "OR (j.id IS NOT NULL AND (p_ws.work_key IS NULL OR (p_ws.trashed_at IS NULL AND p_ws.purged_at IS NULL))) "
+                   "OR l.id IS NOT NULL "
+                   "OR (iw.id IS NOT NULL AND (iw_ws.work_key IS NULL OR (iw_ws.trashed_at IS NULL AND iw_ws.purged_at IS NULL))) "
+                   "OR (fw.id IS NOT NULL AND (fw_ws.work_key IS NULL OR (fw_ws.trashed_at IS NULL AND fw_ws.purged_at IS NULL))))")
 
 
 def _timestamp() -> str:

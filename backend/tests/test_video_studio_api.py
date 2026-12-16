@@ -305,13 +305,13 @@ def test_uncertain_task_recovers_on_status_query(video_client, monkeypatch):
     assert client.get(f"/video-studio/tasks/{tid}/file").content == _FAKE_MP4
 
 
-def test_workspace_upgrade_from_v53_creates_video_studio_tables(tmp_path: Path):
+def test_workspace_upgrade_from_v54_creates_video_studio_tables(tmp_path: Path):
     db_file = tmp_path / "upgrade.db"
     initialize_workspace(db_file)
     with connect(db_file) as conn:
         assert conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == DB_SCHEMA_VERSION
-        conn.execute("DELETE FROM schema_migrations WHERE version = 54")
-        conn.execute("INSERT OR IGNORE INTO schema_migrations(version, name) VALUES (53, 'chat_search_fts_and_run_events')")
+        conn.execute("DELETE FROM schema_migrations WHERE version = 55")
+        conn.execute("INSERT OR IGNORE INTO schema_migrations(version, name) VALUES (54, 'work_item_states')")
         conn.execute("DROP TABLE video_studio_works")
         conn.execute("DROP TABLE video_studio_tasks")
         conn.execute("DROP TABLE video_studio_deleted_requests")
