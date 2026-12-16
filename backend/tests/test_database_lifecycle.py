@@ -104,3 +104,96 @@ def test_fresh_application_startup_without_users(tmp_path, monkeypatch) -> None:
     assert auth_db_path().exists()
     assert list_user_ids() == []
     assert not db_module.DB_PATH.exists()
+
+
+def test_newer_schema_version_reports_requires_upgrade_without_touching_db() -> None:
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "newer.db"
+        db_module.init_db(path)
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name) VALUES (?, 'future_schema')",
+                (DB_SCHEMA_VERSION + 1,),
+            )
+        db_module.invalidate_db_cache(path)
+
+        assert database_status(path)["status"] == "requires_upgrade"
+        reported = initialize_or_report(path)
+        assert reported["status"] == "requires_upgrade"
+        assert reported["schema_version"] == DB_SCHEMA_VERSION + 1
+        assert reported["required_schema_version"] == DB_SCHEMA_VERSION
+        with closing(sqlite3.connect(path)) as conn:
+            max_ver = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+        assert max_ver == DB_SCHEMA_VERSION + 1
+
+
+def test_corrupted_database_can_be_backed_up_and_rebuilt() -> None:
+    raw_corrupt = b"not-a-valid-sqlite-database"
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "corrupt.db"
+        path.write_bytes(raw_corrupt)
+
+        assert database_status(path)["status"] == "requires_rebuild"
+        assert initialize_or_report(path)["status"] == "requires_rebuild"
+
+        rebuilt = rebuild_database_v2(REBUILD_CONFIRMATION, path)
+        assert rebuilt["status"] == "ready"
+        backup_path = Path(rebuilt["backup_path"])
+        assert backup_path.read_bytes() == raw_corrupt
+        with closing(sqlite3.connect(path)) as conn:
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        assert "conversations" in tables
+
+
+def test_startup_and_recovery_endpoints_survive_broken_workspace_db(tmp_path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+    from app.agent.run_store import AgentRunStore
+    from app.api.system import startup
+    from app.chat.conversations import create_conversation
+    from app.main import app
+    from app.workspace import invalidate_workspace_cache, use_workspace, workspace_db_path, workspace_root_for
+
+    monkeypatch.setattr(db_module, "DB_PATH", tmp_path / "tuantuan.db")
+    monkeypatch.setattr(db_module, "LEGACY_DB_PATH", tmp_path / "bosscopilot.db")
+    db_module.invalidate_db_cache()
+    invalidate_workspace_cache()
+    try:
+        anon = TestClient(app)
+        admin_res = anon.post("/auth/bootstrap", json={"email": "admin@example.com", "password": "a-long-test-password"})
+        assert admin_res.status_code == 200, admin_res.text
+        user2_res = anon.post("/auth/register", json={"email": "user2@example.com", "password": "a-long-test-password"})
+        assert user2_res.status_code == 200, user2_res.text
+        admin_id = admin_res.json()["user"]["id"]
+        user2_id = user2_res.json()["user"]["id"]
+
+        with use_workspace(user2_id):
+            cid = create_conversation("健康用户对话")["id"]
+            AgentRunStore().start_run("run-active-u2", conversation_id=cid, task_id=None, user_content="测试恢复")
+
+        broken_db = workspace_db_path(workspace_root_for(admin_id))
+        broken_db.write_bytes(b"corrupted-workspace-bytes")
+        db_module.invalidate_db_cache()
+        invalidate_workspace_cache()
+
+        # 启动隔离应放过损坏工作区，同时完成其他健康工作区的中断 run 恢复。
+        startup()
+        assert initialize_or_report()["status"] == "requires_rebuild"
+        with use_workspace(user2_id):
+            assert AgentRunStore().get_run("run-active-u2")["status"] == "interrupted"
+
+        # 管理员工作区损坏时仍可登录、查看 /auth/me、检查 /system/database-status 并重建恢复。
+        login_res = anon.post("/auth/login", json={"email": "admin@example.com", "password": "a-long-test-password"})
+        assert login_res.status_code == 200, login_res.text
+        headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+        assert anon.get("/auth/me", headers=headers).status_code == 200
+        status_res = anon.get("/system/database-status", headers=headers)
+        assert status_res.status_code == 200
+        assert status_res.json()["status"] == "requires_rebuild"
+
+        rebuilt_res = anon.post("/system/database-rebuild", headers=headers, json={"confirmation": REBUILD_CONFIRMATION})
+        assert rebuilt_res.status_code == 200, rebuilt_res.text
+        assert rebuilt_res.json()["status"] == "ready"
+        assert anon.get("/conversations", headers=headers).status_code == 200
+    finally:
+        db_module.invalidate_db_cache()
+        invalidate_workspace_cache()

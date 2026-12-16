@@ -18,6 +18,7 @@ from app.chat.execution import _active_run_hubs, _prepare_run
 from app.chat.run_event_log import append_run_events, has_run_events, prune_run_events, read_run_events
 from app.chat.service import save_chat_message
 from app.db import DB_SCHEMA_VERSION, connect, init_db
+from app.domain import AgentRunResult
 from app.library.project_scope import project_contexts_for_conversations
 from app.main import app
 
@@ -197,4 +198,125 @@ def test_parallel_prepare_run_with_document_attachment(tmp_path) -> None:
             mock_runtime.assert_called_once()
             assert "Parallel attachment context body." in context.messages.agent_input
     finally:
+        db.DB_PATH = original
+
+
+def test_stream_run_events_replays_more_than_1000_persisted_events(tmp_path) -> None:
+    original = db.DB_PATH
+    db.DB_PATH = tmp_path / "events_long.db"
+    _active_run_hubs.clear()
+    try:
+        init_db(db.DB_PATH)
+        with create_authenticated_client(app) as client:
+            conv = client.post("/conversations", json={"title": "长事件重放"}).json()
+            run_id = "persisted-long-1"
+            AgentRunStore().start_run(run_id, conversation_id=conv["id"], task_id=None, user_content="长回复")
+            user_msg = save_chat_message("user", "长回复", {}, conversation_id=conv["id"])
+            assistant_msg = save_chat_message("assistant", "x" * 1205, {}, conversation_id=conv["id"])
+            AgentRunStore().finish(run_id, AgentRunResult(status="done", assistant_message_id=assistant_msg["id"], content="x" * 1205, provider="local", platform="local", rounds=1))
+
+            entries = [(1, "run_started", {"user_message": user_msg})]
+            entries.extend((seq, "text_delta", {"delta": "x"}) for seq in range(2, 1207))
+            entries.append((1207, "completed", {
+                "user_message": user_msg,
+                "assistant_message": {**assistant_msg, "payload": {"agent": {"status": "done", "events": []}}},
+            }))
+            append_run_events(None, run_id, entries)
+
+            with client.stream("GET", f"/agent/runs/{run_id}/events", params={"after_seq": 0}) as response:
+                assert response.status_code == 200
+                frames = [json.loads(line.removeprefix("data: ")) for line in response.iter_lines() if line.startswith("data: ")]
+
+            deltas = [frame["delta"] for frame in frames if frame.get("type") == "TEXT_MESSAGE_CONTENT"]
+            assert len(deltas) == 1205
+            assert any(frame.get("type") == "RUN_FINISHED" for frame in frames)
+    finally:
+        _active_run_hubs.clear()
+        db.DB_PATH = original
+
+
+def test_stream_run_events_waits_for_completed_event_after_status_commit(tmp_path) -> None:
+    original = db.DB_PATH
+    db.DB_PATH = tmp_path / "events_race.db"
+    _active_run_hubs.clear()
+    try:
+        init_db(db.DB_PATH)
+        with create_authenticated_client(app) as client:
+            conv = client.post("/conversations", json={"title": "终态落盘竞态"}).json()
+            run_id = "persisted-race-1"
+            AgentRunStore().start_run(run_id, conversation_id=conv["id"], task_id=None, user_content="竞态")
+            user_msg = save_chat_message("user", "竞态", {}, conversation_id=conv["id"])
+            assistant_msg = save_chat_message("assistant", "完整回答", {}, conversation_id=conv["id"])
+            append_run_events(None, run_id, [
+                (1, "run_started", {"user_message": user_msg}),
+                (2, "text_delta", {"delta": "完整回答"}),
+            ])
+
+            def commit_status_then_event() -> None:
+                time.sleep(0.1)
+                with connect(None) as conn:
+                    conn.execute("UPDATE agent_execution_runs SET status = 'completed' WHERE run_id = ?", (run_id,))
+                time.sleep(0.15)
+                append_run_events(None, run_id, [
+                    (3, "completed", {
+                        "user_message": user_msg,
+                        "assistant_message": {**assistant_msg, "payload": {"agent": {"status": "done", "events": []}}},
+                    }),
+                ])
+
+            thread = threading.Thread(target=commit_status_then_event, daemon=True)
+            thread.start()
+            with client.stream("GET", f"/agent/runs/{run_id}/events", params={"after_seq": 1}) as response:
+                assert response.status_code == 200
+                frames = [json.loads(line.removeprefix("data: ")) for line in response.iter_lines() if line.startswith("data: ")]
+            thread.join(timeout=3)
+
+            assert any(frame.get("type") == "STATE_SNAPSHOT" for frame in frames)
+            assert any(frame.get("type") == "RUN_FINISHED" for frame in frames)
+    finally:
+        _active_run_hubs.clear()
+        db.DB_PATH = original
+
+
+def test_stream_run_events_resume_skips_duplicate_text_start_and_honors_text_reset(tmp_path) -> None:
+    original = db.DB_PATH
+    db.DB_PATH = tmp_path / "events_resume_text.db"
+    _active_run_hubs.clear()
+    try:
+        init_db(db.DB_PATH)
+        with create_authenticated_client(app) as client:
+            conv = client.post("/conversations", json={"title": "续接正文起点"}).json()
+            run_id = "persisted-text-1"
+            AgentRunStore().start_run(run_id, conversation_id=conv["id"], task_id=None, user_content="续接")
+            user_msg = save_chat_message("user", "续接", {}, conversation_id=conv["id"])
+            assistant_msg = save_chat_message("assistant", "新段", {}, conversation_id=conv["id"])
+            with connect(None) as conn:
+                conn.execute("UPDATE agent_execution_runs SET status = 'completed' WHERE run_id = ?", (run_id,))
+            append_run_events(None, run_id, [
+                (1, "run_started", {"user_message": user_msg}),
+                (2, "text_delta", {"delta": "前段"}),
+                (3, "text_delta", {"delta": "后段"}),
+                (4, "text_reset", {}),
+                (5, "text_delta", {"delta": "新段"}),
+                (6, "completed", {
+                    "user_message": user_msg,
+                    "assistant_message": {**assistant_msg, "payload": {"agent": {"status": "done", "events": []}}},
+                }),
+            ])
+
+            with client.stream("GET", f"/agent/runs/{run_id}/events", params={"after_seq": 2}) as response:
+                assert response.status_code == 200
+                frames = [json.loads(line.removeprefix("data: ")) for line in response.iter_lines() if line.startswith("data: ")]
+
+            types = [frame.get("type") for frame in frames]
+            assert types[:4] == [
+                "TEXT_MESSAGE_CONTENT",
+                "TEXT_MESSAGE_END",
+                "TEXT_MESSAGE_START",
+                "TEXT_MESSAGE_CONTENT",
+            ]
+            assert frames[0]["delta"] == "后段"
+            assert frames[3]["delta"] == "新段"
+    finally:
+        _active_run_hubs.clear()
         db.DB_PATH = original

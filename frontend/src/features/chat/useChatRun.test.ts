@@ -1171,3 +1171,147 @@ it("renders cached messages immediately while revalidating in background and sup
   expect(result.current.olderMessageCount).toBe(4);
   expect(result.current.chatMessages[0].id).toBe(5);
 });
+
+it("reconnects via /agent/runs/{runId}/events after mid-stream disconnect without wiping seeded text", async () => {
+  const { result, fetchJson } = setup();
+  const encoder = new TextEncoder();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const sseBody = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      controller = ctrl;
+    },
+  });
+  const fetchMock = vi.fn().mockResolvedValue(new Response(sseBody, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  }));
+  vi.stubGlobal("fetch", fetchMock);
+
+  client.runAgent.mockImplementationOnce(async () => {
+    emit("onCustomEvent", { event: { name: "tuantuan.user_message", value: userMessage } });
+    emit("onTextMessageContentEvent", { event: { delta: "已生成前段" } });
+    throw new TypeError("Failed to fetch");
+  });
+  fetchJson.mockImplementation(async (path: string) => {
+    if (path.startsWith("/agent/runs/current")) {
+      const runId = client.runAgent.mock.calls[0][0].runId;
+      return { run: { run_id: runId, user_message_id: 11, status: "running", can_resume: false, partial_content: "" } };
+    }
+    return { messages: [userMessage], has_more: false, next_before_id: null, remaining_count: 0 };
+  });
+
+  await act(() => result.current.sendChatMessage(userMessage.content));
+  const runId = client.runAgent.mock.calls[0][0].runId;
+
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+    `/test-api/agent/runs/${runId}/events?after_seq=0`,
+    expect.objectContaining({ method: "GET" }),
+  ));
+  await waitFor(() => expect(result.current.chatBusy).toBe(true));
+
+  await act(async () => {
+    controller.enqueue(encoder.encode(`id: 3\ndata: ${JSON.stringify({ type: "TEXT_MESSAGE_START", messageId: `${runId}:assistant:0`, role: "assistant" })}\n\n`));
+    controller.enqueue(encoder.encode(`id: 4\ndata: ${JSON.stringify({ type: "TEXT_MESSAGE_CONTENT", messageId: `${runId}:assistant:0`, delta: "续接后段" })}\n\n`));
+  });
+  await waitFor(() => expect(result.current.chatMessages.at(-1)?.content).toBe("续接后段"));
+
+  await act(async () => {
+    controller.enqueue(encoder.encode(`id: 5\ndata: ${JSON.stringify({ type: "STATE_SNAPSHOT", snapshot })}\n\n`));
+    controller.close();
+  });
+  await waitFor(() => expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]));
+  expect(result.current.chatBusy).toBe(false);
+});
+
+it("preserves seeded partial text across after_seq > 0 resume even if TEXT_MESSAGE_START arrives", async () => {
+  const { result, fetchJson } = setup();
+  const encoder = new TextEncoder();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const sseBody = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      controller = ctrl;
+    },
+  });
+  const fetchMock = vi.fn().mockResolvedValue(new Response(sseBody, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  }));
+  const initFetch = client.init.getMockImplementation();
+  client.runAgent.mockImplementationOnce(async ({ runId }: { runId: string }) => {
+    const fetchFn = (client.init.mock.calls[0][0] as { fetch: typeof fetch }).fetch;
+    const seqBody = new ReadableStream<Uint8Array>({
+      start(ctrl) {
+        ctrl.enqueue(encoder.encode("id: 2\ndata: {}\n\n"));
+        ctrl.close();
+      },
+    });
+    fetchMock.mockResolvedValueOnce(new Response(seqBody, { status: 200 }));
+    const res = await fetchFn("/test-api/ag-ui", {});
+    const reader = res.body!.getReader();
+    while (!(await reader.read()).done) { /* drain */ }
+    fetchMock.mockResolvedValueOnce(new Response(sseBody, { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+    emit("onCustomEvent", { event: { name: "tuantuan.user_message", value: userMessage } });
+    emit("onTextMessageContentEvent", { event: { delta: "已生成前段" } });
+    void runId;
+    throw new TypeError("Failed to fetch");
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  fetchJson.mockImplementation(async (path: string) => {
+    if (path.startsWith("/agent/runs/current")) {
+      const runId = client.runAgent.mock.calls[0][0].runId;
+      return { run: { run_id: runId, user_message_id: 11, status: "running", can_resume: false, partial_content: "" } };
+    }
+    return { messages: [userMessage], has_more: false, next_before_id: null, remaining_count: 0 };
+  });
+
+  await act(() => result.current.sendChatMessage(userMessage.content));
+  const runId = client.runAgent.mock.calls[0][0].runId;
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+    `/test-api/agent/runs/${runId}/events?after_seq=2`,
+    expect.objectContaining({ method: "GET" }),
+  ));
+  await waitFor(() => expect(result.current.chatMessages.at(-1)?.content).toBe("已生成前段"));
+
+  await act(async () => {
+    controller.enqueue(encoder.encode(`id: 3\ndata: ${JSON.stringify({ type: "TEXT_MESSAGE_START", messageId: `${runId}:assistant:0`, role: "assistant" })}\n\n`));
+    controller.enqueue(encoder.encode(`id: 4\ndata: ${JSON.stringify({ type: "TEXT_MESSAGE_CONTENT", messageId: `${runId}:assistant:0`, delta: "+续接后段" })}\n\n`));
+  });
+  await waitFor(() => expect(result.current.chatMessages.at(-1)?.content).toBe("已生成前段+续接后段"));
+
+  await act(async () => {
+    controller.enqueue(encoder.encode(`id: 5\ndata: ${JSON.stringify({ type: "STATE_SNAPSHOT", snapshot })}\n\n`));
+    controller.close();
+  });
+  await waitFor(() => expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]));
+  if (initFetch) client.init.mockImplementation(initFetch);
+});
+
+it("replays from after_seq=0 when attaching without seeded partial content", async () => {
+  const { result, fetchJson } = setup();
+  const encoder = new TextEncoder();
+  const sseBody = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(encoder.encode(`id: 2\ndata: ${JSON.stringify({ type: "TEXT_MESSAGE_CONTENT", messageId: "a", delta: "完整重放" })}\n\n`));
+      ctrl.enqueue(encoder.encode(`id: 3\ndata: ${JSON.stringify({ type: "STATE_SNAPSHOT", snapshot })}\n\n`));
+      ctrl.close();
+    },
+  });
+  const fetchMock = vi.fn().mockResolvedValue(new Response(sseBody, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  }));
+  vi.stubGlobal("fetch", fetchMock);
+  fetchJson.mockImplementation(async (path: string) => {
+    if (path.startsWith("/agent/runs/current")) {
+      return { run: { run_id: "bg-run-1", user_message_id: 11, status: "running", can_resume: false, partial_content: "" } };
+    }
+    return { messages: [userMessage], has_more: false, next_before_id: null, remaining_count: 0 };
+  });
+
+  await act(() => result.current.refreshChat(1));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+    "/test-api/agent/runs/bg-run-1/events?after_seq=0",
+    expect.objectContaining({ method: "GET" }),
+  ));
+  await waitFor(() => expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]));
+});
