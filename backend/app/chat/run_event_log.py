@@ -64,6 +64,21 @@ def has_run_events(db_path: str | Path | None, run_id: str) -> bool:
         ).fetchone() is not None
 
 
+def has_text_before(db_path: str | Path | None, run_id: str, seq: int) -> bool:
+    """判断指定序号之前是否已开始正文流，避免续接时重复发送 TEXT_MESSAGE_START。"""
+    if seq <= 0:
+        return False
+    with connect(db_path) as conn:
+        return conn.execute(
+            """
+            SELECT 1 FROM agent_run_events
+            WHERE run_id = ? AND seq <= ? AND event_name IN ('text_delta', 'text_reset')
+            LIMIT 1
+            """,
+            (run_id, int(seq)),
+        ).fetchone() is not None
+
+
 def prune_run_events(
     db_path: str | Path | None,
     *,

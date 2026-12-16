@@ -49,7 +49,7 @@ from .image_assets import (
 from .chat_image_edit import chat_edit_source, explicit_image_edit
 from .image_followup import is_image_repeat, resolve_image_followup
 from .image_skill import IMAGE_SKILL_ID, prepare_image_skill, run_image_skill
-from .run_event_log import append_run_events, has_run_events, prune_run_events, read_run_events
+from .run_event_log import append_run_events, has_run_events, has_text_before, prune_run_events, read_run_events
 from .run_messages import RunMessages, load_retry_user, persist_run_result, prepare_run_messages
 from .run_recovery import (
     RunRecovery, can_backfill_assistant_message, load_builtin_parent_snapshot, load_run_recovery, resolve_run_resume,
@@ -96,6 +96,7 @@ class _RunEventHub:
     _buffered_chars: int = 0
     done: bool = False
     finished_at: float | None = None
+    first_text_seq: int | None = None
     _pending_persist: list[tuple[int, str, dict[str, Any]]] = field(default_factory=list)
     _persist_task: asyncio.Task[None] | None = None
     _last_persist_at: float = field(default_factory=time.monotonic)
@@ -153,6 +154,8 @@ class _RunEventHub:
             self._schedule_persist()
             return
         self._seq += 1
+        if self.first_text_seq is None and item[0] in {"text_delta", "text_reset"}:
+            self.first_text_seq = self._seq
         entry = (self._seq, item)
         self.events.append(entry)
         self._buffered_chars += self._event_chars(item)
@@ -1081,6 +1084,8 @@ async def _pump_persisted_run_events(
     queue: asyncio.Queue[Any],
 ) -> None:
     cursor = max(0, int(after_seq))
+    saw_active = False
+    terminal_wait_deadline: float | None = None
     try:
         while True:
             rows = await asyncio.to_thread(read_run_events, db_path, run_id, after_seq=cursor)
@@ -1092,15 +1097,28 @@ async def _pump_persisted_run_events(
                     terminal = True
             if terminal:
                 break
+            if rows:
+                terminal_wait_deadline = None
+                continue
             run = await asyncio.to_thread(AgentRunStore(db_path).get_run, run_id)
-            if run is None or run.get("status") not in {"running", "queued"}:
-                tail_rows = await asyncio.to_thread(read_run_events, db_path, run_id, after_seq=cursor)
-                for seq, item in tail_rows:
-                    cursor = seq
-                    queue.put_nowait((seq, item))
+            if run is None:
                 break
-            if not rows:
+            status = run.get("status")
+            if status in {"running", "queued"}:
+                saw_active = True
+                terminal_wait_deadline = None
                 await asyncio.sleep(0.2)
+                continue
+            # 终态状态可能先于异步事件落盘提交；仍在补写消息或刚切换终态时短暂等待终态事件。
+            if status in {"completed", "failed", "cancelled"}:
+                now = time.monotonic()
+                if terminal_wait_deadline is None:
+                    grace = 2.0 if (saw_active or run.get("assistant_message_id") is None) else 0.15
+                    terminal_wait_deadline = now + grace
+                if now < terminal_wait_deadline:
+                    await asyncio.sleep(0.05)
+                    continue
+            break
     finally:
         queue.put_nowait(None)
 
@@ -1115,6 +1133,9 @@ def stream_run_events(run_id: str, *, after_seq: int = 0, accept: str | None = N
         except RunEventBufferEvicted as exc:
             raise HTTPException(status_code=410, detail="运行事件缓存已滚动，请刷新对话同步最新内容") from exc
         worker = None if hub.done else _active_chat_runs.get(_chat_run_key(hub.conversation_id))
+        initial_text_started = bool(
+            after_seq > 0 and hub.first_text_seq is not None and after_seq >= hub.first_text_seq
+        )
         return StreamingResponse(
             event_stream(
                 sub,
@@ -1123,6 +1144,7 @@ def stream_run_events(run_id: str, *, after_seq: int = 0, accept: str | None = N
                 accept,
                 detach_on_disconnect=True,
                 on_close=lambda: hub.unsubscribe(sub),
+                initial_text_started=initial_text_started,
             ),
             media_type="text/event-stream",
             headers={
@@ -1140,6 +1162,7 @@ def stream_run_events(run_id: str, *, after_seq: int = 0, accept: str | None = N
     is_active = run.get("status") in {"running", "queued"}
     if not is_active and not has_run_events(db_path, run_id):
         raise HTTPException(status_code=404, detail="运行事件流不可用")
+    initial_text_started = after_seq > 0 and has_text_before(db_path, run_id, after_seq)
     ag_ui_input = RunAgentInput(
         threadId=str(conversation_id),
         runId=run_id,
@@ -1161,6 +1184,7 @@ def stream_run_events(run_id: str, *, after_seq: int = 0, accept: str | None = N
                 accept,
                 detach_on_disconnect=True,
                 on_close=feeder.cancel,
+                initial_text_started=initial_text_started,
             ):
                 yield chunk
         finally:

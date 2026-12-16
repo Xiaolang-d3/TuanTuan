@@ -1,4 +1,4 @@
-import { createRef, type ComponentProps } from "react";
+import { StrictMode, createRef, type ComponentProps } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatWorkspace } from "./ChatWorkspace";
@@ -3157,6 +3157,44 @@ it("命中 revealMessageId 时高亮目标消息并触发回调", () => {
     expect(row?.classList.contains("is-search-target")).toBe(false);
   } finally {
     raf.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it("在 StrictMode 与帧前重渲染下仍保留 revealMessageId 的滚动和高亮", () => {
+  vi.useFakeTimers();
+  let nextId = 1;
+  const frames = new Map<number, FrameRequestCallback>();
+  const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+    const id = nextId++;
+    frames.set(id, cb);
+    return id;
+  });
+  const caf = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    frames.delete(id);
+  });
+  try {
+    const target: ChatMessage = { id: 100, role: "assistant", content: "StrictMode 命中消息", created_at: "2026-10-10T00:00:06Z" };
+    const onRevealedMessage = vi.fn();
+    const { view, ...props } = renderChat([message, target], { revealMessageId: 100, onRevealedMessage });
+    view.rerender(
+      <StrictMode>
+        <ChatWorkspace {...props} revealMessageId={100} onRevealedMessage={() => onRevealedMessage()} />
+      </StrictMode>
+    );
+    expect(frames.size).toBeGreaterThanOrEqual(1);
+    act(() => {
+      for (const [id, cb] of [...frames.entries()]) {
+        frames.delete(id);
+        cb(16);
+      }
+    });
+    expect(onRevealedMessage).toHaveBeenCalledTimes(1);
+    const row = document.querySelector<HTMLElement>('[data-message-id="100"]');
+    expect(row?.classList.contains("is-search-target")).toBe(true);
+  } finally {
+    raf.mockRestore();
+    caf.mockRestore();
     vi.useRealTimers();
   }
 });
