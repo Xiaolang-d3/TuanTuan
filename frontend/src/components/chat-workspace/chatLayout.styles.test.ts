@@ -6,6 +6,7 @@ const css = (path: string): string => readFileSync(`src/${path}.css`, "utf8");
 const chat = css("components/chat-workspace/chat-v4");
 const composer = css("components/PromptComposer");
 const workspace = css("components/ChatWorkspace");
+const creationEntry = css("features/home/CreationEntry");
 
 function rule(sheet: string, selector: string) {
   const start = sheet.indexOf(`${selector} {`);
@@ -17,6 +18,9 @@ describe("mobile composer", () => {
   it("reserves space below multiline input for the controls on both surfaces", () => {
     expect(rule(composer, ".creation-entry-form")).toContain("grid-template-columns: minmax(0, 1fr)");
     expect(rule(composer, ".creation-entry-form textarea")).toContain("var(--composer-viewport-height, 100dvh)");
+    expect(rule(composer, ".creation-entry-form textarea")).toContain("min-height: 36px");
+    expect(rule(composer, ".creation-entry-form textarea")).toContain("max-height: clamp(36px, calc(var(--composer-viewport-height, 100dvh) * .26), 200px)");
+    expect(creationEntry).not.toContain(".creation-entry-form textarea");
     expect(rule(composer, ".creation-prompt-surface .creation-entry-footer button:focus-visible")).toContain("outline: 2px solid");
   });
 
