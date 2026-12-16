@@ -43,7 +43,7 @@ def test_v52_upgrade_backfills_fts5_and_creates_run_events(tmp_path) -> None:
 
     assert (tmp_path / f".upgrade-backups/before-schema-v{DB_SCHEMA_VERSION}/tuantuan.db").is_file()
     with sqlite3.connect(path) as conn:
-        assert conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 53
+        assert conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == DB_SCHEMA_VERSION
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"chat_messages_fts", "agent_run_events"} <= tables
 
