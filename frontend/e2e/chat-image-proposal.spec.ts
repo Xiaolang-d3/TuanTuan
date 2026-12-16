@@ -236,7 +236,7 @@ test("上传单图编辑后刷新只查询原任务", async ({ page, context, ba
   });
   await page.goto("/#/chat/9");
   await page.locator(".composer-file-input").setInputFiles({ name: "source.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=", "base64") });
-  await expect(page.getByLabel("待发送附件")).toBeVisible();
+  await expect(page.getByRole("group", { name: "待发送图片" })).toBeVisible();
   await page.getByRole("textbox", { name: "输入消息" }).fill(instruction);
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect(page.getByRole("status", { name: "正在生成图片" })).toBeVisible();

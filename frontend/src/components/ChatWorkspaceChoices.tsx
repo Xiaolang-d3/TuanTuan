@@ -1,5 +1,5 @@
 import { createContext, useContext, useState } from "react";
-import { ArrowRight, Check, RefreshCw, EyeOff } from "lucide-react";
+import { ArrowRight, Check, RefreshCw, Lightbulb } from "lucide-react";
 import "./ChatWorkspaceChoices.css";
 import "./chat-rich-skeleton.css";
 
@@ -158,6 +158,26 @@ export function parseChoicesSpec(raw: string): ChoicesSpec | null {
   };
 }
 
+/** 为没有快捷选项的已完成回答提取主题，沿用现有追问草稿交互。 */
+export function AnswerFollowUps({ content }: { content: string }) {
+  const draft = useContext(FollowUpContext);
+  if (!draft || /^(?:`{3,}|~{3,})\s*choices\b/im.test(content)) return null;
+  // 代码、链接地址和表格行不能作为提问主题。
+  const text = content.replace(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^\1\s*$|$(?![\s\S]))/gm, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)|https?:\/\/\S+/g, "$1").replace(/[*_`]/g, "").trim();
+  if (text.length < 20 || /^[{[]/.test(text)) return null;
+  const headings = [...text.matchAll(/^#{1,4}\s+(.+)$/gm)].map(match => match[1].trim());
+  const topic = (headings[0] || text.split(/[。！？\n，：]/)[0]).replace(/^[-\d.、\s]+/, "").slice(0, 32);
+  if (topic.length < 2 || topic.includes("|")) return null;
+  const subject = `「${topic}」`;
+  const items = /^```(?:python|ts|js|go|sql|rust|java|sh|bash|cpp)/im.test(content)
+    ? [`为${subject}补充边界测试`, `举例说明${subject}容易出错的地方`, `给出${subject}的最小可运行示例`]
+    : /行程|旅行|游览|出行/.test(text)
+      ? [`估算${subject}的人均预算`, `把${subject}整理成按小时安排的路线`, `为${subject}准备雨天备选方案`]
+      : [`用实例解释${subject}`, headings[1] ? `展开说明「${headings[1].slice(0, 32)}」` : `分析${subject}的适用条件和局限`, `把${subject}整理成执行清单`];
+  return <ChatWorkspaceChoices source={JSON.stringify({ title: "接下来可以", items })} />;
+}
+
 /** 渲染回答内可点击的快捷分支或分组筛选选择块。 */
 export function ChatWorkspaceChoices({
   source,
@@ -176,7 +196,6 @@ export function ChatWorkspaceChoices({
     submitted: boolean;
   }>({ source: trimmed, selectedIndex: null, selectedByGroup: {}, submitted: false });
   const [page, setPage] = useState(0);
-  const [hidden, setHidden] = useState(false);
   const [copied, setCopied] = useState(false);
   const activeState = selectionState.source === trimmed
     ? selectionState
@@ -206,16 +225,14 @@ export function ChatWorkspaceChoices({
   if (suggestion) {
     const prompts = [...new Set(spec?.items.map(item => item.send))];
     if (prompts.length < 2) return null;
-    if (hidden) return <button type="button" className="chat-show-followups" onClick={() => setHidden(false)}>显示追问建议</button>;
     // 同一回答提供两批建议；旧回答按具体追问派生另一种任务，不再次请求模型。
     const alternate = prompts.length >= 5 ? prompts.slice(3, 6) : prompts.slice(0, 3).map((text, index) =>
       ["分析可行性与风险", "整理成一页提纲", "列出执行清单"][index] + "：" + text);
     return (
       <section className="chat-followups" aria-label="接下来可以">
         <div className="followup-heading">
-          <strong>接下来可以</strong>
-          <button type="button" aria-label="换一组建议" title="换一组建议" onClick={() => setPage(1 - page)}><RefreshCw size={14} /></button>
-          <button type="button" aria-label="隐藏追问建议" title="隐藏追问建议" onClick={() => setHidden(true)}><EyeOff size={15} /></button>
+          <strong><Lightbulb size={16} aria-hidden="true" />接下来可以</strong>
+          <button type="button" aria-label="换一组建议" title="换一组建议" onClick={() => setPage(1 - page)}><RefreshCw size={14} aria-hidden="true" />换一组</button>
         </div>
         {(page ? alternate : prompts.slice(0, 3)).map((text, index) => (
           <button key={text} type="button" className="followup-action" aria-label={text}

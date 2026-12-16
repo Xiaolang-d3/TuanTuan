@@ -42,7 +42,7 @@ test("built-in image skill generates, references and edits with review and disco
   const log = page.getByRole("log");
   const figures = log.getByRole("figure", { name: "模型生成图片", exact: true });
   const reviewText = "图片已生成，主体、构图和画面文字已检查。";
-  const prompts = ["画一张夏日海报", "参考这张图，做一张海报", "把背景换成蓝色"];
+  const prompts = ["画一张夏日海报，并检查画面", "参考这张图，做一张海报，并检查构图", "把背景换成蓝色，并检查主体"];
   const assets: { id: string; width: number; taskId: string; messageId: number }[] = [];
 
   for (const [index, prompt] of prompts.entries()) {
@@ -136,7 +136,7 @@ test("built-in image skill generates, references and edits with review and disco
 
   await skillTrigger.click();
   await skill.click();
-  const interruptedPrompt = "画一张夏日海报，标题为「断线恢复」";
+  const interruptedPrompt = "画一张夏日海报，标题为「断线恢复」，并检查文字";
   await page.getByRole("textbox", { name: "输入消息", exact: true }).fill(interruptedPrompt);
   const imageRun = page.waitForResponse(response => new URL(response.url()).pathname === "/ag-ui");
   await page.getByRole("button", { name: "发送", exact: true }).click();

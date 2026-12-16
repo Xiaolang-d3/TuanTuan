@@ -227,10 +227,11 @@
   visibility: visible;
   pointer-events: none;
   transform: none;
-  transition: opacity .14s ease;
+  transition: opacity .15s ease 80ms;
 }
 
 .chat-workspace .chat-thread .message:is(.is-latest, :hover, :focus-within) .message-actions {
+  transition-delay: 0s;
   opacity: 1;
   pointer-events: auto;
 }
@@ -238,6 +239,7 @@
 .chat-workspace .message-footer {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -250,8 +252,9 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0 8px;
+  gap: 4px 8px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .chat-workspace .message-footer .web-sources-panel {
@@ -466,8 +469,8 @@
   margin: 4px 0 0;
 }
 
-@media (hover: none), (pointer: coarse) {
-  .chat-workspace .chat-thread .message.user .user-message-actions {
+@media (hover: none), (any-pointer: coarse) {
+  .chat-workspace .chat-thread .message .message-actions {
     opacity: 1;
     pointer-events: auto;
   }
@@ -1744,7 +1747,7 @@
 @media (max-width: 600px), (pointer: coarse) {
   .chat-workspace .chat-thread .message .message-actions .message-icon-action { width: 40px; height: 40px; }
 }
-@media (pointer: coarse) {
+@media (any-pointer: coarse) {
   .chat-workspace .chat-thread .message .message-actions .message-icon-action { width: 44px; height: 44px; }
 }
 .chat-workspace .message-copy-feedback:empty { width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); }
@@ -1796,6 +1799,32 @@
 .chat-workspace .conversation-history-item:hover .conversation-history-actions,
 .chat-workspace .conversation-history-item:focus-within .conversation-history-actions { opacity: 1; }
 .chat-workspace .conversation-history-select[aria-current="page"] strong { color: var(--color-brand-strong); }
+.chat-workspace .conversation-history-item[data-run-status] small { color: var(--color-brand-strong); font-weight: 500; }
+.chat-workspace .conversation-history-item[data-has-draft="true"] small { color: var(--color-warning, #b45309); font-weight: 500; }
+.chat-workspace .conversation-history-snippet {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.chat-workspace .conversation-history-snippet mark {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--color-brand) 18%, transparent);
+  color: inherit;
+}
+@keyframes search-target-pulse {
+  0% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-brand) 65%, transparent); background: color-mix(in srgb, var(--color-brand) 10%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; background: transparent; }
+}
+.chat-workspace .message.is-search-target {
+  border-radius: 12px;
+  animation: search-target-pulse 2.4s ease-out;
+}
 @media (max-width: 600px) {
   .chat-workspace .conversation-history-actions { opacity: 1; }
   .chat-workspace .conversation-history-actions > button { width: 36px; height: 36px; }
@@ -1807,8 +1836,9 @@
 .assistant-page .chat-workspace.has-history .message-markdown { line-height: 1.65; }
 .assistant-page .chat-workspace.has-history .message-markdown p { margin-block: .5em; }
 .assistant-page .chat-workspace.has-history .message-markdown :is(ul, ol) { margin-block: .5em; }
-.assistant-page .chat-workspace.has-history .message-markdown li { margin-block: .2em; line-height: 1.65; }
-.assistant-page .chat-workspace.has-history .message-markdown :is(h1, h2, h3) { margin-block: 1.05em .45em; }
+.assistant-page .chat-workspace.has-history .message-markdown li { margin-block: .3em; line-height: 1.65; }
+.assistant-page .chat-workspace.has-history .message-markdown li > p { margin-block: .25em; }
+.assistant-page .chat-workspace.has-history .message-markdown :is(h1, h2, h3) { margin-block: 1.15em .4em; }
 .assistant-page .chat-workspace.has-history .message-markdown > :first-child { margin-top: 0; }
 .assistant-page .chat-workspace.has-history .message-markdown > :last-child { margin-bottom: 0; }
 .assistant-page .chat-workspace.has-history .run-process { margin-bottom: 6px; }

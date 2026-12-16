@@ -11,6 +11,7 @@ function renderOverview(
   render(
     <SettingsOverview
       accountEmail="owner@example.com"
+      webSearchSettings={{ enabled: false, onChange: vi.fn() }}
       onOpen={onOpen}
       {...overrides}
     />
@@ -20,6 +21,52 @@ function renderOverview(
 
 describe("SettingsOverview", () => {
   afterEach(cleanup);
+
+  it("在设置中配置首页强制联网、时间、网站与技术偏好", () => {
+    const onChange = vi.fn();
+    const capabilities = { enabled: true, provider: "tavily", supports_time_range: true, supports_include_domains: true, supports_technical_preference: true };
+    renderOverview({ webSearchSettings: { enabled: false, onChange, capabilities } });
+    fireEvent.click(screen.getByLabelText("联网设置"));
+    fireEvent.click(screen.getByLabelText("强制"));
+    fireEvent.click(screen.getByLabelText("近一周"));
+    fireEvent.click(screen.getByLabelText("优先技术资料"));
+    fireEvent.change(screen.getByLabelText("指定网站"), { target: { value: "Example.org，example.org docs.example.net" } });
+    fireEvent.click(screen.getByText("应用"));
+    expect(onChange).toHaveBeenCalledWith({ version: 1, enabled: true, strategy: "required", topic: "auto", source_preference: "technical", time_range: "week", include_domains: ["example.org", "docs.example.net"] });
+  });
+
+  it("取消不保存，单独修改当前对话时按服务能力禁用筛选", () => {
+    const home = vi.fn();
+    const onChange = vi.fn();
+    renderOverview({ webSearchSettings: { enabled: false, onChange: home,
+      capabilities: { enabled: true, provider: "agent_search" },
+      conversation: { options: { version: 1, enabled: true, topic: "auto", source_preference: "none", strategy: "required" }, onChange },
+    } });
+    fireEvent.click(screen.getByLabelText("联网设置"));
+    fireEvent.click(screen.getByLabelText("智能"));
+    fireEvent.click(screen.getByText("取消"));
+    fireEvent.click(screen.getByLabelText("联网设置"));
+    expect(screen.getByLabelText("关闭")).toBeChecked();
+    fireEvent.click(screen.getByLabelText("当前对话"));
+    expect(screen.getByLabelText("强制")).toBeChecked();
+    expect(screen.getByLabelText("近一年")).toBeDisabled();
+    expect(screen.getByLabelText("指定网站")).toBeDisabled();
+    expect(screen.getByLabelText("优先技术资料")).toBeDisabled();
+    fireEvent.click(screen.getByLabelText("智能"));
+    fireEvent.click(screen.getByText("应用"));
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ enabled: true, strategy: "auto" }));
+    expect(home).not.toHaveBeenCalled();
+  });
+
+  it("服务未启用时仍可查看联网设置，但不能修改或保存", () => {
+    renderOverview();
+    fireEvent.click(screen.getByLabelText("联网设置"));
+    expect(screen.getByRole("dialog")).toHaveTextContent("联网搜索服务未启用");
+    expect(screen.getByLabelText("强制")).toBeDisabled();
+    expect(screen.getByText("应用")).toBeDisabled();
+    fireEvent.click(screen.getByText("取消"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
 
   it("opens the extension center", () => {
     const { onOpen } = renderOverview();

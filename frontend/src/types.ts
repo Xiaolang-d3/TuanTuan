@@ -12,6 +12,8 @@ export type Conversation = {
   task_status?: "active" | "completed" | "cancelled";
   updated_at: string;
   last_message_at?: string | null;
+  match_message_id?: number | null;
+  match_snippet?: string | null;
 };
 
 /** 知识条目的来源证据记录。 */
@@ -125,6 +127,8 @@ export type AgentCapabilities = {
     supported_topics?: Array<"auto" | "general" | "news" | "finance">;
     supports_auto_parameters?: boolean;
     supports_technical_preference?: boolean;
+    supports_time_range?: boolean;
+    supports_include_domains?: boolean;
   };
 };
 

@@ -2,7 +2,7 @@ import { PageMemory, usePageState } from "../../app/pageMemory";
 import { useContext, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChangeReview } from "./ChangeReview";
 import { compareBlocks, mergeChanges, type Change } from "./editChanges";
-import { Pin, Command, Undo2, Redo2, ListTree, ArrowUp, Check, ChevronLeft, ChevronRight, Copy, Download, FileCode2, FileText, History, Image as ImageIcon, Maximize2, Minimize2, PanelRightClose, Plus, Presentation, Save, Sparkles, Table2, X } from "lucide-react";
+import { Pin, Search, Undo2, Redo2, ListTree, ArrowUp, Check, ChevronLeft, ChevronRight, Copy, Download, FileCode2, FileText, History, Image as ImageIcon, Maximize2, Minimize2, PanelRightClose, Plus, Presentation, Save, Sparkles, Table2, X } from "lucide-react";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { readStorageItem, writeStorageItem } from "../../storage";
 import { PresentationPageImage } from "../extensions/PresentationPageImage";
@@ -154,7 +154,7 @@ export function ChatWorkbench({ onCommands, item, items, onDismiss, scope, visib
           })}
         </TabsList>
       </Tabs>
-      {onCommands && <button type="button" title="快捷命令 Ctrl + K" aria-label="工作台命令" onClick={onCommands}><Command /></button>}
+      {overlay && onCommands && <button type="button" title="全局搜索 · Ctrl / ⌘ K" aria-label="全局搜索" onClick={onCommands}><Search aria-hidden="true" /></button>}
       <button type="button" aria-label="打开内容" title="打开笔记或回答" aria-expanded={list} onClick={() => setList(!list)}><Plus /></button>
       {!compact && <button type="button" aria-label={full ? "恢复分屏" : "全屏工作台"} title={full ? "恢复分屏" : "全屏工作台"} onClick={() => setFull(!full)}>
         {full ? <Minimize2 /> : <Maximize2 />}</button>}

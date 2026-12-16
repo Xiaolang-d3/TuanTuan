@@ -142,6 +142,7 @@ class RoutedModelProvider:
         self._primary_effort = primary_reasoning_effort
         self._fallbacks = fallbacks
         self._policy = dict(policy)
+        self.manages_retries = any((policy.get("retry_policy") or {}).values()) or any(fallbacks.values())
         self._routers: dict[str, Any] = {}
 
     # --- identity / diagnostics delegate to the selected (primary) model ---

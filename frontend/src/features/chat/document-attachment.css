@@ -1,0 +1,49 @@
+.chat-workspace :is(.composer-document-attachment, .chat-history-attachment:not(.is-image)) {
+  min-width: 0;
+  max-width: min(160px, 100%);
+}
+.chat-workspace .document-attachment-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 9px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface-subtle);
+  font: inherit;
+  font-size: 12px;
+  text-align: start;
+  cursor: pointer;
+}
+.chat-workspace .document-attachment-button:hover {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-subtle);
+}
+.chat-workspace .document-attachment-button:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+}
+.document-attachment-type {
+  flex: none;
+  padding: 2px 4px;
+  border-radius: 4px;
+  color: var(--color-text-secondary);
+  background: var(--color-surface-emphasis);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.document-attachment-type[data-file-type="PDF"] { color: #fff; background: #bd3f46; }
+.document-attachment-name {
+  overflow: hidden;
+  color: var(--color-text);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (pointer: coarse) {
+  .chat-workspace .document-attachment-button { min-height: 44px; }
+}

@@ -261,18 +261,20 @@ class AgentRunSnapshot(BaseModel):
 
 
 class AnswerContext(BaseModel):
-    """记录最后一次成功执行调用的输入用量及实际保留的历史和记忆。"""
+    """记录最后一次成功执行调用的用量和保留内容。breakdown 按请求文本字符数分组。"""
 
     input_tokens: int | None
     context_limit: int | None
     history_count: int
     memory_ids: list[int]
+    breakdown: dict[str, int] | None = None
 
 
 class AgentRunResult(BaseModel):
     """对话执行结果，未调用模型的任务没有上下文统计。"""
 
     answer_context: AnswerContext | None = None
+    attachment_readings: list[dict[str, str | int | bool]] = Field(default_factory=list)
     content: str
     provider: str
     platform: str

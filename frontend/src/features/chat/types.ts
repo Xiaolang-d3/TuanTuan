@@ -12,7 +12,19 @@ export type WebSearchOptions = {
   enabled: boolean;
   topic: WebSearchTopic;
   source_preference: WebSearchSourcePreference;
+  strategy?: "auto" | "required";
+  time_range?: "day" | "week" | "month" | "year" | null;
+  include_domains?: string[];
   provider?: string;
+};
+
+/** 设置页分别编辑首页和已选对话的联网条件。 */
+export type WebSearchSettings = {
+  enabled: boolean;
+  conversation?: { options: WebSearchOptions; onChange: (options: WebSearchOptions) => void };
+  options?: WebSearchOptions;
+  capabilities?: AgentCapabilities["web_research"];
+  onChange: (options: WebSearchOptions) => void;
 };
 
 export type ModelSelection = {
@@ -49,9 +61,15 @@ export type AgentRunResult = {
     context_limit: number | null;
     history_count: number;
     memory_ids: number[];
+    /** 请求中可分类的文本字符数，不能直接换算为模型上报的 Token。 */
+    breakdown?: Record<string, number> | null;
   } | null;
   progress?: RunProgress;
   evidence?: import("./local-evidence").LocalEvidence[];
+  attachment_readings?: Array<{
+    attachment_id: string; source_revision: string; status: "full" | "partial" | "unavailable";
+    excerpt_count: number; page_count?: number; incomplete?: boolean;
+  }>;
   citations?: Array<{ citation_id: string; status: "verified" | "unverified" }>;
   image_generation_prompt?: string | null;
   assets?: ChatAttachment[];
@@ -95,7 +113,7 @@ export type AgentRunResult = {
 
 export type ChatImageProposal = Readonly<{ request_id: string; prompt: string }>;
 export type ChatImageProposalServices = {
-  api: Pick<ImageStudioApi, "task">;
+  api: Pick<ImageStudioApi, "task"> & Partial<Pick<ImageStudioApi, "options">>;
   onOpenHistory: () => void;
 };
 
@@ -105,12 +123,16 @@ export type ChatMessage = {
   content: string;
   created_at: string;
   payload?: {
+    skill_binding?: { id: string; auto_selected?: boolean };
     image_edit_pending?: boolean;
     image_proposal?: ChatImageProposal;
     agent?: AgentRunResult;
     model_selection?: ModelSelection;
     attachments?: ChatAttachment[];
     web_search?: boolean;
+    web_search_strategy?: WebSearchOptions["strategy"];
+    web_search_time_range?: WebSearchOptions["time_range"];
+    web_search_include_domains?: string[];
     web_search_topic?: WebSearchTopic;
     web_search_source_preference?: WebSearchSourcePreference;
     web_search_options?: WebSearchOptions;
@@ -137,7 +159,7 @@ export type ChatAttachment = {
   metadata?: { character_count?: number; privacy_findings?: Array<{ entity_type: string; preview: string }> };
 };
 
-/** 对话附件在预览弹窗和附件卡片上的保存动作回调集合。 */
+/** 对话附件在预览弹窗中的保存回调。 */
 export type AttachmentTransferActions = {
   onSaveToFiles: (attachment: ChatAttachment) => Promise<void>;
 };
@@ -165,9 +187,13 @@ export type ChatRetryDraft = {
   webSearchTopic?: WebSearchTopic;
   webSearchSourcePreference?: WebSearchSourcePreference;
   webSearchProvider?: string;
+  webSearchOptions?: WebSearchOptions;
+  partialContent?: string;
+  syncOnly?: boolean;
   runId?: string;
   runAcknowledged?: boolean;
   rewindMessageId?: number;
+  attachmentRetry?: { assistantId: number; skillId: string | null; compact?: boolean };
   progress?: RunProgress;
   reason?: "send_failed" | "interrupted";
 };
@@ -211,8 +237,39 @@ export type ServiceModelCatalog = {
   discoveredAt?: string;
 };
 
+/** 下轮引用的定位信息，由后端重新确认访问范围及正文。 */
+export type ContextReference = {
+  kind: "web" | "document" | "turn";
+  conversation_id: number;
+  message_id: number;
+  source_id: string;
+};
+
+/** 按当前选择组装历史，对比压缩效果并返回可编辑的摘要草稿。 */
+export type ContextPreview = {
+  before_chars: number;
+  after_chars: number;
+  changes: { message_id: number; role: "user" | "assistant"; before: string; after: string }[];
+  summary: string;
+  estimated_tokens?: number;
+  context_limit?: number | null;
+  items?: { kind: "history" | "memory" | "attachment" | "reference" | "summary"; label: string; included: boolean; reason: string }[];
+  suggestions?: { kind: "topic" | "conflict"; reason: string; turn_ids: number[]; memory_ids: number[] }[];
+  warnings?: string[];
+};
+
+/** 服务端分别限制每类上下文排除列表的长度。 */
+export const contextExcludeLimit = 500;
+
 /** 按会话管理发送给本地内核的历史和记忆偏好。 */
 export type ChatContextOptions = {
+  /** 已合并进排除列表，服务端接收本轮后从偏好中移除。 */
+  once?: { turn_ids: number[]; memory_ids: number[] };
+  auto_compact?: boolean;
+  retry_compact?: boolean;
+  history_until?: number | null;
+  snapshot_summary?: string;
+  references?: ContextReference[];
   pause_memory: boolean;
   compact: boolean;
   pinned_turns?: number[];
@@ -223,14 +280,23 @@ export type ChatContextOptions = {
 
 export type ChatWorkspaceProps = ResultServices & {
   readingScope?: string;
+  /** 仅在本地有草稿引用时，按会话重新校验附件。 */
+  onListDraftAttachments?: (id: number, signal: AbortSignal) => Promise<ChatAttachment[]>;
   revisions?: import("./AnswerVersions").RevisionActions;
   libraryReferences?: { id: number; title: string }[];
   loadReference?: (id: number) => Promise<string>;
   otherConversations?: { id: number; title: string }[];
   contextOptions?: ChatContextOptions;
   onContextChange?: (options: ChatContextOptions) => void;
+  contextPreferences?: ReturnType<typeof import("./useContextPreferences").useContextPreferences>;
+  onRetryCompact?: (question: ChatMessage, assistantId: number) => Promise<void>;
+  onEditMemory?: (id: number, summary: string) => Promise<void>;
+  onDeleteMemory?: (id: number) => Promise<void>;
+  onPreviewContext?: (options: ChatContextOptions, content: string, attachments: string[], vision?: string[], signal?: AbortSignal) => Promise<ContextPreview>;
+  onStartFromSummary?: (draft: string) => Promise<boolean>;
   onLoadMemory?: () => Promise<import("../../types").MemoryOverview>;
-  workspaceActions?: ReactNode;
+  /** 渲染共享工作区工具，可指定打开包含当前对话操作的搜索面板。 */
+  renderWorkspaceActions?: (openSearch?: () => void) => ReactNode;
   imageProposals?: ChatImageProposalServices;
   documentReviewService?: import("./document-review-service").DocumentReviewService;
   selectedSkillId?: string | null;
@@ -264,6 +330,7 @@ export type ChatWorkspaceProps = ResultServices & {
   currentConversationId: number | null;
   webSearchEnabled?: boolean;
   webSearchAvailable?: boolean;
+  webSearchOptions?: WebSearchOptions;
   onWebSearchChange?: (enabled: boolean) => void;
   libraryAttachments?: { conversationId: number; attachments: ChatAttachment[] } | null;
   onLibraryAttachmentsConsumed?: () => void;
@@ -271,8 +338,10 @@ export type ChatWorkspaceProps = ResultServices & {
   draftFiles?: File[];
   onDraftFilesChange?: (conversationId: number, files: File[]) => void;
   composerDrafts?: Map<number, string>;
+  draftConversationIds?: ReadonlySet<number>;
   onComposerDraftConsumed?: () => void;
   conversations: Conversation[];
+  conversationRunStatuses?: Record<number, "running" | "unread">;
   conversationBusy: boolean;
   waitingForUser: boolean;
   latestAgent?: AgentRunResult;
@@ -281,7 +350,11 @@ export type ChatWorkspaceProps = ResultServices & {
   chatEndRef: RefObject<HTMLDivElement | null>;
   chatInputRef: RefObject<HTMLTextAreaElement | null>;
   onLoadMore: () => void;
-  onSelectConversation: (conversationId: number) => void;
+  onLoadAllHistory?: () => Promise<unknown> | void;
+  onSelectConversation: (conversationId: number, targetMessageId?: number | null) => void;
+  onPrefetchConversation?: (conversationId: number) => void;
+  revealMessageId?: number | null;
+  onRevealedMessage?: () => void;
   onCreateConversation: () => void;
   onEnsurePresentationConversation?: () => Promise<number>;
   onRenameConversation: (conversation: Conversation) => void;
@@ -289,7 +362,7 @@ export type ChatWorkspaceProps = ResultServices & {
   onRemoveConversation: (conversation: Conversation) => void;
   attachmentBusy: boolean;
   attachmentConfig: AttachmentConfig | null;
-  onUploadAttachment: (file: File) => Promise<ChatAttachment>;
+  onUploadAttachment: (file: File, signal?: AbortSignal, onParsing?: () => void) => Promise<ChatAttachment>;
   onEditGeneratedImage?: import("./ImageEditor").EditGeneratedImage;
   onLoadAttachment?: (attachment: ChatAttachment, signal?: AbortSignal) => Promise<{ file: Blob; parsedText?: string }>;
   onLoadAttachmentThumbnail?: (attachment: ChatAttachment, signal?: AbortSignal) => Promise<Blob>;
@@ -298,7 +371,7 @@ export type ChatWorkspaceProps = ResultServices & {
   onAttachmentInvalid: (message: string) => void;
   onSuggestedAction: () => void;
   onCancelTask: () => void;
-  onSend: (content: string, attachmentIds?: string[], visionAttachmentIds?: string[], webSearch?: boolean, webSearchTopic?: WebSearchTopic, webSearchSourcePreference?: WebSearchSourcePreference) => Promise<void | boolean>;
+  onSend: (content: string, attachmentIds?: string[], visionAttachmentIds?: string[], webSearch?: boolean, webSearchTopic?: WebSearchTopic, webSearchSourcePreference?: WebSearchSourcePreference, webSearchOptions?: WebSearchOptions) => Promise<void | boolean>;
   onRetry?: (draft: ChatRetryDraft) => Promise<void | boolean>;
   onStop: () => Promise<void>;
   onEdit: (userMessageId: number, content: string) => Promise<void>;

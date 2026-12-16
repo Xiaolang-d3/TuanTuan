@@ -59,7 +59,7 @@ describe("home light-mode contrast styles", () => {
   });
 
   it("preserves enabled icon contrast and focuses the original glow", () => {
-    expect(declarations(scope + " .creation-inspiration-card:not(.is-visual) :is(.creation-inspiration-send, .creation-inspiration-delete):not(:disabled)")).toContain("opacity: 1");
+    expect(declarations(scope + " .creation-inspiration-card:not(.is-visual) .creation-inspiration-delete:not(:disabled)")).toContain("opacity: 1");
     expect(declarations(scope + " .creation-entry-model .model-pill:not(:disabled) .model-pill-caret")).toContain("opacity: 1");
     expect(declarations(scope + " .creation-entry-form:focus-within")).toContain("outline: none");
     expect(declarations(scope + " .creation-entry-form:focus-within::before")).toContain("opacity: .85");
@@ -67,6 +67,44 @@ describe("home light-mode contrast styles", () => {
     expect(styles).toContain("outline: 2px solid Highlight");
     expect(styles).toContain(".home-draft-file-remove { width: 44px; height: 44px;");
     expect(declarations(scope + " .home-sync-dot:not(.stale)")).toContain("background: var(--color-success)");
+  });
+});
+
+describe("home inspiration cards", () => {
+  it("keeps the filter strip scrollable with edge fades and a transparent desktop track", () => {
+    const strip = declarations(".creation-inspiration-filters");
+    expect(strip).toContain("overflow-x: auto");
+    expect(strip).toContain("mask-image: linear-gradient");
+    expect(strip).toContain("scroll-padding-inline: 18px");
+    expect(strip).toMatch(/scrollbar-color: [^;]+ transparent;/);
+    expect(declarations(".creation-inspiration-filters::-webkit-scrollbar-track")).toContain("background: transparent");
+  });
+
+  it("hides only the scrollbar on small screens and touch devices", () => {
+    const mobile = styles.match(/@media \(max-width: 759px\), \(any-pointer: coarse\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    expect(mobile).toMatch(/\.creation-inspiration-filters\s*\{[^}]*scrollbar-width: none/);
+    expect(mobile).toMatch(/\.creation-inspiration-filters::-webkit-scrollbar\s*\{[^}]*display: none/);
+    expect(mobile).not.toMatch(/overflow(-x)?: hidden/);
+  });
+
+  it("fits recommendations to the workspace without a horizontal carousel", () => {
+    expect(declarations(".creation-inspiration")).toContain("container-type: inline-size");
+    expect(declarations(".creation-inspiration-grid.has-covers")).toContain("repeat(3, minmax(0, 1fr))");
+    expect(styles).toMatch(/@container \(max-width: 479px\)\s*\{\s*\.creation-inspiration-grid.has-covers\s*\{\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
+    expect(styles).not.toMatch(/\.creation-inspiration-grid\.has-covers\s*\{[^}]*overflow-x/);
+  });
+
+  it("uses proportional covers and switches to square covers on phones", () => {
+    expect(declarations(".creation-inspiration-card.is-visual")).toContain("aspect-ratio: 4 / 3");
+    const phone = styles.slice(styles.indexOf("@container (max-width: 479px)"), styles.indexOf("\n.creation-inspiration-icon {"));
+    expect(phone).toContain("aspect-ratio: 1");
+    expect(styles).toContain("grid-auto-rows: 24cqw");
+    expect(styles).toContain(".is-visual:not(:hover, :focus-within)");
+  });
+
+  it("lets badges move below the title before it shrinks", () => {
+    expect(declarations(".creation-inspiration-card:not(.is-visual) .creation-inspiration-top")).toContain("flex-wrap: wrap");
+    expect(declarations("\n.creation-inspiration-top strong")).not.toContain("white-space: nowrap");
   });
 });
 
@@ -80,6 +118,12 @@ describe("home composer single-row toolbar", () => {
     expect(toolbar).toContain("text-overflow: ellipsis");
     expect(toolbar).toContain("min-width: 44px");
     expect(toolbar).toContain("min-height: 44px");
+  });
+
+  it("scrolls only the tool group when search settings leave too little room for send", () => {
+    const narrow = styles.slice(styles.indexOf("@container prompt (max-width: 300px)"));
+    expect(narrow).toMatch(/\.creation-entry-tools\s*\{[^}]*flex: 0 1 auto;[^}]*overflow-x: auto/);
+    expect(narrow).toMatch(/\.creation-entry-actions\s*\{[^}]*flex: none/);
   });
 
   it("uses compact, non-overlapping utility targets only on narrow phones", () => {

@@ -1,0 +1,36 @@
+.web-search-backdrop { position: fixed; inset: 0; z-index: 89; }
+.web-search-settings {
+  box-sizing: border-box;
+  width: min(420px, 100vw - 40px);
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+  display: grid;
+  gap: 8px;
+  padding: 20px;
+  border: 1px solid var(--color-border);
+  border-radius: 18px;
+  color: var(--color-text);
+  background: var(--color-bg);
+  font-size: 14px;
+}
+.web-search-settings :is(h2, p, fieldset) { margin: 0; }
+.web-search-settings h2 { font-size: 18px; }
+.web-search-settings p { color: var(--color-text-secondary); font-size: 13px; }
+.web-search-settings [role="alert"] { color: var(--color-danger); }
+.web-search-settings fieldset { min-width: 0; border: 0; padding: 0; }
+.web-search-settings legend { font-weight: 600; padding: 6px 0 0; }
+.web-search-settings label { display: inline-flex; min-height: 36px; align-items: center; gap: 5px; margin-right: 10px; }
+.web-search-settings input { margin: 0; }
+.web-search-settings label:has(:disabled), .web-search-settings button:disabled { opacity: .6; }
+.web-search-settings label:has([type="text"]) { display: grid; margin: 0; }
+.web-search-settings input[type="text"], .web-search-settings button {
+  min-width: 0;
+  padding: 9px 12px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: 9px;
+}
+.web-search-settings footer { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
+.web-search-settings footer button:last-child { color: var(--color-bg); background: var(--color-text); }
+.web-search-settings :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }

@@ -17,20 +17,19 @@
 }
 
 @media (min-width: 821px) {
-  .app-shell.has-chat-dock .sidebar.context-navigation .brand { gap: 8px; padding-bottom: 12px; }
+  .app-shell.has-chat-dock .sidebar.context-navigation .brand { gap: 5px; padding-inline: 0; padding-bottom: 12px; }
   .app-shell.has-chat-dock .sidebar.context-navigation .brand-home {
     flex: 1 1 auto;
+    gap: 3px;
     min-width: 0;
   }
-  .app-shell.has-chat-dock .sidebar.context-navigation .brand-mark { flex: 0 0 auto; }
+  .app-shell.has-chat-dock .sidebar.context-navigation .brand-mark { flex: 0 0 32px; }
   .app-shell.has-chat-dock .sidebar.context-navigation .brand-copy { min-width: 0; }
   .app-shell.has-chat-dock .sidebar.context-navigation .brand-copy small { display: none; }
-  .app-shell.has-chat-dock .sidebar.context-navigation .brand-copy strong {
-    font-size: 23px;
-    font-weight: 800;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .app-shell.has-chat-dock .sidebar.context-navigation .brand-copy svg {
+    display: block;
+    width: 88px;
+    max-width: 100%;
   }
   .app-shell.has-chat-dock .sidebar.context-navigation .nav-item { min-height: 38px; }
   .app-shell.has-chat-dock .sidebar.context-navigation:not(.collapsed) .nav-item { padding-inline: 8px; gap: 8px; }

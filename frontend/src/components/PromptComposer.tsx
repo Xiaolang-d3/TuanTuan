@@ -15,6 +15,7 @@ import {
 import { ArrowUp, Globe, LoaderCircle, Mic, Plus, Square } from "lucide-react";
 import { CHAT_ATTACHMENT_ACCEPT } from "../features/chat/attachment-formats";
 import { ComposerSlashMenu, filterSlashCommands, matchSlashQuery } from "./chat-workspace/ComposerSlashMenu";
+import type { WebSearchOptions } from "../features/chat/types";
 import "./PromptComposer.css";
 
 export const MAX_COMPOSER_TEXT_LENGTH = 200_000;
@@ -22,11 +23,11 @@ export const COMPOSER_CHAR_COUNT_THRESHOLD = 180_000;
 
 const CLIPBOARD_FILE_PATTERN = /\.(png|jpe?g|webp|pdf|docx|txt|md)$/;
 
-function extractSupportedClipboardFiles(clipboardFiles: File[]): File[] {
+function extractSupportedClipboardFiles(clipboardFiles: File[], includeUnsupported = false): File[] {
   return clipboardFiles.flatMap((clipboardFile, index) => {
     const filename = clipboardFile.name.toLowerCase();
     const accepted = clipboardFile.type.startsWith("image/") || CLIPBOARD_FILE_PATTERN.test(filename);
-    if (!accepted) return [];
+    if (!accepted) return includeUnsupported ? [clipboardFile] : [];
     if (clipboardFile.name) return [clipboardFile];
     const extension = clipboardFile.type.split("/")[1] || "png";
     const suffix = clipboardFiles.length > 1 ? `-${index + 1}` : "";
@@ -35,6 +36,7 @@ function extractSupportedClipboardFiles(clipboardFiles: File[]): File[] {
 }
 
 export type PromptComposerWebSearch = {
+  strategy?: WebSearchOptions["strategy"];
   enabled: boolean;
   available: boolean;
   disabled?: boolean;
@@ -85,9 +87,10 @@ export type PromptComposerProps = {
   fileInputAriaLabel?: string;
   fileInputRef?: RefObject<HTMLInputElement | null>;
   attachmentDisabled?: boolean;
+  /** 放在输入框上方的内容。 */
   header?: ReactNode;
-  /** 首页可将附件置于输入框内部；其他调用方保持现有布局。 */
-  headerInside?: boolean;
+  /** 放在输入框内、文本区之前的内容。 */
+  inputHeader?: ReactNode;
   children?: ReactNode;
   leadingTools?: ReactNode;
   extraTools?: ReactNode;
@@ -98,6 +101,7 @@ export type PromptComposerProps = {
   actionTools?: ReactNode;
   dropHint?: string;
   convertLongPaste?: boolean;
+  reportUnsupportedFiles?: boolean;
   onInputKeyDownCapture?: React.KeyboardEventHandler<HTMLTextAreaElement>;
   voice?: PromptComposerVoice;
   submit: PromptComposerSubmit;
@@ -125,12 +129,12 @@ export function PromptComposer({
   fileInputRef,
   attachmentDisabled = false,
   header,
-  headerInside = false,
+  inputHeader,
   children,
   leadingTools,
   extraTools,
   webSearch,
-  modelPicker, expanded, inputMenu, actionTools, dropHint, convertLongPaste, onInputKeyDownCapture,
+  modelPicker, expanded, inputMenu, actionTools, dropHint, convertLongPaste, reportUnsupportedFiles, onInputKeyDownCapture,
   voice,
   submit,
   keepHintVisible = false,
@@ -162,25 +166,34 @@ export function PromptComposer({
   const resizeInput = useCallback(() => {
     const input = resolvedInputRef.current;
     if (!input) return;
-    // 测量前取消旧动画，避免动画中的高度影响 scrollHeight 和下一次换行。
-    const previous = heightMotion.current?.playState === "running" ? input.offsetHeight : lastHeight.current;
-    heightMotion.current?.cancel();
+    const viewportHeight = window.visualViewport?.height;
+    if (viewportHeight) input.closest<HTMLElement>(".chat-workspace, .home-page--creation")?.style.setProperty("--composer-viewport-height", `${viewportHeight}px`);
+    // 测量时临时移除动画对高度的影响，同一行继续输入时保持原进度。
+    const motion = heightMotion.current?.playState === "running" ? heightMotion.current : null;
+    const previous = motion ? input.offsetHeight : lastHeight.current;
+    const effect = motion?.effect;
+    if (motion) motion.effect = null;
     const style = window.getComputedStyle(input);
-    const min = Number.parseFloat(style.minHeight) || 40;
-    const max = Number.parseFloat(style.maxHeight) || Math.min(240, window.innerHeight * 0.3);
+    const min = Number.parseFloat(style.minHeight) || 36;
+    const max = Number.parseFloat(style.maxHeight) || Math.max(min, Math.min(200, window.innerHeight * 0.26));
     const scrollTop = input.scrollTop;
     input.style.height = "0px";
     const height = Math.max(min, input.scrollHeight);
     const next = Math.min(max, height);
     input.style.height = `${next}px`;
+    input.style.overflowY = height > max ? "auto" : "hidden";
+    if (height > max) input.scrollTop = scrollTop;
+    if (motion && effect && next === lastHeight.current) {
+      motion.effect = effect;
+      return;
+    }
+    motion?.cancel();
     lastHeight.current = next;
     if (previous && previous !== next && input.animate && window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) {
       heightMotion.current = input.animate([previous, next].map(size => ({
         height: size + "px", minHeight: size + "px", maxHeight: size + "px"
       })), { duration: 160, easing: "cubic-bezier(.2,.72,.2,1)" });
     }
-    input.style.overflowY = height > max ? "auto" : "hidden";
-    if (height > max) input.scrollTop = scrollTop;
   }, [resolvedInputRef]);
 
   const scheduleResize = useCallback(() => {
@@ -194,6 +207,7 @@ export function PromptComposer({
   useLayoutEffect(() => {
     const input = resolvedInputRef.current;
     if (!input) return;
+    const workspace = input.closest<HTMLElement>(".chat-workspace, .home-page--creation");
     let width = input.getBoundingClientRect().width;
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(entries => {
       const next = entries[0]?.borderBoxSize?.[0]?.inlineSize ?? input.getBoundingClientRect().width;
@@ -204,6 +218,7 @@ export function PromptComposer({
     window.visualViewport?.addEventListener("resize", scheduleResize);
     return () => {
       heightMotion.current?.cancel();
+      workspace?.style.removeProperty("--composer-viewport-height");
       observer?.disconnect();
       window.removeEventListener("resize", scheduleResize);
       window.visualViewport?.removeEventListener("resize", scheduleResize);
@@ -271,7 +286,7 @@ export function PromptComposer({
 
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
     if (!onSelectFiles || dropDisabled) return;
-    const supported = extractSupportedClipboardFiles(Array.from(event.clipboardData?.files ?? []));
+    const supported = extractSupportedClipboardFiles(Array.from(event.clipboardData?.files ?? []), reportUnsupportedFiles);
     if (!supported.length && convertLongPaste && !event.clipboardData.files?.length) {
       const text = event.clipboardData.getData?.("text/plain");
       if (text && text.length >= 4000) {
@@ -327,11 +342,11 @@ export function PromptComposer({
             aria-label="联网搜索"
             aria-pressed={webSearchActive}
             disabled={webSearch.disabled || !webSearch.available}
-            title={webSearch.title ?? (webSearch.available ? "允许按需联网搜索" : "联网搜索服务未启用")}
+            title={webSearchActive && webSearch.strategy === "required" ? "强制联网搜索" : webSearch.title ?? (webSearch.available ? "允许按需联网搜索" : "联网搜索服务未启用")}
             onClick={() => webSearch.onChange(!webSearchActive)}
           >
             <Globe size={16} aria-hidden="true" />
-            <span>联网搜索</span>
+            <span>{webSearchActive ? webSearch.strategy === "required" ? "强制联网" : "智能联网" : "联网搜索"}</span>
           </button>
         ) : null}
         {extraTools}
@@ -433,7 +448,7 @@ export function PromptComposer({
           }}
         />
       )}
-      {headerInside ? null : header}
+      {header}
       <div className="composer-slash-anchor" data-slash-placement={slashPlacement}>
         {inputMenu}
         {slashOpen ? (
@@ -456,12 +471,12 @@ export function PromptComposer({
             if (submit.mode === "send" && !submit.disabled) onSubmit();
           }}
         >
-          {headerInside ? header : null}
+          {inputHeader}
           <textarea
             ref={resolvedInputRef}
             aria-label={ariaLabel}
             aria-describedby={resolvedHintId}
-            rows={2}
+            rows={1}
             maxLength={maxLength}
             value={value}
             placeholder={placeholder}

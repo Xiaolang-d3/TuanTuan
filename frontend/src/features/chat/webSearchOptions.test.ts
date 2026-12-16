@@ -1,10 +1,31 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "./types";
-import { pendingWebSearchOptions, webSearchOptionsFromMessage } from "./webSearchOptions";
+import { pendingWebSearchOptions, webSearchConfigurationIssue, webSearchOptionsFromMessage } from "./webSearchOptions";
 import { searchMetadataFromAgent } from "./searchMetadata";
 
 const message: ChatMessage = { id: 1, role: "user", content: "查资料", created_at: "2026-10-11T00:00:00Z" };
 describe("search configuration compatibility", () => {
+  const search = { version: 1, enabled: true, topic: "auto", source_preference: "none", strategy: "required", time_range: "week", include_domains: ["example.org"] } as const;
+  it("restores required search and both restrictions without widening malformed records", () => {
+    const stored = { ...search, include_domains: [...search.include_domains] };
+    expect(webSearchOptionsFromMessage({ ...message, payload: { web_search_options: stored } })).toEqual(stored);
+    for (const invalid of [{ strategy: "always" }, { time_range: "hour" }, { include_domains: [null] }, { include_domains: "example.org" }]) {
+      const payload = JSON.parse(JSON.stringify({ web_search: true, web_search_options: { ...stored, ...invalid } }));
+      expect(webSearchOptionsFromMessage({ ...message, payload }).enabled).toBe(false);
+    }
+  });
+  it("restores flat search restrictions with the original authorization", () => {
+    const payload = { web_search: true, web_search_strategy: "required" as const, web_search_time_range: "week" as const, web_search_include_domains: ["example.org"] };
+    expect(webSearchOptionsFromMessage({ ...message, payload })).toEqual(search);
+    expect(webSearchOptionsFromMessage({ ...message, payload: { ...payload, web_search: false } }).enabled).toBe(false);
+  });
+  it("reports unsupported restrictions separately", () => {
+    const options = { ...search, include_domains: [...search.include_domains] };
+    const service = { enabled: true, provider: "tavily", supported_topics: [options.topic] };
+    expect(webSearchConfigurationIssue(options, service)).toContain("时间");
+    expect(webSearchConfigurationIssue(options, { ...service, supports_time_range: true })).toContain("网站");
+    expect(webSearchConfigurationIssue(options, { ...service, supports_time_range: true, supports_include_domains: true })).toBe("");
+  });
   it("converts the old technical mode into a general topic and soft preference", () => {
     expect(webSearchOptionsFromMessage({ ...message, payload: { web_search: true, web_search_mode: "technical" } })).toEqual({ version: 1, enabled: true, topic: "general", source_preference: "technical" });
   });

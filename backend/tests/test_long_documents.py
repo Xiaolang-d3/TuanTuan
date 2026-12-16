@@ -206,6 +206,8 @@ def test_actual_model_inputs_keep_long_attachments_bounded_and_readable(tmp_path
                             id="first-page", name="read_library_source", arguments={**target, "max_blocks": 1},
                         )])
                     if request.tool_choice == "none":
+                        if request.messages[0].content.startswith("分析用户当前"):
+                            return ModelResponse(content='{"kind":"conversation","sources":[]}')
                         if self.citation_id:
                             return ModelResponse(content=f"已读取附件开头。[[cite:{self.citation_id}]]")
                         observation = json.loads(request.messages[-1].content)["observations"][0]
@@ -233,7 +235,7 @@ def test_actual_model_inputs_keep_long_attachments_bounded_and_readable(tmp_path
         elif mode == "history":
             with connect() as conn:
                 row = conn.execute("SELECT * FROM chat_messages WHERE id=?", (saved["id"],)).fetchone()
-            result = asyncio.run(runtime.run("你好", history=[_history_message(row, 1)], conversation_id=1))
+            result = asyncio.run(runtime.run("继续看附件", history=[_history_message(row, 1)], conversation_id=1))
         else:
             state = AgentRunSnapshot(route_kind="conversation", needs_plan=False,
                 resume_mode="waiting_user" if mode == "clarification" else "checkpoint",

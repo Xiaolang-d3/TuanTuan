@@ -16,7 +16,7 @@ test("the sign-in page adapts to desktop and mobile and the product page opens d
   const mark = await page.request.get("/tuantuan-mark.svg");
   expect(mark.ok()).toBe(true);
   const markSource = await mark.text();
-  const loginMark = page.locator(".auth-wordmark svg path");
+  const loginMark = page.locator(".auth-wordmark .final-brand-icon path");
   await expect(loginMark).toBeVisible();
   expect(markSource).toContain(`d="${await loginMark.getAttribute("d")}"`);
 
@@ -52,6 +52,7 @@ test("the sign-in page adapts to desktop and mobile and the product page opens d
     await page.screenshot({ path: resolve(evidenceDir, `product-intro-${viewport.width}.png`), animations: "disabled" });
     await page.goBack();
     await expect(signIn).toBeVisible();
+    await expect(page).toHaveTitle("TuanTuan");
   }
 
   await page.route(/\/auth\/(?:config|login|register|me|logout)(?:[/?]|$)/, (route) => route.abort());

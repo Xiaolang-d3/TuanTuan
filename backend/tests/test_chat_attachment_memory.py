@@ -24,7 +24,7 @@ def uploaded(tmp_path, monkeypatch):
     attachment = create_attachment(cid, "document", "resume.txt", text.encode(), store=store)
     attachment = parse_attachment(attachment["id"], store=store)
     row = save_chat_message("user", "帮我分析这份简历", {"attachments": [{"id": attachment["id"]}]}, cid)
-    full = with_attachment_context(row["content"], f"[脱敏资料：resume.txt]\n{attachment['redacted_text']}")
+    full = with_attachment_context(row["content"], f"[脱敏资料：文档-{attachment['id'][:8]}]\n{attachment['redacted_text']}")
     return cid, attachment, full, store, path
 
 
@@ -63,6 +63,80 @@ def test_ordinary_history_rehydrates_only_redacted_document_text(uploaded):
     assert match.content == full
     assert match.payload["document_attachment_ids"] == [attachment["id"]]
     assert "private-original-not-for-model" not in str(history)
+
+
+def test_short_document_and_continuous_followups_need_only_one_model_call(uploaded):
+    from app.tools.library import SearchLibraryTool
+    from app.tools.read_library_source import ReadLibrarySourceTool
+
+    cid, _, _, _, _ = uploaded
+    targets = agent_history(cid, 9999)[0].payload["document_targets"]
+    for index, question in enumerate(("看一下我的简历", "项目经历怎么优化", "第二段怎么改", "你好", "回到刚刚的简历")):
+        history = []
+        if index:
+            current = save_chat_message("user", question, conversation_id=cid)
+            history = agent_history(cid, current["id"])
+        model = ScriptedModel([ModelResponse(content="好的。")])
+        result = asyncio.run(runtime_for(model, SearchLibraryTool(), ReadLibrarySourceTool()).run(
+            question, conversation_id=cid, history=history, document_targets=targets if not index else [],
+        ))
+        assert len(model.requests) == 1, question
+        assert result.status == "done", result.error
+        request = model.requests[0]
+        assert not request.tools
+        assert ("第二页末尾。" in request.model_dump_json()) == (question != "你好")
+        assert (targets[0]["source_revision"] in request.model_dump_json()) == (question != "你好")
+        save_chat_message("assistant", result.content, conversation_id=cid)
+
+
+def test_direct_answer_preserves_explicit_attachment_scope(uploaded):
+    from app.tools.read_library_source import ReadLibrarySourceTool
+
+    cid, _, _, _, _ = uploaded
+    targets = agent_history(cid, 9999)[0].payload["document_targets"]
+    model = ScriptedModel([ModelResponse(content="建议在项目经历中注明个人贡献。")])
+    result = asyncio.run(runtime_for(model, ReadLibrarySourceTool()).run(
+        "只用附件，看看我的简历", conversation_id=cid, document_targets=targets,
+    ))
+    assert result.status == "done", result.error
+    assert len(model.requests) == 1
+    assert result.events[0].data["allowed_tools"] == []
+    assert any(m.payload.get("evidence") for m in model.requests[0].messages)
+
+
+@pytest.mark.parametrize("mode", ["incomplete", "audit", "multiple"])
+def test_short_document_does_not_bypass_read_plan(uploaded, mode):
+    from app.tools.read_library_source import ReadLibrarySourceTool
+
+    cid, _, _, store, path = uploaded
+    targets = agent_history(cid, 9999)[0].payload["document_targets"]
+    if mode == "incomplete":
+        with db.connect(path) as conn:
+            conn.execute("UPDATE document_source_versions SET complete=0 WHERE revision=?", (targets[0]["source_revision"],))
+    if mode == "multiple":
+        from app.library.source_versions import source_state
+
+        second = create_attachment(cid, "document", "next.txt", b"other material", store=store)
+        parse_attachment(second["id"], store=store)
+        targets.append({"source_kind": "attachment", "attachment_id": second["id"],
+                        "source_revision": source_state("attachment", second["id"])["source_revision"]})
+    question = "逐条核对简历并引用原文" if mode == "audit" else "看一下我的简历"
+    from app.models import ModelProviderError
+
+    model = ScriptedModel([ModelResponse(content='{"kind":"conversation","sources":[]}'),
+                           ModelProviderError("invalid_request", "规划阶段停止", retryable=False)])
+    result = asyncio.run(runtime_for(model, ReadLibrarySourceTool()).run(question, conversation_id=cid, document_targets=targets))
+    assert result.events[0].data["allowed_tools"] == ["read_library_source"]
+    assert model.requests[1].messages[-1].content.startswith("为下面的工作任务生成")
+
+
+@pytest.mark.parametrize("question", ["你好", "北京天气怎么样", "解释一下二分查找", "不看附件，聊聊北京天气"])
+def test_unrelated_request_skips_history_document_resolution(uploaded, question, monkeypatch):
+    cid, _, _, _, _ = uploaded
+    current = save_chat_message("user", question, conversation_id=cid)
+    monkeypatch.setattr("app.library.document_context.get_attachment", lambda *args, **kwargs: pytest.fail("不应读取旧附件"))
+    history = agent_history(cid, current["id"])
+    assert all(not m.payload.get("document_targets") for m in history)
 
 
 def test_repairs_old_snapshot_from_an_exact_prefix_without_mutating_audit(uploaded):

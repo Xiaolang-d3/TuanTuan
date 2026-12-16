@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
 from ..agent.snapshots import clear_run_snapshot
 from ..db import connect, row_to_dict, rows_to_dicts
-from ..library.project_scope import project_context
+from ..library.project_scope import project_context, project_contexts_for_conversations
 from ..agent.kernels.base import (
     DEFAULT_KERNEL,
     KERNEL_DSH,
@@ -71,6 +72,81 @@ def _is_dsh_profile(conn: Any, profile_id: str) -> bool:
     )
 
 
+def _build_match_snippet(content: str, needle: str, radius: int = 36) -> str:
+    normalized = " ".join(content.split())
+    if not normalized:
+        return ""
+    pos = normalized.casefold().find(needle)
+    if pos < 0:
+        return normalized[:90] + ("…" if len(normalized) > 90 else "")
+    start = max(0, pos - radius)
+    end = min(len(normalized), pos + len(needle) + radius + 16)
+    snippet = normalized[start:end]
+    if start > 0:
+        snippet = "…" + snippet
+    if end < len(normalized):
+        snippet = snippet + "…"
+    return snippet
+
+
+_UNICODE_CASEFOLD_GLOB = "*[À-ɏΑ-ωА-яẞﬀ-ﬆ]*"
+
+
+def _search_message_matches(conn: Any, needle: str) -> dict[int, dict[str, Any]]:
+    # FTS5 trigram 至少需要 3 个字符且仅做 ASCII 大小写折叠；补充匹配仅拉取含特殊大小写折叠字符的行。
+    matches: dict[int, dict[str, Any]] = {}
+    if len(needle) >= 3:
+        fts_query = '"' + needle.replace('"', '""') + '"'
+        for row in conn.execute(
+            """
+            SELECT m.id, m.conversation_id, m.content
+            FROM chat_messages_fts f
+            JOIN chat_messages m ON m.id = f.rowid
+            WHERE chat_messages_fts MATCH ?
+            ORDER BY m.id DESC
+            """,
+            (fts_query,),
+        ).fetchall():
+            cid = int(row["conversation_id"])
+            if cid in matches:
+                continue
+            matches[cid] = {
+                "match_message_id": int(row["id"]),
+                "match_snippet": _build_match_snippet(row["content"] or "", needle),
+            }
+        extra_rows = conn.execute(
+            """
+            SELECT id, conversation_id, content
+            FROM chat_messages
+            WHERE content GLOB ?
+            ORDER BY id DESC
+            """,
+            (_UNICODE_CASEFOLD_GLOB,),
+        ).fetchall()
+    else:
+        extra_rows = conn.execute(
+            """
+            SELECT id, conversation_id, content
+            FROM chat_messages
+            WHERE instr(lower(content), ?) > 0 OR content GLOB ?
+            ORDER BY id DESC
+            """,
+            (needle.lower(), _UNICODE_CASEFOLD_GLOB),
+        ).fetchall()
+    for row in extra_rows:
+        cid = int(row["conversation_id"])
+        if cid in matches:
+            continue
+        content = row["content"] or ""
+        if needle not in content.casefold():
+            continue
+        matches[cid] = {
+            "match_message_id": int(row["id"]),
+            "match_snippet": _build_match_snippet(content, needle),
+        }
+    return matches
+
+
 def list_conversations(
     db_path: str | Path | None = None,
     *,
@@ -102,22 +178,24 @@ def list_conversations(
     with connect(db_path) as conn:
         rows = conn.execute(sql, params).fetchall()
         conversations = rows_to_dicts(rows)
-        if include_project_context:
-            scoped_ids = {row[0] for row in conn.execute("SELECT conversation_id FROM conversation_project_scopes WHERE project_id IS NOT NULL")}
+        if include_project_context and conversations:
+            contexts = project_contexts_for_conversations(conn, [int(item["id"]) for item in conversations])
             for conversation in conversations:
-                if conversation["id"] in scoped_ids:
-                    conversation["project_context"] = project_context(conn, conversation["id"])
+                context = contexts.get(int(conversation["id"]))
+                if context is not None:
+                    conversation["project_context"] = context
         if not needle:
             return conversations
-        matched_ids = {
-            row["conversation_id"]
-            for row in conn.execute("SELECT conversation_id, content FROM chat_messages").fetchall()
-            if needle in (row["content"] or "").casefold()
-        }
-    return [
-        item for item in conversations
-        if needle in f"{item.get('title') or ''} {item.get('summary') or ''}".casefold() or item["id"] in matched_ids
-    ]
+        message_matches = _search_message_matches(conn, needle)
+    results: list[dict[str, Any]] = []
+    for item in conversations:
+        match = message_matches.get(int(item["id"]))
+        if needle in f"{item.get('title') or ''} {item.get('summary') or ''}".casefold() or match is not None:
+            if match is not None:
+                results.append({**item, **match})
+            else:
+                results.append(item)
+    return results
 
 
 def get_conversation(conversation_id: int, db_path: str | Path | None = None) -> dict | None:
@@ -191,12 +269,13 @@ def fork_conversation(
     *,
     kernel: str,
     exclude_from_message_id: int | None = None,
+    restore_attachments: bool = False,
     db_path: str | Path | None = None,
 ) -> dict:
-    """Create an empty, kernel-pinned branch with a read-only text context seed."""
+    """创建只含历史上下文的分支。编辑时按截止消息复制待发附件，原件不可用时抛出 ValueError。"""
     if not is_valid_kernel(kernel):
         raise ValueError("内核类型无效")
-    with connect(db_path) as conn:
+    with ExitStack() as rollback, connect(db_path) as conn:
         source = conn.execute(
             "SELECT * FROM conversations WHERE id = ?", (conversation_id,)
         ).fetchone()
@@ -236,6 +315,10 @@ def fork_conversation(
         target_profile_id = source["model_profile_id"]
         if target_kernel == KERNEL_DSH:
             target_profile_id = _dsh_profile_id(conn, source["model_profile_id"])
+        # 先完成对象存储读写，再开启 SQLite 写事务，避免网络等待阻塞其他对话。
+        if restore_attachments:
+            from .fork_attachments import prepare_copies, publish_copies
+            copies = prepare_copies(conn, conversation_id, exclude_from_message_id, rollback)
         fork_id = insert_conversation(conn, _fork_title(str(source["title"])), target_kernel, target_profile_id)
         if project_scope is not None:
             conn.execute("INSERT INTO conversation_project_scopes VALUES (?, ?)", (fork_id, project_scope["project_id"]))
@@ -255,7 +338,12 @@ def fork_conversation(
         row = conn.execute(
             "SELECT * FROM conversations WHERE id = ?", (fork_id,)
         ).fetchone()
-        return _conversation_result(conn, row)
+        result = _conversation_result(conn, row)
+        if restore_attachments:
+            result["draft_attachments"] = publish_copies(conn, fork_id, copies, db_path)
+            conn.commit()
+            rollback.pop_all()
+        return result
 
 
 def ensure_active_task(conversation_id: int, db_path: str | Path | None = None) -> int:

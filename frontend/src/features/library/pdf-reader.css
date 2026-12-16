@@ -1,7 +1,41 @@
 .fl-pdf-reader { height: 100%; min-height: 400px; display: flex; flex-direction: column; }
-.fl-pdf-controls { display: flex; gap: 7px; align-items: center; justify-content: center; background: var(--fl-panel, white); border-bottom: 1px solid var(--fl-line); padding: 8px; flex: none; font-size: 12px; }
+.fl-pdf-controls { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; justify-content: center; background: var(--fl-panel, white); border-bottom: 1px solid var(--fl-line); padding: 8px; flex: none; font-size: 12px; }
 .fl-pdf-controls button { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 28px; border-radius: 5px; }
 .fl-pdf-controls button:hover { background: var(--fl-soft); }
 .fl-pdf-pages { flex: 1; min-height: 0; overflow: auto; padding: 16px; position: relative; }
+.fl-pdf-pages:focus-visible { outline: 2px solid var(--color-brand); outline-offset: -2px; }
+.fl-pdf-location { margin: 4px 0; font-size: 13px; text-align: center; }
+.fl-pdf-sheet { position: relative; width: max-content; margin: auto; }
+/* 与 PDF.js TextLayer 写入的字体、缩放和旋转变量保持一致。 */
+.fl-pdf-text {
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  pointer-events: none;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-align: initial;
+  text-size-adjust: none;
+  transform-origin: 0 0;
+}
+.fl-pdf-text[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
+.fl-pdf-text[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
+.fl-pdf-text[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
+.fl-pdf-text :is(span, br) {
+  position: absolute;
+  white-space: pre;
+  color: transparent;
+  transform-origin: 0 0;
+  font-size: calc(var(--total-scale-factor) * var(--min-font-size, 1) * var(--font-height));
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(calc(1 / var(--min-font-size, 1)));
+}
+.fl-pdf-text mark { color: transparent; background: rgb(255 198 0 / 42%); padding: 0; }
+@media (max-width: 640px) {
+  .fl-pdf-controls { gap: 4px; padding: 4px; }
+  .fl-pdf-controls button { min-width: 44px; min-height: 44px; }
+}
 .fl-pdf-pages canvas { display: block; margin: auto; background: var(--fl-panel, white); box-shadow: 0 2px 8px #20213a15; }
 .fl-pdf-status { position: absolute; top: 20px; left: 20px; padding: 10px; background: var(--fl-panel, white); font-size: 13px; color: var(--fl-muted, #706b85); z-index: 1; }

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+import sys
 from copy import deepcopy
 from typing import Any, Callable, Literal
 
@@ -201,13 +203,23 @@ def bind_text_model(connection: dict[str, Any], *, catalog: dict[str, Any], reso
     return result
 
 
-def bind_vision_model(connection: dict[str, Any], *, catalog: dict[str, Any], resolve: Callable, profile_id: str | None = None) -> dict[str, Any]:
+def select_vision_profile(catalog: dict, profile_id: str | None, executor_id: str | None) -> dict:
+    """按显式选择、视觉默认和执行档案的顺序返回看图候选及可用性。"""
     from ..models.selection import select_model_for_purpose
 
+    if profile_id:
+        selected = select_model_for_purpose(catalog, "vision", profile_id)
+        if selected["eligible"]:
+            return selected
+    return select_model_for_purpose(
+        catalog, "vision", catalog.get("purpose_defaults", {}).get("vision"), preferred_profile_id=executor_id,
+    )
+
+
+def bind_vision_model(connection: dict[str, Any], *, catalog: dict[str, Any], resolve: Callable, profile_id: str | None = None) -> dict[str, Any]:
+    """为执行阶段绑定可用的看图候选，指定的默认模型不可用时抛出 ValueError。"""
     default_id = catalog.get("purpose_defaults", {}).get("vision")
-    selected = select_model_for_purpose(catalog, "vision", profile_id) if profile_id else None
-    if not selected or not selected["eligible"]:
-        selected = select_model_for_purpose(catalog, "vision", default_id, preferred_profile_id=connection.get("profile_id"))
+    selected = select_vision_profile(catalog, profile_id, connection.get("profile_id"))
     if not selected["eligible"]:
         if default_id:
             raise ValueError(f"图像理解默认模型当前不可用，请在模型配置中更换或设为自动选择。{selected['error']}")
@@ -221,6 +233,67 @@ def bind_vision_model(connection: dict[str, Any], *, catalog: dict[str, Any], re
     return _replace_executor(connection, {**chosen, "vision_status": "supported"}, reason)
 
 
+def _loaded_litellm_context_limit(protocol: str | None, name: str | None) -> int | None:
+    """仅在 LiteLLM 已加载时查询模型上下文窗口，避免冷启动开销。"""
+    if not protocol or not name or "litellm" not in sys.modules:
+        return None
+    from ..model_network import hosted_models
+    from ..models.litellm_core import model_string
+
+    if protocol == "ollama" and hosted_models():
+        return None
+    litellm = sys.modules.get("litellm")
+    get_info = getattr(litellm, "get_model_info", None)
+    if not callable(get_info):
+        return None
+    cleaned = name.strip()
+    if not cleaned:
+        return None
+    candidates = [model_string(protocol, cleaned), cleaned]
+    if "/" in cleaned:
+        candidates.append(cleaned.rsplit("/", 1)[-1])
+    for candidate in candidates:
+        try:
+            info = get_info(candidate)
+        except Exception:
+            continue
+        if isinstance(info, dict) and info:
+            limit = info.get("max_input_tokens") or info.get("max_tokens")
+            if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
+                return limit
+    return None
+
+
+def model_context_limit(connection: dict) -> int | None:
+    """读取绑定档案的容量，未配置时依次回退同版本目录缓存与已加载的 LiteLLM 元数据。"""
+    from ..models.catalog_discovery import _public_cached_entry
+    from ..platform_models import PREFIX, is_platform_id, platform_db_path
+
+    if connection.get("context_limit") is not None:
+        return connection["context_limit"]
+    source = connection.get("connection_id")
+    revision = connection.get("connection_revision")
+    name = connection.get("model_name")
+    protocol = connection.get("resolved_model_protocol") or connection.get("protocol")
+    if not source or not revision or not name:
+        return _loaded_litellm_context_limit(protocol, name)
+    # 目录容量只用于展示和预估，不启用按字节限制请求的硬性校验。
+    row = None
+    try:
+        with settings.connect(platform_db_path() if is_platform_id(source) else None) as conn:
+            row = conn.execute(
+                "SELECT metadata_json FROM model_catalog_entries "
+                "WHERE connection_id=? AND connection_revision=? AND model_id=?",
+                (source.removeprefix(PREFIX), revision, name),
+            ).fetchone()
+    except sqlite3.Error:
+        row = None
+    cached_limit = (_public_cached_entry(name, row[0]) or {}).get("context_window") if row else None
+    if cached_limit is not None:
+        return cached_limit
+    return _loaded_litellm_context_limit(protocol, name)
+
+
 class ModelRouter:
     def __init__(self, connections: dict[str, dict[str, Any]], providers: dict[str, Any], *, strict_capabilities: bool = False) -> None:
         self._connections = deepcopy(connections)
@@ -229,8 +302,18 @@ class ModelRouter:
 
     @property
     def execution_context_limit(self) -> int | None:
-        """返回执行模型配置的上下文上限，未配置时返回 None。"""
-        return self._connections["execute"].get("context_limit")
+        """返回本次执行绑定的上下文容量，未知时返回 None。"""
+        return model_context_limit(self._connections["execute"])
+
+    def answer_context_limit(self, metadata: dict) -> int | None:
+        """检查回答的模型身份，回退或与本轮绑定不符时不展示原模型容量。"""
+        executor = self._connections["execute"]
+        if metadata.get("fallback_from_profile_id") or any(
+            metadata.get(f"answered_{key}") and metadata[f"answered_{key}"] != executor.get(key)
+            for key in ("profile_id", "model_name")
+        ):
+            return None
+        return self.execution_context_limit
 
     def select(self, stage: str, request: ModelRequest, *, streaming: bool = False) -> tuple[Any, dict[str, Any]]:
         provider, selection, _ = self._select(stage, request, streaming=streaming, compact=False)

@@ -2,9 +2,10 @@ import { WorkbenchContext, documentItem } from "./workbench";
 import { AnswerVersions, RevisionContext } from "./AnswerVersions";
 import "./run-process.css";
 import "./research-sources.css";
+import "./web-research.css";
 import { WebAnswerLinks, citedWebLinks } from "./WebAnswerLinks";
 import { webSourceLabel } from "./webSourceLabel";
-import { MarkdownContent, SourceFavicon, sourceDomain, type WebSource } from "./ChatMarkdown";
+import { canonicalCitationUrl, MarkdownContent, SourceFavicon, sourceDomain, type WebSource } from "./ChatMarkdown";
 export type { WebSource } from "./ChatMarkdown";
 import type { AgentRunResult, ChatAttachment, ChatClarification, ChatImageProposalServices, ChatMessage, ChatSessionContext } from "./types";
 import type { LocalEvidence } from "./local-evidence";
@@ -13,6 +14,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useId, useLayo
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "../../components/ui/Trace";
 import { searchMetadataFromAgent, type SearchMetadata } from "./searchMetadata";
 import { webSearchTopicLabels } from "./webSearchOptions";
+import { AttachmentReadings, ConversationFiles } from "./AttachmentReadings";
 import { AttachmentPreviewContext } from "./AttachmentPreviewDialog";
 import { ResultActionsContext } from "./result-types";
 import { AttachmentThumbnailContext, HistoryAttachment } from "./HistoryAttachment";
@@ -24,7 +26,7 @@ import { SelectionQuoteToolbar, type SelectionAnchorRect } from "./SelectionQuot
 import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { ActionBarPrimitive, ComposerPrimitive, MessagePrimitive, type AppendMessage, type ThreadPrimitive } from "@assistant-ui/react";
 import { ArrowUp, BookOpen, Check, CheckCircle2, ChevronRight, Circle, CircleAlert, CircleHelp, Copy, FolderPlus, LoaderCircle, Minus, Pencil, RefreshCw, Search, Trash2, X, PanelRightOpen } from "lucide-react";
-import { FollowUpContext } from "../../components/ChatWorkspaceChoices";
+import { AnswerFollowUps, FollowUpContext } from "../../components/ChatWorkspaceChoices";
 import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "../../components/ui/Dialog";
 import { readStorageItem, writeStorageItem } from "../../storage";
 import { BookMarked, List, SlidersHorizontal, Star } from "lucide-react";
@@ -85,8 +87,9 @@ function RunErrorNote({ run, content }: { run?: AgentRunResult; content: string 
   return <p className="run-process-error">{errorMessage}</p>;
 }
 
+/** 按检索顺序返回有效来源，同一链接后续读取到原文时保留首次编号。 */
 export function webSourcesFromAgent(agent?: AgentRunResult): WebSource[] {
-  return (agent?.events
+  const sources = agent?.events
     .filter((event) => ["search_public_web", "research_company"].includes(event.tool_name))
     .flatMap((event) => Array.isArray(event.data?.sources) ? event.data.sources : [])
     .filter((item): item is WebSource => {
@@ -95,8 +98,14 @@ export function webSourcesFromAgent(agent?: AgentRunResult): WebSource[] {
       return typeof candidate.title === "string"
         && typeof candidate.url === "string"
         && /^https?:\/\//.test(candidate.url) && URL.canParse(candidate.url);
-    }) ?? [])
-    .filter((item, index, all) => all.findIndex((candidate) => candidate.url === item.url) === index);
+    }) ?? [];
+  const unique = new Map<string, WebSource>();
+  for (const source of sources) {
+    const key = canonicalCitationUrl(source.url) + new URL(source.url).hash;
+    const previous = unique.get(key);
+    if (!previous || (!previous.evidence_excerpt && source.evidence_excerpt)) unique.set(key, source);
+  }
+  return [...unique.values()];
 }
 
 type ResearchPanelActions = {
@@ -323,8 +332,17 @@ function runPhase(event: AgentRunResult["events"][number]) {
   return "执行任务";
 }
 
-function processEntries(agent: AgentRunResult | undefined, streaming: boolean) {
-  const steps = planStepsFromAgent(agent, streaming);
+function searchProgress(text: string, event: AgentRunResult["events"][number], total?: number) {
+  const query = eventArguments(event).query ?? event.data?.query;
+  const count = total ?? event.data?.source_count ?? (Array.isArray(event.data?.sources) ? event.data.sources.length : undefined);
+  const keyword = typeof query === "string" && !text.includes(query.trim()) ? query.trim() : "";
+  // 兼容已在结果消息中写明数量的公开资料和公司检索记录。
+  const quantity = typeof count === "number" && !text.includes(`${count} 个来源`) && !text.includes(`${count} 条公开`)
+    ? `${count} 个来源` : "";
+  return [text, keyword, quantity].filter(Boolean).join(" · ");
+}
+
+function processEntries(agent: AgentRunResult | undefined, streaming: boolean, steps: TaskStep[]) {
   const events = latestEvents(agent);
   return events.flatMap((event) => {
     // Surface verifiable actions and results, not the provider's raw reasoning.
@@ -366,7 +384,9 @@ const taskStatusLabels: Record<string, string> = {
   pending: "待执行", running: "进行中", done: "已完成", failed: "失败", blocked: "受阻"
 };
 
-function RunTraceLine({ title, status, summary, elapsed }: { title: string; status: string; summary?: boolean; elapsed?: string }) {
+function RunTraceLine({ title, status, summary, elapsed, children }: {
+  title: string; status: string; summary?: boolean; elapsed?: string; children?: ReactNode;
+}) {
   const failed = status === "failed" || status === "blocked";
   const Icon = status === "running" ? LoaderCircle : status === "done" ? CheckCircle2
     : failed ? CircleAlert : status === "cancelled" ? Minus : Circle;
@@ -375,7 +395,8 @@ function RunTraceLine({ title, status, summary, elapsed }: { title: string; stat
     <TraceIcon><Icon size={16} strokeWidth={1.7} /></TraceIcon>
     <TraceTitle>{title}</TraceTitle>
     {elapsed && <TraceDescription>· 用时 {elapsed}</TraceDescription>}
-    {!summary && label && <span className={failed ? undefined : "sr-only"}>{label}</span>}
+    {!summary && label && !(failed && title.endsWith(label)) && <span className={failed ? undefined : "sr-only"}>{label}</span>}
+    {children}
   </TraceLine>;
 }
 
@@ -390,7 +411,7 @@ function completedDuration(ms?: number | null) {
   return [hours && `${hours} 小时`, minutes && `${minutes} 分`, remaining && `${remaining} 秒`].filter(Boolean).join(" ");
 }
 
-/** 展示单行进度和按顺序排列的公开执行记录。
+/** 展示当前进度、来源核验结果和按顺序排列的公开执行记录。
  * @param props.imageDeliveryPending 图片尚未交付时保留执行记录，暂不显示成功摘要。
  * @param props.imageDurationMs 独立图片任务的服务端耗时。null 表示回执没有耗时，undefined 表示使用智能体运行耗时。
  */
@@ -409,11 +430,23 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
 
   if (isImagePending(agent, streaming, stopping)) return null;
   const steps = planStepsFromAgent(agent, streaming);
-  const currentStep = steps.find(step => step.status === "running")
-    ?? steps.find(step => step.status === "failed" || step.status === "blocked")
-    ?? steps.find(step => step.status === "pending") ?? steps.at(-1);
-  const entries = processEntries(agent, streaming);
-  const liveEntry = [...entries].reverse().find(entry => entry.status === "running");
+  const entries = processEntries(agent, streaming, steps);
+  const latest = [...entries].reverse();
+  const liveEntry = latest.find(entry => entry.status === "running");
+  // 来源核验按最近一次完成的复核更新。旧记录没有计数，不能用来源数或检索次数推算。
+  const check = latest.find(entry => entry.tool === "web_evidence_check" && entry.status === "done")?.event.data;
+  const verified = typeof check?.criteria_count === "number" && check.criteria_count > 0 && typeof check.supported_count === "number"
+    ? `来源已核实 ${check.supported_count}/${check.criteria_count} 项` : "";
+  const missing = verified && Array.isArray(check?.missing_criteria)
+    ? check.missing_criteria.filter(item => typeof item === "string").join("、") : "";
+  // 并发检索时标题和查询必须来自同一个调用，补查尚未开始时优先展示指定的目标。
+  const searching = streaming && !stopping && liveEntry?.tool === "search_public_web";
+  const target = searching ? liveEntry.event.data?.step_id
+    : !liveEntry && (check?.decision === "search" || check?.decision === "replan") ? check.step_id : undefined;
+  const currentStep = (target && steps.find(step => step.id === target))
+    || steps.find(step => step.status === "running")
+    || steps.find(step => step.status === "failed" || step.status === "blocked")
+    || steps.find(step => step.status === "pending") || steps.at(-1);
   const currentPhase = liveEntry && runPhase(liveEntry.event);
   const isPlanning = currentPhase === "规划步骤";
   const isAnalyzing = currentPhase === "分析任务";
@@ -421,8 +454,14 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
   const activeTitle = stopping ? "正在停止" : isAnalyzing ? "正在分析" : isPlanning ? "正在规划"
     : planStep?.title || (liveEntry?.tool === "ask_user" ? "等待确认" : agent?.progress?.message)
       || (liveEntry && !["agent_run_state", "model_provider", "agent_tool"].includes(liveEntry.tool) ? liveEntry.text : undefined)
-      || (entries.length ? "正在处理" : "正在分析");
+      || (entries.length ? "正在处理" : content.trim() ? "正在回答" : "正在分析");
+  const partial = agent?.error?.code === "task_evidence_incomplete"
+    || (agent?.error?.code === "web_evidence_incomplete" && agent.stop_reason === "partial_result");
   const timeline = entries.flatMap(entry => {
+    // 部分交付已说明证据缺口，保留工具和终稿的具体错误，省去重复的契约核验提示。
+    if (partial && check && entry.tool === "completion_validator" && entry.status === "failed"
+        && Array.isArray(entry.event.data?.verification)
+        && entry.event.data.verification.every(item => item.status === "satisfied" || item.criterion_id.startsWith("evidence:"))) return [];
     if (entry.event.data?.uncertain_previous_execution === true) return [{ ...entry, text: "已阻止重复写入" }];
     if (["agent_thinking", "model_provider", "agent_tool", "agent_loop_guard"].includes(entry.tool)
         || (entry.tool === "agent_run_state" && entry.event.data?.stage === "execute")) return [];
@@ -430,8 +469,6 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
   });
   const completed = !streaming && !imageDeliveryPending && agent?.status === "done";
   const elapsed = completed ? completedDuration(imageDurationMs === undefined ? agent.duration_ms : imageDurationMs) : undefined;
-  const partial = agent?.error?.code === "task_evidence_incomplete"
-    || (agent?.error?.code === "web_evidence_incomplete" && agent.stop_reason === "partial_result");
   const terminalTitle = completed ? "已完成" : agent?.status === "cancelled" ? "已停止"
     : agent?.status === "waiting_user" ? "等待确认" : agent?.status === "failed"
       ? partial ? "部分结果" : isUncertainWrite(agent) ? "写入结果待核对"
@@ -446,38 +483,53 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
       : null;
   }
 
-  const sourceCount = (completed || partial) && entries.some(entry => entry.tool === "search_public_web")
+  const sourceCount = (completed || partial || searching) && entries.some(entry => entry.tool === "search_public_web")
     ? webSourcesFromAgent(agent).length : 0;
   const summarizing = liveEntry?.event.data?.streaming_answer && liveEntry.event.data.source_count;
-  const title = streaming ? (summarizing && !stopping ? liveEntry.text : activeTitle)
+  const checking = verified && currentPhase === "核对与交付";
+  const title = searching ? searchProgress(planStep?.title || liveEntry.text, liveEntry.event, sourceCount || undefined)
+    : streaming ? (liveEntry && !stopping && (checking || summarizing) ? liveEntry.text : activeTitle)
     : sourceCount ? `${terminalTitle} · ${sourceCount} 个来源` : terminalTitle || "思考与执行过程";
-  const status = streaming ? stopping || !planStep || planStep.status === "pending" ? "running" : planStep.status
-    : !completed && agent?.status === "done" ? "unknown" : agent?.status ?? "unknown";
+  const status = streaming ? checking || stopping || !planStep || planStep.status === "pending" ? "running" : planStep.status
+    : partial ? "partial" : !completed && agent?.status === "done" ? "unknown" : agent?.status ?? "unknown";
+  const meter = steps.length > 0 && <small className="step-meter">步骤 {steps.filter(step => step.status === "done").length} / {steps.length}</small>;
   return <section className="run-process run-trace" aria-label="思考与执行过程">
     <Trace>
       <TraceCollapsible open={expanded} onOpenChange={open => setDisclosure(open ? phase : null)}>
         <div className="run-trace-summary">
-          <RunTraceLine title={title} status={status} elapsed={elapsed} summary />
-          {streaming && <LiveDuration />}
-          {steps.length > 0 && <small className="step-meter">步骤 {steps.filter(step => step.status === "done").length} / {steps.length}</small>}
+          <RunTraceLine title={title} status={status} elapsed={elapsed} summary>
+            {verified && <span className="web-evidence-progress">
+              {meter}
+              <span>{verified}</span>
+              {missing && <span>待核实：{missing}</span>}
+            </span>}
+          </RunTraceLine>
+          {streaming && <LiveDuration startedAt={searching ? liveEntry.event.started_at : undefined} />}
+          {!verified && meter}
           {hasDetails && <TraceCollapsibleTrigger aria-label={`${expanded ? "收起" : "展开"}思考与执行过程`} />}
         </div>
         {hasDetails && <TraceCollapsibleContent>
           {steps.length > 0 && <ol className="run-trace-plan" aria-label="任务步骤">{steps.map((step, index) => {
             const stepStatus = step.status === "running" && (!streaming || stopping) ? "unknown" : step.status;
-            return <li key={step.id || index} aria-current={stepStatus === "running" ? "step" : undefined}>
+            return <li key={step.id || index} aria-current={stepStatus === "running" && step === currentStep ? "step" : undefined}>
               <RunTraceLine title={step.title} status={stepStatus} />
             </li>;
           })}</ol>}
           {timeline.length > 0 && <ol className="run-trace-events" aria-label="任务过程">{timeline.map(entry => {
-            const entryStatus = entry.status === "waiting_approval" ? "blocked"
+            const entryStatus = partial && entry.tool === "agent_finalizer" && entry.status === "failed" ? "partial"
+              : entry.status === "waiting_approval" ? "blocked"
               : entry.status === "running" && (!streaming || stopping) ? agent?.status === "cancelled" || stopping ? "cancelled" : "blocked"
                 : entry.status;
-            return <li key={entry.id}><RunTraceLine title={entry.text} status={entryStatus} /></li>;
+            const search = entry.tool === "search_public_web";
+            return <li key={entry.id}><RunTraceLine
+              title={search ? searchProgress(entry.text, entry.event) : entry.text}
+              elapsed={search ? completedDuration(entry.event.duration_ms) : undefined}
+              status={entryStatus}
+            /></li>;
           })}</ol>}
         </TraceCollapsibleContent>}
       </TraceCollapsible>
-      {!streaming && <RunErrorNote run={agent} content={content} />}
+      {!streaming && <RunErrorNote run={agent} content={`${title}\n${missing}\n${content}`} />}
     </Trace>
   </section>;
 }
@@ -574,6 +626,7 @@ function WebSourcesPanel({ sources, onOpen }: { sources: WebSource[]; onOpen?: (
   );
 }
 
+/** 展示本轮来源，并定位到 selectedSource 指定的原文摘录。 */
 export function ResearchPanel({
   open,
   agent,
@@ -605,9 +658,12 @@ export function ResearchPanel({
     if (!open || !scroll || !selected) return;
     const bounds = scroll.getBoundingClientRect();
     const item = selected.getBoundingClientRect();
-    if (item.top < bounds.top) scroll.scrollTop += item.top - bounds.top - 12;
-    else if (item.bottom > bounds.bottom) scroll.scrollTop += item.bottom - bounds.bottom + 12;
-  }, [open, selectedSource, sources.length]);
+    if (item.top < bounds.top || item.height >= bounds.height) {
+      scroll.scrollTop += item.top - bounds.top - 12;
+      return;
+    }
+    if (item.bottom > bounds.bottom) scroll.scrollTop += item.bottom - bounds.bottom + 12;
+  }, [open, activeSource]);
 
   if (!open) return null;
   return (
@@ -633,7 +689,7 @@ export function ResearchPanel({
                 const selected = source === activeSource;
                 return (
                   <div className={`research-source-item${selected ? " is-active" : ""}`} key={`${source.url}-${index}`}>
-                    <a className="research-source-link" href={source.url} target="_blank" rel="noreferrer" aria-label={source.title}>
+                    <a className="research-source-link" href={source.url} target="_blank" rel="noreferrer" aria-label={source.title} aria-current={selected || undefined}>
                       <span className="research-source-number">{index + 1}</span>
                       <span className="research-source-copy">
                         <span className="research-source-meta">
@@ -643,6 +699,11 @@ export function ResearchPanel({
                         <strong title={source.title}>{source.title}</strong>
                       </span>
                     </a>
+                    {selected && <div className="research-evidence">
+                      {source.evidence_excerpt?.trim()
+                        ? <><small>原文摘录</small><mark>{source.evidence_excerpt}</mark></>
+                        : <small>{source.snippet?.trim() && !source.content?.trim() ? "仅有搜索摘要" : "未定位到原文段落"}，点击标题查看原文</small>}
+                    </div>}
                   </div>
                 );
               })}
@@ -901,7 +962,11 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
   useEffect(() => { setSelectionPopover(null); }, [source?.id]);
   const agent = source?.payload?.agent;
   const webSources = useMemo(() => webSourcesFromAgent(agent), [agent?.events]);
-  const localEvidence = useMemo(() => agent?.evidence ?? EMPTY_LOCAL_EVIDENCE, [agent?.evidence]);
+  const files = useContext(ConversationFiles);
+  const localEvidence = useMemo(() => agent?.evidence?.map(card => {
+    const file = card.attachment_id && files.get(card.attachment_id);
+    return file ? { ...card, title: file.original_filename } : card;
+  }) ?? EMPTY_LOCAL_EVIDENCE, [agent?.evidence, files]);
   const openResearch = useCallback((selectedSource?: number) => {
     researchPanel?.openDetails(agent, webSources, selectedSource);
   }, [researchPanel, agent, webSources]);
@@ -931,6 +996,13 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
   const currentProposal = proposalResult?.requestId === proposal?.request_id ? proposalResult : undefined;
   const proposalAssets = currentProposal?.assets ?? [];
   const uncertainWrite = isUncertainWrite(agent);
+  const lastEvent = agent?.events.at(-1);
+  const retryQuestion = state.isLast && revisions?.retryAttachment && agent?.status === "failed" && agent.rounds === 0
+    && agent.error && agent.error.code !== "plan_validation_failed" && lastEvent?.tool_name === "agent_planner"
+    && lastEvent.tool_call_id === "agent-plan" && lastEvent.status === "failed"
+    ? [...revisions.messages].reverse().find(item => item.role === "user") : undefined;
+  const retryOriginal = retryQuestion?.payload?.attachments?.length && retryQuestion.payload.attachments.every(item =>
+    item.kind === "image" ? item.vision_status === "consented" : item.source_revision);
   // Reload starts a fresh turn. A paid image attempt may already have reached the provider.
   // 图片请求已由后端按任务受理：重新生成会回退本轮并删除已生成的图片，还可能再次付费。
   const mayRegenerate = !uncertainWrite && !source.payload?.image_proposal && !agent?.image_generation_prompt
@@ -945,6 +1017,7 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
   const failed = source.payload?.agent?.status === "failed";
   const streamingAnswer = agent?.events.some(event => event.tool_name === "agent_run_state" && event.data?.streaming_answer === true);
   const draftPending = isActiveAssistant && !streamingAnswer && planStepsFromAgent(agent, true).length > 0;
+  const showAnswer = !draftPending && Boolean(resultContent.trim());
   const assets = source.payload?.agent?.assets ?? [];
   const presentation = agent?.events.some(event => event.tool_name === "create_presentation" && event.status === "done");
   const imagePending = isImagePending(agent, isActiveAssistant, stopping);
@@ -1002,6 +1075,7 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
       data-message-id={source.id}
       data-turn-date={source.created_at}
       data-stage={agent?.plan?.route}
+      data-response-phase={source.role === "assistant" && isActiveAssistant ? showAnswer ? "answering" : "waiting" : undefined}
       data-turn-kind={assets.length || proposal ? "图片" : presentation ? "演示文稿" : attachments.length ? "附件" : undefined}
       className={`message ${source.role}${state.isLast ? " is-latest" : ""}`}
       tabIndex={-1}
@@ -1013,14 +1087,18 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
         {source.role === "assistant" ? (
           <>
             <RunProcess agent={agent} streaming={isActiveAssistant} stopping={stopping && isActiveAssistant}
-              content={resultContent} imageDeliveryPending={imageDeliveryPending}
+              content={draftPending ? "" : resultContent} imageDeliveryPending={imageDeliveryPending}
               imageDurationMs={proposal ? currentProposal?.durationMs ?? null : undefined} />
+            {agent?.attachment_readings?.length ? <AttachmentReadings readings={agent.attachment_readings} evidence={localEvidence} /> : null}
             {imagePending ? <section className="message-image-output" aria-label="输出结果">{resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}<ImageGenerationProgress /></section> : assets.length ? <section className="message-image-output" aria-label="输出结果">{blocks.length ? blocks.map((block, index) => block.type === "image" ? imageBlock(block.asset_id) : <MarkdownContent key={`text-${index}`} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{block.text}</MarkdownContent>) : resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}{assets.filter(asset => !seenAssets.has(asset.id)).map(asset => imageBlock(asset.id))}</section> : <>
-              {resultContent && !draftPending ? <section className="message-result message-dialog" aria-label="输出结果"><MarkdownContent shopping={shopping} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent></section> : null}
+              {showAnswer ? <section className="message-result message-dialog" aria-label="输出结果"><MarkdownContent shopping={shopping} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent></section> : null}
             </>}
             {webAnswer && (
               <WebAnswerLinks links={answerLinks} partial={partialWebAnswer} last={state.isLast} onOpen={openResearch} />
             )}
+            {state.isLast && !isActiveAssistant && !uncertainWrite && !proposal && !assets.length && !shopping && !answerLinks.length &&
+              (!agent || agent.status === "done" && agent.stop_reason !== "partial_result") &&
+              <AnswerFollowUps key={source.id} content={resultContent} />}
             {source.id > 0 && !isActiveAssistant && (!agent || agent.status === "done") && proposal && imageProposals ? (
               <ImageProposal
                 key={`${source.id}:${proposal.request_id}`}
@@ -1045,7 +1123,11 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
                       onClick={() => openDesk({ id: "image-" + asset.id, kind: "image", title: asset.original_filename, asset })}><PanelRightOpen size={15} /></button>)}
                   {!assets.length && !proposalAssets.length && resultContent.trim() ? <MessageCopyButton content={formatRichBlocksForCopy(resultContent)} label="复制回答" /> : null}
                   {resultContent.trim() && !failed ? <AnswerReader key={source.id} id={source.id} assets={assets.length ? assets : proposalAssets} content={resultContent} sources={webSources} evidence={localEvidence} onOpenSource={openResearch} /> : null}
-                  {mayRegenerate && <ActionBarPrimitive.Reload className="message-icon-action" aria-label={failed ? "重试回答" : "重新生成回答"} title={revisions ? "在新分支生成，保留原回答" : failed ? "重试回答，将替换本轮及后续消息" : "重新生成，将替换本轮及后续消息"} aria-describedby={`regenerate-impact-${source.id}`}>
+                  {mayRegenerate && retryQuestion && retryOriginal && <button type="button" className="message-icon-action" title="用原附件重试" aria-label="用原附件重试"
+                    disabled={chatBusy} onClick={() => void revisions?.retryAttachment?.(retryQuestion, source.id)}>
+                    <RefreshCw size={14} aria-hidden="true" />
+                  </button>}
+                  {mayRegenerate && !retryOriginal && <ActionBarPrimitive.Reload className="message-icon-action" aria-label={failed ? "重试回答" : "重新生成回答"} title={revisions ? "在新分支生成，保留原回答" : failed ? "重试回答，将替换本轮及后续消息" : "重新生成，将替换本轮及后续消息"} aria-describedby={`regenerate-impact-${source.id}`}>
                     <RefreshCw size={14} aria-hidden="true" />
                   </ActionBarPrimitive.Reload>}
                   <GeneratedImageActions assets={assets.length ? assets : proposalAssets} messageId={source.id} />
@@ -1053,7 +1135,7 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
               </div>
               {answerModelName ? <span className="message-answer-model" aria-label={`回答模型：${answerModelName}`} title={answerModelName}>{answerModelName}</span> : null}
             </div> : <WebSourcesPanel sources={webSources} onOpen={() => openResearch()} />}
-            {mayRegenerate && <span className="message-action-hint sr-only" id={`regenerate-impact-${source.id}`}>{revisions ? "将在新分支生成，原对话保持不变。附件需重新添加。" : "重新生成将替换本轮及后续消息"}</span>}
+            {mayRegenerate && !retryOriginal && <span className="message-action-hint sr-only" id={`regenerate-impact-${source.id}`}>{revisions ? "将在新分支生成，原对话保持不变。带附件的问题可在发送前编辑。" : "重新生成将替换本轮及后续消息"}</span>}
             {selectionPopover && quoteSelection && !isActiveAssistant ? (
               <SelectionQuoteToolbar
                 text={selectionPopover.text}
@@ -1071,20 +1153,24 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
           </>
         ) : (
           <>
-            {source.content.trim() ? <p className="message-dialog">{source.content}</p> : null}
             {attachments.length ? (
-              <div className="message-attachments" aria-label="本轮已附加资料">
+              <div className="message-attachments" role="group" aria-label="消息附件">
                 {attachments.map((attachment) => (
                   <HistoryAttachment key={attachment.id} attachment={attachment} onPreview={() => openAttachment?.(attachment)} />
                 ))}
               </div>
             ) : null}
+            {source.content.trim() ? <p className="message-dialog">{source.content}</p> : null}
             <ActionBarPrimitive.Root className="message-actions user-message-actions" hideWhenRunning>
               {openResult && source.id > 0 && attachments.length > 0 ? (
                 <button type="button" className="message-icon-action" aria-label="保存到文件库" title="保存到文件库" onClick={() => openResult(source.id, `attachment:${attachments[0].id}`, true)}><FolderPlus size={14} aria-hidden="true" /></button>
               ) : null}
               <MessageCopyButton content={source.content} label="复制消息" />
-              <ActionBarPrimitive.Edit className="message-icon-action" aria-label="编辑消息" title="编辑消息"><Pencil size={14} aria-hidden="true" /></ActionBarPrimitive.Edit>
+              {revisions && source.id > 0 && attachments.length ? (
+                <button type="button" className="message-icon-action" aria-label="编辑消息" title="在新分支编辑消息和附件" onClick={() => void revisions.branch(source.id, source.content, true)}><Pencil size={14} aria-hidden="true" /></button>
+              ) : (
+                <ActionBarPrimitive.Edit className="message-icon-action" aria-label="编辑消息" title="编辑消息"><Pencil size={14} aria-hidden="true" /></ActionBarPrimitive.Edit>
+              )}
               {deleteTurn && source.id > 0 ? (
                 <Popover.Root key={source.id}>
                   <Popover.Trigger type="button" className="message-icon-action" aria-label="删除这轮问答" title="只删除这轮问答"><Trash2 size={14} aria-hidden="true" /></Popover.Trigger>
@@ -1101,12 +1187,15 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
   );
 }, areChatTurnPropsEqual);
 
-function LiveDuration() {
-  const [started] = useState(Date.now);
-  const [seconds, setSeconds] = useState(0);
+function LiveDuration({ startedAt }: { startedAt?: string | null }) {
+  const [mounted] = useState(Date.now);
+  const [now, setNow] = useState(Date.now);
+  const started = startedAt ? Date.parse(startedAt) : NaN;
+  const timed = Number.isFinite(started);
+  const seconds = Math.max(0, Math.floor((now - (timed ? started : mounted)) / 1000));
   useEffect(() => {
-    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [started]);
-  return <small className="step-meter" title="本次查看已等待时间">{seconds} 秒</small>;
+  }, []);
+  return <small className="step-meter" title={timed ? "本次检索耗时" : "本次查看已等待时间"}>{seconds} 秒</small>;
 }

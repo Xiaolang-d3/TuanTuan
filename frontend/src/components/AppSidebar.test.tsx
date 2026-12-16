@@ -53,6 +53,7 @@ describe("AppSidebar", () => {
 
   it("returns to home from the brand mark", () => {
     const props = renderSidebar();
+    expect(screen.getByRole("img", { name: "TuanTuan" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "返回首页" }));
     expect(props.onGoHome).toHaveBeenCalledOnce();
   });

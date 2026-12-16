@@ -19,7 +19,20 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .run-trace [data-status="running"] > [data-slot="trace-icon"] { animation: run-trace-spin .9s linear infinite; }
-  .run-trace [data-status="running"] > [data-slot="trace-title"] {
+  .message[data-response-phase="answering"] .message-dialog { animation: run-answer-in 180ms ease-out; }
+  .run-trace [data-slot="trace-collapsible-content"] {
+    overflow: hidden;
+    height: var(--collapsible-panel-height);
+    transition: height 200ms ease, opacity 150ms ease;
+  }
+  .run-trace [data-slot="trace-collapsible-content"]:is([data-starting-style], [data-ending-style]) {
+    height: 0;
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .message[data-response-phase="waiting"] .run-trace-summary [data-status="running"] > [data-slot="trace-title"] {
     background: linear-gradient(100deg, var(--color-text) 40%, var(--color-text-muted) 50%, var(--color-text) 60%) 120% 0 / 230% 100%;
     background-clip: text;
     color: transparent;
@@ -27,9 +40,9 @@
   }
 }
 
-@media (forced-colors: active) {
-  .run-trace [data-status="running"] > [data-slot="trace-title"] { color: CanvasText; background: none; animation: none; }
-}
+.message[data-response-phase="answering"] .run-trace-summary [data-status="running"] { color: var(--color-text-muted); }
+
+@keyframes run-answer-in { from { opacity: .65; transform: translateY(2px); } }
 
 @keyframes run-trace-spin { to { transform: rotate(360deg); } }
 @keyframes run-trace-shimmer { to { background-position: -120% 0; } }

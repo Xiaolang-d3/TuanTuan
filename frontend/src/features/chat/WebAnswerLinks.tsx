@@ -2,7 +2,7 @@ import { useContext } from "react";
 import { ArrowRight, ArrowUpRight, ChevronDown, Columns2 } from "lucide-react";
 import { ActionButton } from "../../components/ui";
 import { QuickReplyContext } from "../../components/ChatWorkspaceChoices";
-import { canonicalCitationUrl, type WebSource } from "./ChatMarkdown";
+import { citationIndex, sourcePreview, type WebSource } from "./ChatMarkdown";
 import { MarkdownTable } from "./MarkdownTable";
 import { webSourceLabel } from "./webSourceLabel";
 import "./web-answer-links.css";
@@ -11,13 +11,12 @@ import "./web-answer-links.css";
 export function citedWebLinks(content: string, sources: WebSource[]) {
   // 后端输出 [来源](<URL>)，同时兼容普通 Markdown 链接。只展示事件中存在的来源。
   const text = content.replace(/```[\s\S]*?```|`[^`\n]*`/g, "");
-  const urls = new Set(Array.from(text.matchAll(/\]\(\s*(?:<(https?:\/\/[^>\s]+)>|(https?:\/\/[^\s)]+))\s*\)/g),
-    match => canonicalCitationUrl((match[1] || match[2]).replace(/&amp;/g, "&"))));
-  return [...urls].flatMap(url => {
-    const index = sources.findIndex(source => canonicalCitationUrl(source.url) === url);
+  const indices = new Set(Array.from(text.matchAll(/\]\(\s*(?:<(https?:\/\/[^>\s]+)>|(https?:\/\/[^\s)]+))\s*\)/g),
+    match => citationIndex((match[1] || match[2]).replace(/&amp;/g, "&"), sources)));
+  return [...indices].flatMap(index => {
     if (index < 0) return [];
     const source = sources[index];
-    return [{ source, index, domain: new URL(source.url).hostname, label: webSourceLabel(source) }];
+    return [{ source, index, preview: sourcePreview(source), domain: new URL(source.url).hostname, label: webSourceLabel(source) }];
   });
 }
 
@@ -60,7 +59,7 @@ export function WebAnswerLinks({ links: citedLinks, last, partial, onOpen }: {
           <thead><tr><th scope="col">比较项</th>{products.map(({ source }) => <th scope="col" key={source.url}>{source.title}</th>)}</tr></thead>
           <tbody>
             <tr><th scope="row">销售平台</th>{products.map(({ source, domain }) => <td key={source.url}>{merchantNames[domain]}</td>)}</tr>
-            <tr><th scope="row">页面摘录</th>{products.map(({ source }) => <td key={source.url}>{source.snippet || source.content?.slice(0, 180) || "暂无摘录"}</td>)}</tr>
+            <tr><th scope="row">来源内容</th>{products.map(({ source, preview }) => <td key={source.url}>{preview.text ? `${preview.label} · ${preview.text.slice(0, 180)}` : "暂无摘录"}</td>)}</tr>
           </tbody>
         </MarkdownTable>
       </details>}
@@ -74,14 +73,17 @@ export function WebAnswerLinks({ links: citedLinks, last, partial, onOpen }: {
   if (!partial && !links.length) return null;
   return <>
     {links.length > 0 && <section className="web-answer-links" aria-label="回答中的链接">
-      {links.slice(0, 3).map(({ source, index, label, domain }) => (
+      {links.slice(0, 3).map(({ source, index, label, domain, preview }) => (
         <div key={source.url} className="web-answer-link">
           <a href={source.url} rel="noreferrer" target="_blank">
             <span className="web-answer-meta"><b>{label}</b>{domain}</span>
             <strong>{source.title || domain} <ArrowUpRight size={14} aria-hidden="true" /></strong>
-            {source.snippet?.trim() && <span className="web-source-preview">{source.snippet}</span>}
+            {preview.text && <span className="web-source-preview"><small>{preview.label} · </small>{preview.text}</span>}
           </a>
-          <ActionButton size="sm" variant="ghost" aria-label={`查看来源 ${index + 1}`} onClick={() => onOpen(index)}>依据 {index + 1}</ActionButton>
+          <ActionButton size="sm" variant="ghost" aria-label={`查看来源 ${index + 1}`} onClick={event => {
+            event.currentTarget.focus({ preventScroll: true });
+            onOpen(index);
+          }}>依据 {index + 1}</ActionButton>
         </div>
       ))}
     </section>}

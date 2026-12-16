@@ -12,12 +12,13 @@ function wholeDocument(source: string): MarkdownStream {
   return { source, stable: [], tailStart: 0, lineStart: 0, fence: "", afterBlank: false, whole: true };
 }
 
+const LINK_REF_DEF = /^(?:[ \t>]|[-*+]|\d+[.)])*\[[^\]\n]+\]:/;
+
 /** 从上一帧的换行位置继续分块。正文发生回写时丢弃旧状态，返回新的不可变快照。 */
 export function scanMarkdown(source: string, previous?: MarkdownStream): MarkdownStream {
   const cached = previous && source.slice(0, previous.source.length) === previous.source ? previous : undefined;
   const offset = cached?.source.length ?? 0;
-  // 引用定义（包括嵌套或跨行定义）可改变前文，检查新片段时保留一个跨帧字符。
-  if (cached?.whole || source.includes("]:", Math.max(0, offset - 1))) {
+  if (cached?.whole) {
     return wholeDocument(source);
   }
 
@@ -44,11 +45,15 @@ export function scanMarkdown(source: string, previous?: MarkdownStream): Markdow
       if (close?.[1].startsWith(fence)) fence = "";
       continue;
     }
+    if (LINK_REF_DEF.test(line)) return wholeDocument(source);
     // 原始 HTML 和注释能跨空行，拆开后可能把被 skipHtml 隐藏的内容显示出来。
     if (/^ {0,3}<(?:[!?]|(?:pre|script|style|textarea)(?:\s|>|$))/i.test(line)) return wholeDocument(source);
     afterBlank = /^[ \t]*$/.test(line);
     const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (open && !(open[1][0] === "`" && open[2].includes("`"))) fence = open[1];
+  }
+  if (!fence && lineStart < source.length && LINK_REF_DEF.test(source.slice(lineStart))) {
+    return wholeDocument(source);
   }
   return { source, stable: added.length ? stable.concat(added) : stable, tailStart, lineStart, fence, afterBlank, whole: false };
 }

@@ -12,6 +12,7 @@
 .creation-entry-form {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   padding: 9px 10px;
   border: 1px solid var(--color-border);
@@ -32,9 +33,10 @@
 .creation-entry-form textarea {
   width: 100%;
   box-sizing: border-box;
-  min-height: 64px;
-  max-height: min(176px, 30dvh);
-  padding: 9px 8px 4px;
+  min-height: 36px;
+  max-height: clamp(36px, calc(var(--composer-viewport-height, 100dvh) * .26), 200px);
+  scroll-margin-block-end: 64px;
+  padding: 6px 8px 4px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -74,6 +76,10 @@
 .creation-prompt-surface .creation-web-search-button:disabled { opacity: .5; cursor: not-allowed; }
 
 .creation-entry-footer { display: flex; align-items: flex-end; gap: 8px; min-width: 0; }
+.creation-prompt-surface .creation-entry-footer button:focus-visible {
+  outline: 2px solid var(--color-brand-strong);
+  outline-offset: -2px;
+}
 .creation-entry-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; min-width: 0; }
 .creation-entry-actions { display: flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; margin-left: auto; }
 .creation-prompt-surface .creation-file-button { flex: none; width: 36px; padding: 0; justify-content: center; }

@@ -88,8 +88,15 @@ for (const width of [1280, 390]) {
     await page.goto("/#/chat/1");
     const input = page.getByLabel("输入消息", { exact: true });
     await input.fill("保留这个草稿");
-    await page.keyboard.press("Control+k");
-    const keyword = page.getByRole("textbox", { name: "关键词" });
+    const search = page.getByRole("button", { name: "全局搜索", exact: true });
+    await expect(search).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "快捷命令", exact: true })).toHaveCount(0);
+    await search.click();
+    const dialog = page.getByRole("dialog", { name: "全局搜索" });
+    await expect(dialog.getByRole("region", { name: "当前对话" })).toBeVisible();
+    await expect(dialog.getByRole("region", { name: "快捷操作" })).toBeVisible();
+    const keyword = dialog.getByRole("textbox", { name: "关键词" });
+    await expect(keyword).toBeFocused();
     await keyword.fill("打开对话笔记");
     await keyword.press("Enter");
     const note = page.locator("aside.desk textarea");
@@ -178,7 +185,7 @@ for (const width of [1280, 390]) {
     await expect(page.getByText("无关记忆")).toHaveCount(0);
     await page.getByText("暂停此条").click();
     await expect(page.getByText("恢复使用")).toBeVisible();
-    await page.getByText("管理上下文").click();
+    await page.getByRole("tab", { name: "管理", exact: true }).click();
     await page.getByRole("button", { name: "固定", exact: true }).first().click();
     await expect(page.getByRole("button", { name: "已固定" })).toBeVisible();
     await page.getByLabel("压缩历史", { exact: true }).check();
@@ -585,7 +592,9 @@ for (const width of [1280, 390]) {
     await expect(desk.getByLabel("关闭标签 对话笔记")).toHaveCount(0);
     await desk.getByLabel("固定标签 对话笔记").click();
     await desk.getByLabel("关闭标签 对话笔记").click();
-    await desk.getByLabel("工作台命令").click();
+    const search = page.getByRole("button", { name: "全局搜索", exact: true });
+    await expect(search).toHaveCount(1);
+    await search.click();
     await dialog.getByText(/恢复关闭的标签/).click();
     await expect(desk.getByRole("textbox", { name: "工作台正文" })).toHaveValue("已保存的笔记");
     await desk.getByLabel("返回对话").click();

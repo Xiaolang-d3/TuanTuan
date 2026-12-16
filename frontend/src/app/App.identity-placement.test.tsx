@@ -43,7 +43,7 @@ vi.mock("../components/AssistantSurface", () => ({
   AssistantSurface: ({ page, children }: { page: boolean; children: ReactNode }) => <section hidden={!page}>{children}</section>
 }));
 vi.mock("../components/ChatWorkspace", () => ({ ChatWorkspace: () => <><h2>测试工作区</h2><textarea aria-label="测试对话草稿" defaultValue="" /></> }));
-vi.mock("../features/home/HomePage", () => ({ HomePage: ({ creationEntry }: { creationEntry: (workspace: ReactNode) => ReactNode }) => <><h2>测试首页</h2>{creationEntry(null)}</> }));
+vi.mock("../features/home/HomePage", () => ({ HomePage: ({ creationEntry }: { creationEntry: ReactNode }) => <><h2>测试首页</h2>{creationEntry}</> }));
 vi.mock("../features/library/MyFilesView", () => ({ MyFilesView: () => <h2>测试我的文件</h2> }));
 vi.mock("../features/settings/AccountSettingsPage", () => ({ AccountSettingsPage: () => <h2>测试账号设置</h2> }));
 vi.mock("../features/settings/ModelSettingsPage", () => ({ ModelSettingsPage: () => <h2>测试模型设置</h2> }));
@@ -258,7 +258,7 @@ describe("App identity placement", () => {
     renderApp();
     expect(await screen.findByRole("heading", { name: /^消息渠道$/ })).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: /^连接微信$/ })).toBeInTheDocument();
-    await waitFor(() => expect(document.title).toBe("消息渠道｜团团"));
+    await waitFor(() => expect(document.title).toBe("消息渠道｜TuanTuan"));
   });
   it.each(["#/chat/7", "#/chat/library"])("keeps conversation management visible outside hidden page content on %s", async (hash) => {
     const conversation: Conversation = { id: 7, title: "原有对话", summary: "", status: "active", updated_at: "2026-10-14" };

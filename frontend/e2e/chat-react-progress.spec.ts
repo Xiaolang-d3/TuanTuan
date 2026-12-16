@@ -42,7 +42,11 @@ for (const routeName of ["web", "local"] as const) {
     const second: RunEvent = { round: 2, tool_call_id: "second", tool_name: fixture.tool, status: "running", message: `正在执行 ${fixture.tool}`, data: { step_id: "verify" } };
     const secondFinished = { ...second, status: partial ? "failed" : "done", message: partial ? "未找到签署记录" : "补查已完成" };
     const checking: RunEvent = { round: 3, tool_call_id: "check", tool_name: fixture.check, status: "running", message: fixture.checking, data: { step_id: "verify" } };
-    const checked = { ...checking, status: "done", message: fixture.checked, data: { ...checking.data, decision: fixture.decision, gap: fixture.gap } };
+    const followUp: RunEvent[] = partial ? [] : [{ ...checking, round: 1, tool_call_id: "first-check", status: "done",
+      message: "已确认公告，继续查生效日期", data: { step_id: "verify", decision: "search", criteria_count: 2,
+        supported_count: 1, missing_criteria: ["生效日期"] } }];
+    const checked = { ...checking, status: "done", message: fixture.checked, data: { ...checking.data, decision: fixture.decision,
+      gap: fixture.gap, ...(partial ? {} : { criteria_count: 2, supported_count: 2, missing_criteria: [] }) } };
     const organizing: RunEvent = { round: 3, tool_call_id: "execution-final-answer", tool_name: "agent_finalizer",
       status: "running", message: "工具执行已结束，正在整理已有信息", data: {} };
     const reviewing: RunEvent = { round: 3, tool_call_id: "delivery-review-3",
@@ -55,7 +59,7 @@ for (const routeName of ["web", "local"] as const) {
     const runStatus = partial ? "failed" : "done";
     const assistantMessage: ChatMessage = { id: 12, role: "assistant", content: fixture.answer, created_at: createdAt, payload: { agent: {
       provider: "fixture", platform: "local", rounds: 3, status: runStatus, duration_ms: 8000,
-      events: [planner, first, secondFinished, checked, organizing, reviewed, organized],
+      events: [planner, first, ...followUp, secondFinished, checked, organizing, reviewed, organized],
       plan: { ...plan, steps: plan.steps.map((step, index) => ({ ...step, status: index === 1 && partial ? "failed" : "done" })) },
       ...(partial ? { stop_reason: "partial_result", error: { code: "task_evidence_incomplete", message: fixture.gap, retryable: false } } : {})
     } } };
@@ -119,9 +123,10 @@ for (const routeName of ["web", "local"] as const) {
       { type: "CUSTOM", name: "tuantuan.run_timing", value: { run_id: run!.runId, started_at: new Date().toISOString() } }]);
     await expect(process).not.toContainText("已用时");
     await expect(process).not.toContainText(/正在发送|请求已接收/);
-    await push([custom(planner), custom(first), custom(second)]);
+    await push([custom(planner), custom(first), ...followUp.map(custom), custom(second)]);
     const toggle = process.locator('[data-slot="trace-collapsible-trigger"]');
-    await expect(process.getByRole("status")).toHaveText(fixture.steps[1]);
+    const progress = process.getByRole("status");
+    await expect(progress).toHaveText(partial ? fixture.steps[1] : "验证生效日期步骤 1 / 2来源已核实 1/2 项待核实：生效日期");
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await page.screenshot({ path: testInfo.outputPath("running-collapsed.png") });
     await toggle.press("Enter");
@@ -144,7 +149,7 @@ for (const routeName of ["web", "local"] as const) {
     await toggle.press("Enter");
     await expect(rows.nth(1)).toBeHidden();
     await push([custom(secondFinished), custom(checking)]);
-    await expect(process.getByRole("status")).toHaveText(fixture.steps[1]);
+    await expect(progress).toHaveText(partial ? fixture.steps[1] : "正在核对检索证据步骤 2 / 2来源已核实 1/2 项待核实：生效日期");
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await toggle.press("Enter");
     await expect(rows).toHaveCount(2);
@@ -152,7 +157,10 @@ for (const routeName of ["web", "local"] as const) {
     await expect(rows.nth(1)).not.toHaveAttribute("aria-current", "step");
     await expect(log.getByText(fixture.checking)).toBeVisible();
     await push([custom(checked)]);
-    await expect(records).toHaveText([/已规划 2 个步骤/, /首轮读取完成/, new RegExp(secondFinished.message), new RegExp(fixture.checked)]);
+    const checkedRecords = [/已规划 2 个步骤/, /首轮读取完成/, ...followUp.map(event => new RegExp(event.message)),
+      new RegExp(secondFinished.message), new RegExp(fixture.checked)];
+    await expect(records).toHaveText(checkedRecords);
+    if (!partial) await expect(progress.locator(".web-evidence-progress")).toHaveText("步骤 2 / 2来源已核实 2/2 项");
 
     await push([custom(organizing)]);
     await expect(log.getByText(organizing.message)).toBeVisible();
@@ -161,7 +169,7 @@ for (const routeName of ["web", "local"] as const) {
       { type: "TEXT_MESSAGE_CONTENT", messageId: "draft", delta: fixture.answer },
       { type: "TEXT_MESSAGE_END", messageId: "draft" }, custom(reviewing)]);
     await expect(page.getByText(fixture.answer, { exact: true })).toHaveCount(0);
-    await expect(process.getByRole("status")).toHaveText(fixture.steps[1]);
+    await expect(progress).toHaveText(partial ? fixture.steps[1] : "正在核对草稿步骤 2 / 2来源已核实 2/2 项");
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await toggle.press("Enter");
     await expect(log.getByText(reviewing.message)).toBeVisible();
@@ -178,14 +186,13 @@ for (const routeName of ["web", "local"] as const) {
     await expect(page.getByText(fixture.answer, { exact: true })).toBeVisible();
     const reopen = process.getByRole("button", { name: "展开思考与执行过程" });
     await expect(reopen).toHaveAttribute("aria-expanded", "false");
-    await expect(process.locator(".run-trace-summary")).toHaveText(partial ? "部分结果" : "已完成· 用时 8 秒");
+    await expect(process.locator(".run-trace-summary")).toHaveText(partial ? "部分结果步骤 1 / 2" : "已完成· 用时 8 秒步骤 2 / 2来源已核实 2/2 项");
     await expect(log).toBeHidden();
     await reopen.focus();
     await page.keyboard.press("Enter");
     await expect(rows.nth(1)).toContainText(partial ? "失败" : "已完成");
     await expect(process.getByRole("list", { name: "任务步骤" })).toBeVisible();
-    await expect(records).toHaveText([/已规划 2 个步骤/, /首轮读取完成/, new RegExp(secondFinished.message), new RegExp(fixture.checked),
-      new RegExp(organized.message), new RegExp(reviewed.message)]);
+    await expect(records).toHaveText([...checkedRecords, new RegExp(organized.message), new RegExp(reviewed.message)]);
     if (!partial) {
       await page.setViewportSize({ width: 375, height: 812 });
       await page.emulateMedia({ reducedMotion: "reduce" });

@@ -185,3 +185,17 @@ def test_unsaved_draft_discovery_never_replaces_saved_service_evidence(monkeypat
     result = asyncio.run(model._discover_connection(connection, remember=False))
     assert result["entries"][0]["id"] == "draft/image"
     cache.assert_not_called()
+
+
+def test_normalize_catalog_accepts_common_context_window_aliases():
+    entries = normalize_catalog([
+        {"id": "m/len", "context_length": 131072},
+        {"id": "m/vllm", "max_model_len": 65536},
+        {"id": "m/gemini", "input_token_limit": 1048576},
+        {"id": "m/bad", "context_length": True, "max_model_len": -5},
+    ])
+    by_id = {entry["id"]: entry for entry in entries}
+    assert by_id["m/len"]["context_window"] == 131072
+    assert by_id["m/vllm"]["context_window"] == 65536
+    assert by_id["m/gemini"]["context_window"] == 1048576
+    assert "context_window" not in by_id["m/bad"]

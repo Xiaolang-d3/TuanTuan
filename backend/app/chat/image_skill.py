@@ -13,7 +13,7 @@ from ..domain import AgentRunResult, ToolError, ToolEvent
 from ..models.base import ModelProviderError
 from ..secret_store import SecretStoreUnavailable
 from .chat_image_edit import chat_edit_source, explicit_image_edit
-from .image_assets import IMAGE_REPEAT_PREFIX, IMAGE_REPEAT_SUFFIX, image_text_signals
+from .image_assets import IMAGE_REPEAT_PREFIX, IMAGE_REPEAT_SUFFIX, _QUOTE, image_text_signals
 from .image_followup import previous_image_operation
 from .studio_generate import GenerateIn, submission_error_message, submit
 from .studio_library import history_item
@@ -37,9 +37,41 @@ _REFERENCE_PREFIX = re.compile(
 )
 
 
+# 只识别独立的检查指令，避免把海报文案、否定句或画面里的检查动作当作调用授权。
+_REVIEW = re.compile(
+    r"(?:^|[，,。；;！!\n]\s*|(?<!不)(?=并检查|并核对|并校对))(?:并且|并|然后|再|顺便)?"
+    r"(?:生成后|出图后|完成后|改好后|修改后)?"
+    r"(?:请|帮我|再|只|做一次|进行)*\s*(?P<instruction>视觉检查|检查|核对|校对|看看(?=这张图|上一张图|有没有错别字))"
+    r"(?:一下)?(?:上一张|这张|刚才的|生成的|刚(?:才)?生成的|成品|这幅图|图|画面|海报|文字|主体|构图|"
+    r"有没有|是否|错别字|[。！!?？\s]|$)"
+)
+
+
 def prepare_image_skill(conversation_id: int, text: str, attachments: list[dict]) -> tuple[dict | None, str]:
     """解析显式技能下的操作及其授权来源图片；缺少条件时返回需要用户补充的说明。"""
     text = text.strip()
+    requirements = text
+    masked = _QUOTE.sub(lambda m: "\ufffc" * len(m[0]), text)
+    repeat = text.startswith(IMAGE_REPEAT_PREFIX) and text.endswith(IMAGE_REPEAT_SUFFIX)
+    check = None if repeat else _REVIEW.search(masked)
+    if check and image_text_signals(text[check.start("instruction"):])[0]:
+        return None, "已暂缓图片任务，请确认画面要求后再发送。"
+    if check and check.start() == 0:
+        if attachments:
+            return None, "检查已生成的图片时，请移除附件后指定上一张图。"
+        source, _ = chat_edit_source(conversation_id, [], text)
+        if not source:
+            return None, "未能确定要检查的成图，请确认当前对话中有一张可用的上一张图。"
+        return {"mode": "review", "source": source, "requirements": text}, ""
+    # 检查要求不写入绘图提示词，也不让上一次的检查指令随续图自动执行。
+    if check:
+        text = text[:check.start()].strip()
+        if not text:
+            return None, "请先说明要生成或修改的画面。"
+    if repeat:
+        previous = _REVIEW.search(masked[len(IMAGE_REPEAT_PREFIX):-len(IMAGE_REPEAT_SUFFIX)])
+        if previous:
+            text = text[:len(IMAGE_REPEAT_PREFIX) + previous.start()] + IMAGE_REPEAT_SUFFIX
     reference_text = _REFERENCE_PREFIX.sub("", text, count=1)
     has_reference_clause = reference_text != text
     followup = previous_image_operation(text)
@@ -71,7 +103,8 @@ def prepare_image_skill(conversation_id: int, text: str, attachments: list[dict]
     prompt = f"{intent}\n用户要求（含须逐字呈现的文案）：\n{text}"
     if len(prompt) > 8000:
         return None, "图片要求过长，请缩短后重试。"
-    return {"mode": mode, "source": source, "prompt": prompt, "requirements": text}, ""
+    return {"mode": mode, "source": source, "prompt": prompt, "requirements": requirements,
+            "review_requested": bool(check)}, ""
 
 
 async def run_image_skill(
@@ -80,7 +113,7 @@ async def run_image_skill(
     request: dict,
     emit: Callable[[ToolEvent, str], Awaitable[None]],
 ) -> AgentRunResult:
-    """Submit once, wait for an asset receipt, and run a visual check before delivery."""
+    """根据已解析的请求交付成图或单独检查已有图片，借助 emit 汇报阶段并传播取消。"""
     from ..agent.image_review import review_image_assets
 
     events: list[ToolEvent] = []
@@ -91,6 +124,35 @@ async def run_image_skill(
         events[:] = [item for item in events if item.tool_name != name]
         events.append(event)
         await emit(event, progress)
+
+    store = AgentRunStore()
+
+    async def review_result(assets: list[dict], task_id: str | None = None) -> str:
+        standalone = task_id is None
+        task_data = {} if standalone else {"task_id": task_id}
+        await stage("image_review", "running", "正在检查主体、构图和画面文字", "reviewing", **task_data)
+        review = await review_image_assets(conversation_id, assets, requirements=request['requirements'], source=None if standalone else request['source'])
+        if store.is_cancel_requested(run_id):
+            raise asyncio.CancelledError
+        verdict = review['status']
+        titles = {"pass": "图片已生成，主体、构图和画面文字已检查。",
+                  "needs_revision": "图片已生成，视觉检查发现需要修改的地方。",
+                  "unverified": "图片已生成，视觉检查未能完成。"}
+        if standalone:
+            titles = {"pass": "图片检查已完成。", "needs_revision": "图片检查发现需要修改的地方。", "unverified": "视觉检查未能完成。"}
+        message = titles[verdict]
+        details = [check['evidence'] for check in review['checks'] if standalone or check['status'] != 'pass']
+        if review.get('reason'):
+            details.append(_REVIEW_REASONS.get(review['reason'], '视觉检查暂不可用。'))
+        if details:
+            message += "\n\n" + "\n".join(f"- {detail}" for detail in details)
+        await stage("image_review", "done" if verdict == 'pass' else "failed", titles[verdict],
+                    "review_unverified" if verdict == 'unverified' else "reviewed", **task_data, review=review)
+        return message
+
+    if request["mode"] == "review":
+        message = await review_result([{"id": request["source"]["id"]}])
+        return AgentRunResult(content=message, provider="local", platform="local", rounds=1, events=events)
 
     operation_id = uuid5(NAMESPACE_URL, f"tuantuan:imagegen:{run_id}")
     task_id = str(operation_id)
@@ -106,7 +168,6 @@ async def run_image_skill(
                               status="failed", error=ToolError(code="image_submit_failed", message=message))
 
     await stage("image_generation", "running", "图片任务已提交，正在等待成品", "generating", task_id=task_id)
-    store = AgentRunStore()
     while (task := history_item(task_id)) and task['status'] == 'running':
         if store.is_cancel_requested(run_id):
             raise asyncio.CancelledError
@@ -130,22 +191,9 @@ async def run_image_skill(
         return AgentRunResult(content=delivery.reason, provider="local", platform="local", rounds=1, events=events,
                               status="failed", error=ToolError(code=code, message=delivery.reason))
     await stage("image_generation", "done", "成品已就绪", "image_ready", task_id=task_id, asset_ids=asset_ids, **contract)
-    await stage("image_review", "running", "正在检查主体、构图和画面文字", "reviewing", task_id=task_id)
-    review = await review_image_assets(conversation_id, assets, requirements=request['requirements'], source=request['source'])
-    if store.is_cancel_requested(run_id):
-        raise asyncio.CancelledError
-    verdict = review['status']
-    titles = {"pass": "图片已生成，主体、构图和画面文字已检查。",
-              "needs_revision": "图片已生成，视觉检查发现需要修改的地方。",
-              "unverified": "图片已生成，视觉检查未能完成。"}
-    message = titles[verdict]
-    details = [check['evidence'] for check in review['checks'] if check['status'] != 'pass']
-    if review.get('reason'):
-        details.append(_REVIEW_REASONS.get(review['reason'], '视觉检查暂不可用。'))
-    if details:
-        message += "\n\n" + "\n".join(f"- {detail}" for detail in details)
-    await stage("image_review", "done" if verdict == 'pass' else "failed", titles[verdict],
-                "review_unverified" if verdict == 'unverified' else "reviewed", task_id=task_id, review=review)
+    message = "图片已修改。" if request["mode"] == "edit" else "图片已生成。"
+    if request.get("review_requested"):
+        message = await review_result(assets, task_id)
     return AgentRunResult(content=message, provider="local", platform="local", rounds=1, events=events,
                           assets=assets, image_generation_prompt=request['prompt'],
                           output_blocks=[{"type": "text", "text": message},

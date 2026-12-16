@@ -1,3 +1,4 @@
+import { BrandWordmark } from "./BrandWordmark";
 import {
   BookOpen,
   GalleryThumbnails,
@@ -212,7 +213,9 @@ export const AppSidebar = memo(function AppSidebar({
             <img className="brand-mark-image" src="/tuantuan-mark.svg" alt="" />
           </span>
           <span className="brand-copy">
-            <strong>团团</strong>
+            <strong>
+              <BrandWordmark />
+            </strong>
             <small>理解你的想法，帮你把事情做好。</small>
           </span>
         </button>
