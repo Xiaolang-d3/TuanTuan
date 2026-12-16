@@ -178,6 +178,9 @@ def finish_flow(
 
                 if not _is_registration_open():
                     raise HTTPException(status_code=403, detail="暂未开放注册")
+                # 只有密码初始化或注册能在空库中创建首个管理员，禁止 QQ 抢占首账号。
+                if conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None:
+                    raise HTTPException(status_code=403, detail="请先完成管理员账号初始化，再使用 QQ 注册")
                 if platform_ops.is_registration_invite_only():
                     consume_invite_code_in_tx(conn, invite_code)
                 email = f"qq-{secrets.token_hex(16)}{QQ_ACCOUNT_SUFFIX}"

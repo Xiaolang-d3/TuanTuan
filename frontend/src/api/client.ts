@@ -19,8 +19,8 @@ type DesktopListen = (event: string, handler: (event: { payload: DesktopStreamEv
 export const SESSION_EXPIRED_EVENT = "tuantuan:session-expired";
 export const SESSION_PERSISTENT_EVENT = "tuantuan:session-persistent";
 
-function notifySessionExpired(token?: string) {
-  if (token) window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT, { detail: { token } }));
+function notifySessionExpired(token?: string, message?: string) {
+  if (token) window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT, { detail: { token, message } }));
 }
 
 export class ApiError extends Error {
@@ -310,6 +310,9 @@ export async function fetchWithTimeout(
     const response = await tauriAwareFetch(input, { ...options, signal: controller.signal }, timeoutMs, !!streamIdleTimeoutMs);
     if (controller.signal.aborted) throw abortReason(controller.signal);
     if (response.status === 401) notifySessionExpired(requestSessionReference(new Headers(options.headers)));
+    if (response.status === 403 && response.headers.get("X-Tuantuan-Account-Disabled") === "1") {
+      notifySessionExpired(requestSessionReference(new Headers(options.headers)), "该账号已被停用，请联系管理员");
+    }
     if (response.body && (response.headers.get("Content-Type") ?? "").toLowerCase().includes("text/event-stream")) {
       streaming = true;
       if (streamIdleTimeoutMs) armTimeout(streamIdleTimeoutMs);

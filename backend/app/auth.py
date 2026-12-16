@@ -687,7 +687,11 @@ def current_user(authorization: str | None) -> dict[str, Any]:
     except (ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
         raise HTTPException(status_code=401, detail="登录状态已失效，请重新登录", headers={"WWW-Authenticate": "Bearer"}) from None
     if user["status"] != "active":
-        raise HTTPException(status_code=403, detail="该账号已被停用，请联系管理员")
+        raise HTTPException(
+            status_code=403,
+            detail="该账号已被停用，请联系管理员",
+            headers={"X-Tuantuan-Account-Disabled": "1"},
+        )
     return {"id": user["id"], "email": user["email"], "role": user["role"]}
 
 
@@ -804,6 +808,8 @@ def refresh_web_session(
         if now >= max_exp:
             return None
         next_exp = min(now + settings.web_session_remember_ttl_seconds, max_exp)
+        if next_exp <= int(session["expires_at"]):
+            return None
         user_row = conn.execute(
             "SELECT id, email, password_hash FROM users WHERE id = ?", (user["id"],),
         ).fetchone()
@@ -818,6 +824,10 @@ def refresh_web_session(
         new_token = _insert_session_in_tx(
             conn, dict(user_row), now=now, expires_at=next_exp,
             client=client, user_agent=user_agent, persistent=True, max_expires_at=max_exp,
+        )
+        conn.execute(
+            "UPDATE auth_qq_flows SET session_hash = ? WHERE session_hash = ? AND expires_at > ?",
+            (_token_hash(new_token), old_hash, now),
         )
     return new_token, get_account(int(user["id"]))
 

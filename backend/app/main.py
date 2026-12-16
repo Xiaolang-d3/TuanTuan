@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from .config import get_settings
 from .auth import current_user
-from .web_session import request_authorization
+from .web_session import clear_web_session, request_authorization
 from .workspace import ensure_workspace, use_workspace
 from .version import APP_VERSION
 from .api import router as api_router
@@ -138,6 +138,7 @@ _REQUIRE_LOGIN_WHITELIST = _OPEN_AUTH_PATHS | (_DOC_PATHS if _settings.api_docs_
 _PUBLIC_FRONTEND_FILES = {
     "/favicon.ico",
     "/vite.svg",
+    "/theme-init.js",
     "/tuantuan-legacy-mark-v2.png",
     "/tuantuan-logo.png",
     "/tuantuan-favicon.png",
@@ -291,10 +292,18 @@ async def require_login(request: Request, call_next: Any) -> Any:
             response.headers["X-Content-Type-Options"] = "nosniff"
             return response
     try:
-        user = current_user(request_authorization(request))
+        authorization = request_authorization(request)
     except HTTPException as exc:
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail},
                             headers={**(exc.headers or {}), "Cache-Control": "no-store"})
+    try:
+        user = current_user(authorization)
+    except HTTPException as exc:
+        response = JSONResponse(status_code=exc.status_code, content={"detail": exc.detail},
+                                headers={**(exc.headers or {}), "Cache-Control": "no-store"})
+        if exc.status_code == 403 and "Authorization" not in request.headers:
+            clear_web_session(request, response)
+        return response
     request.state.user = user
     root = ensure_workspace(int(user["id"]))
     with use_workspace(int(user["id"]), root):
@@ -309,7 +318,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Retry-After", "X-Tuantuan-Session-Persistent"],
+    expose_headers=["Retry-After", "X-Tuantuan-Session-Persistent", "X-Tuantuan-Account-Disabled"],
 )
 
 def _effective_security_headers() -> dict[str, str]:
