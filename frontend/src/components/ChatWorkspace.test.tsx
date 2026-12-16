@@ -1552,8 +1552,8 @@ describe("ChatWorkspace", () => {
     expect(input).toHaveAttribute("maxlength", "200000");
     // Height measurement is coalesced into the next animation frame; text still updates immediately.
     await waitFor(() => {
-      expect(Number.parseFloat((input as HTMLTextAreaElement).style.height)).toBeLessThanOrEqual(240);
-      expect(Number.parseFloat((input as HTMLTextAreaElement).style.height)).toBeGreaterThan(200);
+      expect(Number.parseFloat((input as HTMLTextAreaElement).style.height)).toBeLessThanOrEqual(200);
+      expect(Number.parseFloat((input as HTMLTextAreaElement).style.height)).toBeGreaterThanOrEqual(180);
       expect((input as HTMLTextAreaElement).style.overflowY).toBe("auto");
     });
     Object.defineProperty(input, "scrollHeight", { configurable: true, value: 70 });

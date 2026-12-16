@@ -33,3 +33,41 @@ it("换行后继续打字保留动画进度，删除换行时从当前高度收�
   frame();
   expect(animate).toHaveBeenLastCalledWith([expect.objectContaining({ height: "56px" }), expect.objectContaining({ height: "40px" })], expect.objectContaining({ duration: 160 }));
 });
+
+it("默认保持紧凑单行高度，输入增多时自动增高并在达到上限后内部滚动", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  const composer = (value: string) => <PromptComposer value={value} onChange={vi.fn()} onSubmit={vi.fn()}
+    ariaLabel="提问" placeholder="提问" submit={{ mode: "send", label: "发送" }} />;
+  const view = render(composer(""));
+  const input = view.getByRole("textbox") as HTMLTextAreaElement;
+  expect(input.rows).toBe(1);
+
+  input.style.minHeight = "36px";
+  input.style.maxHeight = "200px";
+  let currentScrollHeight = 34;
+  Object.defineProperty(input, "scrollHeight", { get: () => currentScrollHeight });
+
+  const frame = () => act(() => vi.advanceTimersToNextFrame());
+  frame();
+  expect(input.style.height).toBe("36px");
+  expect(input.style.overflowY).toBe("hidden");
+
+  currentScrollHeight = 120;
+  view.rerender(composer("第一行\n第二行\n第三行\n第四行"));
+  frame();
+  expect(input.style.height).toBe("120px");
+  expect(input.style.overflowY).toBe("hidden");
+
+  currentScrollHeight = 320;
+  view.rerender(composer("超长内容".repeat(40)));
+  frame();
+  expect(input.style.height).toBe("200px");
+  expect(input.style.overflowY).toBe("auto");
+
+  currentScrollHeight = 34;
+  view.rerender(composer(""));
+  frame();
+  expect(input.style.height).toBe("36px");
+  expect(input.style.overflowY).toBe("hidden");
+});

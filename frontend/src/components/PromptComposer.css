@@ -33,10 +33,10 @@
 .creation-entry-form textarea {
   width: 100%;
   box-sizing: border-box;
-  min-height: 64px;
-  max-height: clamp(64px, calc(var(--composer-viewport-height, 100dvh) * .24), 176px);
+  min-height: 36px;
+  max-height: clamp(36px, calc(var(--composer-viewport-height, 100dvh) * .26), 200px);
   scroll-margin-block-end: 64px;
-  padding: 9px 8px 4px;
+  padding: 6px 8px 4px;
   border: 0;
   background: transparent;
   color: inherit;

@@ -704,11 +704,6 @@
     outline-offset: 2px;
   }
 }
-:root[data-theme="light"] .home-page--creation .creation-entry-form textarea {
-  min-height: 52px;
-  padding: 6px 8px 4px;
-  line-height: 1.6;
-}
 :root[data-theme="light"] .home-page--creation .creation-entry-footer {
   align-items: center;
 }
@@ -846,11 +841,6 @@
   padding: 10px 12px;
   gap: 6px;
   box-shadow: none;
-}
-:root[data-theme="dark"] .home-page--creation .creation-entry-form textarea {
-  min-height: 52px;
-  padding: 6px 8px 4px;
-  line-height: 1.6;
 }
 :root[data-theme="dark"] .home-page--creation .creation-entry-form::before { opacity: .18; padding: 1px; }
 :root[data-theme="dark"] .home-page--creation .creation-entry-form:hover::before { opacity: .25; }

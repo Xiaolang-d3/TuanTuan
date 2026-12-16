@@ -174,8 +174,8 @@ export function PromptComposer({
     const effect = motion?.effect;
     if (motion) motion.effect = null;
     const style = window.getComputedStyle(input);
-    const min = Number.parseFloat(style.minHeight) || 40;
-    const max = Number.parseFloat(style.maxHeight) || Math.min(240, window.innerHeight * 0.3);
+    const min = Number.parseFloat(style.minHeight) || 36;
+    const max = Number.parseFloat(style.maxHeight) || Math.max(min, Math.min(200, window.innerHeight * 0.26));
     const scrollTop = input.scrollTop;
     input.style.height = "0px";
     const height = Math.max(min, input.scrollHeight);
@@ -476,7 +476,7 @@ export function PromptComposer({
             ref={resolvedInputRef}
             aria-label={ariaLabel}
             aria-describedby={resolvedHintId}
-            rows={2}
+            rows={1}
             maxLength={maxLength}
             value={value}
             placeholder={placeholder}
