@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response, JSONResponse
@@ -74,8 +74,8 @@ async def attachments_upload(
     conversation_id: int = Form(...),
     kind: Literal["image", "document"] = Form(...),
     file: UploadFile = File(...),
-    auto_parse: bool = Form(default=False),
-    parse_mode: str = Form(default="fast"),
+    auto_parse: Annotated[bool, Form()] = False,
+    parse_mode: Annotated[str, Form()] = "fast",
 ) -> dict[str, Any]:
     try:
         filename = (file.filename or "attachment").strip()

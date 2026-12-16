@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
-from typing import Any
+from typing import Annotated, Any
 from uuid import uuid4
 from ag_ui.core import RunAgentInput
 from fastapi import HTTPException, Query, Request
@@ -96,8 +96,8 @@ def chat_context_preview(payload: ContextPreviewIn) -> ContextPreview:
 @router.get("/chat/messages")
 def list_chat_messages(
     conversation_id: int | None = None,
-    limit: int | None = Query(default=None, ge=1, le=200),
-    before_id: int | None = Query(default=None, ge=1),
+    limit: Annotated[int | None, Query(ge=1, le=200)] = None,
+    before_id: Annotated[int | None, Query(ge=1)] = None,
     paged: bool = False,
 ) -> list[dict[str, Any]] | dict[str, Any]:
     resolved_id = conversation_id or _default_conversation_id()
