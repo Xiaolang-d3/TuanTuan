@@ -1,0 +1,264 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import zipfile
+from io import BytesIO
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from api_client import create_authenticated_client, register_authenticated_client
+from app import db
+from app.artifacts.service import ArtifactService
+from app.chat.conversations import create_conversation
+from app.chat.image_assets import begin_generation, persist_images
+from app.domain import ModelResponse
+from app.domain.agent import ModelImageOutput
+from app.extensions.contracts import ExtensionContext
+from app.jobs.repository import JobRepository
+from app.jobs.worker import JobWorkerManager
+from app.workspace import current_workspace_root, use_workspace
+
+
+def _seed_image(operation_id: str, cid: int, *, prompt: str, source_asset_id: str | None = None, created_at: str):
+    buf = BytesIO()
+    Image.new("RGB", (64, 48), "#223344").save(buf, "PNG")
+    raw = buf.getvalue()
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO image_studio_tasks "
+            "(id, request_hash, conversation_id, prompt, size, model_name, status, source_asset_id, created_at) "
+            "VALUES (?, 'hash', ?, ?, '4:3', 'test-img', 'done', ?, ?)",
+            (operation_id, cid, prompt, source_asset_id, created_at),
+        )
+    begin_generation(operation_id, cid, {"model_name": "test-img"})
+    response = ModelResponse(images=[ModelImageOutput(item_id="out", base64_data=base64.b64encode(raw).decode())])
+    asset = persist_images(operation_id, response, "test-img")["assets"][0]
+    return asset, raw
+
+
+def _seed_ppt(topic: str, cid: int, *, ppt_bytes: bytes = b"pptx-payload", key: str):
+    context = ExtensionContext.current()
+    jobs = JobRepository(clock=lambda: 1000)
+    job = jobs.enqueue("ppt.generate", {"topic": topic, "conversation_id": cid}, {}, context, key)
+    claim = jobs.claim(context)
+    root = current_workspace_root() / "jobs" / job["id"]
+    root.mkdir(parents=True)
+    service = ArtifactService(jobs)
+
+    def publish(name: str, data: bytes):
+        (root / name).write_bytes(data)
+        row = service.publish(job["id"], claim["owner_token"], name, name, hashlib.sha256(data).hexdigest(), context)
+        return {"id": row["id"], "version": row["version"], "filename": row["filename"]}
+
+    p1 = publish("P01.png", b"png-1")
+    p2 = publish("P02.png", b"png-2")
+    deck = publish("汇报.pptx", ppt_bytes)
+    jobs.finish(job["id"], claim["owner_token"], {"artifacts": [p2, deck, p1]}, context)
+    return job["id"], deck, [p1, p2]
+
+
+@pytest.fixture
+def clients(tmp_path, monkeypatch):
+    from app.main import app
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "works.db")
+    monkeypatch.setattr(JobWorkerManager, "start", lambda self: None)
+    owner = create_authenticated_client(app)
+    other = register_authenticated_client(app, "other-works@example.test")
+    try:
+        yield owner, other, TestClient(app)
+    finally:
+        owner.close()
+        other.close()
+
+
+def test_v52_upgrade_adds_work_item_states(tmp_path):
+    path = tmp_path / "upgrade.db"
+    db.init_db(path)
+    with db.connect(path) as conn:
+        conn.execute("DROP TABLE work_item_states")
+        conn.execute("DELETE FROM schema_migrations WHERE version > 52")
+        conn.execute("INSERT OR IGNORE INTO schema_migrations(version, name) VALUES (52, 'model_profile_soft_delete')")
+    db.init_db(path)
+    with db.connect(path) as conn:
+        assert conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == db.DB_SCHEMA_VERSION
+        assert conn.execute("SELECT COUNT(*) FROM work_item_states").fetchone()[0] == 0
+
+    # Defensive repair: early same-version DB missing cover_key self-heals on init_db.
+    with db.connect(path) as conn:
+        conn.execute("DROP TABLE work_item_states")
+        conn.execute(
+            "CREATE TABLE work_item_states ("
+            "work_key TEXT PRIMARY KEY, custom_title TEXT, starred INTEGER NOT NULL DEFAULT 0, "
+            "trashed_at TEXT, purged_at TEXT, updated_at TEXT NOT NULL DEFAULT '')"
+        )
+    db.init_db(path)
+    with db.connect(path) as conn:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(work_item_states)")}
+        assert "cover_key" in cols
+
+
+def test_works_lineage_slides_mutations_zip_and_isolation(clients):
+    owner, other, anon = clients
+    assert anon.get("/works").status_code == 401
+
+    with use_workspace(1):
+        cid = create_conversation("作品空间测试")["id"]
+        a1, _ = _seed_image("op-v1", cid, prompt="初始极简海报", created_at="2026-12-16 10:00:00.000")
+        a2, raw2 = _seed_image("op-v2", cid, prompt="改为暖色光影", source_asset_id=a1["id"], created_at="2026-12-16 10:05:00.000")
+        a3, _ = _seed_image("op-solo", cid, prompt="独立建筑概念图", created_at="2026-12-15 09:00:00.000")
+        job_id, deck, _ = _seed_ppt("季度总结汇报", cid, ppt_bytes=b"fake-pptx-content", key="ppt-summary")
+
+    # Archive a2 via existing studio works endpoint & archive PPT via final works endpoint.
+    archived_img = owner.post(f"/image-studio/works/{a2['id']}").json()
+    archived_ppt = owner.post(f"/works/final/artifacts/{deck['id']}/versions/{deck['version']}").json()
+
+    # Create a project and link the archived image.
+    proj = owner.post("/projects", json={"name": "品牌升级"}).json()
+    assert owner.post(f"/projects/{proj['id']}/items", json={"kind": "image_work", "source_id": archived_img["id"]}).status_code == 201
+
+    # Image listing folds v1 + v2 into one item without duplicating archived a2.
+    img_res = owner.get("/works", params={"kind": "image"}).json()
+    assert img_res["counts"] == {"image": 2, "presentation": 1, "trash": 0}
+    assert [item["key"] for item in img_res["items"]] == [f"image_work:{archived_img['id']}", f"image_asset:{a3['id']}"]
+    stacked = img_res["items"][0]
+    assert [v["label"] for v in stacked["versions"]] == ["v1 原图", "v2 编辑"]
+    assert stacked["projects"] == [{"id": proj["id"], "name": "品牌升级"}]
+
+    # Presentation listing merges final_work with job slides & conversation_id without duplicate cards.
+    ppt_res = owner.get("/works", params={"kind": "presentation"}).json()
+    assert len(ppt_res["items"]) == 1
+    ppt = ppt_res["items"][0]
+    assert ppt["key"] == f"final_work:{archived_ppt['id']}"
+    assert ppt["conversation_id"] == cid
+    assert [s["label"] for s in ppt["slides"]] == ["第 1 页", "第 2 页"]
+
+    # Search, sort, and pagination.
+    assert len(owner.get("/works", params={"kind": "image", "q": "暖色"}).json()["items"]) == 1
+    assert len(owner.get("/works", params={"kind": "image", "q": "品牌升级"}).json()["items"]) == 1
+    page1 = owner.get("/works", params={"kind": "image", "limit": 1, "offset": 0, "sort": "oldest"}).json()
+    assert page1["has_more"] is True and page1["total"] == 2
+    assert page1["items"][0]["key"] == f"image_asset:{a3['id']}"
+
+    # Deep link resolves even when querying an older version key in the lineage.
+    assert owner.get(f"/works/item/image_asset:{a1['id']}").json()["key"] == stacked["key"]
+
+    # Isolation check.
+    assert other.get("/works").json()["items"] == []
+    assert other.patch(f"/works/item/{stacked['key']}", json={"starred": True}).status_code == 404
+
+    # Rename & star.
+    renamed = owner.patch(f"/works/item/{stacked['key']}", json={"title": "主视觉定稿图", "starred": True})
+    assert renamed.status_code == 200
+    assert renamed.json()["title"] == "主视觉定稿图"
+    assert renamed.json()["starred"] is True
+    assert len(owner.get("/works", params={"kind": "image", "starred": True}).json()["items"]) == 1
+
+    # Validation errors.
+    assert owner.patch(f"/works/item/{stacked['key']}", json={"title": "   "}).status_code == 422
+    assert owner.patch("/works/item/bad-key", json={"starred": True}).status_code == 422
+
+    # Batch ZIP download.
+    zip_resp = owner.post("/works/batch/download", json={"keys": [stacked["key"], ppt["key"]]})
+    assert zip_resp.status_code == 200
+    assert zip_resp.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(zip_resp.content)) as zf:
+        names = zf.namelist()
+        assert len(names) == 2
+        assert zf.read(names[1]) == b"fake-pptx-content"
+
+    # Trashing stacked item hides ALL versions (no v1 leak!) and supports restore.
+    assert owner.post("/works/batch/trash", json={"keys": [stacked["key"]], "trashed": True}).status_code == 200
+    live_after_trash = owner.get("/works", params={"kind": "image"}).json()
+    assert [i["key"] for i in live_after_trash["items"]] == [f"image_asset:{a3['id']}"]
+    assert live_after_trash["counts"]["trash"] == 1
+    assert len(owner.get("/works", params={"kind": "image", "trashed": True}).json()["items"]) == 1
+
+    # Undo restore.
+    assert owner.post("/works/batch/trash", json={"keys": [stacked["key"]], "trashed": False}).status_code == 200
+    assert owner.get("/works", params={"kind": "image"}).json()["counts"]["image"] == 2
+
+    # Permanent delete & empty trash.
+    assert owner.delete(f"/works/item/{stacked['key']}").status_code == 204
+    assert owner.get(f"/works/item/{stacked['key']}").status_code == 404
+    assert owner.patch(f"/works/item/image_asset:{a3['id']}", json={"trashed": True}).status_code == 200
+    assert owner.post("/works/trash/empty").json() == {"purged": 1}
+    assert owner.get("/works", params={"kind": "image", "trashed": True}).json()["items"] == []
+
+
+def _png_bytes(color: str) -> bytes:
+    buf = BytesIO()
+    Image.new("RGB", (64, 48), color).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_cover_version_delete_pdf_and_search_project_sync(clients):
+    owner, _, _ = clients
+    with use_workspace(1):
+        cid = create_conversation("封面与PDF同步")["id"]
+        v1, _ = _seed_image("op-c1", cid, prompt="原图场景", created_at="2026-12-16 09:00:00.000")
+        v2, _ = _seed_image("op-c2", cid, prompt="精修版本", source_asset_id=v1["id"], created_at="2026-12-16 09:05:00.000")
+
+        context = ExtensionContext.current()
+        jobs = JobRepository(clock=lambda: 1000)
+        job = jobs.enqueue("ppt.generate", {"topic": "年终总结", "conversation_id": cid}, {}, context, "ppt-pdf")
+        claim = jobs.claim(context)
+        root = current_workspace_root() / "jobs" / job["id"]
+        root.mkdir(parents=True)
+        service = ArtifactService(jobs)
+        artifacts = []
+        for name, data in [("P01.png", _png_bytes("#112233")), ("P02.png", _png_bytes("#445566")), ("总结.pptx", b"pptx")]:
+            (root / name).write_bytes(data)
+            row = service.publish(job["id"], claim["owner_token"], name, name, hashlib.sha256(data).hexdigest(), context)
+            artifacts.append({"id": row["id"], "version": row["version"], "filename": row["filename"]})
+        jobs.finish(job["id"], claim["owner_token"], {"artifacts": artifacts}, context)
+
+    archived = owner.post(f"/image-studio/works/{v2['id']}").json()
+    stacked_key = f"image_work:{archived['id']}"
+    ppt_key = f"presentation:{job['id']}"
+
+    proj = owner.post("/projects", json={"name": "同步项目"}).json()
+    assert owner.post(f"/projects/{proj['id']}/items", json={"kind": "image_work", "source_id": archived["id"]}).status_code == 201
+
+    # Rename & star, then verify global search + project reflect custom title and trash filtering.
+    assert owner.patch(f"/works/item/{stacked_key}", json={"title": "全局同步主图", "starred": True}).status_code == 200
+    search_hits = owner.get("/search", params={"q": "全局同步"}).json()["items"]
+    assert any(hit["title"] == "全局同步主图" for hit in search_hits)
+    proj_detail = owner.get(f"/projects/{proj['id']}").json()
+    assert any(item["title"] == "全局同步主图" for item in proj_detail["items"])
+
+    assert owner.patch(f"/works/item/{stacked_key}", json={"trashed": True}).status_code == 200
+    assert owner.get("/search", params={"q": "全局同步"}).json()["items"] == []
+    assert owner.get(f"/projects/{proj['id']}").json()["items"] == []
+    assert owner.patch(f"/works/item/{stacked_key}", json={"trashed": False}).status_code == 200
+
+    # Pin v1 as cover & reject unrelated version_key.
+    v1_key = f"image_asset:{v1['id']}"
+    cover_resp = owner.post(f"/works/item/{stacked_key}/cover", json={"version_key": v1_key})
+    assert cover_resp.status_code == 200
+    assert cover_resp.json()["cover_key"] == v1_key
+    assert f"/chat-assets/{v1['id']}/thumbnail" in cover_resp.json()["thumbnail_path"]
+    assert owner.post(f"/works/item/{stacked_key}/cover", json={"version_key": ppt_key}).status_code == 422
+
+    # Delete head version v2; v1 inherits title/star/project link and cannot be deleted as last version.
+    del_resp = owner.delete(f"/works/version/{stacked_key}")
+    assert del_resp.status_code == 200
+    remaining = del_resp.json()
+    assert remaining["key"] == v1_key
+    assert remaining["title"] == "全局同步主图"
+    assert remaining["starred"] is True
+    assert len(remaining["versions"]) == 1
+    assert any(item["title"] == "全局同步主图" for item in owner.get(f"/projects/{proj['id']}").json()["items"])
+    assert owner.delete(f"/works/version/{v1_key}").status_code == 422
+
+    # Presentation PDF export compiles slide PNGs cleanly.
+    pdf_resp = owner.get(f"/works/item/{ppt_key}/pdf")
+    assert pdf_resp.status_code == 200
+    assert pdf_resp.headers["content-type"] == "application/pdf"
+    assert pdf_resp.content.startswith(b"%PDF-")
+    assert owner.get(f"/works/item/{v1_key}/pdf").status_code == 422

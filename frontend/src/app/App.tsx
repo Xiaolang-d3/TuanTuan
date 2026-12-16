@@ -18,6 +18,7 @@ import { useChatRun } from "../features/chat/useChatRun";
 import { useAssistantActivity } from "../features/chat/assistantStream";
 import { useConversationWebSearch } from "../features/chat/useConversationWebSearch";
 import { createImageStudioApi } from "../features/product/imageStudioApi";
+import { clearStudioBlobCache } from "../features/product/studioBlobCache";
 import { useLibrary } from "../features/library/useLibrary";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createApiClient, fetchWithTimeout } from "../api/client";
@@ -42,6 +43,7 @@ import type { TaskCenterView, TaskSource } from "../features/product/TaskCenter"
 import { CommandContext } from "../features/product/commandContext";
 import type { SearchHit } from "../features/product/GlobalSearch";
 import type { CreationRecord } from "../features/product/creationRecordsApi";
+import type { ImageCreationDraft } from "../features/product/ImageWorkspacePage";
 import { createProjectsApi, type Project, type ProjectItem } from "../features/product/projectsApi";
 import { pageMeta, topbarSectionForPage } from "../constants";
 import { createPagePrefetcher } from "../page-prefetch";
@@ -242,8 +244,13 @@ export function App({
   usePageScroll(pageMemory, appRoute.section === "settings" ? "settings." + appRoute.page : activeView, pageContent);
   useEffect(() => {
     // 创作入口可能产生新作品，下次进入列表要重新获取。
-    if (["images", "chat", "dashboard"].includes(activeView)) pageMemory.delete("works.snapshot");
+    if (["images", "chat", "dashboard"].includes(activeView)) {
+      pageMemory.delete("works.snapshot");
+      pageMemory.delete("works.snapshot.v2");
+    }
   }, [activeView, pageMemory]);
+  const [worksImageDraft, setWorksImageDraft] = useState<ImageCreationDraft | undefined>(undefined);
+  const [initialImageEdit, setInitialImageEdit] = useState(false);
   const [projectCatalog, setProjectCatalog] = useState<{ scope: string; items: Project[] }>();
   const projects = projectCatalog?.scope === creationScope ? projectCatalog.items : undefined;
   const [taskCenter, setTaskCenter] = useState<{ scope: string; view: TaskCenterView; focusId?: string } | null>(null);
@@ -405,7 +412,7 @@ export function App({
   }, [apiBase, accessToken, user.has_avatar, avatarEpoch]);
 
   useEffect(() => {
-    if (activeView === "dashboard") return;
+    if (activeView === "dashboard" || appRoute.section === "works") return;
     function focusComposer(event: KeyboardEvent) {
       if (event.defaultPrevented || document.querySelector('[role="dialog"]')) return;
       const target = event.target as HTMLElement | null;
@@ -709,7 +716,7 @@ export function App({
       settingsPage={settingsPage}
       onOpenFiles={() => navigateRouteRef.current({ section: "files" })}
       onOpenAccount={() => navigateRouteRef.current({ section: "settings", page: "account" })}
-      onLogout={() => { clearMemory(); onLogout(); }}
+      onLogout={() => { clearMemory(); clearStudioBlobCache(); onLogout(); }}
       onPrefetchPage={prefetchPage}
     />
   ), [user.qq_only, userEmail, user.display_name, avatarUrl, activeView, settingsPage, onLogout, prefetchPage, pageMemory]);
@@ -969,7 +976,10 @@ export function App({
               ready={databaseReady}
               active={appRoute.section === "images"}
               initialTaskId={appRoute.section === "images" ? appRoute.taskId : undefined}
-              onCloseInitialTask={() => navigateRoute({ section: "images" }, true)}
+              initialTaskEdit={appRoute.section === "images" && initialImageEdit}
+              onCloseInitialTask={() => { setInitialImageEdit(false); navigateRoute({ section: "images" }, true); }}
+              creationDraft={worksImageDraft}
+              onCreationDraftConsumed={id => setWorksImageDraft(current => (current?.id === id ? undefined : current))}
               accountKey={userEmail}
               onOpenWorks={() => navigateRoute({ section: "works" })}
               refreshConversations={refreshConversations}
@@ -990,10 +1000,31 @@ export function App({
           fetchJson={fetchJson}
           ready={databaseReady}
           active={appRoute.section === "works"}
+          userScope={userEmail}
           linkedWork={appRoute.work}
           onCloseLinkedWork={() => navigateRoute({ section: "works" }, true)}
-          onOpenImages={() => navigateRoute({ section: "images" })}
+          onOpenImages={() => { setInitialImageEdit(false); navigateRoute({ section: "images" }); }}
           onOpenRecord={openCreationRecord}
+          onReusePrompt={prompt => {
+            setInitialImageEdit(false);
+            setWorksImageDraft({ id: `works-${Date.now()}`, content: prompt });
+            navigateRoute({ section: "images" });
+          }}
+          onEditTask={(taskId, editInitially) => {
+            setInitialImageEdit(editInitially);
+            navigateRoute({ section: "images", taskId });
+          }}
+          onOpenConversation={openImageConversation}
+          onStartChatWithWork={(work, file) => {
+            const prompt = work.kind === "presentation"
+              ? `请结合附带的演示文稿《${work.title}》，协助我进一步完善、提炼要点或撰写演讲稿：`
+              : `请结合附带的图片作品《${work.title}》${work.summary ? `（描述：${work.summary}）` : ""}协助我：`;
+            const notice = file ? "已附带作品文件开启新对话" : "已带入作品开启新对话";
+            void homeCreation.openNewChatDraft(prompt, notice, undefined, file ? [file] : undefined).catch(caught => {
+              setErrorMessage(caught instanceof Error ? caught.message : "新建对话失败");
+            });
+          }}
+          onProjectsChanged={() => { setProjectsRevision(revision => revision + 1); void refreshConversations(); }}
           workspaceActions={workspaceActions}
         /></Suspense> : null}
         {appRoute.section === "files" ? (

@@ -9,7 +9,7 @@ export type ImageCreationDraft = { id: string; content: string; settings?: Image
 export type ImagePageActions = { accountKey:string|number; refreshConversations:()=>Promise<unknown>; onLibraryChanged:()=>Promise<void>;
   onOpenSettings:()=>void; onOpenWorks:()=>void; onOpenConversation:(id:number)=>void;
   creationDraft?: ImageCreationDraft; onCreationDraftConsumed?: (id: string) => void;
-  initialTaskId?: string; onCloseInitialTask?: () => void };
+  initialTaskId?: string; initialTaskEdit?: boolean; onCloseInitialTask?: () => void };
 export function ImageWorkspacePage({apiBase,accessToken,fetchJson,ready,active=true,...actions}:StudioConnection & ImagePageActions) {
   const api=useMemo(()=>createImageStudioApi(apiBase,accessToken,fetchJson),[apiBase,accessToken,fetchJson]);
   return <ImageWorkspace {...actions} api={api} enabled={ready&&active&&Boolean(accessToken)}/>;
