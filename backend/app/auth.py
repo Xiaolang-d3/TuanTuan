@@ -12,7 +12,7 @@ import tempfile
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 from fastapi import HTTPException, status
@@ -25,10 +25,10 @@ from .workspace import auth_db_path, data_dir, ensure_workspace, init_auth_db
 from .password_policy import LEGACY_PASSWORD_MAX_LENGTH, normalize_password, password_error
 
 
-def _ensure_workspace_on_login(user_id: int) -> None:
+def _ensure_workspace_on_login(user_id: int, ensure_fn: Callable[[int], Any] = ensure_workspace) -> None:
     """登录阶段尽力准备用户工作区，工作区数据库异常时记录警告但不阻断登录恢复。"""
     try:
-        ensure_workspace(user_id)
+        ensure_fn(user_id)
     except (sqlite3.DatabaseError, ValueError) as exc:
         logging.getLogger(__name__).warning("用户 %s 登录后工作区初始化失败，待恢复: %s", user_id, exc)
 
