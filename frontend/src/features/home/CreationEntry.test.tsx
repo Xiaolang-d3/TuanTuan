@@ -2,11 +2,13 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { CreationEntry } from "./CreationEntry";
+import { CreationInspiration } from "./CreationInspiration";
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 it("places illustrated recommendations directly after the shortcuts", () => {
@@ -676,4 +678,54 @@ it("读取图片模型失败可重试，重新检查后按原提示词发送", a
   expect(screen.queryByText("图片生成")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
   expect(options.onOpen).toHaveBeenCalledWith("灯塔");
+});
+
+it("灵感区独立挂载及亚像素/无效样式下高度测量不崩溃且列数准确", () => {
+  const observed: Element[] = [];
+  class FakeResizeObserver {
+    observe(target: Element) { observed.push(target); }
+    disconnect() {}
+  }
+  vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+  vi.stubGlobal("innerHeight", 1200);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const parent = this.parentElement;
+    if (!parent?.classList.contains("creation-inspiration-grid")) {
+      return new DOMRect(0, 0, 200, 120);
+    }
+    const index = Array.prototype.indexOf.call(parent.children, this);
+    // 前 3 张位于第一行但带亚像素偏移（0.5px），应识别为 3 列，行距 140px。
+    const row = Math.floor(index / 3);
+    const top = row === 0 ? (index === 2 ? 200.5 : 200) : 200 + row * 140;
+    return new DOMRect(0, top, 180, 120);
+  });
+
+  const view = render(
+    <CreationInspiration
+      accountKey="standalone-grid"
+      hasDraft={false}
+      getCurrentDraft={() => ""}
+      onChoose={vi.fn()}
+    />
+  );
+
+  expect(observed.some(el => el.classList.contains("creation-inspiration-grid"))).toBe(true);
+  expect(within(screen.getByRole("region", { name: "探索创作灵感" })).getAllByRole("article")).toHaveLength(12);
+
+  // 包裹 .home-content（jsdom 默认 paddingBottom 为 ""）时仍按 3 列计算为 12 张，之后 step === 0 保持有效值 12。
+  view.rerender(
+    <div className="home-content">
+      <CreationInspiration
+        accountKey="standalone-grid"
+        hasDraft={false}
+        getCurrentDraft={() => ""}
+        onChoose={vi.fn()}
+      />
+    </div>
+  );
+  expect(within(screen.getByRole("region", { name: "探索创作灵感" })).getAllByRole("article")).toHaveLength(12);
+
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 100, 180, 120));
+  act(() => { window.dispatchEvent(new Event("resize")); });
+  expect(within(screen.getByRole("region", { name: "探索创作灵感" })).getAllByRole("article")).toHaveLength(12);
 });

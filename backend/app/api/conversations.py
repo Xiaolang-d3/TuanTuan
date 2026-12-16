@@ -39,7 +39,11 @@ def conversations_create(payload: ConversationIn) -> dict[str, Any]:
         else:
             raise HTTPException(status_code=400, detail="所选内核当前不可用")
     try:
-        return create_conversation(payload.title, kernel=kernel)
+        return create_conversation(
+            payload.title,
+            kernel=kernel,
+            model_profile_id=payload.model_profile_id,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -7,8 +7,9 @@ import pytest
 from app import db
 from app.agent.resume_policy import clarification_context
 from app.attachments.service import AttachmentStore, create_attachment, parse_attachment, delete_attachment
-from app.chat.conversations import create_conversation
-from app.chat.service import agent_history, restore_snapshot_attachment_text, save_chat_message, with_attachment_context
+from app.chat.contracts import ContextPreviewIn
+from app.chat.conversations import create_conversation, reset_conversation_context
+from app.chat.service import ContextOptions, agent_history, preview_context, restore_snapshot_attachment_text, save_chat_message, with_attachment_context
 from app.domain import AgentClarification, AgentMessage, AgentRunSnapshot, ModelResponse
 from test_agent_runtime import ScriptedModel, runtime_for
 
@@ -209,3 +210,50 @@ def test_resume_model_request_receives_the_entire_second_page(uploaded):
         assert any("第二页末尾。" in m.content for m in execution.messages)
         assert all(not m.payload.get("image_urls") for m in execution.messages)
     asyncio.run(scenario())
+
+
+def test_invalid_history_until_keeps_messages_after_context_reset(uploaded):
+    cid, _, _, _, _ = uploaded
+    stale = save_chat_message("user", "清空前提问", conversation_id=cid)
+    save_chat_message("assistant", "清空前回答", conversation_id=cid)
+    reset_conversation_context(cid)
+    kept_user = save_chat_message("user", "重置后新问题", conversation_id=cid)
+    save_chat_message("assistant", "重置后新回答", conversation_id=cid)
+    current = save_chat_message("user", "继续追问", conversation_id=cid)
+
+    options = ContextOptions(history_until=stale["id"], snapshot_summary="过期节点摘要")
+    preview = preview_context(ContextPreviewIn(conversation_id=cid, content="继续追问", context_options=options))
+    assert "快照节点已失效，已跳过节点摘要。" in preview.warnings
+    assert kept_user["id"]  # 重置后消息仍在有效上下文窗口内
+    history = agent_history(cid, current["id"], options=options)
+    assert [m.content for m in history] == ["重置后新问题", "重置后新回答"]
+
+
+def test_image_only_turn_does_not_mask_preceding_document_attachment(uploaded):
+    cid, attachment, full, _, _ = uploaded
+    save_chat_message("assistant", "已初步阅读简历。", conversation_id=cid)
+    save_chat_message("user", "看下这张配图", {"attachments": [{"kind": "image", "id": "img-only-1"}]}, cid)
+    save_chat_message("assistant", "已查看图片。", conversation_id=cid)
+    current = save_chat_message("user", "回到刚刚的简历", conversation_id=cid)
+
+    history = agent_history(cid, current["id"])
+    doc_turns = [m for m in history if m.payload.get("document_attachment_ids") == [attachment["id"]]]
+    assert len(doc_turns) == 1
+    assert doc_turns[0].content == full
+
+
+def test_malformed_attachment_payload_does_not_crash_history(uploaded):
+    cid, _, _, _, path = uploaded
+    with db.connect(path) as conn:
+        conn.execute(
+            "INSERT INTO chat_messages (conversation_id, role, content, payload_json) VALUES (?, 'user', ?, ?)",
+            (cid, "坏格式JSON", '{"attachments": [broken'),
+        )
+        conn.execute(
+            "INSERT INTO chat_messages (conversation_id, role, content, payload_json) VALUES (?, 'user', ?, ?)",
+            (cid, "非列表附件", '{"attachments": "not-a-list"}'),
+        )
+    current = save_chat_message("user", "你好", conversation_id=cid)
+    history = agent_history(cid, current["id"])
+    assert any(m.content == "坏格式JSON" for m in history)
+    assert any(m.content == "非列表附件" for m in history)

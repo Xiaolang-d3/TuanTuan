@@ -148,21 +148,25 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
 
     const content = grid.closest(".home-content");
     const measure = () => {
-      // 拼图用 16 条网格轨道，按实际换行位置区分两列和三列。
+      // 拼图用 16 条网格轨道，按实际换行位置区分两列和三列，并兼容高 DPI 亚像素偏移。
+      if (grid.children.length < 4) return;
       const first = grid.children[0].getBoundingClientRect();
-      if (!first.height) return;
-      const columns = grid.children[2].getBoundingClientRect().top === first.top ? 3 : 2;
+      if (first.height <= 0) return;
+      const columns = Math.abs(grid.children[2].getBoundingClientRect().top - first.top) < 2 ? 3 : 2;
       const step = grid.children[columns].getBoundingClientRect().top - first.top;
-      // 按页面未滚动时的位置计算，保留首页底部内边距。
+      if (!Number.isFinite(step) || step <= 0) return;
+      // 按页面未滚动时的位置计算，保留首页底部内边距；忽略无效样式值避免算出 NaN。
       const top = first.top + window.scrollY + (content?.scrollTop ?? 0);
-      const padding = content ? parseFloat(getComputedStyle(content).paddingBottom) : 0;
+      const rawPadding = content ? parseFloat(getComputedStyle(content).paddingBottom) : 0;
+      const padding = Number.isFinite(rawPadding) ? rawPadding : 0;
       const rows = 1 + Math.floor((window.innerHeight - top - padding - first.height) / step);
+      if (!Number.isFinite(rows)) return;
       setBatchSize(Math.max(6, Math.min(12, rows * columns)));
     };
     measure();
     window.addEventListener("resize", measure);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    observer?.observe(grid.closest(".creation-entry")!);
+    observer?.observe(grid.closest(".creation-entry") ?? grid);
     return () => {
       window.removeEventListener("resize", measure);
       observer?.disconnect();
