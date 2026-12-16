@@ -1535,6 +1535,243 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
   transform: none;
 }
 
+.auth-captcha-backdrop {
+  --ob-top: rgb(255 255 255 / 92%);
+  --ob-bottom: rgb(242 248 255 / 88%);
+  --ob-edge: rgb(255 255 255 / 95%);
+  --ob-light: rgb(255 255 255 / 96%);
+  --ob-shadow: rgb(32 68 128 / 22%);
+  --ob-field: rgb(255 255 255 / 82%);
+  --ob-field-edge: rgb(148 178 224 / 45%);
+  --ob-accent: #2558b8;
+  --ob-primary-start: #3b72d1;
+  --ob-primary-end: #2456b5;
+  --ob-primary-text: #ffffff;
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: grid;
+  place-items: center;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  background: rgba(12, 24, 48, 0.44);
+  backdrop-filter: blur(8px);
+}
+:root[data-theme="dark"] .auth-captcha-backdrop {
+  --ob-top: rgb(24 40 68 / 92%);
+  --ob-bottom: rgb(16 28 49 / 90%);
+  --ob-edge: rgb(156 198 255 / 22%);
+  --ob-light: rgb(196 222 255 / 14%);
+  --ob-shadow: rgb(2 8 20 / 56%);
+  --ob-field: rgb(15 27 48 / 74%);
+  --ob-field-edge: rgb(148 190 250 / 26%);
+  --ob-accent: #8ec1ff;
+  --ob-primary-start: #8ec0ff;
+  --ob-primary-end: #669df6;
+  --ob-primary-text: #081833;
+  background: rgba(4, 10, 22, 0.62);
+}
+.auth-captcha-dialog {
+  box-sizing: border-box;
+  display: grid;
+  gap: 16px;
+  width: min(100%, 408px);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 22px 24px;
+  border: 1px solid var(--ob-edge);
+  border-radius: 22px;
+  background: linear-gradient(160deg, var(--ob-top), var(--ob-bottom));
+  color: var(--color-text, #152442);
+  box-shadow: inset 0 1px 0 var(--ob-light), 0 24px 56px var(--ob-shadow);
+  backdrop-filter: blur(24px) saturate(140%);
+}
+.auth-captcha-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
+}
+.auth-captcha-badge {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--ob-accent) 12%, transparent);
+  color: var(--ob-accent);
+}
+.auth-captcha-header h2 {
+  margin: 0 0 4px;
+  font-size: 17px;
+}
+.auth-captcha-header p {
+  margin: 0;
+  color: var(--color-text-muted, #596f8d);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.auth-captcha-close {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--color-text-muted, #596f8d);
+  cursor: pointer;
+}
+.auth-captcha-close:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ob-accent) 10%, transparent);
+  color: var(--color-text, #152442);
+}
+.auth-captcha-row {
+  display: grid;
+  grid-template-columns: 148px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+.auth-captcha-image-btn {
+  display: grid;
+  place-items: center;
+  width: 148px;
+  height: 48px;
+  padding: 0;
+  border: 1px solid var(--ob-field-edge);
+  border-radius: 12px;
+  background: #f8fbff;
+  overflow: hidden;
+  cursor: pointer;
+}
+.auth-captcha-image-btn:focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: 2px;
+}
+.auth-captcha-image-btn img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.auth-captcha-loading,
+.auth-captcha-empty {
+  color: #596f8d;
+  font-size: 12px;
+}
+.auth-captcha-input-wrap {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.auth-captcha-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 48px;
+  padding: 0 12px;
+  border: 1px solid var(--ob-field-edge);
+  border-radius: 12px;
+  background: var(--ob-field);
+  color: var(--color-text, #152442);
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  text-align: center;
+  text-transform: uppercase;
+}
+.auth-captcha-input::placeholder {
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--color-text-muted, #596f8d);
+}
+.auth-captcha-input:focus {
+  outline: none;
+  border-color: var(--ob-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ob-accent) 18%, transparent);
+}
+.auth-captcha-refresh-link {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ob-accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.auth-captcha-refresh-link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.auth-captcha-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.auth-captcha-actions .auth-secondary-button,
+.auth-captcha-actions .auth-submit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: auto;
+  min-height: 40px;
+  margin-block-start: 0;
+  padding: 0 18px;
+  border-radius: 12px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.auth-captcha-actions .auth-secondary-button {
+  border: 1px solid var(--ob-field-edge);
+  background: var(--ob-field);
+  color: var(--color-text-secondary, #525252);
+  box-shadow: none;
+}
+.auth-captcha-actions .auth-secondary-button:hover:not(:disabled) {
+  border-color: var(--ob-accent);
+  color: var(--ob-accent);
+}
+.auth-captcha-actions .auth-submit {
+  padding-inline: 20px;
+  border: 1px solid transparent;
+  background: linear-gradient(115deg, var(--ob-primary-start), var(--ob-primary-end));
+  color: var(--ob-primary-text);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 22%);
+}
+.auth-captcha-actions .auth-submit:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: none;
+}
+.auth-otp-modal-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 22px;
+}
+.auth-captcha-dialog .auth-email-toast {
+  min-height: 0;
+  margin: 0;
+  text-align: left;
+}
+.auth-captcha-dialog .auth-mode-switch {
+  margin: 0;
+  font-size: 13px;
+}
+.auth-captcha-dialog .auth-error {
+  margin: 0;
+}
+
 @media (min-width: 1440px) {
   .auth-layout { padding-inline: clamp(48px, 7.5vw, 112px); }
   .auth-shell { width: min(100%, 452px); padding: 34px 36px; }
@@ -1651,6 +1888,62 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
     height: auto;
     aspect-ratio: 1;
   }
+  .auth-captcha-dialog {
+    padding: 18px 18px 16px;
+    gap: 14px;
+    border-radius: 20px;
+  }
+  .auth-captcha-close {
+    width: 40px;
+    height: 40px;
+  }
+  .auth-captcha-refresh-link {
+    min-height: 36px;
+    padding-block: 4px;
+  }
+  .auth-captcha-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .auth-captcha-actions .auth-secondary-button,
+  .auth-captcha-actions .auth-submit {
+    width: 100%;
+    min-height: 44px;
+  }
+  .auth-otp-modal-meta {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+  }
+}
+
+@media (max-width: 420px) {
+  .auth-captcha-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .auth-captcha-image-btn {
+    width: 100%;
+    max-width: 220px;
+    height: 54px;
+    justify-self: center;
+  }
+  .auth-captcha-dialog .otp-code-boxes {
+    gap: 6px;
+  }
+  .auth-captcha-dialog .otp-code-slot {
+    height: 44px;
+    font-size: 17px;
+  }
+}
+
+@media (max-height: 540px) {
+  .auth-captcha-backdrop {
+    align-items: start;
+  }
+  .auth-captcha-dialog {
+    padding: 14px 16px;
+    gap: 10px;
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -1703,10 +1996,15 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
   .auth-shell,
   .auth-card input:not([type="checkbox"]),
   .auth-submit,
-  .auth-status-retry {
+  .auth-status-retry,
+  .auth-captcha-dialog,
+  .auth-captcha-input,
+  .auth-captcha-image-btn,
+  .auth-captcha-actions .auth-secondary-button {
     border: 1px solid ButtonText;
   }
-  .auth-card input:not([type="checkbox"]):focus-visible {
+  .auth-card input:not([type="checkbox"]):focus-visible,
+  .auth-captcha-input:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }

@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, client_ip, db, email_otp, platform_ops, qq_auth, workspace
+from app import auth, captcha, client_ip, db, email_otp, platform_ops, qq_auth, workspace
 from app.config import get_settings
 from app.main import app
 
@@ -21,9 +21,20 @@ WEB_PROBE = {"X-Tuantuan-Session": "cookie"}
 def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "tuantuan.db")
     db.init_db()
+    captcha.reset_captcha_store()
     get_settings.cache_clear()
     yield
+    captcha.reset_captcha_store()
     get_settings.cache_clear()
+
+
+def _request_email_login_otp(client: TestClient, email: str) -> None:
+    challenge = client.get("/auth/captcha").raise_for_status().json()
+    code = captcha._CHALLENGES[challenge["captcha_id"]][0]
+    client.post(
+        "/auth/email-otp/login/request",
+        json={"email": email, "captcha_id": challenge["captcha_id"], "captcha_code": code},
+    ).raise_for_status()
 
 
 @pytest.fixture
@@ -206,7 +217,7 @@ def test_invite_only_registration_for_password_and_otp(otp) -> None:
     assert client.get("/admin/invite-codes", headers=admin_headers).json()["items"][0]["used_count"] == 0
 
     # OTP 注册缺邀请码不销毁验证码，补填正确邀请码后成功建号
-    client.post("/auth/email-otp/login/request", json={"email": "otpuser@example.com"}).raise_for_status()
+    _request_email_login_otp(client, "otpuser@example.com")
     otp_code = otp.mail[-1][2]
     no_inv = client.post("/auth/email-otp/login/verify", json={"email": "otpuser@example.com", "code": otp_code})
     assert no_inv.status_code == 422
@@ -291,7 +302,7 @@ def test_account_type_conversions_and_qq_unbind(otp, monkeypatch) -> None:
     client.post("/auth/bootstrap", json={"email": "admin@example.com", "password": PASSWORD}).raise_for_status()
 
     # 1. 纯 OTP 注册账号补设密码
-    client.post("/auth/email-otp/login/request", json={"email": "otpfirst@example.com"}).raise_for_status()
+    _request_email_login_otp(client, "otpfirst@example.com")
     otp_session = client.post("/auth/email-otp/login/verify", json={"email": "otpfirst@example.com", "code": otp.mail[-1][2]}).raise_for_status().json()
     assert otp_session["user"]["password_enabled"] is False
     otp_headers = {"Authorization": f"Bearer {otp_session['access_token']}"}
@@ -473,12 +484,12 @@ def test_otp_account_reauth_and_hosted_bind_email_anti_enum(otp, monkeypatch) ->
     client.post("/auth/bootstrap", json={"email": "taken@example.com", "password": PASSWORD}).raise_for_status()
 
     # 首次 OTP 登录返回 account_created=True，再次登录不再返回
-    client.post("/auth/email-otp/login/request", json={"email": "first@example.com"}).raise_for_status()
+    _request_email_login_otp(client, "first@example.com")
     first = client.post("/auth/email-otp/login/verify", json={"email": "first@example.com", "code": otp.mail[-1][2]}).raise_for_status().json()
     assert first.get("account_created") is True
 
     clock[0] += 61
-    client.post("/auth/email-otp/login/request", json={"email": "first@example.com"}).raise_for_status()
+    _request_email_login_otp(client, "first@example.com")
     second = client.post("/auth/email-otp/login/verify", json={"email": "first@example.com", "code": otp.mail[-1][2]}).raise_for_status().json()
     assert "account_created" not in second
     headers = {"Authorization": f"Bearer {second['access_token']}"}
@@ -502,7 +513,7 @@ def test_otp_account_reauth_and_hosted_bind_email_anti_enum(otp, monkeypatch) ->
     # hosted 模式下换绑到已被占用邮箱返回 200 且不泄露、不发邮件
     monkeypatch.setenv("TUANTUAN_DEPLOYMENT_MODE", "hosted")
     get_settings.cache_clear()
-    client.post("/auth/email-otp/login/request", json={"email": "mover@example.com"}).raise_for_status()
+    _request_email_login_otp(client, "mover@example.com")
     mover = client.post("/auth/email-otp/login/verify", json={"email": "mover@example.com", "code": otp.mail[-1][2]}).raise_for_status().json()
     mail_count_before = len(otp.mail)
     anti_enum = client.post(

@@ -116,6 +116,7 @@ _OPEN_AUTH_PATHS = {
     "/health",
     "/system/announcement",
     "/auth/config",
+    "/auth/captcha",
     "/auth/bootstrap",
     "/auth/login",
     "/auth/email-otp/login/request",

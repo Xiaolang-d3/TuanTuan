@@ -19,6 +19,13 @@ class EmailOtpAddressIn(BaseModel):
     email: str = Field(min_length=1, max_length=320)
 
 
+class EmailOtpLoginRequestIn(EmailOtpAddressIn):
+    """请求登录邮箱验证码时提交的邮箱与图形验证码。"""
+
+    captcha_id: str | None = Field(default=None, max_length=128)
+    captcha_code: str | None = Field(default=None, max_length=32)
+
+
 class EmailOtpCodeIn(BaseModel):
     """确认启用或登录时提交的六位验证码。"""
 
