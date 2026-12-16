@@ -1,263 +1,1198 @@
-import { useGalleryScroll, usePageState, PageMemory } from "../../app/pageMemory";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Archive,
+  ArrowRight,
+  Check,
+  Copy,
+  Download,
+  Layers,
+  Pencil,
+  Presentation,
+  RefreshCw,
+  Search,
+  Star,
+  Trash2,
+  X,
+} from "lucide-react";
+import { PageMemory, useGalleryScroll, usePageState } from "../../app/pageMemory";
 import { PageLoading } from "../../components/PageLoading";
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { RefreshCw, Archive, ArrowRight, Download, Presentation } from "lucide-react";
 import { ActionButton } from "../../components/ui/ActionButton";
-import { createImageStudioApi, type StudioWork } from "./imageStudioApi";
-import { readCreationRecords, type CreationRecord } from "./creationRecordsApi";
-import type { ChatAttachment } from "../chat/types";
-import { createFinalWorksApi, type FinalWork } from "./finalWorksApi";
 import { downloadBlob } from "../chat/result-files";
-import { StudioDialog, StudioGallery, StudioOriginal, StudioThumb, useStudioBlob } from "./StudioMedia";
-import { failureMessage, type StudioApi } from "./useImageWorkspace";
-import type { StudioConnection } from "./ImageWorkspacePage";
 import "./ImageWorkspace.css";
 import { layoutImageHistory } from "./imageHistoryLayout";
+import type { StudioConnection } from "./ImageWorkspacePage";
+import { createProjectsApi, type Project } from "./projectsApi";
+import { StudioThumb } from "./StudioMedia";
+import { failureMessage } from "./useImageWorkspace";
+import { buildProjectItem, copyImageBlobToClipboard, formatWorkBytes, WorkLightbox } from "./WorkLightbox";
+import { createWorksApi, downloadFilename, type WorkItem, type WorkKind, type WorksListResponse, type WorkSort } from "./worksApi";
 import "./WorksPage.css";
 
-const filters = { image: "图片", presentation: "演示文稿" } as const;
-type WorkFilter = keyof typeof filters;
-/** 作品来源：archived 为手动存档的定稿，generated 为生成图片，record 为对话中产出的演示文稿。 */
-type GalleryWork = (FinalWork & { origin: "archived" })
-  | { origin: "archived"; id: string; kind: "image"; filename: string; created_at: string; image: StudioWork }
-  | { origin: "generated"; id: string; kind: "image"; filename: string; created_at: string; asset: ChatAttachment; prompt: string }
-  | { origin: "record"; id: string; kind: "presentation"; filename: string; created_at: string; conversation_id: number | null };
-type WorkSnapshot = {
+const filters: Record<WorkKind, string> = { image: "图片", presentation: "演示文稿" };
+const PAGE_SIZE = 24;
+
+type WorksSnapshot = {
   created: number;
-  images: StudioWork[];
-  files: FinalWork[];
-  generated: GalleryWork[];
-  presentations: GalleryWork[];
+  response: WorksListResponse;
 };
-type WorkSource = "images" | "files" | "generated" | "presentations";
-const sources: WorkSource[] = ["images", "files", "generated", "presentations"];
-const sourcesByKind: Record<WorkFilter, WorkSource[]> = {
-  image: ["images", "generated"],
-  presentation: ["presentations", "files"],
-};
-const idle = () => Object.fromEntries(sources.map(key => [key, ""])) as Record<WorkSource, string>;
-const busy = () => Object.fromEntries(sources.map(key => [key, true])) as Record<WorkSource, boolean>;
 
-type ImageWork = Extract<GalleryWork, { kind: "image" }>;
-
-function WorkDetail({ work, works, api, select, close }: {
-  work: ImageWork; works: ImageWork[]; api: StudioApi; select: (work: ImageWork) => void; close: () => void;
-}) {
-  const image = useStudioBlob(work.id, work.origin === "generated" ? api.assetFile : api.workFile);
-  const asset = work.origin === "generated" ? work.asset : work.image.asset;
-  const size = asset.size_bytes ?? image.file?.blob.size;
-  return <StudioGallery title="作品详情" label={work.origin === "generated" ? "生成图片" : "已存档"}
-    image={<StudioOriginal image={image} name={work.filename} />}
-    items={works.map(item => ({ id: item.id, load: item.origin === "generated" ? api.thumbnail : api.workThumbnail }))}
-    index={works.findIndex(item => item.id === work.id && item.origin === work.origin)}
-    onSelect={index => select(works[index])} onClose={close}
-    actions={<button className="art-use" disabled={!image.file} onClick={() => { if (image.file) downloadBlob(image.file.blob, work.filename); }}>
-      <Download size={17} />下载原图
-    </button>}>
-    <h3>{work.filename}</h3>
-    {work.origin === "generated" && work.prompt && <><h4>画面描述</h4><p className="studio-prompt-text">{work.prompt}</p></>}
-    <dl>
-      {asset.width && asset.height ? <><dt>图片尺寸</dt><dd>{asset.width} × {asset.height} 像素</dd></> : null}
-      {size != null && <><dt>文件大小</dt><dd>{new Intl.NumberFormat("zh-CN").format(size)} 字节</dd></>}
-      <dt>{work.origin === "archived" ? "存档时间" : "生成时间"}</dt>
-      <dd><time dateTime={work.created_at}>{new Date(work.created_at).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}</time></dd>
-    </dl>
-  </StudioGallery>;
+function timelineLabel(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "更早";
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const targetDay = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - targetDay) / 86_400_000);
+  if (diffDays <= 0) return "今天";
+  if (diffDays < 7) return "本周";
+  return `${date.getFullYear()} 年 ${date.getMonth() + 1} 月`;
 }
 
-function FileDetail({ work, api, close }: { work: FinalWork; api: ReturnType<typeof createFinalWorksApi>; close: () => void }) {
-  const request = useRef<AbortController | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  useEffect(() => () => request.current?.abort(), []);
-
-  async function download() {
-    if (request.current) return;
-    const controller = new AbortController();
-    request.current = controller;
-    setBusy(true);
-    setError("");
-    try {
-      const blob = await api.file(work.id, controller.signal);
-      if (!controller.signal.aborted) downloadBlob(blob, work.filename);
-    } catch (caught) {
-      if (!controller.signal.aborted) setError(failureMessage(caught));
-    } finally {
-      if (!controller.signal.aborted) setBusy(false);
-      request.current = null;
-    }
+function groupByTimeline(items: WorkItem[]) {
+  const groups: Array<{ label: string; items: WorkItem[] }> = [];
+  for (const item of items) {
+    const label = timelineLabel(item.created_at);
+    const existing = groups.find(group => group.label === label);
+    if (existing) existing.items.push(item);
+    else groups.push({ label, items: [item] });
   }
-
-  return <StudioDialog title="作品详情" onClose={close}>
-    <div className="studio-work-preview final-work-detail">
-      <h3>{work.filename}</h3>
-      <p>{filters[work.kind]} · {work.created_at.slice(0, 10)} · {new Intl.NumberFormat("zh-CN").format(work.size)} 字节</p>
-      <p>此定稿独立保存；来源的后续编辑不会改变它。</p>
-      {error && <p className="studio-error" role="alert">{error}</p>}
-      <ActionButton variant="primary" disabled={busy} onClick={() => void download()}><Download size={15} aria-hidden="true"/>{busy ? "正在下载…" : "下载定稿"}</ActionButton>
-    </div>
-  </StudioDialog>;
+  return groups;
 }
 
 /**
- * 我的作品：集中展示生成的图片、演示文稿与手动存档的定稿。
- * onOpenRecord 打开对话中产出的演示文稿来源。
+ * 我的作品：统一展示生成的图片（同源版本自动折叠）与演示文稿（支持多页在线预览），
+ * 提供搜索、轻收藏、重命名、Shift 连选、多选批量处理及可撤销软删除回收站。
  */
-export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = true, embedded = false, workspaceActions, onOpenImages, onOpenRecord, linkedWork, onCloseLinkedWork }: StudioConnection & {
+export function WorksPage({
+  apiBase,
+  accessToken,
+  fetchJson,
+  ready,
+  active = true,
+  userScope,
+  embedded = false,
+  workspaceActions,
+  onOpenImages,
+  onOpenRecord,
+  linkedWork,
+  onCloseLinkedWork,
+  onReusePrompt,
+  onEditTask,
+  onOpenConversation,
+  onStartChatWithWork,
+  onProjectsChanged,
+}: StudioConnection & {
   embedded?: boolean;
   workspaceActions?: ReactNode;
-  onOpenImages: () => void; onOpenRecord?: (record: Pick<CreationRecord, "kind" | "id" | "conversation_id">) => void;
-  linkedWork?: string; onCloseLinkedWork?: () => void;
+  onOpenImages: () => void;
+  onOpenRecord?: (record: { kind: "presentation"; id: string; conversation_id: number | null }) => void;
+  linkedWork?: string;
+  onCloseLinkedWork?: () => void;
+  onReusePrompt?: (prompt: string) => void;
+  onEditTask?: (taskId: string, editInitially: boolean) => void;
+  onOpenConversation?: (conversationId: number) => void;
+  onStartChatWithWork?: (work: WorkItem, file?: File) => void;
+  onProjectsChanged?: () => void;
+  userScope?: string;
 }) {
-  const api = useMemo(() => createImageStudioApi(apiBase, accessToken, fetchJson), [apiBase, accessToken, fetchJson]);
-  const finalApi = useMemo(() => createFinalWorksApi(apiBase, accessToken, fetchJson), [apiBase, accessToken, fetchJson]);
+  const api = useMemo(() => createWorksApi(apiBase, accessToken, fetchJson), [apiBase, accessToken, fetchJson]);
+  const projectsApi = useMemo(() => createProjectsApi(fetchJson), [fetchJson]);
   const memory = useContext(PageMemory);
-  // 快照只存元数据，深链打开、主动刷新和部分失败均不复用过期结果。
-  const [snapshot] = useState(() => ready && !linkedWork && !embedded
-    ? memory?.get("works.snapshot") as WorkSnapshot | undefined : undefined);
-  const [images, setImages] = useState<StudioWork[]>(snapshot?.images ?? []);
-  const [files, setFiles] = useState<FinalWork[]>(snapshot?.files ?? []);
-  const [generated, setGenerated] = useState<GalleryWork[]>(snapshot?.generated ?? []);
-  const [presentations, setPresentations] = useState<GalleryWork[]>(snapshot?.presentations ?? []);
-  const [loading, setLoading] = useState(busy);
-  const [errors, setErrors] = useState(idle);
-  const [selected, setSelected] = useState<GalleryWork | null>(null);
+  const cacheScope = `${apiBase}:${userScope || (accessToken ? "auth" : "anon")}`;
+
+  const [filter, setFilter] = usePageState<WorkKind>("works.filter", "image");
+  const [starredOnly, setStarredOnly] = useState(false);
+  const [trashMode, setTrashMode] = useState(false);
+  const [queryInput, setQueryInput] = useState("");
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<WorkSort>("newest");
+  const [offset, setOffset] = useState(0);
   const [retry, setRetry] = useState(0);
-  const [filter, setFilter] = usePageState<WorkFilter>("works.filter", "image");
-  const [counts, setCounts] = usePageState("works.counts", { image: 24, presentation: 24 });
-  const count = counts[filter];
-  const scroll = useGalleryScroll(filter);
-  const initialSnapshot = useRef(snapshot);
-  const gallery = useRef<HTMLDivElement>(null);
-  const [gallerySize, setGallerySize] = useState({ width: 0, gap: 6 });
+
+  const canUseSnapshot = ready && !linkedWork && !embedded && filter === "image" && !starredOnly && !trashMode && !query && sort === "newest" && offset === 0;
+  const [initialSnapshot] = useState(() => (canUseSnapshot ? memory?.get("works.snapshot.v2") as WorksSnapshot | undefined : undefined));
+  const snapshotRef = useRef(initialSnapshot);
+
+  const [items, setItems] = useState<WorkItem[]>(initialSnapshot?.response.items ?? []);
+  const [total, setTotal] = useState(initialSnapshot?.response.total ?? 0);
+  const [hasMore, setHasMore] = useState(initialSnapshot?.response.has_more ?? false);
+  const [counts, setCounts] = useState(initialSnapshot?.response.counts ?? { image: 0, presentation: 0, trash: 0 });
+  const [loading, setLoading] = useState(!initialSnapshot);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState("");
+
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [openRename, setOpenRename] = useState(false);
+  const [linkedResolved, setLinkedResolved] = useState<{ key: string; item: WorkItem | null } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ work: WorkItem; x: number; y: number } | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchProjectOpen, setBatchProjectOpen] = useState(false);
+  const [confirmKey, setConfirmKey] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const [projects, setProjects] = useState<Project[] | null>(null);
+  const [projectsLoading, setProjectsLoading] = useState(false);
+
+  const [toast, setToast] = useState<{ message: string; undoKeys?: string[] } | null>(null);
+  const toastTimer = useRef<number>(0);
+  const confirmTimer = useRef<number>(0);
+  const copiedTimer = useRef<number>(0);
+  const lastSelectedKey = useRef<string | null>(null);
+  const batchPopoverRef = useRef<HTMLDivElement>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
+  const loadMoreRef = useRef<HTMLDivElement>(null);
+
+  const scroll = useGalleryScroll(`${filter}:${trashMode ? "trash" : "live"}`);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const timelineHost = useRef<HTMLDivElement>(null);
+  const [gallerySize, setGallerySize] = useState({ width: 0, gap: 8 });
+
+  const showToast = useCallback((message: string, undoKeys?: string[]) => {
+    window.clearTimeout(toastTimer.current);
+    setToast({ message, undoKeys });
+    toastTimer.current = window.setTimeout(() => setToast(null), undoKeys?.length ? 5000 : 2400);
+  }, []);
+
+  const armConfirm = useCallback((key: string) => {
+    window.clearTimeout(confirmTimer.current);
+    setConfirmKey(key);
+    confirmTimer.current = window.setTimeout(() => setConfirmKey(null), 3500);
+  }, []);
+
+  const markCardCopied = useCallback((key: string) => {
+    window.clearTimeout(copiedTimer.current);
+    setCopiedKey(key);
+    copiedTimer.current = window.setTimeout(() => setCopiedKey(null), 1400);
+  }, []);
+
+  useEffect(() => () => {
+    window.clearTimeout(toastTimer.current);
+    window.clearTimeout(confirmTimer.current);
+    window.clearTimeout(copiedTimer.current);
+  }, []);
 
   useEffect(() => {
-    const grid = gallery.current;
-    if (!grid || typeof ResizeObserver === "undefined") return;
+    const timer = window.setTimeout(() => {
+      setQuery(queryInput);
+      setOffset(0);
+    }, queryInput.trim() ? 180 : 0);
+    return () => window.clearTimeout(timer);
+  }, [queryInput]);
+
+  useEffect(() => {
+    const host = timelineHost.current;
+    if (!host || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => {
       const width = Math.floor(entry.contentRect.width);
-      const gap = Number.parseFloat(getComputedStyle(grid).columnGap);
-      setGallerySize(old => old.width === width && old.gap === gap ? old : { width, gap });
+      setGallerySize(old => (old.width === width ? old : { ...old, width }));
     });
-    observer.observe(grid);
+    observer.observe(host);
     return () => observer.disconnect();
-  }, [filter]);
+  }, [filter, trashMode, items.length]);
+
+  useEffect(() => {
+    if (!batchProjectOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!batchPopoverRef.current?.contains(event.target as Node)) {
+        setBatchProjectOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [batchProjectOpen]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onPointerDown = (event: PointerEvent) => {
+      if (!contextMenuRef.current?.contains(event.target as Node)) close();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    const scroller = scroll.current;
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    scroller?.addEventListener("scroll", close, { passive: true });
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+      scroller?.removeEventListener("scroll", close);
+    };
+  }, [contextMenu, scroll]);
+
+  useEffect(() => {
+    if (!active || !hasMore || loading || loadingMore || error) return;
+    const node = loadMoreRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries.some(entry => entry.isIntersecting)) {
+          setOffset(items.length);
+        }
+      },
+      { root: scroll.current, rootMargin: "240px 0px" }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [active, hasMore, loading, loadingMore, error, items.length, scroll]);
+
+  const invalidateSnapshot = useCallback(() => {
+    snapshotRef.current = undefined;
+    if (!embedded) memory?.delete("works.snapshot.v2");
+  }, [embedded, memory]);
 
   useEffect(() => {
     if (!active || !ready) return;
-    if (initialSnapshot.current && !retry && !linkedWork && Date.now() - initialSnapshot.current.created < 15_000) {
-      setLoading({ images: false, files: false, generated: false, presentations: false });
+    const freshSnapshot = snapshotRef.current;
+    const defaultView = filter === "image" && !starredOnly && !trashMode && !query && sort === "newest" && offset === 0 && !linkedWork;
+    if (freshSnapshot && defaultView && !retry && Date.now() - freshSnapshot.created < 15_000) {
+      setLoading(false);
       return;
     }
-    initialSnapshot.current = undefined;
-    if (!embedded) memory?.delete("works.snapshot");
-    const controller = new AbortController();
-    setLoading(busy());
-    setErrors(idle());
-    function load<T>(key: WorkSource, read: () => Promise<T>, apply: (result: T) => void) {
-      return Promise.resolve().then(read).then(result => {
-        if (!controller.signal.aborted) apply(result);
-        return result;
-      }).catch(caught => {
-        if (!controller.signal.aborted) setErrors(current => ({ ...current, [key]: failureMessage(caught) }));
-      }).finally(() => {
-        if (!controller.signal.aborted) setLoading(current => ({ ...current, [key]: false }));
-      });
-    }
-    // 各来源独立渲染；仅在同一批请求全部成功后保存快照，避免混入上次的数据。
-    void Promise.all([
-      load("images", async () => (await api.works(controller.signal)).items, setImages),
-      load("files", async () => (await finalApi.list(controller.signal)).items, setFiles),
-      load("generated", async () => {
-        const result = await api.history({ limit: 100, status: "done", signal: controller.signal });
-        return result.items.flatMap(task => task.assets.filter(asset => asset.kind === "image")
-          .map(asset => ({ origin: "generated" as const, id: asset.id, kind: "image" as const, filename: asset.original_filename, created_at: task.created_at, prompt: task.prompt, asset })));
-      }, setGenerated),
-      load("presentations", async () => {
-        const result = await readCreationRecords(fetchJson, { kind: "presentation", limit: 50, signal: controller.signal });
-        return result.items.filter(item => item.status === "succeeded").map(item => ({
-          origin: "record" as const, id: item.id, kind: "presentation" as const, filename: item.title || "未命名演示文稿",
-          created_at: item.updated_at, conversation_id: item.conversation_id
-        }));
-      }, setPresentations)
-    ]).then(([images, files, generated, presentations]) => {
-      if (embedded || controller.signal.aborted || !images || !files || !generated || !presentations) return;
-      memory?.set("works.snapshot", { created: Date.now(), images, files, generated, presentations } satisfies WorkSnapshot);
-    });
-    return () => controller.abort();
-  }, [active, ready, api, finalApi, fetchJson, retry, memory, embedded, linkedWork]);
+    snapshotRef.current = undefined;
 
-  // 已存档的图片与其生成原图是同一张，只保留存档版本，避免重复。
-  const items = useMemo<GalleryWork[]>(() => {
-    const archivedAssets = new Set(images.map(image => image.asset.id));
-    return [
-      ...images.map(image => ({ origin: "archived" as const, id: image.id, kind: "image" as const, filename: image.asset.original_filename, created_at: image.created_at, image })),
-      ...files.map(file => ({ ...file, origin: "archived" as const })),
-      ...generated.filter(work => !archivedAssets.has(work.id)),
-      ...presentations,
-    ];
-  }, [images, files, generated, presentations]);
-  const linked = linkedWork && items.find(work => work.origin === "archived" && `${work.kind === "image" ? "image_work" : "final_work"}:${work.id}` === linkedWork);
-  const opened = selected ?? (linked || null);
+    const controller = new AbortController();
+    if (offset === 0) setLoading(true);
+    else setLoadingMore(true);
+    setError("");
+
+    api.list({ kind: filter, q: query, starred: starredOnly, trashed: trashMode, sort, limit: PAGE_SIZE, offset, signal: controller.signal })
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setItems(previous => (offset === 0 ? result.items : [...new Map([...previous, ...result.items].map(item => [item.key, item])).values()]));
+        setTotal(result.total);
+        setHasMore(result.has_more);
+        setCounts(result.counts);
+        if (defaultView && !embedded) {
+          memory?.set("works.snapshot.v2", { created: Date.now(), response: result } satisfies WorksSnapshot);
+        }
+      })
+      .catch(caught => {
+        if (!controller.signal.aborted) setError(failureMessage(caught));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [active, ready, api, filter, starredOnly, trashMode, query, sort, offset, retry, linkedWork, embedded, memory]);
+
+  useEffect(() => {
+    if (!active || !ready || !linkedWork) {
+      setLinkedResolved(null);
+      return;
+    }
+    const existing = items.find(item => item.key === linkedWork);
+    if (existing) {
+      setLinkedResolved({ key: linkedWork, item: existing });
+      return;
+    }
+    const controller = new AbortController();
+    api.item(linkedWork, controller.signal)
+      .then(item => { if (!controller.signal.aborted) setLinkedResolved({ key: linkedWork, item }); })
+      .catch(() => { if (!controller.signal.aborted) setLinkedResolved({ key: linkedWork, item: null }); });
+    return () => controller.abort();
+  }, [active, ready, linkedWork, api, items]);
+
+  const ensureProjects = useCallback(() => {
+    if (projects !== null || projectsLoading) return;
+    const controller = new AbortController();
+    setProjectsLoading(true);
+    projectsApi.list(controller.signal)
+      .then(result => setProjects(result.items.filter(project => project.status === "active")))
+      .catch(() => setProjects([]))
+      .finally(() => setProjectsLoading(false));
+  }, [projects, projectsLoading, projectsApi]);
+
+  useEffect(() => {
+    if (!active) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      const target = document.activeElement as HTMLElement | null;
+      const inInput = target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.tagName === "SELECT";
+
+      if (event.key === "Escape") {
+        if (batchProjectOpen) {
+          setBatchProjectOpen(false);
+          return;
+        }
+        if (selectMode) {
+          setSelectMode(false);
+          setSelectedIds(new Set());
+          lastSelectedKey.current = null;
+          return;
+        }
+        if (target === searchRef.current) {
+          searchRef.current?.blur();
+        }
+        return;
+      }
+
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a" && selectMode && !trashMode && !inInput) {
+        event.preventDefault();
+        setSelectedIds(new Set(items.map(item => item.key)));
+        return;
+      }
+
+      if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || inInput) return;
+      event.preventDefault();
+      searchRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, batchProjectOpen, selectMode, trashMode, items]);
+
+  const openedIndex = selectedKey ? items.findIndex(item => item.key === selectedKey) : -1;
+  const openedWork = openedIndex >= 0
+    ? items[openedIndex]
+    : (linkedWork && linkedResolved?.key === linkedWork ? linkedResolved.item : null);
+
   function closeWork() {
-    setSelected(null);
+    setSelectedKey(null);
+    setOpenRename(false);
     if (linkedWork) onCloseLinkedWork?.();
   }
-  function openWork(work: GalleryWork) {
-    if (work.origin === "record") onOpenRecord?.({ kind: work.kind, id: work.id, conversation_id: work.conversation_id });
-    else setSelected(work);
-  }
-  const visible = useMemo(() => items.filter(item => item.kind === filter).sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id)), [items, filter]);
-  const cards = useMemo(() => visible.slice(0, count).map(work => ({
-    work,
-    asset: work.kind === "image" ? work.origin === "generated" ? work.asset : work.image.asset : null,
-  })), [visible, count]);
-  const layout = useMemo(() => filter === "image" && gallerySize.width >= 100
-    ? layoutImageHistory(cards.map(({ asset }) => asset?.width && asset.height ? asset.width / asset.height : 0),
-      gallerySize.width, { gap: gallerySize.gap, captionHeight: 0 })
-    : null, [filter, gallerySize, cards]);
-  const tiles = layout ? layout.tiles.map(tile => ({ ...cards[tile.index], tile }))
-    : cards.map(card => ({ ...card, tile: null }));
-  const relevant = sourcesByKind[filter];
-  const pending = relevant.some(key => loading[key]);
-  const failed = relevant.some(key => errors[key]);
-  const settled = sources.every(key => !loading[key] && !errors[key]);
 
-  return <section className="studio" aria-label="我的作品">
-    <header className="studio-head works-page-head">
-      <div className="works-page-heading"><p className="studio-kicker">创作空间</p>{embedded ? <h2>我的作品</h2> : <h1>我的作品</h1>}<p>生成的图片和演示文稿都在这里；存档的定稿独立于来源保存。</p></div>
-      <div className="works-page-actions">{workspaceActions}<button onClick={onOpenImages}>去图片创作<ArrowRight size={15}/></button></div>
-    </header>
-    <div ref={scroll} className="studio-scroll" aria-busy={pending}>
-      <div className="works-filter-bar">
-        <div className="final-work-filters" role="group" aria-label="作品类型">
-          {(Object.keys(filters) as WorkFilter[]).map(value => <ActionButton key={value} variant="secondary" aria-pressed={filter === value} onClick={() => setFilter(value)}>{filters[value]}</ActionButton>)}
+  function refreshAll() {
+    invalidateSnapshot();
+    setOffset(0);
+    setRetry(value => value + 1);
+  }
+
+  function switchFilter(next: WorkKind) {
+    if (next === filter) return;
+    setFilter(next);
+    setOffset(0);
+    setSelectedIds(new Set());
+    lastSelectedKey.current = null;
+    setConfirmKey(null);
+    setSelectedKey(null);
+    setOpenRename(false);
+    setContextMenu(null);
+  }
+
+  function updateItemState(workKey: string, updated: WorkItem) {
+    setItems(prev => prev.map(item => (item.key === workKey ? updated : item)));
+    setLinkedResolved(prev => (prev?.key === workKey ? { key: workKey, item: updated } : prev));
+  }
+
+  async function handleRename(work: WorkItem, title: string) {
+    const updated = await api.patch(work.key, { title });
+    invalidateSnapshot();
+    updateItemState(work.key, updated);
+    showToast("已重命名作品");
+  }
+
+  async function handleToggleStar(work: WorkItem) {
+    const nextStar = !work.starred;
+    const updated = await api.patch(work.key, { starred: nextStar });
+    invalidateSnapshot();
+    setItems(prev => {
+      if (starredOnly && !nextStar) return prev.filter(item => item.key !== work.key);
+      return prev.map(item => (item.key === work.key ? updated : item));
+    });
+    showToast(nextStar ? "已加入收藏" : "已取消收藏");
+  }
+
+  async function handleTrashItems(keys: string[]) {
+    if (!keys.length) return;
+    await api.batchTrash(keys, true);
+    invalidateSnapshot();
+    setItems(prev => prev.filter(item => !keys.includes(item.key)));
+    if (selectedKey && keys.includes(selectedKey)) setSelectedKey(null);
+    setSelectedIds(new Set());
+    lastSelectedKey.current = null;
+    showToast(`已将 ${keys.length} 件作品移入回收站`, keys);
+    setOffset(0);
+    setRetry(value => value + 1);
+  }
+
+  async function handleUndoTrash(keys: string[]) {
+    await api.batchTrash(keys, false);
+    invalidateSnapshot();
+    showToast(`已恢复 ${keys.length} 件作品`);
+    setOffset(0);
+    setRetry(value => value + 1);
+  }
+
+  async function handleRestoreItem(work: WorkItem) {
+    await api.patch(work.key, { trashed: false });
+    invalidateSnapshot();
+    setConfirmKey(null);
+    showToast(`已恢复「${work.title}」`);
+    setOffset(0);
+    setRetry(value => value + 1);
+  }
+
+  async function handlePurgeItem(work: WorkItem) {
+    await api.purge(work.key);
+    invalidateSnapshot();
+    setConfirmKey(null);
+    showToast("已彻底删除");
+    setOffset(0);
+    setRetry(value => value + 1);
+  }
+
+  async function handleEmptyTrash() {
+    await api.emptyTrash();
+    invalidateSnapshot();
+    setConfirmKey(null);
+    showToast("已清空回收站");
+    setOffset(0);
+    setRetry(value => value + 1);
+  }
+
+  async function handleSetCover(work: WorkItem, versionKey: string) {
+    const updated = await api.setCover(work.key, versionKey);
+    invalidateSnapshot();
+    updateItemState(work.key, updated);
+    showToast("已设为主封面");
+  }
+
+  async function handleDeleteVersion(work: WorkItem, versionKey: string) {
+    const updated = await api.deleteVersion(versionKey);
+    invalidateSnapshot();
+    updateItemState(work.key, updated);
+    if (updated.key !== work.key) {
+      if (selectedKey === work.key) setSelectedKey(updated.key);
+      if (linkedResolved?.key === work.key) setLinkedResolved({ key: updated.key, item: updated });
+    }
+    if (work.projects.length > 0) onProjectsChanged?.();
+    showToast("已删除该版本");
+  }
+
+  async function handleExportPdf(work: WorkItem) {
+    const pdf = await api.exportPdf(work.key);
+    downloadBlob(pdf, downloadFilename(work.title, work.filename, "", ".pdf"));
+    showToast("已导出 PDF");
+  }
+
+  async function handleToggleProject(work: WorkItem, project: Project, linked: boolean) {
+    const refItem = buildProjectItem(work);
+    if (!refItem) return;
+    const controller = new AbortController();
+    if (linked) await projectsApi.removeItem(project.id, refItem, controller.signal);
+    else await projectsApi.addItem(project.id, refItem, controller.signal);
+    invalidateSnapshot();
+    onProjectsChanged?.();
+    const nextProjects = linked
+      ? work.projects.filter(item => item.id !== project.id)
+      : [...work.projects, { id: project.id, name: project.name }];
+    setItems(prev => prev.map(item => (item.key === work.key ? { ...item, projects: nextProjects } : item)));
+    showToast(linked ? `已从「${project.name}」移除` : `已加入项目「${project.name}」`);
+  }
+
+  async function handleBatchProject(project: Project) {
+    const targets = items.filter(item => selectedIds.has(item.key) && item.project_ref);
+    if (!targets.length) return;
+    setBatchBusy(true);
+    const controller = new AbortController();
+    try {
+      await Promise.all(targets.map(work => projectsApi.addItem(project.id, buildProjectItem(work)!, controller.signal)));
+      invalidateSnapshot();
+      onProjectsChanged?.();
+      setItems(prev => prev.map(work => {
+        if (!selectedIds.has(work.key) || !work.project_ref) return work;
+        if (work.projects.some(p => p.id === project.id)) return work;
+        return { ...work, projects: [...work.projects, { id: project.id, name: project.name }] };
+      }));
+      setBatchProjectOpen(false);
+      showToast(`已将 ${targets.length} 件作品加入项目「${project.name}」`);
+    } catch (caught) {
+      showToast(failureMessage(caught));
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  async function handleBatchZip() {
+    const keys = [...selectedIds];
+    if (!keys.length) return;
+    setBatchBusy(true);
+    try {
+      const zip = await api.batchDownload(keys);
+      downloadBlob(zip, "tuantuan-works.zip");
+      showToast(`已打包下载 ${keys.length} 件作品`);
+    } catch (caught) {
+      showToast(failureMessage(caught));
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  async function quickDownload(work: WorkItem) {
+    if (!work.download_path) return;
+    try {
+      const file = await api.blob(work.download_path);
+      downloadBlob(file, downloadFilename(work.title, work.filename));
+    } catch (caught) {
+      showToast(failureMessage(caught));
+    }
+  }
+
+  async function quickCopyImage(work: WorkItem) {
+    if (!work.download_path) return;
+    try {
+      const file = await api.blob(work.download_path);
+      const ok = await copyImageBlobToClipboard(file);
+      if (ok) {
+        markCardCopied(work.key);
+        showToast("已复制图片到剪贴板");
+      } else {
+        showToast("当前浏览器不支持直接复制图片");
+      }
+    } catch (caught) {
+      showToast(failureMessage(caught));
+    }
+  }
+
+  function toggleSelection(key: string, shiftKey = false) {
+    if (shiftKey && lastSelectedKey.current) {
+      const start = items.findIndex(item => item.key === lastSelectedKey.current);
+      const end = items.findIndex(item => item.key === key);
+      if (start >= 0 && end >= 0) {
+        const [low, high] = start < end ? [start, end] : [end, start];
+        setSelectedIds(prev => {
+          const next = new Set(prev);
+          for (let idx = low; idx <= high; idx++) next.add(items[idx].key);
+          return next;
+        });
+        lastSelectedKey.current = key;
+        return;
+      }
+    }
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+    lastSelectedKey.current = key;
+  }
+
+  const groups = useMemo(() => groupByTimeline(items), [items]);
+  const hasActiveFilters = starredOnly || query.trim().length > 0;
+  const linkedMissing = Boolean(linkedWork && linkedResolved?.key === linkedWork && linkedResolved.item === null);
+  const dockVisible = selectMode && !trashMode;
+
+  return (
+    <section className="studio works-upgraded" aria-label="我的作品">
+      <header className="studio-head works-page-head">
+        <div className="works-page-heading">
+          <p className="studio-kicker">创作空间</p>
+          {embedded ? <h2>我的作品</h2> : <h1>我的作品</h1>}
+          <p>生成的图片和演示文稿都会汇集在这里，随时查看、对比版本、整理或继续创作。</p>
         </div>
-        <button type="button" className="works-refresh" aria-label="刷新作品" title="刷新作品" disabled={sources.some(key => loading[key])} onClick={() => setRetry(value => value + 1)}>
-          <RefreshCw size={15} aria-hidden="true" />
-        </button>
-      </div>
-      {linkedWork && !linked && settled && <p role="status">关联的作品已不存在。</p>}
-      {failed && <p role="alert" className="studio-error">部分作品未能读取。 <button onClick={() => setRetry(value => value + 1)}>重新加载</button></p>}
-      {pending && !visible.length ? <PageLoading label="正在读取作品…" layout="gallery" /> : !failed && !visible.length ? <div className="studio-empty"><Archive/><h2>还没有{filters[filter]}</h2><p>在工作台生成图片或 PPT 后，会自动出现在这里。</p></div> : null}
-      <div ref={gallery} className={`studio-grid${filter === "image" ? " studio-image-gallery" : ""}${layout ? " studio-image-gallery-packed" : ""}`}
-        style={layout ? { height: layout.height } : undefined}>
-        {tiles.map(({ work, asset, tile }) => <article className="studio-card" key={`${work.origin}:${work.kind}:${work.id}`}
-          style={tile ? { insetInlineStart: tile.x, top: tile.y, width: tile.width, height: tile.height } : undefined}>
-          <button type="button" className="studio-gallery-open" onClick={() => openWork(work)} aria-label={`打开 ${work.filename}`}>
-            <span className={`studio-card-cover${work.kind === "image" ? "" : " final-work-cover"}`}>
-              {work.kind === "image" ? <StudioThumb id={work.id} load={work.origin === "generated" ? api.thumbnail : api.workThumbnail} width={asset?.width} height={asset?.height}/>
-                : <><Presentation size={34} aria-hidden="true"/><span>{work.origin === "record" ? filters[work.kind] : "PPTX"}</span></>}
-            </span>
-            {work.kind !== "image" && <span className="studio-card-body studio-gallery-title"><strong>{work.filename}</strong></span>}
+        <div className="works-page-actions">
+          {workspaceActions}
+          <button type="button" className="studio-primary" onClick={onOpenImages}>
+            去图片创作<ArrowRight size={15} aria-hidden="true" />
           </button>
-          {work.kind !== "image" && <div className="studio-card-body studio-gallery-meta"><p>{filters[work.kind]} · {work.created_at.slice(0, 10)}{work.origin === "archived" ? " · 已存档" : ""}</p></div>}
-        </article>)}
+        </div>
+      </header>
+
+      <div ref={scroll} className={`studio-scroll${dockVisible ? " has-batch-dock" : ""}`} aria-busy={loading}>
+        <div className="works-filter-bar">
+          <div className="works-filter-left">
+            <div className="final-work-filters" role="group" aria-label="作品类型">
+              {(Object.keys(filters) as WorkKind[]).map(value => (
+                <ActionButton
+                  key={value}
+                  variant="secondary"
+                  aria-pressed={filter === value}
+                  onClick={() => switchFilter(value)}
+                >
+                  <span>{filters[value]}</span>
+                  <span className="works-tab-count">{counts[value]}</span>
+                </ActionButton>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="works-refresh works-refresh-mobile"
+              aria-label="刷新作品"
+              title="刷新作品"
+              disabled={loading}
+              onClick={refreshAll}
+            >
+              <RefreshCw size={15} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="works-filter-right">
+            <button
+              type="button"
+              className="works-chip-toggle"
+              aria-pressed={starredOnly}
+              onClick={() => { setStarredOnly(v => !v); setOffset(0); }}
+            >
+              <Star size={14} fill={starredOnly ? "currentColor" : "none"} aria-hidden="true" />
+              <span>收藏</span>
+            </button>
+
+            <label className="works-search-box">
+              <Search size={14} aria-hidden="true" />
+              <input
+                ref={searchRef}
+                type="search"
+                aria-label="搜索作品"
+                placeholder="搜索文件名、描述或模型"
+                value={queryInput}
+                maxLength={120}
+                onChange={event => setQueryInput(event.target.value)}
+              />
+              {!queryInput && <kbd className="works-kbd" aria-hidden="true">/</kbd>}
+              {queryInput && (
+                <button type="button" aria-label="清空搜索" onClick={() => { setQueryInput(""); setQuery(""); setOffset(0); }}>
+                  <X size={13} aria-hidden="true" />
+                </button>
+              )}
+            </label>
+
+            <select
+              aria-label="排序方式"
+              className="works-sort-select"
+              value={sort}
+              onChange={event => { setSort(event.target.value as WorkSort); setOffset(0); }}
+            >
+              <option value="newest">最新优先</option>
+              <option value="oldest">最早优先</option>
+            </select>
+
+            {!trashMode && (
+              <button
+                type="button"
+                className="works-chip-toggle"
+                aria-pressed={selectMode}
+                onClick={() => {
+                  setSelectMode(v => !v);
+                  setSelectedIds(new Set());
+                  lastSelectedKey.current = null;
+                  setBatchProjectOpen(false);
+                }}
+              >
+                <Check size={14} aria-hidden="true" />
+                <span>选择</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="works-chip-toggle"
+              aria-pressed={trashMode}
+              onClick={() => {
+                setTrashMode(v => !v);
+                setSelectMode(false);
+                setSelectedIds(new Set());
+                lastSelectedKey.current = null;
+                setConfirmKey(null);
+                setOffset(0);
+              }}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+              <span>回收站</span>
+              {counts.trash > 0 && <span className="works-tab-count">{counts.trash}</span>}
+            </button>
+
+            <button
+              type="button"
+              className="works-refresh works-refresh-desktop"
+              aria-label="刷新作品"
+              title="刷新作品"
+              disabled={loading}
+              onClick={refreshAll}
+            >
+              <RefreshCw size={15} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        {trashMode && (
+          <div className="works-trash-banner">
+            <div>
+              <strong>回收站</strong>
+              <span>移入回收站的作品可随时恢复；彻底删除后将不再展示。</span>
+            </div>
+            <div className="works-trash-actions">
+              <button
+                type="button"
+                className={confirmKey === "empty-trash" ? "works-confirm-danger" : "work-danger-btn"}
+                data-confirm={confirmKey === "empty-trash" ? "true" : undefined}
+                disabled={counts.trash === 0}
+                onClick={() => {
+                  if (confirmKey === "empty-trash") void handleEmptyTrash();
+                  else armConfirm("empty-trash");
+                }}
+              >
+                {confirmKey === "empty-trash" ? "确认清空？" : "清空回收站"}
+              </button>
+              <button type="button" className="studio-primary" onClick={() => { setTrashMode(false); setConfirmKey(null); setOffset(0); }}>返回作品</button>
+            </div>
+          </div>
+        )}
+
+        {linkedMissing && <p role="status" className="works-status-note">关联的作品已不存在。</p>}
+        {error && <p role="alert" className="studio-error">作品列表未能读取：{error} <button type="button" onClick={refreshAll}>重新加载</button></p>}
+
+        {loading && !items.length ? (
+          <PageLoading label="正在读取作品…" layout="gallery" />
+        ) : !error && !items.length ? (
+          <div className="studio-empty">
+            <Archive aria-hidden="true" />
+            <h2>{trashMode ? `回收站里没有${filters[filter]}` : hasActiveFilters ? "没有符合条件的作品" : `还没有${filters[filter]}`}</h2>
+            <p>
+              {trashMode
+                ? "删除的作品会暂存在这里，随时可恢复。"
+                : hasActiveFilters
+                  ? "尝试调整搜索关键词或关闭收藏筛选。"
+                  : "在工作台生成图片或 PPT 后，会自动出现在这里。"}
+            </p>
+            {trashMode ? (
+              <button type="button" onClick={() => { setTrashMode(false); setConfirmKey(null); setOffset(0); }}>
+                返回作品
+              </button>
+            ) : hasActiveFilters ? (
+              <button
+                type="button"
+                onClick={() => { setStarredOnly(false); setQueryInput(""); setQuery(""); setOffset(0); }}
+              >
+                清空筛选条件
+              </button>
+            ) : filter === "image" ? (
+              <button type="button" className="studio-primary" onClick={onOpenImages}>
+                去图片创作<ArrowRight size={15} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div ref={timelineHost} className={`works-timeline-host${loading && items.length ? " is-refreshing" : ""}`}>
+          {groups.map(group => {
+            const layout = filter === "image" && gallerySize.width >= 100
+              ? layoutImageHistory(
+                group.items.map(item => (item.width && item.height ? item.width / item.height : 0)),
+                gallerySize.width,
+                { gap: gallerySize.gap, captionHeight: 0 },
+              )
+              : null;
+            const tiles = layout
+              ? layout.tiles.map(tile => ({ work: group.items[tile.index], tile }))
+              : group.items.map(work => ({ work, tile: null }));
+
+            return (
+              <section key={group.label} className="works-timeline-group" aria-label={group.label}>
+                <div className="works-timeline-head">
+                  <h2>{group.label}</h2>
+                  <span>{group.items.length}</span>
+                  <div className="works-timeline-line" aria-hidden="true" />
+                </div>
+
+                <div
+                  className={`studio-grid${filter === "image" ? " studio-image-gallery" : " works-ppt-grid"}${layout ? " studio-image-gallery-packed" : ""}`}
+                  style={layout ? { height: layout.height } : undefined}
+                >
+                  {tiles.map(({ work, tile }) => {
+                    const selected = selectedIds.has(work.key);
+                    const verCount = work.versions.length;
+                    const slideCount = work.slides.length;
+                    const showPptSummary = work.kind !== "image" && Boolean(work.summary.trim()) && work.summary.trim() !== work.title.trim();
+                    const confirmArmed = confirmKey === work.key;
+
+                    return (
+                      <article
+                        key={work.key}
+                        className={`studio-card works-card${selected ? " is-selected" : ""}${selectMode ? " is-selecting" : ""}${work.starred ? " is-starred" : ""}${work.kind === "image" && verCount > 1 ? " has-versions" : ""}`}
+                        style={tile ? { insetInlineStart: tile.x, top: tile.y, width: tile.width, height: tile.height } : undefined}
+                        onContextMenu={trashMode ? undefined : event => {
+                          event.preventDefault();
+                          const x = Math.min(event.clientX, Math.max(12, window.innerWidth - 196));
+                          const y = Math.min(event.clientY, Math.max(12, window.innerHeight - 280));
+                          setContextMenu({ work, x, y });
+                        }}
+                      >
+                        <button
+                          type="button"
+                          className="studio-gallery-open"
+                          aria-label={`打开 ${work.title}`}
+                          onClick={event => {
+                            if (selectMode && !trashMode) {
+                              toggleSelection(work.key, event.shiftKey);
+                              return;
+                            }
+                            if (trashMode) return;
+                            if (work.kind === "presentation" && work.origin === "record" && !work.slides.length && onOpenRecord) {
+                              const rawId = work.key.split(":")[1] || work.key;
+                              onOpenRecord({ kind: "presentation", id: rawId, conversation_id: work.conversation_id });
+                              return;
+                            }
+                            setOpenRename(false);
+                            setSelectedKey(work.key);
+                          }}
+                        >
+                          <span className={`studio-card-cover${work.kind === "image" ? "" : " final-work-cover works-ppt-cover"}`}>
+                            {work.thumbnail_path ? (
+                              <StudioThumb
+                                id={work.thumbnail_path}
+                                load={api.blob}
+                                cacheScope={cacheScope}
+                                width={work.width ?? undefined}
+                                height={work.height ?? undefined}
+                                showPlaceholderText={false}
+                              />
+                            ) : (
+                              <>
+                                <Presentation size={34} aria-hidden="true" />
+                                <span>PPTX</span>
+                              </>
+                            )}
+                            {work.kind === "presentation" && slideCount > 0 && !trashMode && (
+                              <span className="works-ppt-preview-hint">在线翻阅</span>
+                            )}
+                          </span>
+                          {work.kind !== "image" && (
+                            <span className="studio-card-body studio-gallery-title">
+                              <strong>{work.title}</strong>
+                              {showPptSummary && <span className="works-ppt-summary">{work.summary}</span>}
+                              {work.projects.length > 0 && (
+                                <span className="works-card-projects">
+                                  {work.projects.slice(0, 2).map(proj => (
+                                    <span key={proj.id}>{proj.name}</span>
+                                  ))}
+                                  {work.projects.length > 2 && <span>+{work.projects.length - 2}</span>}
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </button>
+
+                        {!trashMode && (
+                          <div className="works-card-top">
+                            <button
+                              type="button"
+                              className={`works-icon-pill${selected ? " is-checked" : ""}`}
+                              aria-label={selected ? `取消选择 ${work.title}` : `选择 ${work.title}`}
+                              onClick={event => {
+                                event.stopPropagation();
+                                if (!selectMode) setSelectMode(true);
+                                toggleSelection(work.key, event.shiftKey);
+                              }}
+                            >
+                              {selected ? <Check size={13} aria-hidden="true" /> : <span className="works-checkbox-ring" />}
+                            </button>
+                            <button
+                              type="button"
+                              className={`works-icon-pill${work.starred ? " is-starred" : ""}`}
+                              aria-label={work.starred ? `取消收藏 ${work.title}` : `收藏 ${work.title}`}
+                              aria-pressed={work.starred}
+                              onClick={event => {
+                                event.stopPropagation();
+                                void handleToggleStar(work).catch(caught => showToast(failureMessage(caught)));
+                              }}
+                            >
+                              <Star size={13} fill={work.starred ? "currentColor" : "none"} aria-hidden="true" />
+                            </button>
+                          </div>
+                        )}
+
+                        {work.starred && !selectMode && !trashMode && (
+                          <span className="works-star-badge" aria-hidden="true">
+                            <Star size={11} fill="currentColor" />
+                          </span>
+                        )}
+
+                        {work.kind === "image" && verCount > 1 && (
+                          <span className="works-stack-badge">
+                            <Layers size={11} aria-hidden="true" />
+                            <span>{verCount} 版本</span>
+                          </span>
+                        )}
+
+                        {work.kind === "presentation" && slideCount > 0 && (
+                          <span className="works-stack-badge">{slideCount} 页</span>
+                        )}
+
+                        {work.kind === "image" && !selectMode && !trashMode && (
+                          <div className="works-image-overlay">
+                            <p>{work.summary || work.title}</p>
+                            <div className="works-overlay-actions">
+                              {work.download_path && (
+                                <button
+                                  type="button"
+                                  aria-label={`复制 ${work.title}`}
+                                  title="复制图片"
+                                  onClick={event => { event.stopPropagation(); void quickCopyImage(work); }}
+                                >
+                                  {copiedKey === work.key ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                                </button>
+                              )}
+                              {work.task_id && onEditTask && (
+                                <button
+                                  type="button"
+                                  aria-label={`编辑 ${work.title}`}
+                                  title="设为参考图 / 编辑"
+                                  onClick={event => { event.stopPropagation(); onEditTask(work.task_id!, true); }}
+                                >
+                                  <Pencil size={13} aria-hidden="true" />
+                                </button>
+                              )}
+                              {work.download_path && (
+                                <button
+                                  type="button"
+                                  aria-label={`下载 ${work.title}`}
+                                  title="下载原图"
+                                  onClick={event => { event.stopPropagation(); void quickDownload(work); }}
+                                >
+                                  <Download size={13} aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {work.kind === "image" && trashMode && (
+                          <div className="works-trash-overlay">
+                            <span>{work.title}</span>
+                            <div>
+                              <button type="button" onClick={() => void handleRestoreItem(work).catch(c => showToast(failureMessage(c)))}>恢复</button>
+                              <button
+                                type="button"
+                                className={confirmArmed ? "works-confirm-danger" : "is-danger"}
+                                data-confirm={confirmArmed ? "true" : undefined}
+                                onClick={() => {
+                                  if (confirmArmed) void handlePurgeItem(work).catch(c => showToast(failureMessage(c)));
+                                  else armConfirm(work.key);
+                                }}
+                              >
+                                {confirmArmed ? "确认删除？" : "删除"}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {work.kind !== "image" && (
+                          <div className="studio-card-body studio-gallery-meta works-ppt-footer">
+                            <p>
+                              {work.size_bytes != null ? `${formatWorkBytes(work.size_bytes)} · ` : ""}
+                              {work.created_at.slice(0, 10)}
+                            </p>
+                            {trashMode ? (
+                              <div className="works-ppt-trash-btns">
+                                <button type="button" onClick={() => void handleRestoreItem(work).catch(c => showToast(failureMessage(c)))}>恢复</button>
+                                <button
+                                  type="button"
+                                  className={confirmArmed ? "works-confirm-danger" : "is-danger"}
+                                  data-confirm={confirmArmed ? "true" : undefined}
+                                  onClick={() => {
+                                    if (confirmArmed) void handlePurgeItem(work).catch(c => showToast(failureMessage(c)));
+                                    else armConfirm(work.key);
+                                  }}
+                                >
+                                  {confirmArmed ? "确认删除？" : "删除"}
+                                </button>
+                              </div>
+                            ) : work.download_path ? (
+                              <button type="button" className="works-ppt-quick" onClick={() => void quickDownload(work)}>下载</button>
+                            ) : work.conversation_id != null && onOpenConversation ? (
+                              <button type="button" className="works-ppt-quick" onClick={() => onOpenConversation(work.conversation_id!)}>打开对话</button>
+                            ) : null}
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+
+        {(hasMore || items.length > PAGE_SIZE) && (
+          <div className="works-pagination">
+            {hasMore && <div ref={loadMoreRef} className="works-load-sentinel" aria-hidden="true" />}
+            <p>已展示 {items.length} / {total} 项</p>
+            {hasMore && (
+              <button type="button" disabled={loadingMore} onClick={() => setOffset(items.length)}>
+                {loadingMore ? "正在加载…" : `加载更多作品（剩余 ${Math.max(0, total - items.length)}）`}
+              </button>
+            )}
+          </div>
+        )}
       </div>
-      {visible.length > count && <button onClick={() => setCounts(old => ({ ...old, [filter]: old[filter] + 24 }))}>加载更多作品</button>}
-    </div>
-    {active && opened && (opened.kind === "image" ? <WorkDetail work={opened} api={api} close={closeWork}
-      works={filter === "image" ? visible.filter(work => work.kind === "image") : [opened]} select={setSelected} />
-      : opened.origin === "archived" ? <FileDetail key={`${opened.kind}:${opened.id}`} api={finalApi} work={opened} close={closeWork}/> : null)}
-  </section>;
+
+      {dockVisible && (
+        <div className="works-batch-dock" role="region" aria-label="批量操作">
+          <div className="works-batch-left">
+            <strong>已选 {selectedIds.size} 项</strong>
+            <button
+              type="button"
+              onClick={() => {
+                const allKeys = items.map(item => item.key);
+                const allSelected = allKeys.length > 0 && allKeys.every(key => selectedIds.has(key));
+                setSelectedIds(allSelected ? new Set() : new Set(allKeys));
+              }}
+            >
+              全选当前
+            </button>
+          </div>
+          <div className="works-batch-actions">
+            <button type="button" disabled={batchBusy || selectedIds.size === 0} onClick={() => void handleBatchZip()}>
+              打包下载 ZIP
+            </button>
+            <div ref={batchPopoverRef} className="work-popover-anchor">
+              <button
+                type="button"
+                aria-expanded={batchProjectOpen}
+                aria-haspopup="menu"
+                disabled={batchBusy || selectedIds.size === 0}
+                onClick={() => {
+                  if (!batchProjectOpen) ensureProjects();
+                  setBatchProjectOpen(v => !v);
+                }}
+              >
+                加入项目
+              </button>
+              {batchProjectOpen && (
+                <div className="work-popover" role="menu" aria-label="批量加入项目">
+                  {projectsLoading ? <p className="studio-muted">正在加载项目…</p>
+                    : !projects?.length ? <p className="studio-muted">暂无可用项目</p>
+                      : projects.map(project => (
+                        <button key={project.id} type="button" role="menuitem" onClick={() => void handleBatchProject(project)}>
+                          {project.name}
+                        </button>
+                      ))}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              className="work-danger-btn"
+              disabled={batchBusy || selectedIds.size === 0}
+              onClick={() => void handleTrashItems([...selectedIds]).catch(c => showToast(failureMessage(c)))}
+            >
+              移入回收站
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectMode(false);
+                setSelectedIds(new Set());
+                lastSelectedKey.current = null;
+                setBatchProjectOpen(false);
+              }}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <div className={`works-toast${dockVisible ? " is-above-dock" : ""}`} role="status" aria-live="polite">
+          <span>{toast.message}</span>
+          {toast.undoKeys?.length ? (
+            <button type="button" onClick={() => void handleUndoTrash(toast.undoKeys!).catch(c => showToast(failureMessage(c)))}>
+              撤销
+            </button>
+          ) : null}
+        </div>
+      )}
+
+      {contextMenu && (
+        <div
+          ref={contextMenuRef}
+          className="works-context-menu"
+          role="menu"
+          aria-label="作品操作菜单"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+        >
+          <button type="button" role="menuitem" onClick={() => {
+            const target = contextMenu.work;
+            setContextMenu(null);
+            if (target.kind === "presentation" && target.origin === "record" && !target.slides.length && onOpenRecord) {
+              const rawId = target.key.split(":")[1] || target.key;
+              onOpenRecord({ kind: "presentation", id: rawId, conversation_id: target.conversation_id });
+              return;
+            }
+            setOpenRename(false);
+            setSelectedKey(target.key);
+          }}>打开详情</button>
+          {contextMenu.work.kind === "image" && contextMenu.work.download_path && (
+            <button type="button" role="menuitem" onClick={() => {
+              const target = contextMenu.work;
+              setContextMenu(null);
+              void quickCopyImage(target);
+            }}>复制图片</button>
+          )}
+          {contextMenu.work.download_path && (
+            <button type="button" role="menuitem" onClick={() => {
+              const target = contextMenu.work;
+              setContextMenu(null);
+              void quickDownload(target);
+            }}>下载文件</button>
+          )}
+          <button type="button" role="menuitem" onClick={() => {
+            const target = contextMenu.work;
+            setContextMenu(null);
+            void handleToggleStar(target).catch(caught => showToast(failureMessage(caught)));
+          }}>{contextMenu.work.starred ? "取消收藏" : "加入收藏"}</button>
+          <button type="button" role="menuitem" onClick={() => {
+            const target = contextMenu.work;
+            setContextMenu(null);
+            setOpenRename(true);
+            setSelectedKey(target.key);
+          }}>重命名</button>
+          <button type="button" role="menuitem" onClick={() => {
+            const target = contextMenu.work;
+            setContextMenu(null);
+            if (!selectMode) setSelectMode(true);
+            toggleSelection(target.key);
+          }}>选择此项</button>
+          <button type="button" role="menuitem" className="is-danger" onClick={() => {
+            const target = contextMenu.work;
+            setContextMenu(null);
+            void handleTrashItems([target.key]).catch(caught => showToast(failureMessage(caught)));
+          }}>移入回收站</button>
+        </div>
+      )}
+
+      {active && openedWork && (
+        <WorkLightbox
+          work={openedWork}
+          index={openedIndex >= 0 ? openedIndex : 0}
+          total={openedIndex >= 0 ? items.length : 1}
+          cacheScope={cacheScope}
+          initialRename={openRename}
+          loadBlob={api.blob}
+          projects={projects}
+          projectsLoading={projectsLoading}
+          onEnsureProjects={ensureProjects}
+          onStep={delta => {
+            const next = items[openedIndex + delta];
+            setOpenRename(false);
+            if (next) setSelectedKey(next.key);
+          }}
+          onRename={handleRename}
+          onToggleStar={handleToggleStar}
+          onTrash={work => handleTrashItems([work.key])}
+          onSetCover={handleSetCover}
+          onDeleteVersion={handleDeleteVersion}
+          onExportPdf={handleExportPdf}
+          onToggleProject={handleToggleProject}
+          onReusePrompt={onReusePrompt}
+          onEditTask={onEditTask}
+          onOpenConversation={onOpenConversation}
+          onStartChatWithWork={onStartChatWithWork}
+          onNotify={message => showToast(message)}
+          onClose={closeWork}
+        />
+      )}
+    </section>
+  );
 }

@@ -111,26 +111,45 @@ _SOURCES = {
                     WHEN t.status = 'running' AND t.id IS NOT :current_image THEN 'uncertain'
                     ELSE t.status END
         FROM image_studio_tasks t
-        WHERE (t.status <> 'done' OR EXISTS (SELECT 1 FROM chat_image_assets a WHERE a.operation_id = t.id))
+        WHERE (t.status <> 'done' OR EXISTS (
+            SELECT 1 FROM chat_image_assets a
+            LEFT JOIN image_studio_works iw ON iw.asset_id = a.id
+            LEFT JOIN work_item_states ws_a ON ws_a.work_key = 'image_asset:' || a.id
+            LEFT JOIN work_item_states ws_w ON ws_w.work_key = 'image_work:' || iw.id
+            WHERE a.operation_id = t.id
+              AND (ws_a.work_key IS NULL OR (ws_a.trashed_at IS NULL AND ws_a.purged_at IS NULL))
+              AND (ws_w.work_key IS NULL OR (ws_w.trashed_at IS NULL AND ws_w.purged_at IS NULL))
+        ))
           AND keyword_match(t.prompt, :needle)
     """,
     "presentation": f"""
-        SELECT 'presentation', j.id, '演示文稿', strftime('{_UTC}', j.updated_at), {_PPT_CONVERSATION}, j.status
+        SELECT 'presentation', j.id, COALESCE(NULLIF(ws.custom_title, ''), '演示文稿'), strftime('{_UTC}', j.updated_at), {_PPT_CONVERSATION}, j.status
         FROM background_jobs j
-        WHERE j.kind IN ('ppt.generate', 'ppt.quick_generate') AND keyword_match({_PPT_TOPIC}, :needle)
+        LEFT JOIN work_item_states ws ON ws.work_key = 'presentation:' || j.id
+        WHERE j.kind IN ('ppt.generate', 'ppt.quick_generate')
+          AND (ws.work_key IS NULL OR (ws.trashed_at IS NULL AND ws.purged_at IS NULL))
+          AND (keyword_match({_PPT_TOPIC}, :needle) OR keyword_match(ws.custom_title, :needle))
     """,
     "project": f"""
         SELECT 'project', p.id, p.name, strftime('{_UTC}', p.updated_at), NULL, p.status
         FROM projects p WHERE keyword_match(p.name, :needle) OR keyword_match(p.description, :needle)
     """,
     "image_work": f"""
-        SELECT 'image_work', w.id, s.title, strftime('{_UTC}', w.created_at), NULL, NULL
-        FROM image_studio_works w JOIN library_sources s ON s.id = w.source_id
-        WHERE {_UNTRASHED} AND (keyword_match(s.title, :needle) OR keyword_match(s.original_filename, :needle))
+        SELECT 'image_work', w.id, COALESCE(NULLIF(ws.custom_title, ''), s.title), strftime('{_UTC}', w.created_at), NULL, NULL
+        FROM image_studio_works w
+        JOIN library_sources s ON s.id = w.source_id
+        LEFT JOIN work_item_states ws ON ws.work_key = 'image_work:' || w.id
+        WHERE {_UNTRASHED}
+          AND (ws.work_key IS NULL OR (ws.trashed_at IS NULL AND ws.purged_at IS NULL))
+          AND (keyword_match(COALESCE(NULLIF(ws.custom_title, ''), s.title), :needle) OR keyword_match(s.original_filename, :needle))
     """,
     "final_work": f"""
-        SELECT 'final_work', w.id, w.filename, strftime('{_UTC}', w.created_at), NULL, NULL
-        FROM final_works w WHERE w.kind = 'presentation' AND keyword_match(w.filename, :needle)
+        SELECT 'final_work', w.id, COALESCE(NULLIF(ws.custom_title, ''), w.filename), strftime('{_UTC}', w.created_at), NULL, NULL
+        FROM final_works w
+        LEFT JOIN work_item_states ws ON ws.work_key = 'final_work:' || w.id
+        WHERE w.kind = 'presentation'
+          AND (ws.work_key IS NULL OR (ws.trashed_at IS NULL AND ws.purged_at IS NULL))
+          AND keyword_match(COALESCE(NULLIF(ws.custom_title, ''), w.filename), :needle)
     """,
     "knowledge": f"""
         SELECT 'knowledge', CAST(s.id AS TEXT), s.title, strftime('{_UTC}', s.updated_at), NULL, NULL

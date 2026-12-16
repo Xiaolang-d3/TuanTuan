@@ -18,6 +18,7 @@ _upgrade_lock = threading.RLock()
 # schema_migrations.name per version. Versions up to 27 were all recorded as
 # 'independent_library' (the v23 library rewrite and its follow-ups).
 _MIGRATION_NAMES = {
+    54: "work_item_states",
     53: "chat_search_fts_and_run_events",
     52: "model_profile_soft_delete",
     51: "performance_indexes",
@@ -85,6 +86,11 @@ def initialize_workspace(db_path: str | Path | None = None) -> None:
                 _backup(path, f"before-schema-v{DB_SCHEMA_VERSION}-catalog-repair")
                 with connect(path) as conn:
                     conn.executescript(MODEL_CATALOG_SCHEMA)
+            if "work_item_states" in tables:
+                with connect(path) as conn:
+                    cols = {row[1] for row in conn.execute("PRAGMA table_info(work_item_states)")}
+                    if "cover_key" not in cols:
+                        conn.execute("ALTER TABLE work_item_states ADD COLUMN cover_key TEXT")
             from ..extensions.seed import seed_builtin_extensions
             if "extension_catalog" in tables:
                 seed_builtin_extensions(path)
@@ -167,6 +173,9 @@ def initialize_workspace(db_path: str | Path | None = None) -> None:
             ppt_call_columns = {row[1] for row in conn.execute("PRAGMA table_info(presentation_model_calls)")}
             if "definite_failure" not in ppt_call_columns:
                 conn.execute("ALTER TABLE presentation_model_calls ADD COLUMN definite_failure INTEGER NOT NULL DEFAULT 0")
+            work_state_columns = {row[1] for row in conn.execute("PRAGMA table_info(work_item_states)")}
+            if "cover_key" not in work_state_columns:
+                conn.execute("ALTER TABLE work_item_states ADD COLUMN cover_key TEXT")
             conn.execute("UPDATE attachments SET kind = CASE kind WHEN 'resume' THEN 'document' WHEN 'job_screenshot' THEN 'image' ELSE kind END")
             for row in conn.execute("SELECT id, payload_json FROM chat_messages WHERE payload_json LIKE '%attachments%'").fetchall():
                 payload = json.loads(row["payload_json"] or "{}")
@@ -202,7 +211,7 @@ def initialize_workspace(db_path: str | Path | None = None) -> None:
             if tables and version < 45:
                 from .studio_migration import backfill_image_studio
                 backfill_image_studio(conn)
-            if version < 46 and "memory_state" in tables:
+            if "memory_state" in tables and version < 46:
                 # The legacy cursor was global: preserve the old cutoff without
                 # guessing which older conversations were already extracted.
                 conn.execute("""
