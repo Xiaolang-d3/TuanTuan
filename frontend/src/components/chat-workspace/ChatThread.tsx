@@ -28,27 +28,32 @@ type ChatThreadProps = Pick<ChatWorkspaceProps,
 /** 展示会话消息、运行过程和滚动控件，并在消息后的同一滚动区域嵌入扩展内容。 */
 export function ChatThread({ scrolling, modelFeedback, children, ...props }: ChatThreadProps) {
   const revealedIdRef = useRef<number | null>(null);
+  const scrollingRef = useRef(scrolling);
+  scrollingRef.current = scrolling;
+  const onRevealedRef = useRef(props.onRevealedMessage);
+  onRevealedRef.current = props.onRevealedMessage;
+  const hasRevealTarget = Boolean(props.revealMessageId && props.messages.some((message) => message.id === props.revealMessageId));
   useEffect(() => {
     const targetId = props.revealMessageId;
     if (!targetId) {
       revealedIdRef.current = null;
       return;
     }
-    if (revealedIdRef.current === targetId || !props.messages.some((message) => message.id === targetId)) return;
-    revealedIdRef.current = targetId;
+    if (!hasRevealTarget || revealedIdRef.current === targetId) return;
     const frame = window.requestAnimationFrame(() => {
-      scrolling.reveal(targetId, (row) => {
+      revealedIdRef.current = targetId;
+      scrollingRef.current.reveal(targetId, (row) => {
         row.scrollIntoView?.({ block: "center" });
-        scrolling.onScroll();
+        scrollingRef.current.onScroll();
         row.classList.remove("is-search-target");
         void row.offsetWidth;
         row.classList.add("is-search-target");
         window.setTimeout(() => row.classList.remove("is-search-target"), 2400);
       });
-      props.onRevealedMessage?.();
+      onRevealedRef.current?.();
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [props.revealMessageId, props.messages, props.onRevealedMessage, scrolling]);
+  }, [props.revealMessageId, hasRevealTarget]);
   // 运行时切换会话时可能仍在展示上一批消息，只允许当前会话末条回答写入草稿。
   const last = props.messages.at(-1);
   const suggestionId = !props.chatBusy && last?.role === "assistant" && last.id > 0 &&

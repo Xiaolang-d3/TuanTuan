@@ -53,4 +53,29 @@ describe("createConversationMessageCache", () => {
     cache.invalidate(1);
     expect(cache.get(1)).toBeNull();
   });
+
+  it("drops inflight prefetch and stale version writes after invalidate or clear", async () => {
+    const cache = createConversationMessageCache(10, 15_000);
+    let resolveFirst!: (value: ChatMessagesPage) => void;
+    const first = cache.prefetch(1, () => new Promise<ChatMessagesPage>((resolve) => {
+      resolveFirst = resolve;
+    }));
+    const staleVersion = cache.version(1);
+
+    cache.invalidate(1);
+    resolveFirst(page(301));
+    expect(await first).toBeNull();
+    expect(cache.get(1)).toBeNull();
+    expect(cache.set(1, page(301), staleVersion)).toBe(false);
+    expect(cache.get(1)).toBeNull();
+
+    let resolveSecond!: (value: ChatMessagesPage) => void;
+    const second = cache.prefetch(2, () => new Promise<ChatMessagesPage>((resolve) => {
+      resolveSecond = resolve;
+    }));
+    cache.clear();
+    resolveSecond(page(302));
+    expect(await second).toBeNull();
+    expect(cache.get(2)).toBeNull();
+  });
 });

@@ -258,9 +258,10 @@ export function App({
   const conversationWebSearch = useConversationWebSearch(apiBase, user, currentConversationId);
   const webSearchAvailable = capabilities?.web_research?.enabled === true;
   const webSearchEnabled = webSearchAvailable && conversationWebSearch.enabled;
-  const { contextOptions, contextPreferences, retryCompact, onContextChange, chatMessages, setChatMessages, olderMessageCount = 0, loadOlderMessages, loadAllOlderMessages, loadMessagesAround, prefetchConversation, chatBusy, conversationRunStatuses, modelUnavailable, setModelUnavailable, sendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, chatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, retryAttachment, stopChatGeneration, deleteChatTurn, cancelCurrentTask } = useChatRun({ contextScope: JSON.stringify([apiBase, user.id, userEmail]), apiBase, accessToken, fetchJson, selectedSkillId, currentConversationId, currentConversationIdRef, webSearchEnabled, webSearchOptions: conversationWebSearch.options, modelProfileId: currentConversation?.model_profile_id ?? null, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged: refreshLibrary });
+  const { contextOptions, contextPreferences, retryCompact, onContextChange, chatMessages, setChatMessages, olderMessageCount = 0, loadOlderMessages, loadAllOlderMessages, loadMessagesAround, prefetchConversation, invalidateMessageCache, chatBusy, conversationRunStatuses, modelUnavailable, setModelUnavailable, sendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, chatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, retryAttachment, stopChatGeneration, deleteChatTurn, cancelCurrentTask } = useChatRun({ contextScope: JSON.stringify([apiBase, user.id, userEmail]), apiBase, accessToken, fetchJson, selectedSkillId, currentConversationId, currentConversationIdRef, webSearchEnabled, webSearchOptions: conversationWebSearch.options, modelProfileId: currentConversation?.model_profile_id ?? null, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged: refreshLibrary });
   const pendingAroundRef = useRef<{ conversationId: number; messageId: number } | null>(null);
   const [revealTarget, setRevealTarget] = useState<{ conversationId: number; messageId: number } | null>(null);
+  const handleRevealedMessage = useCallback(() => setRevealTarget(null), []);
   function handleSelectConversation(conversationId: number, targetMessageId?: number | null) {
     if (conversationId === currentConversationId) {
       if (targetMessageId) {
@@ -649,7 +650,10 @@ export function App({
   const weixinChannel = useWeixinStatus(fetchJson, databaseReady);
   const weixinBot = useWeixinBot({ fetchJson, enabled: databaseReady, channel: weixinChannel,
     activeConversationId: appRoute.section === 'chat' ? currentConversationId : null,
-    chatBusy, onMessages: setChatMessages });
+    chatBusy, onMessages: (messages) => {
+      if (currentConversationIdRef.current) invalidateMessageCache(currentConversationIdRef.current);
+      setChatMessages(messages);
+    } });
   const weixinActive = !!weixinBot?.conversation_id && appRoute.section === 'chat' && currentConversationId === weixinBot.conversation_id;
 
   async function openWeixinConversation() {
@@ -1246,7 +1250,7 @@ export function App({
             onSelectConversation={handleSelectConversation}
             onPrefetchConversation={prefetchConversation}
             revealMessageId={revealTarget?.conversationId === currentConversationId ? revealTarget.messageId : null}
-            onRevealedMessage={() => setRevealTarget(null)}
+            onRevealedMessage={handleRevealedMessage}
             onCreateConversation={() => void createNewConversation()}
             onEnsurePresentationConversation={ensurePresentationConversation}
             onRenameConversation={(conversation) => setConversationDialog({ kind: "rename", conversation })}

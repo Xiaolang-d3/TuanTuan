@@ -30,14 +30,15 @@ from ..observability.first_token import FirstTokenTiming
 
 async def event_stream(queue, worker, ag_ui_input: RunAgentInput, accept: str | None,
                        *, timing: FirstTokenTiming | None = None, heartbeat_seconds: float | None = 15.0,
-                       detach_on_disconnect: bool = False, on_close: Callable[[], None] | None = None):
+                       detach_on_disconnect: bool = False, on_close: Callable[[], None] | None = None,
+                       initial_text_started: bool = False):
     """编码 AG-UI 事件，提供计时时在首个正文或无正文终态前发送一次，并在空闲时发送 SSE 心跳保活。"""
     encoder = EventEncoder(accept=accept)
     thread_id = ag_ui_input.thread_id
     run_id = ag_ui_input.run_id
     message_generation = 0
     assistant_message_id = f"{run_id}:assistant:{message_generation}"
-    text_started = False
+    text_started = initial_text_started
     started_tool_calls: set[str] = set()
     reasoning_generation = 0
     reasoning_message_id: str | None = None
