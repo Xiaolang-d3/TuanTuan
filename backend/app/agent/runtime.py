@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import inspect
 import json
+import logging
 import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
@@ -99,7 +100,7 @@ from .orchestration import (
 PRESENTATION_SKILL_TOOLS = frozenset({"create_presentation", "get_presentation"})
 from .plan_builder import fallback_plan, plan_mode
 from .plan_validator import freeze_route_requirements, validate_plan
-from .progress import DeliveryValidation, TASK_PROGRESS_GUIDANCE, clarification_repair_reason, delivery_review_messages, requests_brief_output, requests_writing_output
+from .progress import DeliveryValidation, TASK_PROGRESS_GUIDANCE, clarification_repair_reason, delivery_review_messages, parse_delivery_validation, requests_brief_output, requests_writing_output
 from .resume_policy import clarification_context, clarification_from_events, needs_reply_replanning, relevant_clarification_history, resolve_resume_snapshot, user_intent_preview
 from .run_cancellation import RunCancellationRequested, await_with_cancellation, is_run_cancel_requested
 from .run_store import AgentRunStore, REPLAYABLE_RUN_STATUSES, RunClaimConflict
@@ -114,6 +115,9 @@ CITATION_REPAIR_MAX_OUTPUT_TOKENS = 3000
 CLASSIFICATION_MAX_OUTPUT_TOKENS = 1024
 PLAN_MAX_OUTPUT_TOKENS = 2048
 FINAL_ANSWER_TIMEOUT_SECONDS = 60
+DRAFT_REVIEW_TIMEOUT_SECONDS = 30
+DRAFT_REVIEW_MAX_OUTPUT_TOKENS = 1200
+logger = logging.getLogger(__name__)
 COMPANY_REFERENCE_PHRASES = ("这家公司", "该公司", "这个公司", "这家企业", "该企业")
 COMPANY_SUFFIX = r"(?:有限责任公司|股份有限公司|有限公司)"
 COMPANY_CONTEXT_PATTERNS = (
@@ -2775,6 +2779,9 @@ class AgentRuntime:
         fenced = re.fullmatch(r"```(?:json)?[ \t]*\n?([\s\S]*?)\n?```", raw, re.IGNORECASE)
         if fenced:
             return fenced.group(1).strip()
+        embedded = re.search(r"```(?:json)?[ \t]*\n?(\{[\s\S]*?\})\n?```", raw, re.IGNORECASE)
+        if embedded:
+            return embedded.group(1).strip()
         return raw
 
     async def _review_draft(
@@ -2791,14 +2798,20 @@ class AgentRuntime:
                              tool_name="delivery_validator", status="running", message="正在核对草稿")
         await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=checking))
         review_error = ""
+        review_issue = ""
+        error_code = ""
         try:
+            ctx.budget.tick()
+            remaining = ctx.budget.limits.max_active_seconds - ctx.budget.state.active_seconds
+            if remaining <= 0:
+                raise TimeoutError("draft_review_budget_exhausted")
             raw_review = await self._delivery_review_json(ctx, delivery_review_messages(
                 ctx.contract.request if ctx.contract else ctx.plan.goal if ctx.plan else ctx.user_content,
                 ctx.plan.expected_output if ctx.plan else "交付实际草稿",
                 ctx.plan.success_criteria if ctx.plan else [],
                 messages, response.content,
-            ), max_tokens=800)
-            verdict = DeliveryValidation.model_validate_json(raw_review)
+            ), max_tokens=DRAFT_REVIEW_MAX_OUTPUT_TOKENS, timeout=min(DRAFT_REVIEW_TIMEOUT_SECONDS, remaining))
+            verdict = parse_delivery_validation(raw_review)
         except (RunCancellationRequested, asyncio.CancelledError) as exc:
             cancelled = checking.model_copy(update={"status": "cancelled", "message": "已停止核对草稿"})
             events.append(cancelled)
@@ -2806,18 +2819,40 @@ class AgentRuntime:
             if isinstance(exc, asyncio.CancelledError):
                 raise
             return self._cancelled_run_result(selected_platform, round_number, events, ctx.plan)
-        except Exception:
-            review_error = "交付检查未能完成"
+        except TimeoutError:
+            review_issue = "review_timeout"
+            review_error = "交付检查超时，未能完成"
+            logger.warning("Draft delivery review timed out (run_id=%s, round=%s)", ctx.run_id, round_number)
             verdict = DeliveryValidation(complete=False, reason=review_error)
+        except ModelProviderError as exc:
+            review_issue = "review_provider_error"
+            review_error = "交付检查未能完成"
+            error_code = exc.code
+            logger.warning("Draft delivery review provider error (run_id=%s, round=%s, code=%s)", ctx.run_id, round_number, exc.code)
+            verdict = DeliveryValidation(complete=False, reason=review_error)
+        except (ValidationError, ValueError) as exc:
+            review_issue = "invalid_review_response"
+            review_error = "交付检查未能完成"
+            logger.warning("Draft delivery review invalid response (run_id=%s, round=%s, err=%s)", ctx.run_id, round_number, type(exc).__name__)
+            verdict = DeliveryValidation(complete=False, reason=review_error)
+        except Exception as exc:
+            review_issue = "review_unexpected_error"
+            review_error = "交付检查未能完成"
+            logger.warning("Draft delivery review failed unexpectedly (run_id=%s, round=%s, err=%s)", ctx.run_id, round_number, type(exc).__name__)
+            verdict = DeliveryValidation(complete=False, reason=review_error)
+        event_data = {"review_issue": review_issue, **({"error_code": error_code} if error_code else {})} if review_issue else {}
         event = checking.model_copy(update={
             "status": "done" if verdict.complete else "failed",
             "message": "草稿交付检查通过" if verdict.complete else verdict.reason or "尚未交付实际草稿",
+            **({"data": event_data} if event_data else {}),
         })
         events.append(event)
         await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=event))
         if not verdict.complete:
             if ctx.delivery_retry_used or review_error:
                 content = "本轮尚未交付符合要求的草稿：" + (verdict.reason or "没有实际成果")
+                if review_error and response.content.strip():
+                    content += "\n\n以下为尚未通过交付检查的草稿：\n\n" + response.content.strip()
                 await self._publish(event_callback, AgentStreamEvent(type="text_reset"))
                 await self._publish(event_callback, AgentStreamEvent(type="text_delta", delta=content))
                 return AgentRunResult(content=content, provider=self._model_provider,
