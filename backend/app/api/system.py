@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from ..branding import env
 
+import logging
 import os
+import sqlite3
 from pathlib import Path
 from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
@@ -23,17 +25,20 @@ def _startup_workspace(user_id: int, root: Path) -> None:
 
 
 def startup() -> None:
-    state = initialize_or_report()
-    if state["status"] != "ready":
-        return
+    """启动阶段初始化或报告数据库状态，并对健康工作区执行运行中断恢复。"""
+    initialize_or_report()
     user_ids = list_user_ids()
     if not user_ids:
         # A fresh installation only has the auth database. Business tables are
         # created with the first user's workspace, so there is nothing to recover.
         return
+    logger = logging.getLogger(__name__)
     for user_id in user_ids:
-        root = ensure_workspace(user_id)
-        _startup_workspace(user_id, root)
+        try:
+            root = ensure_workspace(user_id)
+            _startup_workspace(user_id, root)
+        except (sqlite3.DatabaseError, ValueError) as exc:
+            logger.warning("工作区 %s 启动恢复失败，已跳过等待恢复: %s", user_id, exc)
 
 
 @router.get("/health")

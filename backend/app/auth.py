@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -22,6 +23,14 @@ from .db import connect
 from . import email_otp
 from .workspace import auth_db_path, data_dir, ensure_workspace, init_auth_db
 from .password_policy import LEGACY_PASSWORD_MAX_LENGTH, normalize_password, password_error
+
+
+def _ensure_workspace_on_login(user_id: int) -> None:
+    """登录阶段尽力准备用户工作区，工作区数据库异常时记录警告但不阻断登录恢复。"""
+    try:
+        ensure_workspace(user_id)
+    except (sqlite3.DatabaseError, ValueError) as exc:
+        logging.getLogger(__name__).warning("用户 %s 登录后工作区初始化失败，待恢复: %s", user_id, exc)
 
 
 def _throttle_key(email: str, client: str | None) -> str:
@@ -433,7 +442,7 @@ def authenticate(
     if row["status"] != "active":
         raise HTTPException(status_code=403, detail="该账号已被停用，请联系管理员")
     _clear_login_failures(normalized, client)
-    ensure_workspace(int(row["id"]))
+    _ensure_workspace_on_login(int(row["id"]))
     return _issue_token(
         dict(row), ttl_seconds=ttl_seconds, client=client, user_agent=user_agent,
         persistent=persistent, max_expires_at=max_expires_at,
@@ -482,7 +491,7 @@ def authenticate_email_code_with_meta(
         raise HTTPException(401, "验证码无效或已过期，请检查后重试")
     if user["status"] != "active":
         raise HTTPException(status_code=403, detail="该账号已被停用，请联系管理员")
-    ensure_workspace(user["id"])
+    _ensure_workspace_on_login(int(user["id"]))
     token = _issue_token(
         dict(user), ttl_seconds=ttl_seconds, client=client, user_agent=user_agent,
         persistent=persistent, max_expires_at=max_expires_at,

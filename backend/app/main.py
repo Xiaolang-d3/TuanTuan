@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager, suppress
 import asyncio
 import logging
 import os
+import sqlite3
 from pathlib import Path
 from typing import Any
 from fastapi import FastAPI, HTTPException, Request
@@ -16,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .config import get_settings
 from .auth import current_user
 from .web_session import clear_web_session, request_authorization
-from .workspace import ensure_workspace, use_workspace
+from .workspace import ensure_workspace, use_workspace, workspace_root_for
 from .version import APP_VERSION
 from .api import router as api_router
 from .api.system import startup
@@ -54,9 +55,12 @@ async def lifespan(_: FastAPI):
     from .chat.studio_generate import recover_chat_proposals
     image_recoveries = []
     for user_id in list_user_ids():
-        with use_workspace(user_id, ensure_workspace(user_id)):
-            enqueue_pending_backfills(ExtensionContext.current(), job_service)
-            image_recoveries.append(asyncio.create_task(recover_chat_proposals()))
+        try:
+            with use_workspace(user_id, ensure_workspace(user_id)):
+                enqueue_pending_backfills(ExtensionContext.current(), job_service)
+                image_recoveries.append(asyncio.create_task(recover_chat_proposals()))
+        except (sqlite3.DatabaseError, ValueError) as exc:
+            logging.getLogger(__name__).warning("工作区 %s 后台任务恢复已跳过: %s", user_id, exc)
     job_manager = JobWorkerManager(job_service)
     job_manager.start()
     from .api.presentations import maintain_confirmation_servers
@@ -132,6 +136,14 @@ _OPEN_AUTH_PATHS = {
 }
 
 _DOC_PATHS = {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
+
+_WORKSPACE_RECOVERY_PATHS = {
+    "/system/database-status",
+    "/system/database-rebuild",
+    "/auth/me",
+    "/auth/logout",
+    "/auth/refresh",
+}
 
 _REQUIRE_LOGIN_WHITELIST = _OPEN_AUTH_PATHS | (_DOC_PATHS if _settings.api_docs_enabled else set())
 
@@ -305,8 +317,10 @@ async def require_login(request: Request, call_next: Any) -> Any:
             clear_web_session(request, response)
         return response
     request.state.user = user
-    root = ensure_workspace(int(user["id"]))
-    with use_workspace(int(user["id"]), root):
+    user_id = int(user["id"])
+    # 恢复路径跳过 ensure_workspace，保证库损坏或高版本时仍可查状态、登出或执行重建。
+    root = workspace_root_for(user_id) if path in _WORKSPACE_RECOVERY_PATHS else ensure_workspace(user_id)
+    with use_workspace(user_id, root):
         response = await call_next(request)
         if path in ("/works/final", "/projects") or path.startswith(("/auth/", "/image-studio/", "/works/final/", "/projects/")):
             response.headers["Cache-Control"] = "no-store"

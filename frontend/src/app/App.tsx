@@ -526,9 +526,12 @@ export function App({
   useEffect(() => {
     async function initializeDatabase() {
       const database = await fetchJson<{
-        status: "uninitialized" | "requires_rebuild" | "ready";
+        status: "uninitialized" | "requires_rebuild" | "requires_upgrade" | "ready";
         reason?: string;
       }>("/system/database-status");
+      if (database.status === "requires_upgrade") {
+        throw new Error(database.reason || "数据库来自更新版本，请升级应用后打开。");
+      }
       if (database.status === "requires_rebuild") {
         const confirmed = window.confirm(
           "当前数据库格式无法自动升级。\n\n继续前会自动生成带时间戳的完整备份；备份可用于恢复原数据库。是否现在备份并重建？"

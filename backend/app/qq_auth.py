@@ -11,11 +11,11 @@ import httpx
 from fastapi import HTTPException
 
 from .auth import (
-    QQ_ACCOUNT_SUFFIX, _OTP_ONLY_PASSWORD_PREFIX, _check_register_rate_limit, _connect_auth, _is_registration_open,
-    _issue_token, _token_hash, _verify_turnstile, consume_invite_code_in_tx, current_user, get_account,
+    QQ_ACCOUNT_SUFFIX, _OTP_ONLY_PASSWORD_PREFIX, _check_register_rate_limit, _connect_auth,
+    _ensure_workspace_on_login, _is_registration_open, _issue_token, _token_hash, _verify_turnstile,
+    consume_invite_code_in_tx, current_user, get_account,
 )
 from .config import Settings
-from .workspace import ensure_workspace
 
 
 QQ_HOST = "https://graph.qq.com"
@@ -199,7 +199,7 @@ def finish_flow(
         return {"user": get_account(user_id)}
     with _connect_auth() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        ensure_workspace(user_id)
+        _ensure_workspace_on_login(user_id)
     return {
         "access_token": _issue_token(
             user_row, ttl_seconds=ttl_seconds, client=client, user_agent=user_agent,
