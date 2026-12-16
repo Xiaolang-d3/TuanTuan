@@ -727,7 +727,7 @@ def set_default_model_profile(profile_id: str, values: dict[str, Any] | None = N
         from .model_purposes import purpose_defaults, supported_purposes, model_output_types
         types, _ = model_output_types(profile, connection)
         if types == ["video"]:
-            raise ValueError("视频生成接口暂未接入，不能设为默认模型")
+            raise ValueError("视频模型请在使用规则中设为视频默认模型")
         defaults, _ = purpose_defaults(conn)
         kinds = supported_purposes(profile, connection)
         for kind in kinds:

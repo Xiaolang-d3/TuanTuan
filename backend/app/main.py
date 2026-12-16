@@ -93,10 +93,12 @@ async def lifespan(_: FastAPI):
         with suppress(asyncio.CancelledError, TimeoutError):
             await asyncio.wait_for(embedder_warmup, timeout=1.0)
         from .chat.studio_generate import shutdown_generations
+        from .video_studio.service import shutdown_video_generations
         for recovery in image_recoveries:
             recovery.cancel()
         await asyncio.gather(*image_recoveries, return_exceptions=True)
         await shutdown_generations()
+        await shutdown_video_generations()
         confirmation_sessions.close_all()
         await confirmation_servers.close_all()
         await close_dsh_runtime()
@@ -182,6 +184,7 @@ _CONTENT_SECURITY_POLICY = (
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
     "font-src 'self' data: https://fonts.gstatic.com; "
     "img-src 'self' data: blob: https:; "
+    "media-src 'self' blob:; "
     "connect-src 'self'; "
     "worker-src 'self' blob:; "
     "frame-src 'self'; "
@@ -299,7 +302,7 @@ async def require_login(request: Request, call_next: Any) -> Any:
     root = ensure_workspace(int(user["id"]))
     with use_workspace(int(user["id"]), root):
         response = await call_next(request)
-        if path in ("/works/final", "/projects") or path.startswith(("/auth/", "/image-studio/", "/works/final/", "/projects/")):
+        if path in ("/works/final", "/projects") or path.startswith(("/auth/", "/image-studio/", "/video-studio/", "/works/final/", "/projects/")):
             response.headers["Cache-Control"] = "no-store"
         return response
 

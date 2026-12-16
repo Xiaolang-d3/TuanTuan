@@ -18,6 +18,7 @@ _upgrade_lock = threading.RLock()
 # schema_migrations.name per version. Versions up to 27 were all recorded as
 # 'independent_library' (the v23 library rewrite and its follow-ups).
 _MIGRATION_NAMES = {
+    54: "video_studio_tasks_and_works",
     53: "chat_search_fts_and_run_events",
     52: "model_profile_soft_delete",
     51: "performance_indexes",

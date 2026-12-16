@@ -47,7 +47,7 @@ def test_selection_does_not_substitute_for_explicit_mismatch_or_missing_profile(
     ("chat", "private-alias", "auto", {}, "未知"),
     ("image", "gemini-image-alias", "gemini", {"image_generation": "supported", "chat": "unsupported"}, "接口"),
     ("image", "grok-4.7", "openai", {"image_generation": "supported"}, "接口"),
-    ("video", "sora-2", "auto", {"video_generation": "supported"}, "暂未接入"),
+    ("video", "sora-2", "anthropic", {"video_generation": "supported"}, "接口"),
 ])
 def test_declared_outputs_cannot_invent_adapter_actions(purpose, model, protocol, caps, reason):
     catalog = sample_catalog()
