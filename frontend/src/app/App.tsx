@@ -890,7 +890,7 @@ export function App({
         onOpenWeixin={handleOpenWeixin}
       />
 
-      <section ref={pageContent} data-direction={direction} data-page={activeView} className={`content${activeView === "chat" ? " chat-content is-chat-focus" : ""}${activeView === "dashboard" ? " home-content" : ""}${activeView === "files" ? " resources-host" : ""}${appRoute.section === "images" || appRoute.section === "works" ? " image-studio-host" : ""}${appRoute.section === "works" ? " works-page-host" : ""}${topbarTitle ? "" : " is-titleless"}`}>
+      <section ref={pageContent} data-direction={direction} data-page={activeView} className={`content${activeView === "chat" ? " chat-content is-chat-focus" : ""}${activeView === "dashboard" ? " home-content" : ""}${activeView === "files" ? " resources-host" : ""}${appRoute.section === "images" || appRoute.section === "works" || appRoute.section === "video" ? " image-studio-host" : ""}${appRoute.section === "works" ? " works-page-host" : ""}${topbarTitle ? "" : " is-titleless"}`}>
         {announcement?.enabled && !announcementDismissed && (announcement.title || announcement.body) ? (
           <div className={`feedback-banner announcement-banner announcement-${announcement.level}`} role="status">
             <span className="announcement-badge">{announcement.level === "danger" ? "紧急" : announcement.level === "warning" ? "提醒" : "公告"}</span>
@@ -1028,9 +1028,16 @@ export function App({
           </Suspense>
         </div> : null}
         {appRoute.section === "video" ? <Suspense fallback={<PageLoading label="正在加载页面…" />}><VideoPage
+          apiBase={apiBase}
+          accessToken={accessToken}
+          fetchJson={fetchJson}
+          ready={databaseReady}
+          active={appRoute.section === "video"}
+          accountKey={userEmail}
           onOpenChat={() => navigateRoute({ section: "chat", conversationId: currentConversationId ?? undefined })}
           onOpenLibrary={() => navigateRoute({ section: "files" })}
           onOpenSettings={() => navigateRoute({ section: "settings", page: "model" })}
+          onOpenWorks={() => navigateRoute({ section: "works" })}
         /></Suspense> : null}
         {appRoute.section === "works" ? <Suspense fallback={<PageLoading label="正在加载作品…" layout="gallery" />}><WorksPage
           apiBase={apiBase}
