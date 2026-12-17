@@ -138,4 +138,11 @@ describe("UnifiedConnectionEditor", () => {
     expect(screen.getByLabelText("API Key")).toHaveValue("");
     expect(p.onSave).not.toHaveBeenCalled();
   });
+
+  it("ignores platform connections missing model_base_url when checking duplicates", () => {
+    const platform = { id: "platform:1", name: "平台服务", model_protocol: "openai", enabled: true, revision: 1, scope: "platform" } as unknown as ModelConnection;
+    render(<UnifiedConnectionEditor {...props()} connections={[platform]} />);
+    fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://new-service.test/v1" } });
+    expect(screen.queryByText(/已有相同地址的服务/)).not.toBeInTheDocument();
+  });
 });
