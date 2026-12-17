@@ -233,11 +233,6 @@ a.nav-item {
 
 .rail-grip { display: none; }
 @media (min-width: 821px) {
-  .app-shell.has-chat-dock .sidebar.context-navigation[data-floating] {
-    z-index: 70; box-shadow: var(--shadow-md);
-  }
-  .app-shell.has-chat-dock .sidebar[data-floating] + .content { margin-left: 72px; }
-  .app-shell.chat-focused:has(.sidebar[data-floating]) .chat-dock.assistant-page { left: 72px; }
   .app-shell.has-chat-dock:has(.sidebar[data-resizing]) :is(.sidebar.context-navigation,.content,.chat-dock.assistant-page) {
     transition: none; user-select: none;
   }

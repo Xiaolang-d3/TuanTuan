@@ -70,16 +70,15 @@ for (const width of [1360, 390]) {
       await expect(content).toHaveCSS("margin-left", "72px");
       const link = page.getByRole("link", { name: "我的作品" });
       await link.hover();
-      await expect(sidebar).toHaveAttribute("data-floating", "true");
-      await expect(content).toHaveCSS("margin-left", "72px");
-      await page.keyboard.press("Escape");
       await expect(sidebar).toHaveClass(/collapsed/);
+      await expect(sidebar).not.toHaveAttribute("data-floating");
+      await expect(link).toHaveAttribute("title", "我的作品");
+      await expect(content).toHaveCSS("margin-left", "72px");
       await page.mouse.move(800, 300);
       await page.keyboard.press("Tab");
       await link.focus();
-      await expect(sidebar).toHaveAttribute("data-floating", "true");
-      await page.keyboard.press("Escape");
       await expect(sidebar).toHaveClass(/collapsed/);
+      await expect(sidebar).not.toHaveAttribute("data-floating");
       await page.getByRole("button", { name: "展开侧边栏" }).click();
       await expect(content).toHaveCSS("margin-left", "250px");
     }
