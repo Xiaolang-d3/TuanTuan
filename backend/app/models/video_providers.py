@@ -1,0 +1,590 @@
+"""Async video generation providers (OpenAI Videos / Gemini Veo) with strict SSRF and billing boundaries."""
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+from time import perf_counter
+from typing import Any, Literal
+from urllib.parse import quote, urljoin, urlsplit
+
+import httpx
+
+from ..model_connection import normalize_api_root
+from ..model_network import hosted_models, model_address_error, model_http_client, validate_public_model_url
+from ..model_protocol import VideoWireProtocol, video_wire_protocol
+from ..observability.model_monitor import record_model_service_event
+from ..redaction import redact_secrets, remember_secret
+
+MAX_VIDEO_BYTES = 256 * 1024 * 1024
+
+_OPENAI_VIDEO_SIZES: dict[tuple[str, str], str] = {
+    ("16:9", "720p"): "1280x720",
+    ("16:9", "1080p"): "1792x1024",
+    ("9:16", "720p"): "720x1280",
+    ("9:16", "1080p"): "1024x1792",
+    ("1:1", "720p"): "720x720",
+    ("1:1", "1080p"): "1024x1024",
+}
+
+_EXT_BY_MIME = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/webp": ".webp",
+}
+
+
+class VideoRequestError(ValueError):
+    """Explicit provider failure separating definite rejections from uncertain outcomes."""
+
+    def __init__(self, code: str, message: str, *, definitely_rejected: bool) -> None:
+        super().__init__(redact_secrets(message))
+        self.code = code
+        self.definitely_rejected = definitely_rejected
+
+
+@dataclass(frozen=True)
+class VideoFrameInput:
+    data: bytes
+    mime_type: str
+
+
+@dataclass(frozen=True)
+class VideoGenerationParams:
+    mode: Literal["text_to_video", "image_to_video"]
+    prompt: str
+    negative_prompt: str = ""
+    aspect_ratio: Literal["16:9", "9:16", "1:1"] = "16:9"
+    duration_sec: int = 5
+    resolution: Literal["720p", "1080p"] = "720p"
+    with_audio: bool = False
+    motion_level: str | None = None
+    seed: str = ""
+    first_frame: VideoFrameInput | None = None
+    last_frame: VideoFrameInput | None = None
+
+
+@dataclass(frozen=True)
+class UpstreamVideoCreate:
+    job_id: str
+    status: Literal["queued", "running"]
+    progress: int = 0
+
+
+@dataclass(frozen=True)
+class UpstreamVideoStatus:
+    status: Literal["queued", "running", "done", "failed", "cancelled"]
+    progress: int = 0
+    download_url: str | None = None
+    inline_bytes: bytes | None = None
+    mime_type: str | None = None
+    error: str | None = None
+
+
+def _origin_key(url: str) -> tuple[str, str, int | None] | None:
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    if not parsed.scheme or not parsed.hostname:
+        return None
+    scheme = parsed.scheme.lower()
+    port = parsed.port or (443 if scheme == "https" else 80 if scheme == "http" else None)
+    return (scheme, parsed.hostname.lower(), port)
+
+
+def _validate_download_target(url: str) -> None:
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in url):
+        raise VideoRequestError("invalid_video_url", "视频下载地址包含非法字符", definitely_rejected=False)
+    try:
+        parsed = urlsplit(url)
+    except ValueError as exc:
+        raise VideoRequestError("invalid_video_url", "视频下载地址格式无效", definitely_rejected=False) from exc
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise VideoRequestError("invalid_video_url", "视频下载地址必须是有效的 HTTP/HTTPS 地址", definitely_rejected=False)
+    if parsed.username is not None or parsed.password is not None:
+        raise VideoRequestError("invalid_video_url", "视频下载地址不能包含账号或密码", definitely_rejected=False)
+    if hosted_models():
+        try:
+            validate_public_model_url(url)
+        except ValueError as exc:
+            raise VideoRequestError("unsafe_model_address", str(exc), definitely_rejected=False) from exc
+
+
+async def _download_video_url(
+    url: str,
+    *,
+    api_headers: dict[str, str],
+    same_origin_root: str,
+    transport: httpx.AsyncBaseTransport | None = None,
+    max_bytes: int = MAX_VIDEO_BYTES,
+    secret: str = "",
+) -> tuple[bytes, str]:
+    """Download video bytes safely, stripping API credentials on cross-origin URLs or redirects."""
+    root_origin = _origin_key(same_origin_root)
+    current_url = url
+    timeout = httpx.Timeout(120, connect=15)
+    client_kwargs: dict[str, Any] = {"timeout": timeout, "follow_redirects": False}
+    if transport is not None:
+        client_kwargs["transport"] = transport
+    client_factory = (
+        (lambda: httpx.AsyncClient(**client_kwargs))
+        if transport is not None
+        else (lambda: model_http_client(**client_kwargs))
+    )
+
+    try:
+        async with client_factory() as client:
+            for hop in range(3):
+                _validate_download_target(current_url)
+                headers = dict(api_headers) if (root_origin and _origin_key(current_url) == root_origin) else {}
+                async with client.stream("GET", current_url, headers=headers) as response:
+                    if 300 <= response.status_code < 400 and response.headers.get("location"):
+                        if hop >= 2:
+                            raise VideoRequestError("video_download_failed", "视频下载重定向次数过多，请稍后查询状态", definitely_rejected=False)
+                        current_url = urljoin(current_url, response.headers["location"])
+                        continue
+                    response.raise_for_status()
+                    declared = response.headers.get("content-length", "")
+                    if declared.isdigit() and int(declared) > max_bytes:
+                        raise VideoRequestError("video_download_too_large", "生成的视频体积超过 256 MB 限制", definitely_rejected=False)
+                    buf = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        buf.extend(chunk)
+                        if len(buf) > max_bytes:
+                            raise VideoRequestError("video_download_too_large", "生成的视频体积超过 256 MB 限制", definitely_rejected=False)
+                    if not buf:
+                        raise VideoRequestError("video_download_failed", "服务返回的生成视频内容为空", definitely_rejected=False)
+                    mime = (response.headers.get("content-type") or "video/mp4").split(";", 1)[0].strip().lower()
+                    return bytes(buf), mime
+    except VideoRequestError:
+        raise
+    except (httpx.HTTPError, ValueError) as exc:
+        policy = model_address_error(exc)
+        if policy is not None:
+            raise VideoRequestError(policy.code, str(policy), definitely_rejected=False) from exc
+        msg = redact_secrets(f"视频下载失败（{type(exc).__name__}），请稍后查询任务状态")
+        if secret:
+            msg = msg.replace(secret, "[REDACTED]")
+        raise VideoRequestError("video_download_failed", msg, definitely_rejected=False) from exc
+
+    raise VideoRequestError("video_download_failed", "视频下载未返回有效响应", definitely_rejected=False)
+
+
+def _extract_error_message(response: httpx.Response, secret: str) -> str:
+    detail = ""
+    try:
+        payload = response.json()
+        if isinstance(payload, dict):
+            err = payload.get("error", payload)
+            if isinstance(err, dict):
+                detail = str(err.get("message") or err.get("detail") or err.get("status") or err.get("code") or "")
+            elif isinstance(err, str):
+                detail = err
+    except Exception:
+        detail = ""
+    if not detail:
+        try:
+            detail = response.text[:240]
+        except Exception:
+            detail = ""
+    cleaned = redact_secrets(detail.strip())
+    if secret:
+        cleaned = cleaned.replace(secret, "[REDACTED]")
+    return cleaned
+
+
+def _map_http_status_error(exc: httpx.HTTPStatusError, secret: str, *, route_hint: str) -> VideoRequestError:
+    status = exc.response.status_code
+    detail = _extract_error_message(exc.response, secret)
+    if status in {401, 403}:
+        return VideoRequestError("authentication_failed", "视频模型认证失败，请检查 API Key 权限或服务配置", definitely_rejected=True)
+    if status in {404, 405}:
+        suffix = f"：{detail}" if detail else ""
+        return VideoRequestError("route_not_found", f"当前模型服务不支持{route_hint}（{status}）{suffix}", definitely_rejected=True)
+    if status in {408, 429} or status >= 500:
+        suffix = f"：{detail}" if detail else ""
+        return VideoRequestError("provider_transient", f"视频服务暂未确认响应（{status}）{suffix}", definitely_rejected=False)
+    suffix = f"：{detail}" if detail else ""
+    return VideoRequestError("provider_rejected", f"视频生成请求被服务拒绝（{status}）{suffix}", definitely_rejected=True)
+
+
+def _clamp_progress(value: Any, fallback: int = 0) -> int:
+    try:
+        num = int(float(value))
+    except (TypeError, ValueError):
+        return fallback
+    return max(0, min(100, num))
+
+
+class _BaseVideoProvider:
+    protocol: VideoWireProtocol
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str,
+        base_url: str,
+        headers: dict[str, str],
+        timeout: float = 60,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._model = model
+        self._secret = api_key
+        if api_key:
+            remember_secret(api_key)
+        self._base_url = base_url
+        self._auth_headers = dict(headers)
+        client_kwargs: dict[str, Any] = {"headers": headers, "timeout": timeout}
+        if transport is not None:
+            client_kwargs["transport"] = transport
+            self._client = httpx.AsyncClient(**client_kwargs)
+        else:
+            self._client = model_http_client(**client_kwargs)
+        self._transport = transport
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        await self.aclose()
+
+    def _record(self, request_kind: str, started_at: float, *, status: str = "success", error_code: str = "") -> None:
+        try:
+            record_model_service_event(
+                request_kind=request_kind,
+                status=status,
+                error_code=error_code,
+                latency_ms=round((perf_counter() - started_at) * 1000),
+                model_name=self._model,
+                base_url=self._base_url,
+                protocol=self.protocol,
+            )
+        except Exception:
+            pass
+
+
+class OpenAIVideosProvider(_BaseVideoProvider):
+    """OpenAI `/v1/videos` async video generation provider."""
+
+    protocol: VideoWireProtocol = "openai_videos"
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str,
+        base_url: str | None = None,
+        timeout: float = 60,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        if not api_key:
+            raise VideoRequestError("credential_missing", "启用视频生成前请先配置 API Key", definitely_rejected=True)
+        normalized = normalize_api_root(base_url or "", "images")
+        super().__init__(
+            api_key=api_key,
+            model=model,
+            base_url=normalized,
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=timeout,
+            transport=transport,
+        )
+
+    async def create_video(self, params: VideoGenerationParams) -> UpstreamVideoCreate:
+        started_at = perf_counter()
+        prompt_text = f"{params.prompt}\nAvoid: {params.negative_prompt}" if params.negative_prompt else params.prompt
+        size = _OPENAI_VIDEO_SIZES.get((params.aspect_ratio, params.resolution), "1280x720")
+        multipart: list[tuple[str, tuple[str | None, Any, str | None] | tuple[str | None, Any]]] = [
+            ("model", (None, self._model)),
+            ("prompt", (None, prompt_text)),
+            ("seconds", (None, str(params.duration_sec))),
+            ("size", (None, size)),
+        ]
+        if params.first_frame is not None:
+            ext = _EXT_BY_MIME.get(params.first_frame.mime_type, ".png")
+            multipart.append(("input_reference", (f"first_frame{ext}", params.first_frame.data, params.first_frame.mime_type)))
+
+        try:
+            response = await self._client.post(f"{self._base_url}/videos", files=multipart)
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("expected JSON object")
+            job_id = str(payload.get("id") or payload.get("video_id") or "").strip()
+            if not job_id:
+                raise VideoRequestError("invalid_provider_response", "视频服务未返回有效任务编号", definitely_rejected=False)
+            raw_status = str(payload.get("status") or "queued").lower()
+            status: Literal["queued", "running"] = "running" if raw_status in {"in_progress", "processing", "running"} else "queued"
+            progress = _clamp_progress(payload.get("progress"), 5 if status == "running" else 0)
+            self._record("video_create", started_at)
+            return UpstreamVideoCreate(job_id=job_id, status=status, progress=progress)
+        except VideoRequestError as exc:
+            self._record("video_create", started_at, status="error", error_code=exc.code)
+            raise
+        except httpx.HTTPStatusError as exc:
+            mapped = _map_http_status_error(exc, self._secret, route_hint=" OpenAI Videos（/videos）接口")
+            self._record("video_create", started_at, status="error", error_code=mapped.code)
+            raise mapped from exc
+        except (httpx.HTTPError, ValueError) as exc:
+            policy = model_address_error(exc)
+            mapped = (
+                VideoRequestError(policy.code, str(policy), definitely_rejected=False)
+                if policy is not None
+                else VideoRequestError("service_unavailable", "视频服务连接异常，提交状态未确认；请稍后核对任务", definitely_rejected=False)
+            )
+            self._record("video_create", started_at, status="error", error_code=mapped.code)
+            raise mapped from exc
+
+    async def poll_video(self, job_id: str) -> UpstreamVideoStatus:
+        try:
+            response = await self._client.get(f"{self._base_url}/videos/{quote(job_id, safe='')}")
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("expected JSON object")
+        except httpx.HTTPStatusError as exc:
+            raise _map_http_status_error(exc, self._secret, route_hint="视频状态查询") from exc
+        except (httpx.HTTPError, ValueError) as exc:
+            policy = model_address_error(exc)
+            if policy is not None:
+                raise VideoRequestError(policy.code, str(policy), definitely_rejected=False) from exc
+            raise VideoRequestError("poll_unavailable", "查询视频任务状态时连接失败", definitely_rejected=False) from exc
+
+        raw_status = str(payload.get("status") or "running").strip().lower()
+        error_obj = payload.get("error")
+        error_msg = (
+            str(error_obj.get("message") or error_obj.get("detail") or error_obj.get("code") or "")
+            if isinstance(error_obj, dict)
+            else str(error_obj or "")
+        ).strip()
+        if raw_status in {"failed", "error"}:
+            return UpstreamVideoStatus(
+                status="failed",
+                progress=_clamp_progress(payload.get("progress"), 0),
+                error=redact_secrets(error_msg) or "上游视频生成失败",
+            )
+        if raw_status in {"cancelled", "canceled"}:
+            return UpstreamVideoStatus(status="cancelled", progress=_clamp_progress(payload.get("progress"), 0))
+        if raw_status in {"completed", "succeeded", "done"}:
+            inline_bytes = None
+            b64 = payload.get("b64_json") or payload.get("video_b64")
+            if isinstance(b64, str) and b64:
+                inline_bytes = base64.b64decode(b64)
+            download_url = payload.get("url") or payload.get("video_url") or payload.get("download_url")
+            return UpstreamVideoStatus(
+                status="done",
+                progress=100,
+                download_url=str(download_url) if isinstance(download_url, str) and download_url else None,
+                inline_bytes=inline_bytes,
+            )
+        mapped: Literal["queued", "running"] = "queued" if raw_status in {"queued", "pending", "submitted"} else "running"
+        return UpstreamVideoStatus(
+            status=mapped,
+            progress=_clamp_progress(payload.get("progress"), 5 if mapped == "queued" else 25),
+        )
+
+    async def download_video(self, job_id: str, download_url: str | None = None) -> tuple[bytes, str]:
+        target = download_url or f"{self._base_url}/videos/{quote(job_id, safe='')}/content"
+        return await _download_video_url(
+            target,
+            api_headers=self._auth_headers,
+            same_origin_root=self._base_url,
+            transport=self._transport,
+            secret=self._secret,
+        )
+
+    async def cancel_video(self, job_id: str) -> None:
+        try:
+            await self._client.delete(f"{self._base_url}/videos/{quote(job_id, safe='')}")
+        except httpx.HTTPError:
+            return
+
+
+class GeminiVeoProvider(_BaseVideoProvider):
+    """Gemini Veo `:predictLongRunning` async video generation provider."""
+
+    protocol: VideoWireProtocol = "gemini_veo"
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str,
+        base_url: str | None = None,
+        timeout: float = 60,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        if not api_key:
+            raise VideoRequestError("credential_missing", "启用 Gemini Veo 视频生成前请先配置 API Key", definitely_rejected=True)
+        normalized = normalize_api_root(base_url or "", "gemini")
+        super().__init__(
+            api_key=api_key,
+            model=model.removeprefix("models/"),
+            base_url=normalized,
+            headers={"x-goog-api-key": api_key, "content-type": "application/json"},
+            timeout=timeout,
+            transport=transport,
+        )
+
+    async def create_video(self, params: VideoGenerationParams) -> UpstreamVideoCreate:
+        started_at = perf_counter()
+        instance: dict[str, Any] = {"prompt": params.prompt}
+        if params.first_frame is not None:
+            instance["image"] = {
+                "bytesBase64Encoded": base64.b64encode(params.first_frame.data).decode("ascii"),
+                "mimeType": params.first_frame.mime_type,
+            }
+        if params.last_frame is not None:
+            instance["lastFrame"] = {
+                "bytesBase64Encoded": base64.b64encode(params.last_frame.data).decode("ascii"),
+                "mimeType": params.last_frame.mime_type,
+            }
+        parameters: dict[str, Any] = {
+            "aspectRatio": params.aspect_ratio,
+            "durationSeconds": params.duration_sec,
+            "resolution": params.resolution,
+        }
+        if params.negative_prompt:
+            parameters["negativePrompt"] = params.negative_prompt
+        if params.with_audio:
+            parameters["generateAudio"] = True
+        if params.seed and params.seed.strip().isdigit():
+            parameters["seed"] = int(params.seed.strip())
+
+        url = f"{self._base_url}/models/{quote(self._model, safe='')}:predictLongRunning"
+        try:
+            response = await self._client.post(url, json={"instances": [instance], "parameters": parameters})
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("expected JSON object")
+            job_id = str(payload.get("name") or payload.get("id") or "").strip()
+            if not job_id:
+                raise VideoRequestError("invalid_provider_response", "Veo 服务未返回有效操作编号", definitely_rejected=False)
+            self._record("video_create", started_at)
+            return UpstreamVideoCreate(job_id=job_id, status="running", progress=10)
+        except VideoRequestError as exc:
+            self._record("video_create", started_at, status="error", error_code=exc.code)
+            raise
+        except httpx.HTTPStatusError as exc:
+            mapped = _map_http_status_error(exc, self._secret, route_hint=" Gemini Veo（predictLongRunning）接口")
+            self._record("video_create", started_at, status="error", error_code=mapped.code)
+            raise mapped from exc
+        except (httpx.HTTPError, ValueError) as exc:
+            policy = model_address_error(exc)
+            mapped = (
+                VideoRequestError(policy.code, str(policy), definitely_rejected=False)
+                if policy is not None
+                else VideoRequestError("service_unavailable", "Veo 服务连接异常，提交状态未确认；请稍后核对任务", definitely_rejected=False)
+            )
+            self._record("video_create", started_at, status="error", error_code=mapped.code)
+            raise mapped from exc
+
+    def _operation_url(self, job_id: str) -> str:
+        clean = job_id.strip().lstrip("/")
+        if not clean or "://" in clean or clean.startswith("//"):
+            raise VideoRequestError("invalid_job_id", "视频操作路径无效", definitely_rejected=False)
+        return f"{self._base_url}/{clean}"
+
+    async def poll_video(self, job_id: str) -> UpstreamVideoStatus:
+        url = self._operation_url(job_id)
+        try:
+            response = await self._client.get(url)
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("expected JSON object")
+        except httpx.HTTPStatusError as exc:
+            raise _map_http_status_error(exc, self._secret, route_hint=" Veo 操作状态查询") from exc
+        except (httpx.HTTPError, ValueError) as exc:
+            policy = model_address_error(exc)
+            if policy is not None:
+                raise VideoRequestError(policy.code, str(policy), definitely_rejected=False) from exc
+            raise VideoRequestError("poll_unavailable", "查询 Veo 任务状态时连接失败", definitely_rejected=False) from exc
+
+        if payload.get("done") is not True:
+            meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+            progress = _clamp_progress(meta.get("progressPercent") or payload.get("progress"), 30)
+            return UpstreamVideoStatus(status="running", progress=progress)
+
+        if payload.get("error"):
+            err = payload["error"]
+            msg = str(err.get("message") or err.get("status") or "") if isinstance(err, dict) else str(err)
+            return UpstreamVideoStatus(status="failed", progress=0, error=redact_secrets(msg) or "Veo 视频生成失败")
+
+        body = payload.get("response") if isinstance(payload.get("response"), dict) else {}
+        video_obj = _extract_veo_video(body)
+        if not video_obj:
+            return UpstreamVideoStatus(status="failed", progress=0, error="Veo 任务已完成但未返回视频文件")
+        encoded = video_obj.get("bytesBase64Encoded")
+        mime = str(video_obj.get("mimeType") or "video/mp4")
+        if isinstance(encoded, str) and encoded:
+            return UpstreamVideoStatus(status="done", progress=100, inline_bytes=base64.b64decode(encoded), mime_type=mime)
+        uri = video_obj.get("uri") or video_obj.get("url")
+        if isinstance(uri, str) and uri:
+            return UpstreamVideoStatus(status="done", progress=100, download_url=uri, mime_type=mime)
+        return UpstreamVideoStatus(status="failed", progress=0, error="Veo 响应中缺少视频数据或下载地址")
+
+    async def download_video(self, job_id: str, download_url: str | None = None) -> tuple[bytes, str]:
+        if not download_url:
+            raise VideoRequestError("video_download_failed", "Veo 未返回可下载的视频地址", definitely_rejected=False)
+        return await _download_video_url(
+            download_url,
+            api_headers={"x-goog-api-key": self._secret},
+            same_origin_root=self._base_url,
+            transport=self._transport,
+            secret=self._secret,
+        )
+
+    async def cancel_video(self, job_id: str) -> None:
+        try:
+            await self._client.post(f"{self._operation_url(job_id)}:cancel", json={})
+        except (httpx.HTTPError, VideoRequestError):
+            return
+
+
+def _extract_veo_video(body: dict[str, Any]) -> dict[str, Any] | None:
+    gen_resp = body.get("generateVideoResponse")
+    if isinstance(gen_resp, dict):
+        samples = gen_resp.get("generatedSamples")
+        if isinstance(samples, list) and samples and isinstance(samples[0], dict):
+            video = samples[0].get("video")
+            if isinstance(video, dict):
+                return video
+    for key in ("videos", "predictions"):
+        items = body.get(key)
+        if isinstance(items, list) and items and isinstance(items[0], dict):
+            return items[0]
+    return None
+
+
+def build_video_provider(
+    connection: dict[str, Any],
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> OpenAIVideosProvider | GeminiVeoProvider:
+    """Instantiate the matching async video provider for a resolved model connection."""
+    protocol = video_wire_protocol(
+        connection["model_name"],
+        connection.get("model_protocol", "auto"),
+        connection.get("model_base_url", ""),
+    )
+    if protocol == "gemini_veo":
+        return GeminiVeoProvider(
+            api_key=connection.get("api_key", ""),
+            model=connection["model_name"],
+            base_url=connection.get("model_base_url"),
+            transport=transport,
+        )
+    if protocol == "openai_videos":
+        return OpenAIVideosProvider(
+            api_key=connection.get("api_key", ""),
+            model=connection["model_name"],
+            base_url=connection.get("model_base_url"),
+            transport=transport,
+        )
+    raise VideoRequestError("operation_unsupported", "当前连接协议暂不支持视频生成", definitely_rejected=True)

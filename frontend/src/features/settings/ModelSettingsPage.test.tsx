@@ -131,12 +131,12 @@ describe("ModelSettingsPage", () => {
     expect(screen.getByText(/图片生成模型 · 普通文字请求会尝试使用已启用的聊天模型/)).toBeInTheDocument();
   });
 
-  it("distinguishes image configuration from chat routing and unavailable video", () => {
+  it("distinguishes image configuration from chat and video routing", () => {
     baseRender(<ModelSettingsPage {...props({ savedSettings: { ...settings, model_name: "gpt-image-2.5-sunburst" } })} />);
     const summary = screen.getByRole("heading", { name: "模型用途" }).closest("section")!;
     expect(within(summary).getByText("默认配置：gpt-image-2.5-sunburst")).toBeInTheDocument();
     expect(within(summary).getByText("自动选择已启用的聊天模型")).toBeInTheDocument();
-    expect(within(summary).getByText("暂未接入")).toBeInTheDocument();
+    expect(within(summary).getByText("自动选择可用的视频模型")).toBeInTheDocument();
   });
 
   it("focuses the first field and restores focus after Escape", async () => {

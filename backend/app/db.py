@@ -19,7 +19,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = Path(env("TUANTUAN_DATA_DIR", ROOT_DIR / "data")).expanduser()
 DB_PATH = DATA_DIR / "tuantuan.db"
 LEGACY_DB_PATH = DATA_DIR / LEGACY_DATABASE_NAMES[-1]
-DB_SCHEMA_VERSION = 54
+DB_SCHEMA_VERSION = 55
 
 _db_state_lock = threading.Lock()
 _configured_dbs: dict[str, tuple[int, int]] = {}

@@ -68,6 +68,24 @@ describe("UnifiedModelManager", () => {
     expect(screen.getByRole("button", { name: "编辑服务甲" })).toBeVisible();
   });
 
+  it("saves an independent video default from eligible models", async () => {
+    const p = props({ catalog: {
+      ...catalog,
+      profiles: [
+        ...catalog.profiles.slice(0, 3),
+        { ...catalog.profiles[3], supported_purposes: ["video"] }
+      ],
+      purpose_defaults: { ...catalog.purpose_defaults!, video: null }
+    } });
+    render(<UnifiedModelManager {...p} />);
+    fireEvent.click(screen.getByRole("button", { name: "选择视频生成模型" }));
+    const picker = screen.getByRole("region", { name: "选择视频生成模型" });
+    fireEvent.click(within(picker).getByRole("radio", { name: /sora-2.*服务乙/ }));
+    fireEvent.click(within(picker).getByRole("button", { name: "设为默认" }));
+    await waitFor(() => expect(picker).not.toBeInTheDocument());
+    expect(p.onMutate).toHaveBeenCalledWith("/agent/model-defaults/video", "POST", { profile_id: "video", expected_version: 7 });
+  });
+
   it("saves an independent image understanding default from eligible models", async () => {
     const p = props({ catalog: {
       ...catalog,

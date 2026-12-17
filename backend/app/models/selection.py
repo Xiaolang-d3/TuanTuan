@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 
-from ..model_protocol import is_image_generation_model, model_protocol_for_profile, protocol_requires_api_key, resolve_model_protocol, supports_image_edit
+from ..model_protocol import is_image_generation_model, is_video_generation_model, model_protocol_for_profile, protocol_requires_api_key, resolve_model_protocol, supports_image_edit
 
 
 def is_chatgpt_subscription(connection):
@@ -49,6 +49,8 @@ def supported_purposes(profile, connection):
             result.append("vision")
     if "image" in types and is_image_generation_model(profile["model_name"], protocol, base):
         result.append("image")
+    if "video" in types and is_video_generation_model(profile["model_name"], protocol, base):
+        result.append("video")
     return result
 
 
@@ -63,9 +65,7 @@ def purpose_exclusion(profile, connection, purpose, *, strict_capabilities=False
 
 def _purpose_exclusion(profile, connection, purpose, *, strict_capabilities=False, action=None):
     """Return the code and message for the first unmet requirement."""
-    if purpose == "video":
-        return "operation_unsupported", "视频生成接口暂未接入"
-    if purpose not in {"chat", "image", "vision"}:
+    if purpose not in {"chat", "image", "vision", "video"}:
         return "operation_unsupported", "暂不支持此模型用途"
     if not profile.get("enabled", True):
         return "profile_disabled", "模型已停用"
@@ -78,7 +78,7 @@ def _purpose_exclusion(profile, connection, purpose, *, strict_capabilities=Fals
             return "credential_unavailable", "ChatGPT 订阅授权不可用，请在模型设置中重新登录或切回该账号"
         return None
     types, _ = model_output_types(profile, connection)
-    capability = {"chat": "chat", "image": "image_generation", "vision": "vision"}[purpose]
+    capability = {"chat": "chat", "image": "image_generation", "vision": "vision", "video": "video_generation"}[purpose]
     status = vision_status(profile) if purpose == "vision" else (profile.get("capabilities") or {}).get(capability, "unknown")
     if status == "unsupported":
         return "operation_unsupported", "模型已明确不支持此用途"
@@ -122,7 +122,7 @@ def select_model_for_purpose(catalog, purpose, profile_id=None, *, strict_capabi
         if rejection:
             code, message = rejection
             exclusion = {"profile_id": profile["id"], "reason": message}
-            if purpose == "image":
+            if purpose in {"image", "video"}:
                 exclusion["reason_code"] = code
             excluded.append(exclusion)
         else:
@@ -162,7 +162,7 @@ def select_model_for_purpose(catalog, purpose, profile_id=None, *, strict_capabi
             chosen = candidates[0]
         if chosen is None:
             error = {
-                "video": "视频生成接口暂未接入",
+                "video": "没有可用的视频模型，请在设置中确认模型能力、接口和凭证",
                 "image": "没有可用的生图模型，请在设置中确认模型能力、接口和凭证",
                 "vision": "没有可用的图像理解模型，请在设置中确认图片输入能力和服务连接",
             }.get(purpose, "没有可用的聊天模型，请在设置中确认模型能力、接口和凭证")

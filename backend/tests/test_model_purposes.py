@@ -32,12 +32,13 @@ def test_shared_provider_has_independent_defaults_and_conflict_protection(client
     response = choose(client, "chat", profiles["gpt-4.1"]["id"])
     assert response.status_code == 200
     result = response.json()
-    assert result["purpose_defaults"] == {"chat": profiles["gpt-4.1"]["id"], "image": profiles["gpt-image-2"]["id"], "vision": None}
+    assert result["purpose_defaults"] == {"chat": profiles["gpt-4.1"]["id"], "image": profiles["gpt-image-2"]["id"], "vision": None, "video": None}
     assert result["default_profile_id"] == profiles["gpt-4.1"]["id"]
     assert "synthetic-key" not in response.text
     assert choose(client, "chat", profiles["sora-2"]["id"]).status_code == 400
     assert choose(client, "image", profiles["gpt-4.1"]["id"]).status_code == 400
-    assert choose(client, "video", profiles["sora-2"]["id"]).status_code == 400
+    assert choose(client, "video", profiles["gpt-4.1"]["id"]).status_code == 400
+    assert choose(client, "video", profiles["sora-2"]["id"]).status_code == 200
     assert all(item["connection_id"] == source["id"] for item in profiles.values())
 
 
@@ -64,7 +65,7 @@ def test_vision_default_is_independent_and_uses_image_input_capability(client):
     assert client.put(f"{path}/capabilities", json={"overrides": {"vision": "supported"}}).status_code == 200
     response = choose(client, "vision", vision["id"])
     assert response.status_code == 200, response.text
-    assert response.json()["purpose_defaults"] == {"chat": text["id"], "image": None, "vision": vision["id"]}
+    assert response.json()["purpose_defaults"] == {"chat": text["id"], "image": None, "vision": vision["id"], "video": None}
     assert response.json()["default_profile_id"] == text["id"]
     profile = next(item for item in response.json()["profiles"] if item["id"] == vision["id"])
     assert client.patch(path, json={"expected_revision": profile["revision"], "context_limit": 8000}).status_code == 400
@@ -115,7 +116,9 @@ def test_output_detection_and_adapter_support_are_separate(name, types):
     profile = {"model_name": name, "capabilities": {}}
     source = {"protocol": "auto", "effective_base_url": "https://shared.example.test/v1"}
     assert model_output_types(profile, source)[0] == types
-    assert "video" not in supported_purposes(profile, source)
+    if name == "sora-2":
+        assert "video" in supported_purposes(profile, source)
+        assert "video" not in supported_purposes(profile, {"protocol": "anthropic"})
     if name == "gpt-4.1":
         profile["capabilities"] = {"vision": "supported"}
         assert model_output_types(profile, source)[0] == ["chat"]

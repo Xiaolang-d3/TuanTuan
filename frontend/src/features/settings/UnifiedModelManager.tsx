@@ -26,10 +26,11 @@ type Row = { connection: ModelConnection; name: string; profile?: ModelProfile; 
 const defaultPurposes = {
   chat: { title: "主模型", actionName: "文本对话模型", description: "用于日常对话和工作任务", icon: MessageCircle, badge: "文本默认", empty: "没有可用的文本模型" },
   vision: { title: "图像理解", actionName: "图像理解模型", description: "用于聊天中的「模型看图」", icon: Eye, badge: "图像理解默认", empty: "没有可用的图像理解模型" },
-  image: { title: "图片生成", actionName: "图片生成模型", description: "用于生成和编辑图片", icon: Image, badge: "图片默认", empty: "没有可用的图片模型" }
+  image: { title: "图片生成", actionName: "图片生成模型", description: "用于生成和编辑图片", icon: Image, badge: "图片默认", empty: "没有可用的图片模型" },
+  video: { title: "视频生成", actionName: "视频生成模型", description: "用于生成文生视频与图生视频", icon: Video, badge: "视频默认", empty: "没有可用的视频模型" }
 } as const;
 type DefaultPurpose = keyof typeof defaultPurposes;
-const purposeOrder = ["chat", "vision", "image"] as const;
+const purposeOrder = ["chat", "vision", "image", "video"] as const;
 const pickerPageSize = 8;
 const narrowModelSettings = "(max-width: 600px)";
 const categories = [{ id: "all", label: "全部" }, { id: "chat", label: "文本" }, { id: "image", label: "图片" }, { id: "video", label: "视频" }, { id: "unknown", label: "待确认" }];
@@ -324,7 +325,7 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
         const usable = profile?.enabled && connection && connectionAvailable(connection) && (profile.supported_purposes?.includes(purpose) ?? true);
         const purposeInfo = defaultPurposes[purpose];
         const PurposeIcon = purposeInfo.icon;
-        const purposeReady = ready && (purpose !== "vision" || defaults?.vision !== undefined);
+        const purposeReady = ready && (purpose !== "vision" || defaults?.vision !== undefined) && (purpose !== "video" || defaults?.video !== undefined);
         const expanded = pickerPurpose === purpose;
         return <div className="unified-default-item" key={purpose}>
           <div className="unified-default-summary">
@@ -347,10 +348,6 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
           {expanded && <DefaultModelPicker id={`${pickerId}-${purpose}`} purpose={purpose} currentId={defaults?.[purpose]} catalog={catalog} locked={locked || loading || !purposeReady} error={pickerError} focusSearch={focusPickerSearch.current} onCancel={closePicker} onSave={row => useModel(row, purpose, true)} onConnect={addService} onManage={() => { resetFilters(); setCategory(purpose === "vision" ? "chat" : purpose); setServiceId(null); setAdvancedMode(true); changeTab("models"); }} />}
         </div>;
       })}
-      <div className="unified-default-item unified-default-summary">
-        <Video size={18} aria-hidden="true" />
-        <div><h3>视频生成</h3><strong>暂未接入</strong><small>接入视频生成服务后可设置默认模型。</small></div>
-      </div>
     </section> : null}
     {tab === "models" && hasServices && (
       <section className="unified-directory" aria-label="全部模型">
@@ -576,10 +573,10 @@ function ManagedModelActions({ row, defaults, locked, ready, onUse, onInspect, o
   const configured = connectionAvailable(row.connection);
   const enabled = Boolean(row.profile?.enabled);
   const isCurrent = (purpose: DefaultPurpose) => Boolean(row.profile && defaults?.[purpose] === row.profile.id);
-  const purposes = purposeOrder.filter(purpose => (purpose !== "vision" || defaults?.vision !== undefined) && purposeAvailable(row, purpose));
+  const purposes = purposeOrder.filter(purpose => (purpose !== "vision" || defaults?.vision !== undefined) && (purpose !== "video" || defaults?.video !== undefined) && purposeAvailable(row, purpose));
   const needsCapabilities = !row.types.length;
   const subscription = isSubscriptionConnection(row.connection);
-  const explanation = !configured && subscription ? "请在基础配置中管理 ChatGPT 订阅登录。" : !row.connection.enabled ? "服务已停用，请编辑服务后启用。" : !configured ? "请先编辑服务，配置可用密钥。" : needsCapabilities ? "输出能力待确认，确认后才能选择默认用途。" : !purposes.length && !row.types.includes("video") ? "已识别输出类型，但当前接口尚未接入此用途；确认能力不会新增接口。" : "";
+  const explanation = !configured && subscription ? "请在基础配置中管理 ChatGPT 订阅登录。" : !row.connection.enabled ? "服务已停用，请编辑服务后启用。" : !configured ? "请先编辑服务，配置可用密钥。" : needsCapabilities ? "输出能力待确认，确认后才能选择默认用途。" : !purposes.length ? "已识别输出类型，但当前接口尚未接入此用途；确认能力不会新增接口。" : "";
 
   return <div className="unified-managed-model" role="group" aria-label={`${modelDisplayName(row)}的详情`}>
     <div className="unified-row-meta">
@@ -587,7 +584,7 @@ function ManagedModelActions({ row, defaults, locked, ready, onUse, onInspect, o
       <span className="unified-type">{enabled ? "已启用" : "未启用"}</span>
       {purposes.filter(isCurrent).map(purpose => <span className="unified-type" key={purpose}>{defaultPurposes[purpose].badge}</span>)}
     </div>
-    {explanation ? <small>{explanation}</small> : row.types.includes("video") ? <small>视频暂未接入</small> : null}
+    {explanation ? <small>{explanation}</small> : null}
     <small>{row.profile?.output_types_source === "configured" ? "手动配置" : row.entry?.output_types_source === "provider" ? "服务声明" : row.types.length ? "自动识别" : "能力待确认"}</small>
     <div className="unified-actions unified-model-actions">
       {!configured && !subscription && <button type="button" disabled={locked || connectionEditorOpen} onClick={onEditConnection}>编辑服务</button>}
@@ -600,7 +597,7 @@ function ManagedModelActions({ row, defaults, locked, ready, onUse, onInspect, o
 }
 
 /** Conservative affordances before ensure returns the authoritative saved purposes. */
-function discoveredPurposeAvailable(row: Row, purpose: "chat" | "image") {
+function discoveredPurposeAvailable(row: Row, purpose: "chat" | "image" | "video") {
   if (!row.types.includes(purpose)) return false;
   const configured = row.connection.model_protocol;
   const base = row.connection.model_base_url.toLowerCase();
@@ -609,6 +606,9 @@ function discoveredPurposeAvailable(row: Row, purpose: "chat" | "image") {
   const nativeAuto = configured === "auto" && /anthropic\.com|generativelanguage\.googleapis\.com|ollama|:11434/.test(base);
   const trustedImageOnly = row.entry?.output_types_source === "provider" || row.profile?.capabilities?.image_generation === "supported" && row.profile.capabilities.chat === "unsupported";
   const imageAdapter = configured === "images" || compatible && name.startsWith("gpt-image-") || compatible && !nativeAuto && trustedImageOnly && row.types.length === 1 && row.types[0] === "image";
+  if (purpose === "video") {
+    return ["auto", "openai", "responses", "gemini"].includes(configured) && !(configured === "auto" && /anthropic\.com|ollama|:11434/.test(base));
+  }
   if (purpose === "chat") return !imageAdapter;
   return imageAdapter || !nativeAuto && ["auto", "responses"].includes(configured) && /^grok-4\.7(?:[-.]|$)/.test(name);
 }
