@@ -371,6 +371,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
     const onHashChange = () => {
       const nextToken = readInitialResetToken();
       if (!nextToken) return;
+      closeEmailOtpModal(false);
       setResetToken(nextToken);
       setResetMode("token");
       setResetCodeSent(false);
@@ -407,6 +408,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
 
   useEffect(() => {
     if (!showingPublicPage) return;
+    closeEmailOtpModal(false);
     submitController.current?.abort();
     submitController.current = null;
     setBusy(false);
@@ -425,6 +427,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   }, [showingPublicPage]);
 
   useEffect(() => {
+    closeEmailOtpModal(false);
     setBusy(false);
     setUseEmailCode(false);
     setCodeRequested(false);
@@ -1686,6 +1689,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
           aria-modal="true"
           aria-labelledby="auth-captcha-title"
           aria-describedby="auth-captcha-description"
+          onKeyDown={trapEmailOtpModalFocus}
         >
           <form className="auth-captcha-dialog" onSubmit={submitCaptchaModal} noValidate>
             <header className="auth-captcha-header">
@@ -1776,6 +1780,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
           aria-modal="true"
           aria-labelledby="auth-otp-modal-title"
           aria-describedby="auth-otp-modal-description"
+          onKeyDown={trapEmailOtpModalFocus}
         >
           <form ref={otpModalFormRef} className="auth-captcha-dialog" onSubmit={(event) => void submit(event)} noValidate aria-busy={busy}>
             <header className="auth-captcha-header">
@@ -1888,6 +1893,30 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
       ) : null}
     </AuthGateShell>
   );
+}
+
+function trapEmailOtpModalFocus(event: KeyboardEvent<HTMLDivElement>) {
+  if (event.key !== "Tab") return;
+  const focusable = Array.from(
+    event.currentTarget.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((item) => item.tabIndex !== -1);
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  const active = document.activeElement;
+  if (event.shiftKey) {
+    if (active === first || !event.currentTarget.contains(active)) {
+      event.preventDefault();
+      last.focus();
+    }
+    return;
+  }
+  if (active === last || !event.currentTarget.contains(active)) {
+    event.preventDefault();
+    first.focus();
+  }
 }
 
 function isAuthFormTarget(target: EventTarget | null) {

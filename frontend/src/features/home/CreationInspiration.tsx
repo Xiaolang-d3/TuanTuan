@@ -61,10 +61,11 @@ type CreationInspirationProps = {
   onChoose: (prompt: string, title: string, onUsed: () => void, image: boolean) => void;
   onQuickSend?: (prompt: string, image: boolean) => void;
   quickSendDisabled?: boolean;
+  isQuickSendDisabled?: (image: boolean) => boolean;
 };
 
 /** 首页探索创作灵感区：支持按能力分类筛选、个人自定义模板、折叠收纳、填入草稿或一键直发。 */
-export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onChoose, onQuickSend, quickSendDisabled }: CreationInspirationProps) {
+export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onChoose, onQuickSend, quickSendDisabled, isQuickSendDisabled }: CreationInspirationProps) {
   const [category, setCategory] = useState<Category>("为你推荐");
   const [collapsed, setCollapsed] = useState(() => {
     const key = inspirationStorageKey(accountKey);
@@ -296,7 +297,7 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
           <button type="button" className="is-primary" disabled={!customPrompt.trim()} onClick={() => useItem(preview, customPrompt)}>
             <ArrowUpLeft size={16} />填入草稿
           </button>
-          {onQuickSend && <button type="button" disabled={quickSendDisabled || !customPrompt.trim()} onClick={() => useItem(preview, customPrompt, true)}>
+          {onQuickSend && <button type="button" disabled={(isQuickSendDisabled ? isQuickSendDisabled(!!preview.image) : Boolean(quickSendDisabled)) || !customPrompt.trim()} onClick={() => useItem(preview, customPrompt, true)}>
             <SendHorizontal size={15} />直接发送
           </button>}
         </div>}
@@ -476,7 +477,7 @@ export function CreationInspiration({ accountKey, hasDraft, getCurrentDraft, onC
                     <DropdownMenu.Item nativeButton render={<button type="button" />} onClick={() => saveCustomTemplate()}>
                       <BookmarkPlus size={16} />另存模板
                     </DropdownMenu.Item>
-                    {onQuickSend && <DropdownMenu.Item nativeButton render={<button type="button" />} disabled={quickSendDisabled || !customPrompt.trim()} onClick={() => useItem(preview, customPrompt, true)}>
+                    {onQuickSend && <DropdownMenu.Item nativeButton render={<button type="button" />} disabled={(isQuickSendDisabled ? isQuickSendDisabled(!!preview.image) : Boolean(quickSendDisabled)) || !customPrompt.trim()} onClick={() => useItem(preview, customPrompt, true)}>
                       <SendHorizontal size={16} />直接发送
                     </DropdownMenu.Item>}
                   </DropdownMenuContent>

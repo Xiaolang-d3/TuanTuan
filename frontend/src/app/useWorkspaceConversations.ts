@@ -54,8 +54,9 @@ export function useWorkspaceConversations({ appRoute, navigateRoute, userEmail, 
     });
   }, [composerDrafts, userEmail]);
   const removeConversation = useCallback(async (conversation: Conversation) => {
-    await conversationState.removeConversation(conversation);
-    if (composerDrafts.delete(conversation.id)) persistComposerDrafts();
+    const removed = await conversationState.removeConversation(conversation);
+    if (removed && composerDrafts.delete(conversation.id)) persistComposerDrafts();
+    return removed;
   }, [composerDrafts, conversationState.removeConversation, persistComposerDrafts]);
   const [pinnedConversationIds, setPinnedConversationIds] = useState<number[]>(() => readIdList(preferenceKey("tuantuan-pinned-conversations", userEmail)));
   useEffect(() => {

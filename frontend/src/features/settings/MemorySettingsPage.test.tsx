@@ -305,4 +305,24 @@ describe("MemorySettingsPage", () => {
     await screen.findByRole("alert");
     expect(screen.getByRole("alert")).toHaveTextContent("服务不可用");
   });
+
+  it("treats timezone-less SQLite UTC timestamps as UTC", async () => {
+    const sqliteTimestamp = "2026-10-08 03:05:00";
+    const expected = new Date("2026-10-08T03:05:00Z").toLocaleString("zh-CN", {
+      month: "numeric",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit"
+    });
+    const api = createApi({
+      overview: {
+        enabled: true,
+        items: [{ id: 9, kind: "fact", summary: "UTC 测试记忆", source_conversation_id: null, created_at: sqliteTimestamp, updated_at: sqliteTimestamp }],
+        rules: []
+      },
+      settings: agentSettings
+    });
+    render(<MemorySettingsPage fetchJson={api.fetchJson} />);
+    expect(await screen.findByText(`更新于 ${expected}`)).toBeInTheDocument();
+  });
 });

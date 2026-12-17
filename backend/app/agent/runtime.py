@@ -2285,7 +2285,10 @@ class AgentRuntime:
         *, web_sources: dict[str, str], light_web_answer: bool, streamed_text: str,
     ) -> AgentRunResult | None:
         """验收正文并整理交付结果。需要再次请求模型时返回 None。"""
-        review = await self._review_draft(ctx, round_number, response)
+        review = await self._review_draft(
+            ctx, round_number, response,
+            web_sources=web_sources, light_web_answer=light_web_answer,
+        )
         if isinstance(review, AgentRunResult):
             return review
         if review:
@@ -2786,6 +2789,7 @@ class AgentRuntime:
 
     async def _review_draft(
         self, ctx: RunContext, round_number: int, response: ModelResponse,
+        *, web_sources: dict[str, str] | None = None, light_web_answer: bool = False,
     ) -> AgentRunResult | bool:
         """返回终止结果、是否进入修正轮次，或继续交付当前草稿。"""
         if not ctx.expects_draft or ctx.citation_draft:
@@ -2851,11 +2855,17 @@ class AgentRuntime:
         if not verdict.complete:
             if ctx.delivery_retry_used or review_error:
                 content = "本轮尚未交付符合要求的草稿：" + (verdict.reason or "没有实际成果")
-                if review_error and response.content.strip():
-                    content += "\n\n以下为尚未通过交付检查的草稿：\n\n" + response.content.strip()
+                draft_text = response.content.strip()
+                if review_error and draft_text:
+                    if light_web_answer:
+                        draft_text = render_light_web_answer(draft_text, web_sources or {})
+                    elif web_sources:
+                        draft_text = render_web_references(normalize_web_citations(draft_text, web_sources), web_sources)
+                    content += "\n\n以下为尚未通过交付检查的草稿：\n\n" + draft_text
                 await self._publish(event_callback, AgentStreamEvent(type="text_reset"))
                 await self._publish(event_callback, AgentStreamEvent(type="text_delta", delta=content))
                 return AgentRunResult(content=content, provider=self._model_provider,
+                    model_selection=self._current_model_selection(),
                     platform=ctx.platform, rounds=round_number, status="failed",
                     error=ToolError(code="delivery_requirements_unmet", message=event.message),
                     events=events, plan=ctx.plan)

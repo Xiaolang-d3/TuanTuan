@@ -34,7 +34,7 @@ import { AppIdentityMenu } from "../components/AppIdentityMenu";
 import { AppTopBar } from "../components/AppTopBar";
 import { ActionButton } from "../components/ui/ActionButton";
 import { Dialog, DialogContent, DialogClose } from "../components/ui/Dialog";
-import type { AttachmentConfig, ChatAttachment, ContextPreview } from "../features/chat/types";
+import type { AttachmentConfig, ChatAttachment, ContextPreview, WebSearchOptions } from "../features/chat/types";
 import type { ArtifactManifest } from "../features/chat/result-types";
 import { StoredCreationEntry } from "../features/home/CreationEntry";
 import { ComposerModelPicker } from "../features/chat/ComposerModelPicker";
@@ -308,10 +308,18 @@ export function App({
     } catch { return []; }
   });
   const branching = useRef(false);
-  const branchSend = useRef<{ id: number; content: string } | null>(null);
+  const branchSend = useRef<{ id: number; content: string; webSearchOptions?: WebSearchOptions } | null>(null);
   async function branch(before?: number, draft?: string, regenerate = false) {
     if (!currentConversationId || chatBusy || branching.current) return;
     const original = chatMessages.find(message => message.id === before);
+    const sourceWebSearch = conversationWebSearch.options;
+    const hasCustomWebSearch = sourceWebSearch.enabled
+      || (sourceWebSearch.strategy !== undefined && sourceWebSearch.strategy !== "auto")
+      || sourceWebSearch.topic !== "auto"
+      || sourceWebSearch.source_preference !== "none"
+      || Boolean(sourceWebSearch.time_range)
+      || Boolean(sourceWebSearch.include_domains?.length)
+      || Boolean(sourceWebSearch.provider);
     branching.current = true;
     try {
       const restoreAttachments = regenerate && Boolean(original?.payload?.attachments?.length);
@@ -321,6 +329,7 @@ export function App({
       });
       setConversations(items => [target, ...items]);
       if (currentConversationIdRef.current !== currentConversationId) return;
+      if (hasCustomWebSearch) conversationWebSearch.setOptions(sourceWebSearch, target.id);
       if (regenerate && original) {
         const previous = versions.find(group => group.some(v => v.conversation === currentConversationId &&
           (v.question === before || v.question === null && original === chatMessages[0])));
@@ -328,7 +337,7 @@ export function App({
         const next = [...versions.filter(items => items !== previous), [...group, { conversation: target.id, question: null }]];
         setVersions(next);
         writeStorageItem(versionsKey, JSON.stringify(next));
-        if (!restoreAttachments) branchSend.current = { id: target.id, content: draft ?? original.content };
+        if (!restoreAttachments) branchSend.current = { id: target.id, content: draft ?? original.content, webSearchOptions: sourceWebSearch };
         if (restoreAttachments) {
           composerDrafts.set(target.id, draft ?? original.content);
           if (attachments?.length) setLibraryAttachments({ conversationId: target.id, attachments });
@@ -336,7 +345,7 @@ export function App({
         }
       }
       if (!regenerate && draft && before) composerDrafts.set(target.id, draft);
-      if (!regenerate && draft && !before) branchSend.current = { id: target.id, content: draft };
+      if (!regenerate && draft && !before) branchSend.current = { id: target.id, content: draft, webSearchOptions: sourceWebSearch };
       selectConversation(target.id);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "创建分支失败，原对话已保留");
@@ -610,7 +619,11 @@ export function App({
     if (branchSend.current?.id === conversationId) {
       const request = branchSend.current;
       branchSend.current = null;
-      void sendChatMessage(request.content, [], [], webSearchEnabled, undefined, undefined, conversationId, undefined, undefined, undefined, undefined, []);
+      const branchWebOptions = request.webSearchOptions ?? conversationWebSearch.options;
+      void sendChatMessage(
+        request.content, [], [], branchWebOptions.enabled, undefined, undefined, conversationId,
+        undefined, undefined, undefined, undefined, [], branchWebOptions
+      );
       return;
     }
     const claimAutoSend = (sent: boolean) => {
@@ -965,6 +978,7 @@ export function App({
                 />}
                 modelIssue={conversationModels.modelProfileUnavailable ? "所选模型不可用，请切换模型后发送。"
                   : conversationModels.modelSelectionFeedback?.kind === "error" ? conversationModels.modelSelectionFeedback.text : undefined}
+                chatModelBlocked={conversationModels.modelProfileUnavailable}
                 onOpenVideo={() => navigateRoute({ section: "video" })}
                 onOpenSkills={() => navigateRoute({ section: "skills" })}
                 onOpenWorks={() => navigateRoute({ section: "works" })}

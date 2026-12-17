@@ -36,6 +36,7 @@ type CreationEntryProps = ImageModeProps & {
   skillPicker?: ReactNode;
   modelPicker?: ReactNode;
   modelIssue?: string;
+  chatModelBlocked?: boolean;
   onOpenVideo: () => void;
   onOpenSkills: () => void;
   onOpenWorks?: () => void;
@@ -57,7 +58,7 @@ export function StoredCreationEntry({ draftStore, ...props }: Omit<CreationEntry
 export function CreationEntry({
   accountKey, draft, files, onFiles, onDraft, onDraftCommit, onOpen, onOpenVideo, onOpenSkills, onOpenWorks, onOpenLibrary, voiceInput, ready, busy,
   webSearchEnabled, webSearchAvailable, webSearchStrategy, onWebSearchChange,
-  skillPicker, modelPicker, modelIssue, selectedSkillId, onSelectSkill, imageOptions,
+  skillPicker, modelPicker, modelIssue, chatModelBlocked = false, selectedSkillId, onSelectSkill, imageOptions,
 }: CreationEntryProps) {
   const imageMode = useImageMode({ selectedSkillId, imageOptions });
   const draftInput = useRef<HTMLTextAreaElement>(null);
@@ -183,17 +184,23 @@ export function CreationEntry({
   }, [accountKey, finishingVoice, getCurrentDraft, applyTemplate]);
   const quickSend = useCallback((prompt: string, image: boolean) => {
     if (controlsDisabled) return;
+    if (image && imageMode.blocked) return;
+    if (!image && chatModelBlocked) return;
     cancelListening();
     setPendingTemplate(null);
     if (image || selectedSkillId === "imagegen") return onOpen(prompt, image ? "imagegen" : null);
     onOpen(prompt);
-  }, [controlsDisabled, cancelListening, onOpen, selectedSkillId]);
+  }, [controlsDisabled, imageMode.blocked, chatModelBlocked, cancelListening, onOpen, selectedSkillId]);
+  const isQuickSendDisabled = useCallback(
+    (image: boolean) => controlsDisabled || (image ? imageMode.blocked : chatModelBlocked),
+    [controlsDisabled, imageMode.blocked, chatModelBlocked],
+  );
   const removeFile = useCallback((file: File) => {
     setFileIssue("");
     onFiles(files.filter(item => item !== file));
   }, [files, onFiles]);
   const filesHeader = useMemo(() => <HomeDraftAttachments files={files} disabled={controlsDisabled} onRemove={removeFile} />, [files, controlsDisabled, removeFile]);
-  const inspiration = useMemo(() => <CreationInspiration key={accountKey} accountKey={accountKey} hasDraft={hasDraft} getCurrentDraft={getCurrentDraft} onChoose={useInspiration} onQuickSend={quickSend} quickSendDisabled={controlsDisabled} />, [accountKey, hasDraft, getCurrentDraft, useInspiration, quickSend, controlsDisabled]);
+  const inspiration = useMemo(() => <CreationInspiration key={accountKey} accountKey={accountKey} hasDraft={hasDraft} getCurrentDraft={getCurrentDraft} onChoose={useInspiration} onQuickSend={quickSend} quickSendDisabled={controlsDisabled} isQuickSendDisabled={isQuickSendDisabled} />, [accountKey, hasDraft, getCurrentDraft, useInspiration, quickSend, controlsDisabled, isQuickSendDisabled]);
   const webSearch = useMemo(() => ({
     enabled: webSearchEnabled, available: webSearchAvailable, disabled: controlsDisabled,
     title: webSearchAvailable ? "允许新对话按需联网搜索" : "联网搜索服务未启用",

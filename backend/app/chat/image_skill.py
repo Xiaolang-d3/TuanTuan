@@ -47,6 +47,21 @@ _REVIEW = re.compile(
 )
 
 
+def _strip_review_clause(text: str, masked: str, match: re.Match[str]) -> str:
+    """仅剥离独立的检查指令子句，保留其前后的画面与风格要求。"""
+    matched = match.group(0)
+    if matched and matched[-1] in "，,。；;！!?？\n":
+        clause_end = match.end()
+    else:
+        tail_sep = re.search(r"[，,。；;！!?？\n]", masked[match.end():])
+        clause_end = match.end() + (tail_sep.end() if tail_sep else len(masked) - match.end())
+    before = text[:match.start()].rstrip(" ，,。；;！!\n")
+    after = text[clause_end:].lstrip(" ，,。；;！!\n")
+    if before and after:
+        return f"{before}，{after}"
+    return before or after
+
+
 def prepare_image_skill(conversation_id: int, text: str, attachments: list[dict]) -> tuple[dict | None, str]:
     """解析显式技能下的操作及其授权来源图片；缺少条件时返回需要用户补充的说明。"""
     text = text.strip()
@@ -65,13 +80,15 @@ def prepare_image_skill(conversation_id: int, text: str, attachments: list[dict]
         return {"mode": "review", "source": source, "requirements": text}, ""
     # 检查要求不写入绘图提示词，也不让上一次的检查指令随续图自动执行。
     if check:
-        text = text[:check.start()].strip()
+        text = _strip_review_clause(text, masked, check)
         if not text:
             return None, "请先说明要生成或修改的画面。"
     if repeat:
-        previous = _REVIEW.search(masked[len(IMAGE_REPEAT_PREFIX):-len(IMAGE_REPEAT_SUFFIX)])
+        inner = text[len(IMAGE_REPEAT_PREFIX):-len(IMAGE_REPEAT_SUFFIX)]
+        inner_masked = masked[len(IMAGE_REPEAT_PREFIX):-len(IMAGE_REPEAT_SUFFIX)]
+        previous = _REVIEW.search(inner_masked)
         if previous:
-            text = text[:len(IMAGE_REPEAT_PREFIX) + previous.start()] + IMAGE_REPEAT_SUFFIX
+            text = IMAGE_REPEAT_PREFIX + _strip_review_clause(inner, inner_masked, previous) + IMAGE_REPEAT_SUFFIX
     reference_text = _REFERENCE_PREFIX.sub("", text, count=1)
     has_reference_clause = reference_text != text
     followup = previous_image_operation(text)

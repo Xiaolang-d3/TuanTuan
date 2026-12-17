@@ -7,7 +7,7 @@ import os
 import sqlite3
 from pathlib import Path
 from typing import Any
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from .admin import require_admin
 from ..workspace import ensure_workspace, list_user_ids, use_workspace
 from ..database_lifecycle import database_status, initialize_or_report, rebuild_database_v2
@@ -57,8 +57,13 @@ def public_announcement() -> dict[str, Any]:
 
 
 @router.get("/system/database-status")
-def get_database_status() -> dict[str, Any]:
-    return database_status()
+def get_database_status(request: Request) -> dict[str, Any]:
+    """返回数据库就绪状态；仅向管理员返回服务端数据库绝对路径。"""
+    status = database_status()
+    user = getattr(request.state, "user", None)
+    if not user or user.get("role") != "admin":
+        status.pop("database_path", None)
+    return status
 
 
 @router.post("/system/database-rebuild")
