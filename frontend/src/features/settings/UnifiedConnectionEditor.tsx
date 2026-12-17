@@ -7,7 +7,7 @@ type Props = {
   onCancel: () => void; onSave: (body: Record<string, unknown>) => Promise<boolean>;
   onTest?: (body: { model_base_url: string; model_protocol: ModelProtocol; api_key: string }) => Promise<void>;
 };
-const address = (value: string) => value.trim().replace(/\/+$/, "");
+const address = (value?: string | null) => (value ?? "").trim().replace(/\/+$/, "");
 export function UnifiedConnectionEditor({ connection, currentConnection, connections = [], busy, secretWritable, onCancel, onSave, onTest }: Props) {
   const [baseUrl, setBaseUrl] = useState(connection?.model_base_url ?? "");
   const [apiKey, setApiKey] = useState("");
@@ -28,7 +28,9 @@ export function UnifiedConnectionEditor({ connection, currentConnection, connect
   const dirty = Boolean(apiKey || baseUrl !== (connection?.model_base_url ?? "") || name !== (connection?.name ?? "") || protocol !== (connection?.model_protocol ?? "auto"));
   const outdated = Boolean(connection && currentConnection?.revision !== connection.revision);
   const locked = busy || saving || testing || outdated;
-  const duplicates = !connection && baseUrl.trim() ? connections.filter(item => address(item.model_base_url) === address(baseUrl)) : [];
+  const duplicates = !connection && baseUrl.trim()
+    ? connections.filter(item => item.scope !== "platform" && address(item.model_base_url) !== "" && address(item.model_base_url) === address(baseUrl))
+    : [];
   function cancel() { if (dirty) setDiscard(true); else onCancel(); }
   function validationError(field: "baseUrl" | "apiKey", message: string) {
     setError(message);

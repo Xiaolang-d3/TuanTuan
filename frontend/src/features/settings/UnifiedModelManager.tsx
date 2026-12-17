@@ -36,7 +36,7 @@ const narrowModelSettings = "(max-width: 600px)";
 const categories = [{ id: "all", label: "全部" }, { id: "chat", label: "文本" }, { id: "image", label: "图片" }, { id: "video", label: "视频" }, { id: "unknown", label: "待确认" }];
 const modelKey = (row: Row) => JSON.stringify([row.connection.id, row.name]);
 const modelDisplayName = (row: Row) => row.entry?.display_name || row.name;
-const normalizedAddress = (value: string) => value.trim().replace(/\/+$/, "");
+const normalizedAddress = (value?: string | null) => (value ?? "").trim().replace(/\/+$/, "");
 type ModelServiceOption = { id: string | null; label: string };
 const allServices: ModelServiceOption = { id: null, label: "全部服务" };
 
@@ -101,7 +101,7 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
   }, [owner]);
   useEffect(() => {
     if (!pendingConnection || pendingConnection.owner !== owner) return;
-    const added = catalog.connections.filter(item => pendingConnection.id ? item.id === pendingConnection.id && item.revision !== pendingConnection.revision : !pendingConnection.ids.includes(item.id) && normalizedAddress(item.model_base_url) === pendingConnection.address);
+    const added = catalog.connections.filter(item => pendingConnection.id ? item.id === pendingConnection.id && item.revision !== pendingConnection.revision : item.scope !== "platform" && !pendingConnection.ids.includes(item.id) && normalizedAddress(item.model_base_url) === pendingConnection.address);
     if (added.length !== 1) return;
     setServiceId(added[0].id); setPendingConnection(null);
     void discovery.discover(true, added[0].id);
@@ -600,7 +600,7 @@ function ManagedModelActions({ row, defaults, locked, ready, onUse, onInspect, o
 function discoveredPurposeAvailable(row: Row, purpose: "chat" | "image" | "video") {
   if (!row.types.includes(purpose)) return false;
   const configured = row.connection.model_protocol;
-  const base = row.connection.model_base_url.toLowerCase();
+  const base = (row.connection.model_base_url ?? "").toLowerCase();
   const name = row.name.trim().toLowerCase();
   const compatible = ["auto", "openai", "images", "responses"].includes(configured);
   const nativeAuto = configured === "auto" && /anthropic\.com|generativelanguage\.googleapis\.com|ollama|:11434/.test(base);
