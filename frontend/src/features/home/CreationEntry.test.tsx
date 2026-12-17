@@ -729,3 +729,29 @@ it("灵感区独立挂载及亚像素/无效样式下高度测量不崩溃且列
   act(() => { window.dispatchEvent(new Event("resize")); });
   expect(within(screen.getByRole("region", { name: "探索创作灵感" })).getAllByRole("article")).toHaveLength(12);
 });
+
+it("模型不可用时禁用灵感弹窗直接发送（含画图模型不可用与文生图选中下非图片模板）", async () => {
+  const options = props();
+  const imageOptions = vi.fn().mockResolvedValue({ models: [], default_profile_id: null });
+  render(<CreationEntry {...options} selectedSkillId="imagegen" chatModelBlocked imageOptions={imageOptions} />);
+
+  // 等待图片模型不可用状态就绪后，预览图片作品菜单中的“直接发送”应被禁用。
+  expect(await screen.findByRole("link", { name: "模型设置" })).toHaveAttribute("href", "#/settings/model");
+  fireEvent.click(screen.getAllByRole("button", { name: /^预览提示词：/ })[0]);
+  const artDialog = screen.getByRole("dialog");
+  fireEvent.click(within(artDialog).getByRole("button", { name: "更多操作" }));
+  const artQuickSend = screen.getByRole("menuitem", { name: "直接发送" });
+  expect(artQuickSend).toHaveAttribute("aria-disabled", "true");
+  fireEvent.click(artQuickSend);
+  expect(options.onOpen).not.toHaveBeenCalled();
+  fireEvent.click(within(artDialog).getByRole("button", { name: "关闭预览" }));
+
+  // 切换到非图片实用模板并保留对话模型不可用，非图片“直接发送”同样应被禁用且不触发发送。
+  fireEvent.click(screen.getByRole("button", { name: "实用模板" }));
+  fireEvent.click(screen.getAllByRole("button", { name: /^预览提示词：/ })[0]);
+  const tplDialog = screen.getByRole("dialog");
+  const tplQuickSend = within(tplDialog).getByRole("button", { name: "直接发送" });
+  expect(tplQuickSend).toBeDisabled();
+  fireEvent.click(tplQuickSend);
+  expect(options.onOpen).not.toHaveBeenCalled();
+});

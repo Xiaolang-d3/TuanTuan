@@ -177,6 +177,7 @@ class LibraryKnowledgeIn(BaseModel):
     source_id: int | None = Field(default=None, ge=1)
     excerpt: str = Field(default="", max_length=5_000)
     locator: str = Field(default="", max_length=500)
+    restore_existing: bool = False
 
 
 class LibraryKnowledgeUpdateIn(BaseModel):

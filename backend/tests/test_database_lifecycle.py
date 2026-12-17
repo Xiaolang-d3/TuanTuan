@@ -197,3 +197,34 @@ def test_startup_and_recovery_endpoints_survive_broken_workspace_db(tmp_path, mo
     finally:
         db_module.invalidate_db_cache()
         invalidate_workspace_cache()
+
+
+def test_database_status_hides_path_from_non_admin(tmp_path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.workspace import invalidate_workspace_cache
+
+    monkeypatch.setattr(db_module, "DB_PATH", tmp_path / "tuantuan.db")
+    monkeypatch.setattr(db_module, "LEGACY_DB_PATH", tmp_path / "bosscopilot.db")
+    db_module.invalidate_db_cache()
+    invalidate_workspace_cache()
+    try:
+        client = TestClient(app)
+        admin_res = client.post("/auth/bootstrap", json={"email": "admin@example.com", "password": "a-long-test-password"})
+        assert admin_res.status_code == 200, admin_res.text
+        user_res = client.post("/auth/register", json={"email": "member@example.com", "password": "a-long-test-password"})
+        assert user_res.status_code == 200, user_res.text
+
+        anon_status = client.get("/system/database-status")
+        assert anon_status.status_code == 401
+
+        user_status = client.get("/system/database-status", headers={"Authorization": f"Bearer {user_res.json()['access_token']}"})
+        assert user_status.status_code == 200
+        assert "database_path" not in user_status.json()
+
+        admin_status = client.get("/system/database-status", headers={"Authorization": f"Bearer {admin_res.json()['access_token']}"})
+        assert admin_status.status_code == 200
+        assert "database_path" in admin_status.json()
+    finally:
+        db_module.invalidate_db_cache()
+        invalidate_workspace_cache()

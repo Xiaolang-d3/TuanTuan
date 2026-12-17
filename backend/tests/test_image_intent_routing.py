@@ -608,3 +608,22 @@ def test_review_only_never_submits_a_generation(delivery, monkeypatch):
     monkeypatch.setattr(image_skill, "chat_edit_source", lambda *_: (None, ""))
     request, notice = prepare_image_skill(1, text, [])
     assert request is None and notice
+
+
+def test_mid_prompt_review_clause_keeps_trailing_style_and_aspect():
+    request, notice = prepare_image_skill(1, "请生成海报，顺便检查一下构图，要求 3:4 赛博朋克风格", [])
+    assert not notice and request and request["mode"] == "generate"
+    assert "3:4" in request["prompt"]
+    assert "赛博朋克风格" in request["prompt"]
+    assert "检查" not in request["prompt"]
+
+    repeated = (
+        image_assets.IMAGE_REPEAT_PREFIX
+        + "画一张海报，顺便核对文字，竖版 9:16 电影感"
+        + image_assets.IMAGE_REPEAT_SUFFIX
+    )
+    repeat_req, repeat_notice = prepare_image_skill(1, repeated, [])
+    assert not repeat_notice and repeat_req and repeat_req["mode"] == "generate"
+    assert "9:16" in repeat_req["prompt"]
+    assert "电影感" in repeat_req["prompt"]
+    assert "核对" not in repeat_req["prompt"]

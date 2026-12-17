@@ -1795,4 +1795,48 @@ describe("AuthGate upgrade flows", () => {
     expect(await screen.findByText("QQ已绑定")).toBeInTheDocument();
     expect(calls).not.toContain("/auth/session/refresh");
   });
+
+  it("traps Tab focus in captcha dialog and closes modal on reset-password hash navigation", async () => {
+    const fetchMock = noCookieOnRestore(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/config") {
+        return Response.json({
+          enabled: true,
+          setup_required: false,
+          email_otp_available: true,
+          email_otp_captcha_required: true,
+          deployment_mode: "hosted",
+        });
+      }
+      if (path === "/auth/captcha") {
+        return Response.json({
+          captcha_id: "cap-trap",
+          image: `data:image/svg+xml;base64,${btoa("<svg>trap</svg>")}`,
+          expires_in: 180,
+        });
+      }
+      throw new Error(`Unexpected ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
+
+    fireEvent.click(await screen.findByRole("button", { name: "使用邮箱验证码登录" }));
+    fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "trap@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "获取验证码" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "请完成图形验证" });
+    const closeButton = within(dialog).getByRole("button", { name: "关闭图形验证" });
+    const confirmButton = within(dialog).getByRole("button", { name: "确认发送" });
+    confirmButton.focus();
+    fireEvent.keyDown(confirmButton, { key: "Tab" });
+    expect(document.activeElement).toBe(closeButton);
+    fireEvent.keyDown(closeButton, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(confirmButton);
+
+    act(() => {
+      window.location.hash = "#/reset-password?token=reset-tok";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "请完成图形验证" })).not.toBeInTheDocument());
+  });
 });
