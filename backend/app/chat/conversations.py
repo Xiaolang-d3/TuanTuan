@@ -225,13 +225,40 @@ def insert_conversation(conn, title: str, kernel: str, model_profile_id: str | N
     return conversation_id
 
 
-def create_conversation(title: str = "新对话", db_path: str | Path | None = None, *, kernel: str = DEFAULT_KERNEL) -> dict:
+def _validate_enabled_model_profile(model_profile_id: str, db_path: str | Path | None = None) -> None:
+    """校验指定模型档案及其所属连接均已启用，否则抛出 ValueError。"""
+    from ..agent.model_catalog import get_model_catalog
+
+    catalog = get_model_catalog(db_path)
+    enabled_connections = {item["id"] for item in catalog["connections"] if item["enabled"]}
+    if not any(
+        item["id"] == model_profile_id and item["enabled"] and item["connection_id"] in enabled_connections
+        for item in catalog["profiles"]
+    ):
+        raise ValueError("模型档案不存在或已停用")
+
+
+def create_conversation(
+    title: str = "新对话",
+    db_path: str | Path | None = None,
+    *,
+    kernel: str = DEFAULT_KERNEL,
+    model_profile_id: str | None = None,
+) -> dict:
+    """创建对话，可选绑定已启用的模型档案；DSH 内核要求绑定的档案为可用 DeepSeek 模型。"""
     normalized_kernel = normalize_kernel(kernel)
     if not is_valid_kernel(kernel):
         raise ValueError("内核类型无效")
+    if model_profile_id is not None:
+        _validate_enabled_model_profile(model_profile_id, db_path)
     with connect(db_path) as conn:
-        model_profile_id = _dsh_profile_id(conn) if normalized_kernel == KERNEL_DSH else None
-        conversation_id = insert_conversation(conn, title, normalized_kernel, model_profile_id)
+        resolved_profile_id = model_profile_id
+        if normalized_kernel == KERNEL_DSH:
+            if resolved_profile_id is not None and not _is_dsh_profile(conn, resolved_profile_id):
+                raise ValueError("DSH 内核需要选择已启用的 DeepSeek 模型档案")
+            if resolved_profile_id is None:
+                resolved_profile_id = _dsh_profile_id(conn)
+        conversation_id = insert_conversation(conn, title, normalized_kernel, resolved_profile_id)
         row = conn.execute(
             "SELECT * FROM conversations WHERE id = ?", (conversation_id,)
         ).fetchone()
@@ -386,12 +413,7 @@ def update_conversation(
         values.append(status)
     if model_profile_selected:
         if model_profile_id is not None:
-            from ..agent.model_catalog import get_model_catalog
-
-            catalog = get_model_catalog(db_path)
-            enabled_connections = {item["id"] for item in catalog["connections"] if item["enabled"]}
-            if not any(item["id"] == model_profile_id and item["enabled"] and item["connection_id"] in enabled_connections for item in catalog["profiles"]):
-                raise ValueError("模型档案不存在或已停用")
+            _validate_enabled_model_profile(model_profile_id, db_path)
         fields.append("model_profile_id = ?")
         values.append(model_profile_id)
     if kernel_selected:

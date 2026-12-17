@@ -100,6 +100,7 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
   const recovery = useRef<{ runId: string; partial?: ChatMessage; draft?: ChatRetryDraft; syncing?: boolean; acknowledge?: () => void } | null>(null);
   const refreshRevision = useRef(0);
   const foregroundSync = useRef<(() => void) | null>(null);
+  const attachingRef = useRef(new Set<number>());
   const runSeqsRef = useRef(new Map<string, number>());
   function recordRunSeq(runId: string, seq: number) {
     const prev = runSeqsRef.current.get(runId) ?? 0;
@@ -154,13 +155,16 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
     messages: ChatMessage[],
     partial?: ChatMessage,
   ) => {
-    if (store.getRun(conversationId)?.status === "running" || typeof globalThis.fetch !== "function") return;
-    const afterSeq = runSeqsRef.current.get(run.run_id) ?? 0;
+    if (store.getRun(conversationId)?.status === "running" || attachingRef.current.has(conversationId) || typeof globalThis.fetch !== "function") return;
+    attachingRef.current.add(conversationId);
+    const seededPartial = Boolean(partial?.content);
+    const afterSeq = seededPartial ? (runSeqsRef.current.get(run.run_id) ?? 0) : 0;
     const controller = new AbortController();
     const optimisticId = -(run.user_message_id ?? Date.now());
     const optimisticAssistantId = -Math.abs(run.user_message_id ?? Date.now()) - 1;
     const stream = createAssistantStream(optimisticAssistantId, partial?.created_at ?? messages.at(-1)?.created_at ?? new Date().toISOString());
     if (afterSeq > 0 && partial?.content) stream.text.publish(partial.content);
+    let preserveSeededText = afterSeq > 0 && seededPartial;
     const entry = createConversationRunEntry({
       conversationId,
       runId: run.run_id,
@@ -211,13 +215,22 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
         onEvent: (event) => {
           if (!acceptsStreamEvents()) return;
           const type = event.type;
+          if (type === "TEXT_MESSAGE_END") {
+            preserveSeededText = false;
+            return;
+          }
           if (type === "TEXT_MESSAGE_START") {
+            if (preserveSeededText) {
+              preserveSeededText = false;
+              return;
+            }
             entry.pendingText = "";
             if (!document.hidden) entry.flushPendingDeltas(true);
             stream.text.publish("");
             return;
           }
           if (type === "TEXT_MESSAGE_CONTENT" && typeof event.delta === "string") {
+            preserveSeededText = false;
             entry.pendingText += event.delta;
             entry.scheduleDeltaFlush(acceptsStreamEvents);
             return;
@@ -341,6 +354,7 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
     } catch {
       if (!opened) return;
     } finally {
+      attachingRef.current.delete(conversationId);
       if (opened && store.getRun(conversationId) === entry && !entry.terminalReceived && entry.status === "running") {
         entry.flushPendingDeltas(true);
         store.removeRun(conversationId, entry);
@@ -349,10 +363,12 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
           recovery.current = { runId: run.run_id, partial: resumedPartial };
           setTracking(run.run_id);
           setSendError("原任务仍在运行，正在同步状态。");
+        } else if (!isViewing()) {
+          messageCache.invalidate(conversationId);
         }
       }
     }
-  }, [accessToken, apiBase, currentConversationIdRef, store]);
+  }, [accessToken, apiBase, currentConversationIdRef, messageCache, store]);
 
   const refreshChat = useCallback(async (conversationId = currentConversationId, shouldApply?: () => boolean,
     live?: { runId: string; partial: ChatMessage; acknowledge: () => void; finish: () => void }) => {
@@ -373,12 +389,13 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
     }
     const readRun = () => fetchJson<{ run: DurableAgentRunSummary | null }>(`/agent/runs/current?conversation_id=${conversationId}`);
     const readMessages = async () => {
+      const cacheVersion = messageCache.version(conversationId);
       const page = normalizeMessagesPage(
         await fetchJson<ChatMessage[] | ChatMessagesPage>(
           `/chat/messages?conversation_id=${conversationId}&paged=1&limit=${CHAT_HISTORY_PAGE_SIZE}`
         )
       );
-      messageCache.set(conversationId, page);
+      messageCache.set(conversationId, page, cacheVersion);
       return page;
     };
     // 断流后先核对原任务。运行期间只读状态，避免反复下载整段历史。
@@ -416,10 +433,11 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
     if (pending && run?.user_message_id) pending.acknowledge?.();
     const stopped = run?.status === "cancelled" || run?.cancel_requested;
     const running = run && !stopped && (run.status === "running" || run.status === "queued");
-    if (pending && running) {
+    if (pending && running && run) {
       if (!live) {
         setTracking(pending.runId);
         setSendError("原任务仍在运行，正在同步状态。");
+        void attachLiveRunEvents(conversationId, run, [], pending.partial);
       }
       return;
     }
@@ -1014,6 +1032,7 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
       if (!isCurrentRun() || entry.terminalReceived) return;
       entry.flushPendingDeltas(true);
       store.removeRun(conversationId, entry);
+      messageCache.invalidate(conversationId);
       if (!isViewing()) return;
       const partial = stream.text.get().trim() ? optimisticAssistant : undefined;
       if (!partial) setChatMessages(current => current.filter(message => ![optimisticId, optimisticAssistantId].includes(message.id)));
@@ -1180,5 +1199,5 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
     store.abortAll();
   }, [store]);
   const retryCompact = (question: ChatMessage, assistantId: number) => retryAttachment(question, assistantId, true);
-  return { contextPreferences, contextOptions, onContextChange, retryCompact, chatMessages, setChatMessages, olderMessageCount: historyCursor.remainingCount, loadOlderMessages, loadAllOlderMessages, loadMessagesAround, prefetchConversation, chatBusy, setChatBusy: setManualBusy, conversationRunStatuses, modelUnavailable, setModelUnavailable, sendError, setSendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, setTaskCancelBusy, chatAttachmentBusy, setChatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, retryAttachment, stopChatGeneration, rewindChatToUserMessage, editChatMessage, regenerateChatMessage, deleteChatTurn, cancelCurrentTask };
+  return { contextPreferences, contextOptions, onContextChange, retryCompact, chatMessages, setChatMessages, olderMessageCount: historyCursor.remainingCount, loadOlderMessages, loadAllOlderMessages, loadMessagesAround, prefetchConversation, invalidateMessageCache: messageCache.invalidate, chatBusy, setChatBusy: setManualBusy, conversationRunStatuses, modelUnavailable, setModelUnavailable, sendError, setSendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, setTaskCancelBusy, chatAttachmentBusy, setChatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, retryAttachment, stopChatGeneration, rewindChatToUserMessage, editChatMessage, regenerateChatMessage, deleteChatTurn, cancelCurrentTask };
 }

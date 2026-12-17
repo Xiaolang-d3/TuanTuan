@@ -247,3 +247,32 @@ def test_fresh_workspace_has_no_seeded_connections_or_models(client, monkeypatch
     assert len(saved.json()['connections']) == 1
     assert saved.json()['profiles'] == []
     assert not saved.json()['default_profile_id']
+
+
+def test_create_conversation_validates_and_binds_model_profile(client, monkeypatch):
+    _catalog, _connection, profile = create(client, "home-model", "synthetic-home-key")
+    created = client.post("/conversations", json={
+        "title": "首页选模型",
+        "model_profile_id": profile["id"],
+    })
+    assert created.status_code == 200, created.text
+    assert created.json()["model_profile_id"] == profile["id"]
+
+    listed = client.get("/conversations").json()
+    matched = next(item for item in listed if item["id"] == created.json()["id"])
+    assert matched["model_profile_id"] == profile["id"]
+
+    missing = client.post("/conversations", json={"title": "不存在模型", "model_profile_id": "missing-profile"})
+    assert missing.status_code == 400 and "停用" in missing.json()["detail"]
+
+    monkeypatch.setattr("app.api.conversations.is_kernel_available", lambda _kernel: True)
+    dsh_mismatch = client.post("/conversations", json={
+        "title": "内核不匹配",
+        "kernel": "dsh",
+        "model_profile_id": profile["id"],
+    })
+    assert dsh_mismatch.status_code == 400 and "DeepSeek" in dsh_mismatch.json()["detail"]
+
+    client.patch(f"/agent/model-profiles/{profile['id']}", json={"enabled": False, "expected_revision": profile["revision"]})
+    disabled = client.post("/conversations", json={"title": "已停用模型", "model_profile_id": profile["id"]})
+    assert disabled.status_code == 400 and "停用" in disabled.json()["detail"]

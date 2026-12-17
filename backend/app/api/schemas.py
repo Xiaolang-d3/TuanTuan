@@ -102,6 +102,7 @@ class EmailBindConfirmIn(EmailOtpAddressIn, EmailOtpCodeIn):
 class ConversationIn(BaseModel):
     title: str = Field(default="新对话", max_length=80)
     kernel: Literal["tuantuan", "dsh"] | None = None
+    model_profile_id: str | None = Field(default=None, min_length=1, max_length=120)
 
 
 class ConversationForkIn(BaseModel):

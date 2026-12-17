@@ -92,6 +92,7 @@ def bearer(payload):
 
 
 def test_register_and_return_to_the_same_qq_account(client, qq):
+    register(client, "admin@example.test")
     assert client.get("/auth/config").json()["qq_enabled"] is True
     redirect = authorise(client, begin(client))
     assert redirect.headers["location"] == f"{ORIGIN}/?qq_auth=login"
@@ -100,7 +101,7 @@ def test_register_and_return_to_the_same_qq_account(client, qq):
     assert [cookie.split("Max-Age=")[1].split(";")[0] for cookie in redirect.headers.get_list("set-cookie")] == ["600", "600"]
     choice = finish(client).json()
     assert set(choice) == {"confirmation"}
-    assert client.get("/auth/config").json()["setup_required"] is True
+    assert client.get("/auth/config").json()["setup_required"] is False
     assert finish(client).json() == choice
     first = finish(client, action="create", **choice).json()
     assert first["user"]["qq_only"] is True
@@ -117,6 +118,7 @@ def test_register_and_return_to_the_same_qq_account(client, qq):
 
 
 def test_web_qq_creation_and_return_issue_persistent_cookie(client, qq):
+    register(client, "admin@example.test")
     probe = {"X-Tuantuan-Session": "cookie"}
     authorise(client, begin(client))
     choice = finish(client, probe)
@@ -187,13 +189,14 @@ def test_first_qq_authorization_can_bind_after_email_login(client, qq, monkeypat
 
 
 def test_replacing_a_qq_authorization_invalidates_the_old_confirmation(client, qq):
+    register(client, "admin@example.test")
     authorise(client, begin(client))
     old_choice = finish(client).json()
     authorise(client, begin(client))
     new_choice = finish(client).json()
 
     assert finish(client, action="create", **old_choice).status_code == 400
-    assert client.get("/auth/config").json()["setup_required"] is True
+    assert client.get("/auth/config").json()["setup_required"] is False
     assert finish(client, action="create", **new_choice).json()["user"]["qq_bound"] is True
 
 
@@ -222,6 +225,7 @@ def test_binding_requires_the_original_authenticated_session(client, qq):
 
 
 def test_existing_qq_identity_is_not_moved_to_another_account(client, qq):
+    register(client, "admin@example.test")
     authorise(client, begin(client))
     choice = finish(client).json()
     original = finish(client, action="create", **choice).json()["user"]
@@ -258,6 +262,7 @@ def test_unconfigured_qq_does_not_affect_email_login(client, monkeypatch):
 def test_concurrent_first_logins_initialize_the_shared_workspace_serially(client, monkeypatch):
     from app import qq_auth
 
+    register(client, "admin@example.test")
     settings = get_settings()
     browsers = ["a" * 43, "b" * 43]
     tickets = [qq_auth.new_result(settings, browser, None, "same-subject")[0] for browser in browsers]
@@ -387,3 +392,45 @@ def test_qq_urls_are_redacted_from_logs():
     assert "private-code" not in callback + provider
     assert "private-state" not in callback
     assert "private-key" not in provider
+
+
+def test_empty_database_rejects_first_user_qq_registration(client, qq):
+    authorise(client, begin(client))
+    choice = finish(client).json()
+    assert set(choice) == {"confirmation"}
+
+    blocked = finish(client, action="create", **choice)
+    assert blocked.status_code == 403
+    assert client.get("/auth/config").json()["setup_required"] is True
+
+    boot = client.post("/auth/bootstrap", json={"email": "admin@example.test", "password": LOCAL_CREDENTIAL})
+    assert boot.status_code == 200
+    assert boot.json()["user"]["role"] == "admin"
+
+
+def test_web_qq_binding_survives_persistent_session_refresh(client, qq, monkeypatch):
+    from app import auth, qq_auth
+
+    clock = [1_800_000_000]
+    monkeypatch.setattr(auth.time, "time", lambda: clock[0])
+    monkeypatch.setattr(qq_auth, "_now", lambda: clock[0])
+    probe = {"X-Tuantuan-Session": "cookie"}
+    session = client.post(
+        "/auth/register",
+        headers=probe,
+        json={"email": EMAIL, "password": LOCAL_CREDENTIAL, "remember_me": True},
+    ).raise_for_status().json()
+    headers = {"X-Tuantuan-Session": session["session_id"]}
+    state = begin(client, headers)
+
+    # 推进时间触发滑动续期，确认换发新会话后正在进行的 QQ 绑定仍可完成
+    clock[0] += 10
+    refreshed = client.post("/auth/session/refresh", headers=headers).raise_for_status().json()
+    assert refreshed["session_id"] != session["session_id"]
+    new_headers = {"X-Tuantuan-Session": refreshed["session_id"]}
+
+    redirect = authorise(client, state)
+    assert redirect.headers["location"] == f"{ORIGIN}/?qq_auth=bind#/settings/account"
+    bound = finish(client, new_headers)
+    assert bound.status_code == 200
+    assert bound.json()["user"]["qq_bound"] is True

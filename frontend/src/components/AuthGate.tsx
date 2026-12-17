@@ -215,7 +215,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   const [qqReturn, setQqReturn] = useState(readQqReturn);
   const completingQq = (qqReturn === "login" || qqReturn === "bind") && canUseQq(apiBase);
   const cookie = supportsCookieSession(apiBase);
-  const { authenticated, restoring, restoreError, notice, logoutBusy, logoutError, retryRestore, logout, updateSession, acceptSession } = useAuthSession(apiBase, !showingPublicPage || completingQq);
+  const { authenticated, restoring, restoreError, notice, logoutBusy, logoutError, retryRestore, logout, updateSession, acceptSession } = useAuthSession(apiBase, !showingPublicPage || completingQq, completingQq);
   const token = authenticated?.token ?? null;
   const [qqConfirmation, setQqConfirmation] = useState<string | null>(null);
   const [bindingQq, setBindingQq] = useState(false);
@@ -1101,7 +1101,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
     return <AuthStatus message={error} alert onRetry={() => { setError(""); setBootNonce((value) => value + 1); }} />;
   }
   if (!qqConfirmation && !config) return <AuthStatus message="正在连接登录服务…" />;
-  const showQq = typeof config?.qq_enabled === "boolean" && canUseQq(apiBase);
+  const showQq = typeof config?.qq_enabled === "boolean" && canUseQq(apiBase) && !config.setup_required;
   const qqEnabled = showQq && config?.qq_enabled === true;
   const hostedMode = config?.deployment_mode === "hosted";
   const showModeButtons = !bindingQq && !pendingCreation && config?.registration_open !== false;

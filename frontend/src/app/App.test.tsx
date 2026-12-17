@@ -281,4 +281,20 @@ describe("App performance gates", () => {
     expect(screen.queryByTestId("mock-chat-workspace")).not.toBeInTheDocument();
     expect(screen.getByTestId("mock-home-page")).toHaveAttribute("data-active", "true");
   });
+
+  it("surfaces requires_upgrade error without prompting to rebuild the database", async () => {
+    const defaultImpl = api.fetchJson.getMockImplementation();
+    api.fetchJson.mockImplementation(async (path, options) => {
+      if (path === "/system/database-status") {
+        return { status: "requires_upgrade", reason: "数据库来自更新版本，请升级应用后打开" };
+      }
+      return defaultImpl!(path, options);
+    });
+    const confirmSpy = vi.spyOn(window, "confirm");
+
+    renderApp();
+    expect(await screen.findByText("数据库来自更新版本，请升级应用后打开")).toBeInTheDocument();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(api.fetchJson).not.toHaveBeenCalledWith("/system/database-rebuild", expect.anything());
+  });
 });
