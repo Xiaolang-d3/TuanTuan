@@ -13,7 +13,12 @@ type Props = {
 };
 
 function formatDateTime(value: string): string {
-  const date = new Date(value);
+  const trimmed = value.trim();
+  // SQLite CURRENT_TIMESTAMP 返回无时区标记的 UTC 字符串，需补足 Z 后再解析。
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(trimmed)
+    ? `${trimmed.replace(" ", "T")}Z`
+    : trimmed;
+  const date = new Date(normalized);
   if (Number.isNaN(date.getTime())) return "时间未知";
   return date.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }

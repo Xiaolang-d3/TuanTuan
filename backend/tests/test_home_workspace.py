@@ -121,3 +121,24 @@ def test_workspace_returns_skill_ids_sources_and_limits_conversations(api):
     assert all("message_count" in item and "summary" in item for item in body["conversations"]["items"])
     assert all(item["last_message_at"] for item in body["conversations"]["items"])
     assert all(item.get("id") and item.get("source") == "内置" and item.get("user_invocable") is True for item in body["skills"]["items"])
+
+
+def test_workspace_jobs_label_backfill_and_exclude_export(api):
+    from app.extensions.contracts import ExtensionContext
+    from app.extensions.runtime_snapshot import bind_extensions
+    from app.workspace import use_workspace
+
+    client, jobs, _ = api
+    user_id = client.get("/auth/me").json()["user"]["id"]
+    with use_workspace(user_id):
+        context = ExtensionContext.current()
+        snapshot = bind_extensions(context).model_dump(mode="json")
+        jobs.repository.enqueue("library.source_backfill", {"source_ids": [1]}, snapshot, context, "backfill-1")
+        jobs.repository.enqueue("document.export", {"format": "markdown"}, snapshot, context, "export-1")
+        jobs.repository.claim(context)
+        jobs.repository.claim(context)
+
+    body = client.get("/home/workspace").json()
+    running = body["jobs"]["running"]
+    assert [item["kind"] for item in running] == ["library.source_backfill"]
+    assert running[0]["display_title"] == "资料正文提取"

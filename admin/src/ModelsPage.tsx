@@ -746,8 +746,8 @@ export function ModelsPage() {
                 const capabilities = Object.fromEntries(CAPABILITIES.map(([key]) => [key, data.get(key)]));
                 void mutate(`/admin/model/profiles/${editingProfile.id}`, json("PATCH", {
                   expected_revision: editingProfile.revision,
-                  ...(limit ? { context_limit: Number(limit) } : {}),
-                  ...(effort ? { reasoning_effort: effort } : {}),
+                  context_limit: limit ? Number(limit) : null,
+                  reasoning_effort: effort || null,
                   price_per_million_input: priceIn ? Number(priceIn) : null,
                   price_per_million_output: priceOut ? Number(priceOut) : null,
                   capabilities,

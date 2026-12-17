@@ -104,7 +104,7 @@ export function useConversations({ fetchJson, setActiveView, setErrorMessage, se
     }
   }
 
-  async function removeConversation(conversation: Conversation) {
+  async function removeConversation(conversation: Conversation): Promise<boolean> {
     setConversationBusy(true);
     try {
       const result = await fetchJson<{ next_conversation: Conversation }>(`/conversations/${conversation.id}`, { method: "DELETE" });
@@ -115,8 +115,10 @@ export function useConversations({ fetchJson, setActiveView, setErrorMessage, se
       }
       setConversationDialog(null);
       setNoticeMessage("已删除");
+      return true;
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "删除对话失败");
+      return false;
     } finally {
       setConversationBusy(false);
     }
