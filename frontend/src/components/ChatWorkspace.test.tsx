@@ -552,20 +552,74 @@ describe("ChatWorkspace", () => {
     expect(props.onSend).toHaveBeenCalledTimes(1);
   });
 
-  it.each([{ state: "empty", messages: [] }, { state: "history", messages: [message] }])("keeps extension tools below the editor without submitting or clearing its draft ($state)", ({ messages }) => {
-    const props = renderChat(messages);
-    const input = screen.getByRole("textbox", { name: "输入消息" });
-    fireEvent.change(input, { target: { value: "整理这周的资料" } });
-    const tools = screen.getByRole("group", { name: "技能与外部工具" });
-    expect(input.closest("form")).not.toContainElement(tools);
-    expect(within(tools).getByRole("link", { name: "外部连接" })).toHaveAttribute("href", "#/settings/extensions");
-    const skill = within(tools).getByRole("button", { name: "技能" });
-    fireEvent.click(skill);
-    const picker = screen.getByRole("dialog", { name: "可用技能" });
-    fireEvent.keyDown(picker, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "可用技能" })).not.toBeInTheDocument();
-    expect(input).toHaveValue("整理这周的资料");
-    expect(props.onSend).not.toHaveBeenCalled();
+  it.each([{ state: "empty", messages: [] }, { state: "history", messages: [message] }])("moves skills and tools from the footer into '/' slash commands without clearing unrelated drafts ($state)", async ({ messages }) => {
+    const onSelectSkill = vi.fn();
+    const originalHash = window.location.hash;
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      if (String(url).includes("/presentations")) return Response.json({ jobs: [], next_cursor: null });
+      return Response.json({
+        extensions: [
+          { id: "weekly", kind: "skill", name: "周报助手", description: "整理每周进展", source: "user", enabled: true, permissions: [], user_invocable: true },
+          { id: "disabled", kind: "skill", name: "已禁用技能", description: "不应显示", source: "user", enabled: false, permissions: [], user_invocable: true },
+        ],
+        connections: [],
+        execution: { available: true, reason: "" },
+      });
+    });
+    try {
+      const { view, ...base } = renderChat(messages);
+      view.rerender(
+        <ExtensionPreviewProvider apiBase="/api" accessToken="test-session">
+          <ChatWorkspace {...base} selectedSkillId={null} onSelectSkill={onSelectSkill} />
+        </ExtensionPreviewProvider>
+      );
+
+      expect(screen.queryByRole("group", { name: "技能与外部工具" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "技能" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "外部连接" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "对话内查找" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "键盘快捷键" })).not.toBeInTheDocument();
+
+      const input = screen.getByRole("textbox", { name: "输入消息" });
+      fireEvent.change(input, { target: { value: "/" } });
+      const menu = screen.getByRole("listbox", { name: "快捷指令" });
+      await waitFor(() => expect(within(menu).getByRole("option", { name: /周报助手/ })).toBeInTheDocument());
+      expect(within(menu).queryByRole("option", { name: /已禁用技能/ })).not.toBeInTheDocument();
+      expect(within(menu).getByRole("option", { name: /外部连接/ })).toBeInTheDocument();
+      expect(within(menu).getByRole("option", { name: /快捷键/ })).toBeInTheDocument();
+      if (messages.length) {
+        expect(within(menu).getByRole("option", { name: /查找/ })).toBeInTheDocument();
+      } else {
+        expect(within(menu).queryByRole("option", { name: /查找/ })).not.toBeInTheDocument();
+      }
+
+      fireEvent.click(within(menu).getByRole("option", { name: /周报助手/ }));
+      expect(onSelectSkill).toHaveBeenCalledWith("weekly");
+      expect(input).toHaveValue("");
+      expect(base.onSend).not.toHaveBeenCalled();
+
+      view.rerender(
+        <ExtensionPreviewProvider apiBase="/api" accessToken="test-session">
+          <ChatWorkspace {...base} selectedSkillId="weekly" onSelectSkill={onSelectSkill} />
+        </ExtensionPreviewProvider>
+      );
+      await waitFor(() => expect(screen.getByRole("status", { name: "当前技能：周报助手" })).toBeInTheDocument());
+      fireEvent.click(screen.getByRole("button", { name: "取消技能 周报助手" }));
+      expect(onSelectSkill).toHaveBeenLastCalledWith(null);
+
+      if (messages.length) {
+        fireEvent.change(input, { target: { value: "/查找" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        expect(screen.getByRole("searchbox", { name: "在当前对话中查找" })).toBeInTheDocument();
+      }
+
+      fireEvent.change(input, { target: { value: "/外部连接" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(window.location.hash).toBe("#/settings/extensions");
+    } finally {
+      window.location.hash = originalHash;
+      fetchMock.mockRestore();
+    }
   });
 
   it("shows dismissible model selection feedback without moving the transcript", () => {
@@ -1164,24 +1218,22 @@ describe("ChatWorkspace", () => {
     expect(screen.getAllByText("服务不可用")).toHaveLength(1);
   });
 
-  it("shows keyboard hints while editing without losing the draft when focus moves through the tools", () => {
+  it("preserves the draft without rendering a visible keyboard hint bar when focus moves through the tools", () => {
     const props = renderChat();
     const input = screen.getByRole("textbox", { name: "输入消息" });
-    const hint = props.view.container.querySelector(".composer-input-hint")!;
-    expect(hint).toHaveAttribute("aria-hidden", "true");
+    expect(props.view.container.querySelector(".composer-input-hint")).toBeNull();
     expect(input).toHaveAccessibleDescription(/Enter 发送 · Shift \+ Enter 换行/);
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "保留正在编辑的内容" } });
-    expect(hint).toHaveAttribute("aria-hidden", "false");
+    expect(props.view.container.querySelector(".composer-input-hint")).toBeNull();
     const attachment = screen.getByRole("button", { name: "添加资料" });
     expect(within(screen.getByRole("group", { name: "输入选项" })).getByRole("button", { name: "添加资料" })).toBe(attachment);
     expect(attachment.textContent).toBe("");
     expect(attachment).toHaveAttribute("title", "添加资料");
     fireEvent.blur(input, { relatedTarget: attachment });
     fireEvent.focus(attachment);
-    expect(hint).toHaveAttribute("aria-hidden", "false");
+    expect(props.view.container.querySelector(".composer-input-hint")).toBeNull();
     fireEvent.blur(attachment, { relatedTarget: document.body });
-    expect(hint).toHaveAttribute("aria-hidden", "true");
     expect(input).toHaveValue("保留正在编辑的内容");
   });
 
@@ -1190,7 +1242,7 @@ describe("ChatWorkspace", () => {
     const input = screen.getByRole("textbox", { name: "输入消息" });
     fireEvent.change(input, { target: { value: "字".repeat(180_001) } });
     expect(screen.getByText("180,001 / 200,000 字")).toHaveAttribute("role", "status");
-    expect(props.view.container.querySelector(".composer-input-hint")).toHaveAttribute("aria-hidden", "false");
+    expect(props.view.container.querySelector(".composer-input-hint")).toBeInTheDocument();
     expect(input).toHaveAttribute("maxlength", "200000");
   });
 
@@ -1564,7 +1616,7 @@ describe("ChatWorkspace", () => {
     fireEvent.change(input, { target: { value: "缩短的输入" } });
     expect(input).toHaveValue("缩短的输入");
     await waitFor(() => expect(input).toHaveStyle({ height: "70px", overflowY: "hidden" }));
-    expect(screen.getByText("Enter 发送 · Shift + Enter 换行")).toBeInTheDocument();
+    expect(input).toHaveAccessibleDescription(/Enter 发送 · Shift \+ Enter 换行/);
   });
 
   it("waits for attachment processing and does not submit an IME confirmation or Shift+Enter", () => {
@@ -1904,16 +1956,16 @@ describe("ChatWorkspace", () => {
     const props = renderChat([]);
     const input = screen.getByRole("textbox", { name: "输入消息" });
     fireEvent.change(input, { target: { value: "/" } });
-    const menu = screen.getByRole("listbox", { name: "可视化格式快捷指令" });
-    expect(within(menu).getAllByRole("option")).toHaveLength(5);
+    const menu = screen.getByRole("listbox", { name: "快捷指令" });
+    expect(within(menu).getAllByRole("option")).toHaveLength(7);
 
-    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.change(input, { target: { value: "/数据" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(input).toHaveValue("请整理数据并用图表可视化：");
     expect(props.onSend).not.toHaveBeenCalled();
   });
 
-  it("keeps the opening hint visible and separates supporting tools from model and send actions", () => {
+  it("separates supporting tools from model and send actions without a visible hint bar", () => {
     const props = renderChat([]);
     const tools = screen.getByRole("group", { name: "输入选项" });
     expect(within(tools).getByRole("button", { name: "添加资料" })).toHaveTextContent(/^$/);
@@ -1922,7 +1974,7 @@ describe("ChatWorkspace", () => {
     const actions = props.view.container.querySelector(".creation-entry-actions") as HTMLElement;
     expect(within(actions).getByRole("button", { name: /切换模型/ })).toBeInTheDocument();
     expect(within(actions).getByRole("button", { name: "发送" })).toBeDisabled();
-    expect(props.view.container.querySelector(".composer-input-hint")).toHaveAttribute("aria-hidden", "false");
+    expect(props.view.container.querySelector(".composer-input-hint")).toBeNull();
   });
 
   it("hides starter prompts once the conversation has messages", () => {
@@ -2938,7 +2990,8 @@ it("supports global shortcuts, thread search bar, and shortcut cheatsheet modal"
   expect(chatInput).toHaveFocus();
   chatInput.blur();
 
-  fireEvent.click(screen.getByRole("button", { name: "键盘快捷键" }));
+  fireEvent.change(chatInput, { target: { value: "/快捷键" } });
+  fireEvent.keyDown(chatInput, { key: "Enter" });
   expect(screen.getByRole("dialog", { name: "键盘快捷键" })).toBeVisible();
   fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.queryByRole("dialog", { name: "键盘快捷键" })).not.toBeInTheDocument();

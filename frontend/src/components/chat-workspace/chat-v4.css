@@ -95,16 +95,6 @@
 .table-fullscreen.message-markdown .chat-table-toolbar { opacity: 1; pointer-events: auto; }
 .table-fullscreen .chat-table-scroll { max-height: calc(100dvh - 145px); }
 .table-fullscreen .chat-table-scroll th { position: sticky; top: 0; }
-.chat-workspace .composer-footer { background: transparent; }
-/* 技能与外部连接留在表单外的同一行，避免覆盖流光边框。 */
-.chat-workspace .composer-tools-bar .composer-tool {
-  border-radius: var(--radius-sm);
-  transition: color var(--motion-hover), background-color var(--motion-hover);
-}
-@media (max-width: 759px) {
-  .chat-workspace .composer-tools-bar .extension-skill-picker .composer-tool > span { display: none; }
-  .chat-workspace .composer-tools-bar .composer-tool { min-width: 36px; min-height: 40px; }
-}
 .chat-workspace .chat-context-trigger {
   position: relative; color: var(--reading-accent, var(--color-text-secondary)); padding: 3px;
   min-width: 44px; min-height: 44px;

@@ -1,16 +1,17 @@
 import { useAui, useAuiState } from "@assistant-ui/store";
 import { flushTapSync } from "@assistant-ui/tap";
 import { Expand, Shrink, ListPlus, FileText, ImagePlus, Keyboard, LoaderCircle, Plug, Search, X } from "lucide-react";
-import { useState, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { CHAT_ATTACHMENT_ACCEPT, DOCUMENT_ATTACHMENT_ACCEPT, chatAttachmentKind } from "../../features/chat/attachment-formats";
 import { ComposerModelPicker } from "../../features/chat/ComposerModelPicker";
 import { DocumentAttachmentButton } from "../../features/chat/DocumentAttachmentButton";
 import { AnswerContextPanel } from "./AnswerContextPanel";
 import { ChatContextChips } from "../../features/chat/MessagePresentation";
 import type { ChatAttachment, ChatWorkspaceProps, WebSearchOptions } from "../../features/chat/types";
-import { SkillPicker, useImageMode } from "../../features/extensions/SkillPicker";
+import { useImageMode } from "../../features/extensions/SkillPicker";
 import { ComposerResources } from "../ComposerResources";
 import { PromptComposer } from "../PromptComposer";
+import type { SlashCommand } from "./ComposerSlashMenu";
 import { ActionButton } from "../ui/ActionButton";
 import type { useComposerAttachments } from "./useComposerAttachments";
 import type { useConversationComposer } from "./useConversationComposer";
@@ -84,7 +85,7 @@ type ChatComposerProps = Pick<ChatWorkspaceProps,
   onOpenShortcuts?: () => void;
 };
 
-/** 渲染对话页欢迎区、附件状态、共用输入框与工具底栏。 */
+/** 渲染对话页欢迎区、附件状态与共用输入框。 */
 export function ChatComposer(props: ChatComposerProps) {
   const { composer, attachmentInput, quickPresentation, currentConversationId: conversationId, webSearchActive, onPreviewContext } = props;
   const aui = useAui();
@@ -325,6 +326,50 @@ export function ChatComposer(props: ChatComposerProps) {
     </>
   );
 
+  const openThreadSearch = props.onOpenThreadSearch;
+  const openShortcuts = props.onOpenShortcuts;
+  const extraSlashCommands = useMemo<SlashCommand[]>(() => {
+    const items: SlashCommand[] = [
+      {
+        id: "tool:extensions",
+        group: "tool",
+        command: "/外部连接",
+        label: "外部连接",
+        aliases: ["extensions", "mcp", "plugins", "plugin", "waibulianjie", "lianjie", "chajian", "技能管理", "管理技能", "插件", "连接"],
+        description: "管理技能、插件与 MCP 外部连接",
+        icon: Plug,
+        onExecute: () => {
+          window.location.hash = "#/settings/extensions";
+        },
+      },
+    ];
+    if (props.hasMessages && openThreadSearch) {
+      items.push({
+        id: "tool:search",
+        group: "tool",
+        command: "/查找",
+        label: "对话内查找",
+        aliases: ["search", "find", "chazhao", "sousuo", "搜索", "查找"],
+        description: "在当前对话中查找内容 (Ctrl+F)",
+        icon: Search,
+        onExecute: () => openThreadSearch(),
+      });
+    }
+    if (openShortcuts) {
+      items.push({
+        id: "tool:shortcuts",
+        group: "tool",
+        command: "/快捷键",
+        label: "键盘快捷键",
+        aliases: ["shortcuts", "keys", "hotkey", "help", "kuaijiejian", "bangzhu", "帮助", "快捷键"],
+        description: "查看键盘快捷键速查 (Shift+?)",
+        icon: Keyboard,
+        onExecute: () => openShortcuts(),
+      });
+    }
+    return items;
+  }, [props.hasMessages, openThreadSearch, openShortcuts]);
+
   return (
     <div className="chat-composer" data-expanded={expanded} data-glow={props.chatBusy
       ? props.latestAgent?.events.some(event => event.status === "running" && !event.tool_name.startsWith("agent_")) ? "working" : "thinking"
@@ -445,6 +490,10 @@ export function ChatComposer(props: ChatComposerProps) {
         hintId="composer-input-hint"
         placeholder={imageMode.active ? "描述要生成的画面，或上传参考图并说明修改要求…" : quickMode ? "例如：智能体架构设计讲解" : props.hasClarification ? "回答上面的问题，或直接说下一件…" : "说说你想做什么，或描述想要的画面…"}
         slashEnabled={!quickMode && !props.chatBusy}
+        selectedSkillId={props.selectedSkillId}
+        onSelectSkill={props.onSelectSkill}
+        skillDisabled={props.chatBusy || quickBusy}
+        extraSlashCommands={extraSlashCommands}
         fileInputRef={attachmentInputRef}
         fileAccept={quickMode ? DOCUMENT_ATTACHMENT_ACCEPT : CHAT_ATTACHMENT_ACCEPT}
         dropDisabled={Boolean(props.attachmentBusy)}
@@ -530,37 +579,6 @@ export function ChatComposer(props: ChatComposerProps) {
           label: "发送",
           title: sendTitle,
         }}
-        keepHintVisible={!props.chatBusy && !props.hasMessages && props.density !== "dock"}
-        footerTools={
-          <>
-            <SkillPicker disabled={quickMode || props.chatBusy} selectedSkillId={props.selectedSkillId} onSelectSkill={props.onSelectSkill} />
-            <a className="composer-tool composer-connections-tool" href="#/settings/extensions" aria-label="外部连接" title="管理插件与 MCP 外部连接">
-              <Plug size={16} aria-hidden="true" /><span>外部连接</span>
-            </a>
-            {props.hasMessages && props.onOpenThreadSearch ? (
-              <button
-                type="button"
-                className="composer-tool composer-search-tool"
-                aria-label="对话内查找"
-                title="在当前对话中查找 (Ctrl+F)"
-                onClick={props.onOpenThreadSearch}
-              >
-                <Search size={15} aria-hidden="true" /><span>查找</span>
-              </button>
-            ) : null}
-            {props.onOpenShortcuts ? (
-              <button
-                type="button"
-                className="composer-tool composer-shortcuts-tool"
-                aria-label="键盘快捷键"
-                title="键盘快捷键速查 (Shift+?)"
-                onClick={props.onOpenShortcuts}
-              >
-                <Keyboard size={15} aria-hidden="true" /><span>快捷键</span>
-              </button>
-            ) : null}
-          </>
-        }
       >
         <ChatContextChips context={props.sessionContext} />
         {imageMode.issue}

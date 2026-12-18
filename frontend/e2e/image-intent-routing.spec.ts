@@ -49,11 +49,13 @@ async function send(page: Page, text: string) {
 }
 
 async function selectImageSkill(page: Page) {
-  const trigger = page.getByRole("button", { name: "技能", exact: true });
-  if (await trigger.getAttribute("title") === "当前技能：生图与改图") return;
-  await trigger.click();
-  await page.getByRole("dialog", { name: "可用技能" }).getByRole("button", { name: "生图与改图", exact: true }).click();
-  await expect(trigger).toHaveAttribute("title", "当前技能：生图与改图");
+  const active = page.getByRole("status", { name: "当前技能：生图与改图" });
+  if (await active.count() > 0) return;
+  const input = page.getByRole("textbox", { name: "输入消息", exact: true });
+  await input.fill("/");
+  const menu = page.getByRole("listbox", { name: "快捷指令" });
+  await menu.getByRole("option", { name: /生图与改图/ }).click();
+  await expect(active).toBeVisible();
 }
 
 test("a bare scene description is generated once the image skill is selected", async ({ page }) => {

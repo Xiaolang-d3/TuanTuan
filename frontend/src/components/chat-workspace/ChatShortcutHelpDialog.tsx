@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 const SHORTCUTS = [
   { keys: ["Ctrl / ⌘", "Shift", "O"], description: "新建对话" },
   { keys: ["Ctrl / ⌘", "F"], description: "在当前对话中查找" },
-  { keys: ["/"], description: "快速聚焦输入框（非输入状态下）" },
+  { keys: ["/"], description: "输入框内输入 / 调用技能、工具与格式指令（非输入态聚焦输入框）" },
   { keys: ["↑"], description: "输入框为空时，调回上一条提问的文字" },
   { keys: ["Enter"], description: "发送消息" },
   { keys: ["Shift", "Enter"], description: "换行" },

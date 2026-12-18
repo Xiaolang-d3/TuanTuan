@@ -1510,8 +1510,10 @@
   grid-row: 2;
   align-self: center;
   max-height: 100%;
-  overflow-y: auto;
   padding-block: 24px;
+}
+.assistant-page .chat-workspace.is-empty .chat-main > .chat-composer:not(:has(.composer-slash-menu)) {
+  overflow-y: auto;
 }
 .assistant-page .chat-workspace .chat-welcome { text-align: center; }
 .assistant-page .chat-workspace .chat-welcome p { margin-inline: auto; }
