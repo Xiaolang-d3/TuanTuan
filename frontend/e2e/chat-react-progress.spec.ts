@@ -117,6 +117,11 @@ for (const routeName of ["web", "local"] as const) {
     await expect(process.getByRole("status")).toHaveText("正在分析");
     await expect(process.getByRole("button")).toHaveCount(0);
     await expect(process).not.toContainText(/尚未收到当前步骤进度|正在发送|请求已接收/);
+    const messageEdges = () => page.locator(".chat-thread-content").evaluate(column => [
+      column.querySelector(".message.assistant")!.getBoundingClientRect().left,
+      column.querySelector(".message.user")!.getBoundingClientRect().right
+    ]);
+    const initialEdges = await messageEdges();
     await page.screenshot({ path: testInfo.outputPath("before-progress.png") });
 
     await push([{ type: "RUN_STARTED", ...run! }, { type: "CUSTOM", name: "tuantuan.user_message", value: userMessage },
@@ -128,6 +133,8 @@ for (const routeName of ["web", "local"] as const) {
     const progress = process.getByRole("status");
     await expect(progress).toHaveText(partial ? fixture.steps[1] : "验证生效日期步骤 1 / 2来源已核实 1/2 项待核实：生效日期");
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const summary = process.locator(".run-trace-summary");
+    await expect.poll(() => summary.evaluate(node => node.clientHeight)).toBeLessThanOrEqual(44);
     await page.screenshot({ path: testInfo.outputPath("running-collapsed.png") });
     await toggle.press("Enter");
     await expect(toggle).toBeFocused();
@@ -144,7 +151,20 @@ for (const routeName of ["web", "local"] as const) {
     await expect(rows.nth(1)).toHaveAttribute("aria-current", "step");
     await expect(log.getByRole("button")).toHaveCount(0);
     await expect(page.locator(".chat-composer").getByRole("list", { name: "任务步骤" })).toHaveCount(0);
+    await expect(process.locator(".lucide-sparkles")).toHaveCount(1);
+    await expect(log.locator(partial ? ".lucide-book-open" : ".lucide-search").first()).toBeVisible();
+    expect(await messageEdges()).toEqual(initialEdges);
     await page.screenshot({ path: testInfo.outputPath("running-expanded.png") });
+    const desktop = page.viewportSize()!;
+    await page.setViewportSize({ width: 375, height: 812 });
+    await expect(process.getByTitle("本轮任务耗时")).toBeVisible();
+    await expect.poll(() => process.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    await expect(toggle).toBeInViewport();
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(summary.locator('[data-slot="trace-title"]')).toHaveCSS("animation-name", "none");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await expect(summary.locator('[data-slot="trace-title"]')).toHaveCSS("animation-name", /run-trace-shimmer/);
+    await page.setViewportSize(desktop);
 
     await toggle.press("Enter");
     await expect(rows.nth(1)).toBeHidden();
@@ -181,6 +201,7 @@ for (const routeName of ["web", "local"] as const) {
       { type: "RUN_FINISHED", ...run! }], true);
     await expect(page.getByText(fixture.answer, { exact: true })).toBeVisible();
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect.poll(messageEdges).toEqual(initialEdges);
     await page.screenshot({ path: testInfo.outputPath("completed-collapsed.png") });
     await page.reload();
     await expect(page.getByText(fixture.answer, { exact: true })).toBeVisible();

@@ -137,8 +137,10 @@ describe("RunProcess", () => {
     const view = render(<RunProcess streaming agent={run({ events })} />);
     expect(screen.getByRole("status")).toHaveTextContent("补查报名公告");
     expect(screen.getByRole("status")).toHaveTextContent("已核实 1/2 项");
-    expect(screen.getByText("待核实：参与方式")).toBeVisible();
+    expect(screen.getByText("待核实：参与方式").parentElement).toHaveClass("sr-only");
     fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    expect(screen.getByText("待核实：参与方式").parentElement).not.toHaveClass("sr-only");
+    expect(screen.getByText("待核实：参与方式")).toBeVisible();
     const search = event("join", "已检索", { tool_name: first.tool_name, data: { step_id: added.id } });
     const checking = event("check2", "正在核对检索证据", { tool_name: check.tool_name, status: "running" });
     view.rerender(<RunProcess streaming agent={run({ events: [...events, search, checking] })} />);
@@ -314,26 +316,32 @@ describe("RunProcess", () => {
     expect(within(terminal).getByRole("listitem")).toHaveTextContent("替代计划受阻");
   });
 
-  it("shows a decorative spinner without a running timer", () => {
+  it("keeps elapsed time outside the live status and formats whole minutes", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-24T09:00:00Z"));
     const view = render(<RunProcess streaming agent={run({ started_at: "2026-11-24T09:00:00Z" })} />);
     expect(view.container.querySelector("[data-status=running] [data-slot=trace-icon]")).toHaveAttribute("aria-hidden", "true");
     act(() => vi.advanceTimersByTime(2000));
     expect(screen.queryByText(/已用时/)).not.toBeInTheDocument();
-    expect(screen.getByRole("status")).not.toHaveTextContent("已用时");
+    expect(screen.getByTitle("本轮任务耗时")).toHaveTextContent("2 秒");
+    expect(screen.getByRole("status")).not.toHaveTextContent("秒");
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(screen.getByTitle("本轮任务耗时")).toHaveTextContent("1 分 2 秒");
     view.rerender(<RunProcess streaming={false} />);
     expect(view.container).toBeEmptyDOMElement();
   });
   it("shows live internal phases immediately without adding empty execution nodes", () => {
     const classify = event("model-stage-classify", "正在理解你的请求", { tool_name: "agent_run_state", status: "running", data: { stage: "classify" } });
     const view = render(<RunProcess streaming agent={run({ events: [classify] })} />);
-    expect(screen.getByRole("status")).toHaveTextContent("正在分析");
-    expect(screen.getByRole("button", { name: "展开思考与执行过程" })).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    expect(screen.getByRole("status")).toHaveTextContent("正在理解你的请求");
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
     const plan = event("model-stage-plan", "正在规划步骤", { tool_name: "agent_run_state", status: "running", data: { stage: "plan" } });
     view.rerender(<RunProcess streaming agent={run({ events: [classify, { ...classify, status: "done" }, plan] })} />);
-    expect(screen.getByRole("status")).toHaveTextContent("正在规划");
+    expect(screen.getByRole("status")).toHaveTextContent("正在规划步骤");
+    const toggle = screen.getByRole("button", { name: "展开思考与执行过程" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(view.container.querySelectorAll(".lucide-sparkles")).toHaveLength(1);
     expect(screen.getByRole("list", { name: "任务过程" })).toBeVisible();
     const past = [{ ...classify, status: "done" as const, message: "已理解请求" }, { ...plan, status: "done" as const, message: "已完成规划" }];
     view.rerender(<RunProcess streaming agent={run({ events: past })} />);
@@ -343,7 +351,8 @@ describe("RunProcess", () => {
     view.rerender(<RunProcess streaming agent={run({ events: [...past, call] })} />);
     expect(screen.getByRole("status")).toHaveTextContent("正在处理");
     view.rerender(<RunProcess streaming agent={run({ events: [...past, call] })} content="这是回答" />);
-    expect(screen.getByRole("status")).toHaveTextContent("正在处理");
+    expect(screen.getByRole("status")).toHaveTextContent("正在回答");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
   });
 
   it("shows an inline loading status without a disclosure before the first progress event", () => {
@@ -369,7 +378,7 @@ describe("RunProcess", () => {
     fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
     expect(screen.getByText("已读取知识库")).toBeVisible();
     view.rerender(<RunProcess streaming agent={agent} content="这是回答" />);
-    expect(screen.getByRole("status")).toHaveTextContent("正在处理");
+    expect(screen.getByRole("status")).toHaveTextContent("正在回答");
     const review = event("draft-review", "正在核对草稿", { tool_name: "delivery_validator", status: "running" });
     view.rerender(<RunProcess streaming agent={run({ events: [...agent.events, review] })} content="这是回答" />);
     expect(screen.getByRole("status")).toHaveTextContent("正在核对草稿");
@@ -490,6 +499,7 @@ describe("RunProcess", () => {
     expect(completed.compareDocumentPosition(firstRead) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByText("现在核对来源的可信度。")).not.toBeInTheDocument();
     expect(screen.getAllByText("已读取项目资料")).toHaveLength(2);
+    expect(firstRead.closest("li")?.querySelector(".lucide-book-open")).toBeInTheDocument();
   });
 
   it("shows public execution records as plain rows inside a single disclosure", () => {
@@ -576,19 +586,19 @@ describe("RunProcess", () => {
     expect(screen.getByRole("region", { name: "思考与执行过程" }).querySelector(".run-trace-summary")).toHaveTextContent("用时 1 分 2 秒");
   });
 
-  it("omits the running timer as activity changes", () => {
+  it("counts the whole run across search and answer phases", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-11T03:00:11Z"));
-    const agent = run({ started_at: "2026-10-11T03:00:00Z", events: [event("search", "正在查阅公开资料", { tool_name: "search_public_web", status: "running" })] });
+    const agent = run({ started_at: "2026-10-11T03:00:00Z", events: [event("search", "正在查阅公开资料", { tool_name: "search_public_web", status: "running", started_at: "2026-10-11T03:00:09Z" })] });
     const view = render(<RunProcess agent={agent} streaming />);
-    expect(screen.queryByText(/已用时/)).not.toBeInTheDocument();
+    expect(screen.getByTitle("本轮任务耗时")).toHaveTextContent("11 秒");
     act(() => vi.advanceTimersByTime(4_000));
     const execute = event("execute", "正在等待模型响应", { tool_name: "agent_run_state", status: "running", data: { stage: "execute" } });
     view.rerender(<RunProcess agent={{ ...agent, events: [event("search", "已完成查阅", { tool_name: "search_public_web" }), execute] }} streaming content="回答正在生成" />);
-    expect(screen.getByRole("status")).toHaveTextContent("正在处理");
-    expect(screen.queryByText(/已用时/)).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("正在回答");
+    expect(screen.getByTitle("本轮任务耗时")).toHaveTextContent("15 秒");
     act(() => vi.advanceTimersByTime(2_000));
-    expect(screen.queryByText(/已用时/)).not.toBeInTheDocument();
+    expect(screen.getByTitle("本轮任务耗时")).toHaveTextContent("17 秒");
   });
 
   it("shows the stop request in the same process header", () => {

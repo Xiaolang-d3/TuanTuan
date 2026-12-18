@@ -25,7 +25,7 @@ import { formatRichBlocksForCopy } from "./rich-copy";
 import { SelectionQuoteToolbar, type SelectionAnchorRect } from "./SelectionQuoteToolbar";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { ActionBarPrimitive, ComposerPrimitive, MessagePrimitive, type AppendMessage, type ThreadPrimitive } from "@assistant-ui/react";
-import { ArrowUp, BookOpen, Check, CheckCircle2, ChevronRight, Circle, CircleAlert, CircleHelp, Copy, FolderPlus, LoaderCircle, Minus, Pencil, RefreshCw, Search, Trash2, X, PanelRightOpen } from "lucide-react";
+import { ArrowUp, BookOpen, Check, CheckCircle2, ChevronRight, Circle, CircleAlert, CircleDot, CircleHelp, Copy, FolderPlus, Image as ImageIcon, ListChecks, Minus, Pencil, RefreshCw, Search, ShieldCheck, Sparkles, Trash2, X, PanelRightOpen } from "lucide-react";
 import { AnswerFollowUps, FollowUpContext } from "../../components/ChatWorkspaceChoices";
 import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "../../components/ui/Dialog";
 import { readStorageItem, writeStorageItem } from "../../storage";
@@ -384,23 +384,31 @@ const taskStatusLabels: Record<string, string> = {
   pending: "待执行", running: "进行中", done: "已完成", failed: "失败", blocked: "受阻"
 };
 
-function RunTraceLine({ title, status, summary, elapsed, children }: {
-  title: string; status: string; summary?: boolean; elapsed?: string; children?: ReactNode;
+const traceToolIcons = new Map([
+  ["search_public_web", Search], ["search_library", BookOpen], ["get_library_context", BookOpen],
+  ["agent_planner", ListChecks], ["image_generation", ImageIcon], ["ask_user", CircleHelp],
+  ["web_evidence_check", ShieldCheck], ["task_evidence_check", ShieldCheck],
+  ["citation_validator", ShieldCheck], ["agent_delivery_review", ShieldCheck], ["delivery_validator", ShieldCheck]
+]);
+
+function RunTraceLine({ title, status, summary, elapsed, children, tool }: {
+  title: string; status: string; summary?: boolean; elapsed?: string; children?: ReactNode; tool?: string;
 }) {
   const failed = status === "failed" || status === "blocked";
-  const Icon = status === "running" ? LoaderCircle : status === "done" ? CheckCircle2
-    : failed ? CircleAlert : status === "cancelled" ? Minus : Circle;
+  const toolIcon = tool && traceToolIcons.get(tool);
+  const Icon = failed ? CircleAlert : status === "cancelled" ? Minus
+    : toolIcon || (status === "running" ? (summary ? Sparkles : CircleDot) : status === "done" ? CheckCircle2 : Circle);
   const label = status === "unknown" ? "未完成" : status === "cancelled" ? "已停止" : taskStatusLabels[status];
   return <TraceLine status={failed ? "error" : status === "running" || status === "pending" ? status : undefined} role={summary ? "status" : undefined}>
     <TraceIcon><Icon size={16} strokeWidth={1.7} /></TraceIcon>
-    <TraceTitle>{title}</TraceTitle>
+    <TraceTitle key={summary ? title : undefined}>{title}</TraceTitle>
     {elapsed && <TraceDescription>· 用时 {elapsed}</TraceDescription>}
     {!summary && label && !(failed && title.endsWith(label)) && <span className={failed ? undefined : "sr-only"}>{label}</span>}
     {children}
   </TraceLine>;
 }
 
-function completedDuration(ms?: number | null) {
+function formatDuration(ms?: number | null) {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return undefined;
   const seconds = Math.round(ms / 100) / 10;
   if (seconds < 60) return `${seconds} 秒`;
@@ -451,10 +459,13 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
   const isPlanning = currentPhase === "规划步骤";
   const isAnalyzing = currentPhase === "分析任务";
   const planStep = isAnalyzing || isPlanning ? undefined : currentStep;
-  const activeTitle = stopping ? "正在停止" : isAnalyzing ? "正在分析" : isPlanning ? "正在规划"
+  const stageTitle = liveEntry?.tool === "agent_run_state" && (isAnalyzing || isPlanning) ? liveEntry.text : "";
+  const answering = content.trim() && (!liveEntry || liveEntry.event.data?.stage === "execute");
+  const activeTitle = stopping ? "正在停止" : stageTitle ? stageTitle : isAnalyzing ? "正在分析" : isPlanning ? "正在规划"
+    : answering ? "正在回答"
     : planStep?.title || (liveEntry?.tool === "ask_user" ? "等待确认" : agent?.progress?.message)
       || (liveEntry && !["agent_run_state", "model_provider", "agent_tool"].includes(liveEntry.tool) ? liveEntry.text : undefined)
-      || (entries.length ? "正在处理" : content.trim() ? "正在回答" : "正在分析");
+      || (entries.length ? "正在处理" : "正在分析");
   const partial = agent?.error?.code === "task_evidence_incomplete"
     || (agent?.error?.code === "web_evidence_incomplete" && agent.stop_reason === "partial_result");
   const timeline = entries.flatMap(entry => {
@@ -468,14 +479,16 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
     return [entry];
   });
   const completed = !streaming && !imageDeliveryPending && agent?.status === "done";
-  const elapsed = completed ? completedDuration(imageDurationMs === undefined ? agent.duration_ms : imageDurationMs) : undefined;
+  const elapsed = completed ? formatDuration(imageDurationMs === undefined ? agent.duration_ms : imageDurationMs) : undefined;
   const terminalTitle = completed ? "已完成" : agent?.status === "cancelled" ? "已停止"
     : agent?.status === "waiting_user" ? "等待确认" : agent?.status === "failed"
       ? partial ? "部分结果" : isUncertainWrite(agent) ? "写入结果待核对"
         : entries.some(entry => entry.tool === "image_generation") && !agent.assets?.length ? "未生成图片"
           : agent.error?.code === "citation_validation_failed" ? "引用校验未通过" : "生成失败"
       : "";
-  const hasDetails = steps.length > 0 || timeline.length > 0;
+  // 只有一个正在进行的内部阶段时，摘要已经展示全部信息。
+  const onlyStage = streaming && !stopping && stageTitle && timeline.length === 1 && timeline[0] === liveEntry;
+  const hasDetails = steps.length > 0 || (timeline.length > 0 && !onlyStage);
   if (!streaming && !hasDetails && !terminalTitle) {
     // 预留成功摘要的高度，预览就绪时图片无需移动。
     return imageDeliveryPending && agent?.status === "done"
@@ -490,21 +503,21 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
   const title = searching ? searchProgress(planStep?.title || liveEntry.text, liveEntry.event, sourceCount || undefined)
     : streaming ? (liveEntry && !stopping && (checking || summarizing) ? liveEntry.text : activeTitle)
     : sourceCount ? `${terminalTitle} · ${sourceCount} 个来源` : terminalTitle || "思考与执行过程";
-  const status = streaming ? checking || stopping || !planStep || planStep.status === "pending" ? "running" : planStep.status
+  const status = streaming ? "running"
     : partial ? "partial" : !completed && agent?.status === "done" ? "unknown" : agent?.status ?? "unknown";
-  const meter = steps.length > 0 && <small className="step-meter">步骤 {steps.filter(step => step.status === "done").length} / {steps.length}</small>;
+  const meter = steps.length > 0 && <small className={expanded ? "step-meter" : "sr-only"}>步骤 {steps.filter(step => step.status === "done").length} / {steps.length}</small>;
   return <section className="run-process run-trace" aria-label="思考与执行过程">
     <Trace>
       <TraceCollapsible open={expanded} onOpenChange={open => setDisclosure(open ? phase : null)}>
         <div className="run-trace-summary">
           <RunTraceLine title={title} status={status} elapsed={elapsed} summary>
-            {verified && <span className="web-evidence-progress">
+            {verified && <span className={expanded ? "web-evidence-progress" : "sr-only"}>
               {meter}
               <span>{verified}</span>
               {missing && <span>待核实：{missing}</span>}
             </span>}
           </RunTraceLine>
-          {streaming && <LiveDuration startedAt={searching ? liveEntry.event.started_at : undefined} />}
+          {streaming && <LiveDuration startedAt={agent?.started_at} />}
           {!verified && meter}
           {hasDetails && <TraceCollapsibleTrigger aria-label={`${expanded ? "收起" : "展开"}思考与执行过程`} />}
         </div>
@@ -523,8 +536,8 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
             const search = entry.tool === "search_public_web";
             return <li key={entry.id}><RunTraceLine
               title={search ? searchProgress(entry.text, entry.event) : entry.text}
-              elapsed={search ? completedDuration(entry.event.duration_ms) : undefined}
-              status={entryStatus}
+              elapsed={search ? formatDuration(entry.event.duration_ms) : undefined}
+              tool={entry.tool} status={entryStatus}
             /></li>;
           })}</ol>}
         </TraceCollapsibleContent>}
@@ -1197,5 +1210,6 @@ function LiveDuration({ startedAt }: { startedAt?: string | null }) {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
-  return <small className="step-meter" title={timed ? "本次检索耗时" : "本次查看已等待时间"}>{seconds} 秒</small>;
+  if (!seconds) return null;
+  return <small className="step-meter" title={timed ? "本轮任务耗时" : "本次查看已等待时间"}>· {formatDuration(seconds * 1000)}</small>;
 }
