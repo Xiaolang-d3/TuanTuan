@@ -3,7 +3,7 @@ import type { AgentSubscriber, HttpAgent as HttpAgentType } from "@ag-ui/client"
 import { createApiClient, fetchWithTimeout } from "../../api/client";
 import { sessionHeaders } from "../../api/sessionHeaders";
 import { createClientId } from "../../api/clientId";
-import { interruptedRunRetryDraft, type DurableAgentRunSummary } from "../../durable-agent-run";
+import { continuationPrefix, interruptedRunRetryDraft, type DurableAgentRunSummary } from "../../durable-agent-run";
 import { useContextPreferences } from "./useContextPreferences";
 import type { AgentRunResult, ChatAttachment, ChatMessage, ChatRetryDraft, RunProgress, WebSearchOptions, WebSearchSourcePreference, WebSearchTopic } from "../../features/chat/types";
 import { webSearchOptionsFromMessage, webSearchConfigurationIssue } from "./webSearchOptions";
@@ -173,6 +173,7 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
       optimisticMessage: messages.at(-1) ?? { id: optimisticId, role: "user", content: "", created_at: stream.message.created_at },
       stream,
     }, mergeAgentEvent);
+    entry.userMessage = messages.find(item => item.id === run.user_message_id);
     entry.lastSeq = afterSeq;
     entry.abort = () => controller.abort();
     const isViewing = () => currentConversationIdRef.current === conversationId;
@@ -735,6 +736,9 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
       }
     }
     const timing = startFirstTextTiming(submittedAt, executionRunId);
+    // 检查点草稿已绑定会话末尾的原问题，重连时沿用它，避免确认前出现第二个气泡。
+    const resumedQuestion = runIdOverride && retryChatDraft?.reason === "interrupted" && retryChatDraft.runId === runIdOverride
+      ? chatMessages.at(-1) : undefined;
     const optimisticId = -Date.now();
     const optimisticAssistantId = optimisticId - 1;
     const optimisticMessage: ChatMessage = {
@@ -754,7 +758,7 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
       setRetryChatDraft(null);
       setErrorMessage("");
       setNoticeMessage("");
-      setChatMessages(current => attachmentRetry ? [...current, optimisticAssistant] : [...(historyOverride ?? current), optimisticMessage, optimisticAssistant]);
+      setChatMessages(current => attachmentRetry || resumedQuestion ? [...current, optimisticAssistant] : [...(historyOverride ?? current), optimisticMessage, optimisticAssistant]);
     }
     timing.attach(optimisticAssistant);
     const entry = createConversationRunEntry({
@@ -766,6 +770,7 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
       stream,
       attachmentRetry,
     }, mergeAgentEvent);
+    entry.userMessage = resumedQuestion;
     let streamError: string | null = null;
     const isCurrentRun = () => store.getRun(conversationId) === entry;
     const acceptsStreamEvents = () => !entry.terminalReceived && isCurrentRun();
@@ -1097,7 +1102,7 @@ export function useChatRun({ contextScope, apiBase, accessToken, fetchJson, curr
     if (draft.syncOnly) return syncRun();
     if (draft.reason === "interrupted" && draft.partialContent) {
       // 续写是用户明确发起的新轮次，不重放原问题或重新提交原附件。
-      return sendChatMessage(`请从以下回答的断点继续写，只补充后续内容，不重复已有文字或已完成的操作。\n\n${draft.partialContent.slice(-2000)}`,
+      return sendChatMessage(continuationPrefix + draft.partialContent.slice(-2000),
         [], [], webSearchEnabled);
     }
     const reconnecting = Boolean(draft.runId && (draft.runAcknowledged || draft.reason === "interrupted"));

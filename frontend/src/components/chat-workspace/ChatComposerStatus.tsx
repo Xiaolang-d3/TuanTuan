@@ -1,5 +1,6 @@
 import { ArrowUpRight, RefreshCw, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { continuationPrefix } from "../../durable-agent-run";
 import { ActionButton } from "../ui/ActionButton";
 import { ComposerClarification } from "../../features/chat/MessagePresentation";
 import type { ChatClarification, ChatMessage, ChatWorkspaceProps } from "../../features/chat/types";
@@ -69,6 +70,10 @@ export function ChatComposerStatus(props: ChatComposerStatusProps) {
   const syncOnly = props.retryDraft?.syncOnly;
   const last = props.messages.at(-1);
   const agent = last?.payload?.agent;
+  const instruction = props.latestAgent?.error?.message?.trim();
+  const draftText = props.retryDraft?.content.startsWith(continuationPrefix) ? "继续写" : props.retryDraft?.content;
+  const original = last?.role === "user" ? last : props.messages.at(-2);
+  const alreadyShown = props.retryDraft?.reason === "interrupted" && original?.role === "user" && original.content === draftText;
   const question = !props.chatBusy && !props.retryDraft && last?.role === "assistant" && last.id > 0
     && agent?.status === "failed" && (agent.error?.code === "context_window_exceeded" || agent.error?.code === "model_context_limit")
     ? [...props.messages].reverse().find(item => item.role === "user" && item.id > 0) : undefined;
@@ -85,9 +90,7 @@ export function ChatComposerStatus(props: ChatComposerStatusProps) {
         <section className="task-prompt attention" aria-label="当前任务提醒">
           <span className="task-prompt-icon"><TriangleAlert size={16} /></span>
           <div className="task-prompt-copy">
-            <span>需要你完成一步</span>
-            <strong>当前任务正在等待你的确认</strong>
-            <small>{props.latestAgent?.error?.message ?? "完成提示步骤后，Agent 会继续处理。"}</small>
+            <strong>{instruction && !last?.content.includes(instruction) ? instruction : "请确认是否继续当前任务。"}</strong>
           </div>
           <div className="task-prompt-actions">
             <button className="task-action-button" onClick={props.onSuggestedAction}>
@@ -113,7 +116,7 @@ export function ChatComposerStatus(props: ChatComposerStatusProps) {
           <TriangleAlert size={14} />
           <span>{props.modelUnavailable || props.sendError
             ? `${props.modelUnavailable || props.sendError}${props.retryDraft && !syncOnly ? " 输入内容已保留。" : ""}`
-            : continuation ? "服务端中断，已保留部分回答。续写将发送一条新消息。"
+            : continuation ? "已保留部分回答，是否继续？"
             : props.retryDraft?.reason === "interrupted"
               ? props.retryDraft.progress ? `上次中断时${props.retryDraft.progress.message}` : "上次任务意外中断，可从最近检查点继续"
               : "上一条消息未发送成功"}</span>
@@ -127,8 +130,8 @@ export function ChatComposerStatus(props: ChatComposerStatusProps) {
             }
             void props.onSend(draft.content, draft.attachmentIds, draft.visionAttachmentIds, webSearchActive,
               webSearchActive ? draft.webSearchTopic : undefined, webSearchActive ? draft.webSearchSourcePreference : undefined);
-          }}><RefreshCw size={12} />{syncOnly ? "同步状态" : continuation ? "续写" : props.retryDraft.reason === "interrupted" ? "继续执行" : "重试"}</button> : null}
-          {props.retryDraft ? <details><summary>查看保留的内容</summary><p style={{ whiteSpace: "pre-wrap" }}>{props.retryDraft.content}</p></details> : null}
+          }}><RefreshCw size={12} />{syncOnly ? "同步状态" : continuation ? "继续写" : props.retryDraft.reason === "interrupted" ? "继续执行" : "重试"}</button> : null}
+          {draftText && !alreadyShown ? <details><summary>查看保留的内容</summary><p style={{ whiteSpace: "pre-wrap" }}>{draftText}</p></details> : null}
         </section>
       ) : null}
     </>

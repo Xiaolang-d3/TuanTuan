@@ -37,6 +37,14 @@ it("超限恢复允许精简附件或将摘要和完整问题带入未发送草�
   expect(props.onRetryCompact).not.toHaveBeenCalled();
 });
 
+it("普通确认只提示一次，并保留继续和结束操作", () => {
+  const agent = { ...failed.payload!.agent!, status: "waiting_user" as const, error: { code: "waiting", message: "请先打开文件。", retryable: false } };
+  render(<ChatComposerStatus {...props} waitingForUser latestAgent={agent} messages={[question, { ...failed, content: "等待文件", payload: { agent } }]} />);
+  expect(screen.getByLabelText("当前任务提醒").textContent).toBe("请先打开文件。继续处理结束任务");
+  fireEvent.click(screen.getByRole("button", { name: "继续处理" }));
+  expect(props.onSuggestedAction).toHaveBeenCalledOnce();
+});
+
 it("其他失败不会显示上下文恢复操作", () => {
   const other = { ...failed.payload!.agent!, error: { code: "request_timeout", message: "超时", retryable: true } };
   render(<ChatComposerStatus {...props} latestAgent={other} messages={[question, { ...failed, payload: { agent: other } }]} />);

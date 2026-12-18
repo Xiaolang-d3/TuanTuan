@@ -171,6 +171,24 @@ describe("断线恢复", () => {
     expect(client.runAgent).toHaveBeenCalledOnce();
   });
 
+  it("继续执行和切回运行中会话时只保留原问题", async () => {
+    const { result, fetchJson, finish } = setup();
+    const run = { run_id: "resume", user_message_id: 11, status: "interrupted", can_resume: true };
+    fetchJson.mockImplementation(async (path: string) => path.startsWith("/chat/") ? [userMessage] : { run });
+    await act(() => result.current.refreshChat());
+    const sending = result.current.retryChatMessage(result.current.retryChatDraft!);
+    await waitFor(() => expect(result.current.chatMessages.at(-1)?.role).toBe("assistant"));
+    expect(result.current.chatMessages.filter(m => m.role === "user")).toEqual([userMessage]);
+    await act(() => result.current.refreshChat());
+    expect(result.current.chatMessages.filter(m => m.role === "user")).toEqual([userMessage]);
+    await act(async () => {
+      emit("onStateSnapshotEvent", { event: { snapshot } });
+      finish();
+      await sending;
+    });
+    expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]);
+  });
+
   it("刷新后追踪运行中任务，服务端中断后才允许手动续写一次", async () => {
     const { result, fetchJson } = setup();
     const run = { run_id: "original", user_message_id: 11, status: "running", can_resume: false, partial_content: "第一段" };
@@ -186,6 +204,7 @@ describe("断线恢复", () => {
     client.runAgent.mockImplementationOnce(async () => emit("onStateSnapshotEvent", { event: { snapshot } }));
     await act(async () => { await Promise.all([result.current.retryChatMessage(draft), result.current.retryChatMessage(draft)]); });
     expect(client.runAgent).toHaveBeenCalledOnce();
+    expect(client.init.mock.calls.at(-1)![0].initialMessages[0].content).toContain("第一段");
     expect(client.runAgent.mock.calls[0][0].runId).not.toBe("original");
     expect(client.runAgent.mock.calls[0][0].forwardedProps.webSearch).toBe(false);
   });

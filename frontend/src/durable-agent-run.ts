@@ -1,6 +1,9 @@
 import type { ChatMessage, ChatRetryDraft, RunProgress, WebSearchOptions } from "./features/chat/types";
 import { webSearchOptionsFromMessage } from "./features/chat/webSearchOptions";
 
+/** 续写请求保留断点，聊天记录按同一前缀识别自动生成的指令。 */
+export const continuationPrefix = "请从以下回答的断点继续写，只补充后续内容，不重复已有文字或已完成的操作。\n\n";
+
 /** 当前会话最近一次任务的服务端状态和原始授权。 */
 export type DurableAgentRunSummary = {
   cancel_requested?: boolean;

@@ -1,6 +1,5 @@
 import { useContext } from "react";
 import { ArrowRight, ArrowUpRight, ChevronDown, Columns2 } from "lucide-react";
-import { ActionButton } from "../../components/ui";
 import { QuickReplyContext } from "../../components/ChatWorkspaceChoices";
 import { citationIndex, sourcePreview, type WebSource } from "./ChatMarkdown";
 import { MarkdownTable } from "./MarkdownTable";
@@ -27,12 +26,11 @@ const merchantNames: Record<string, string> = {
   "item.taobao.com": "淘宝",
 };
 
-/** 展示已引用的商品直链或网页，并为最近一轮提供可编辑追问。 */
-export function WebAnswerLinks({ links: citedLinks, last, partial, onOpen }: {
+/** 展示引用的商品直链和对比，最近一轮可追问，部分结果仅提供继续核实入口。 */
+export function WebAnswerLinks({ links: citedLinks, last, partial }: {
   links: ReturnType<typeof citedWebLinks>;
   last: boolean;
   partial: boolean;
-  onOpen: (index: number) => void;
 }) {
   const reply = useContext(QuickReplyContext);
   const links = partial ? [] : citedLinks;
@@ -70,26 +68,9 @@ export function WebAnswerLinks({ links: citedLinks, last, partial, onOpen }: {
     ...(links.some(link => link.label === "官方网站") ? [] : [["查找官方资料", "继续查找官方资料"]]),
     ...(links.length > 1 ? [["核对来源分歧", "继续核对这些来源的分歧"]] : []),
   ];
-  if (!partial && !links.length) return null;
-  return <>
-    {links.length > 0 && <section className="web-answer-links" aria-label="回答中的链接">
-      {links.slice(0, 3).map(({ source, index, label, domain, preview }) => (
-        <div key={source.url} className="web-answer-link">
-          <a href={source.url} rel="noreferrer" target="_blank">
-            <span className="web-answer-meta"><b>{label}</b>{domain}</span>
-            <strong>{source.title || domain} <ArrowUpRight size={14} aria-hidden="true" /></strong>
-            {preview.text && <span className="web-source-preview"><small>{preview.label} · </small>{preview.text}</span>}
-          </a>
-          <ActionButton size="sm" variant="ghost" aria-label={`查看来源 ${index + 1}`} onClick={event => {
-            event.currentTarget.focus({ preventScroll: true });
-            onOpen(index);
-          }}>依据 {index + 1}</ActionButton>
-        </div>
-      ))}
-    </section>}
-    {canDraft && prompts.length > 0 && <div className="web-follow-ups" role="group" aria-label="快捷追问">
-      {prompts.map(([label, text]) => <button type="button" className="chat-choice-chip" key={label}
-        onClick={() => reply.draft?.(text)}>{label}<ArrowRight size={13} aria-hidden="true" /></button>)}
-    </div>}
-  </>;
+  if (!canDraft || !prompts.length || (!partial && !links.length)) return null;
+  return <div className="web-follow-ups" role="group" aria-label="快捷追问">
+    {prompts.map(([label, text]) => <button type="button" className="chat-choice-chip" key={label}
+      onClick={() => reply.draft?.(text)}>{label}<ArrowRight size={13} aria-hidden="true" /></button>)}
+  </div>;
 }

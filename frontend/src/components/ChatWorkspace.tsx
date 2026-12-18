@@ -1,5 +1,6 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { toString } from "mdast-util-to-string";
+import { continuationPrefix } from "../durable-agent-run";
 import { ChatCommands } from "../features/chat/ChatCommands";
 import { readStorageItem, writeStorageItem } from "../storage";
 import { ChatWorkbench } from "../features/chat/ChatWorkbench";
@@ -14,7 +15,7 @@ import { AttachmentPreviewContext, AttachmentPreviewDialog } from "../features/c
 import { DocumentReviewPanel } from "../features/chat/DocumentReviewPanel";
 import { AssetOriginalContext, LatestGeneratedImageContext, ProposalGalleryContext } from "../features/chat/GeneratedImage";
 import { AttachmentThumbnailContext } from "../features/chat/HistoryAttachment";
-import { DeleteTurnContext, QuoteSelectionContext, ReadingScope, ResearchPanel, ResearchPanelActionsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
+import { clarificationQuestion, DeleteTurnContext, QuoteSelectionContext, ReadingScope, ResearchPanel, ResearchPanelActionsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
 import { QuickReplyContext } from "../features/chat/ChatMarkdown";
 import { ResultDialog } from "../features/chat/ResultDialog";
 import { ResultActionsContext } from "../features/chat/result-types";
@@ -52,7 +53,7 @@ export function clarificationFromAgent(run?: AgentRunResult): ChatClarification 
     const raw = event.data?.clarification;
     if (!raw || typeof raw !== "object") continue;
     const record = raw as Record<string, unknown>;
-    const question = typeof record.question === "string" ? record.question.trim() : "";
+    const question = clarificationQuestion(raw);
     const options = Array.isArray(record.options)
       ? record.options.flatMap((item, index) => {
         const option = asClarificationOption(item, index);
@@ -189,7 +190,10 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
   );
   const currentConversation = props.conversations.find(conversation => conversation.id === conversationId);
   const projectContext = currentConversation?.project_context;
-  const clarification = clarificationFromAgent(props.latestAgent);
+  // 最近的助手消息可能属于上一轮，只有会话末条消息可以请求确认。
+  const lastMessage = props.messages.at(-1);
+  const waiting = !props.chatBusy && lastMessage?.role === "assistant" && lastMessage.payload?.agent?.status === "waiting_user";
+  const clarification = waiting ? clarificationFromAgent(lastMessage.payload?.agent) : null;
   const onOpenModelSettingsRef = useRef(props.onOpenModelSettings);
   onOpenModelSettingsRef.current = props.onOpenModelSettings;
   const handleOpenModelSettings = useCallback(() => { onOpenModelSettingsRef.current?.(); }, []);
@@ -434,7 +438,9 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
           hasClarification={Boolean(clarification)}
           webSearchActive={webSearchActive}
           modelFeedback={hasConversationContent ? null : modelFeedback}
-          notices={<>{attachments.draftRecovery}<ChatComposerStatus {...props} clarification={clarification} webSearchActive={webSearchActive}
+          notices={<>{attachments.draftRecovery}<ChatComposerStatus
+            key={waiting ? `${props.currentConversationId}:${lastMessage.id}` : undefined}
+            {...props} waitingForUser={waiting && props.waitingForUser} clarification={clarification} webSearchActive={webSearchActive}
             onRefineQuestion={(text, reselect) => {
               const current = getText();
               if (current !== text && !current.endsWith(`\n${text}`)) setText(current ? `${current}\n${text}` : text);
@@ -544,7 +550,11 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
   );
 }
 
+/** 渲染当前会话，自动续写的断点只用于请求，保留原消息供重试。 */
 export function ChatWorkspace(props: ChatWorkspaceProps) {
+  const messages = useMemo(() => props.messages.map(message =>
+    message.role === "user" && message.content.startsWith(continuationPrefix)
+      ? { ...message, content: "继续写" } : message), [props.messages]);
   const attachments = useConversationAttachments(props);
   const attachmentInput = useComposerAttachments({
     ...props, pendingAttachments: attachments.pendingAttachments, onUpload: attachments.uploadAttachment,
@@ -560,7 +570,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
   }), []);
 
   const runtime = useExternalStoreRuntime({
-    messages: props.messages,
+    messages,
     convertMessage,
     isRunning: props.chatBusy,
     isDisabled: !props.currentConversationId,
@@ -595,7 +605,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <ChatWorkspaceContent {...props} attachmentInput={attachmentInput} attachments={attachments} webSearchActive={webSearchActive} />
+      <ChatWorkspaceContent {...props} messages={messages} attachmentInput={attachmentInput} attachments={attachments} webSearchActive={webSearchActive} />
     </AssistantRuntimeProvider>
   );
 }
