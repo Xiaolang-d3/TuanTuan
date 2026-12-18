@@ -500,12 +500,20 @@ def test_classifier_conflicting_with_text_or_deferral_does_not_block_a_text_answ
     _classifier(),
     ModelResponse(content="不是 JSON"),
     ModelResponse(content='{"kind":"conversation","image_request":"draw"}'),
-    ModelProviderError("model_error", "分类失败"),
 ])
-def test_text_requests_legacy_invalid_and_failed_classifiers_still_get_a_text_answer(service, classifier):
+def test_text_requests_with_legacy_or_invalid_classification_still_get_a_text_answer(service, classifier):
     model = ScriptedModel([classifier, ModelResponse(content="可以这样描述。")])
     result = asyncio.run(runtime_for(model).run("海报提示词应该怎么写好看一点"))
     assert result.status == "done" and result.content == "可以这样描述。"
+
+
+def test_text_request_stops_on_classifier_provider_error(service):
+    error = ModelProviderError("model_error", "分类失败")
+    model = ScriptedModel([error, ModelResponse(content="不应调用")])
+    with pytest.raises(ModelProviderError) as failure:
+        asyncio.run(runtime_for(model).run("海报提示词应该怎么写好看一点"))
+    assert failure.value is error
+    assert len(model.requests) == 1
 
 
 def test_selected_skill_end_to_end_delivers_a_verified_image_and_repeats_the_description(tmp_path, monkeypatch):
