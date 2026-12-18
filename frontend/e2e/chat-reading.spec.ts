@@ -42,6 +42,29 @@ for (const width of [1280, 390]) {
     return { responses, agent, time };
   }
 
+  test("首条短消息等待回复时占满阅读列 " + width, async ({ page, baseURL }) => {
+    const { responses } = await prepare(page, baseURL);
+    responses["/chat/messages"] = [];
+    // 保持请求待处理，测量首条回复出现前的布局。
+    await page.route(baseURL + "/ag-ui", () => {});
+    await page.goto("/#/chat/1");
+    const input = page.getByLabel("输入消息", { exact: true });
+    await input.fill("规划行程");
+    await input.press("Enter");
+    await expect(page.locator(".message.user")).toBeVisible();
+    await expect(page.locator(".message.assistant")).toBeVisible();
+    const thread = page.locator(".chat-thread");
+    const available = await thread.evaluate(node => {
+      const style = getComputedStyle(node);
+      return node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    });
+    const column = await thread.locator(".chat-thread-content").evaluate(node => node.clientWidth);
+    expect(column).toBeCloseTo(Math.min(available, 800), 0);
+    const user = (await thread.locator(".message.user").boundingBox())!;
+    const assistant = (await thread.locator(".message.assistant").boundingBox())!;
+    expect(user.x + user.width - assistant.x).toBeCloseTo(column, 0);
+  });
+
   test("长对话按需排版、刷新定位和查找 " + width, async ({ page, baseURL }) => {
     const { responses, time } = await prepare(page, baseURL);
     responses["/chat/messages"] = Array.from({ length: 60 }, (_, index) => ({

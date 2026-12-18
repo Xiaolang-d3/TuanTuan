@@ -16,6 +16,7 @@
 
 .chat-workspace.is-page .chat-thread-content {
   grid-template-columns: minmax(0, 1fr);
+  width: 100%;
   max-width: var(--chat-column);
   margin-inline: auto;
 }
