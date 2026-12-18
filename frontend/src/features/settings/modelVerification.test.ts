@@ -68,6 +68,14 @@ describe('verifyModel', () => {
     expect(fetchJson).toHaveBeenCalledTimes(1);
   });
 
+  it('按视频模型支持的参数验证，不提交通用尺寸', async () => {
+    const { fetchJson, accepted, controller } = setup();
+    fetchJson.mockRejectedValueOnce(new Error('offline'));
+    await verifyModel(fetchJson as ReturnType<typeof createApiClient>, 'profile', 'video', accepted, controller.signal, undefined, undefined,
+      { duration_sec: 6, resolution: '768p', aspect_ratio: '9:16' });
+    expect(JSON.parse(String(fetchJson.mock.calls[0][1]?.body))).toMatchObject({ duration_sec: 6, resolution: '768p', aspect_ratio: '9:16' });
+  });
+
   it('视频受理即通知，待完成后才验证成功', async () => {
     vi.useFakeTimers();
     const { fetchJson, run, accepted } = setup();

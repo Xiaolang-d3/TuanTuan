@@ -9,6 +9,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 
+from .video_options import SizeFormat, VideoResolution
 from ..model_connection import normalize_api_root
 from ..model_network import hosted_models, model_address_error, model_http_client, validate_public_model_url
 from ..model_protocol import VideoWireProtocol, video_wire_protocol
@@ -56,7 +57,8 @@ class VideoGenerationParams:
     negative_prompt: str = ""
     aspect_ratio: Literal["16:9", "9:16", "1:1"] = "16:9"
     duration_sec: int = 5
-    resolution: Literal["720p", "1080p"] = "720p"
+    resolution: VideoResolution = "720p"
+    size_format: SizeFormat = "pixels"
     with_audio: bool = False
     motion_level: str | None = None
     seed: str = ""
@@ -206,6 +208,8 @@ def _map_http_status_error(exc: httpx.HTTPStatusError, secret: str, *, route_hin
         suffix = f"：{detail}" if detail else ""
         return VideoRequestError("provider_transient", f"视频服务暂未确认响应（{status}）{suffix}", definitely_rejected=False)
     suffix = f"：{detail}" if detail else ""
+    if status in (400, 422) and any(key in suffix.lower() for key in ('size', 'resolution', 'duration', 'seconds', 'aspect_ratio', '分辨率', '时长', '比例')):
+        suffix += '。请在模型设置中核对视频参数和尺寸传参方式。'
     return VideoRequestError("provider_rejected", f"视频生成请求被服务拒绝（{status}）{suffix}", definitely_rejected=True)
 
 
@@ -297,13 +301,24 @@ class OpenAIVideosProvider(_BaseVideoProvider):
     async def create_video(self, params: VideoGenerationParams) -> UpstreamVideoCreate:
         started_at = perf_counter()
         prompt_text = f"{params.prompt}\nAvoid: {params.negative_prompt}" if params.negative_prompt else params.prompt
-        size = _OPENAI_VIDEO_SIZES.get((params.aspect_ratio, params.resolution), "1280x720")
         multipart: list[tuple[str, tuple[str | None, Any, str | None] | tuple[str | None, Any]]] = [
             ("model", (None, self._model)),
             ("prompt", (None, prompt_text)),
             ("seconds", (None, str(params.duration_sec))),
-            ("size", (None, size)),
         ]
+        if params.size_format == 'pixels':
+            multipart.append(('size', (None, _OPENAI_VIDEO_SIZES[params.aspect_ratio, params.resolution])))
+        if params.size_format in ('size', 'resolution'):
+            multipart.append((params.size_format, (None, params.resolution.upper())))
+        if params.size_format != 'pixels' and (params.size_format != 'auto' or params.aspect_ratio != '16:9'):
+            multipart.append(('aspect_ratio', (None, params.aspect_ratio)))
+        if params.with_audio:
+            multipart.append(('with_audio', (None, 'true')))
+        if params.motion_level:
+            multipart.append(('motion_level', (None, params.motion_level)))
+        if params.last_frame:
+            ext = _EXT_BY_MIME[params.last_frame.mime_type]
+            multipart.append(('last_frame', (f'last_frame{ext}', params.last_frame.data, params.last_frame.mime_type)))
         if params.first_frame is not None:
             ext = _EXT_BY_MIME.get(params.first_frame.mime_type, ".png")
             multipart.append(("input_reference", (f"first_frame{ext}", params.first_frame.data, params.first_frame.mime_type)))
@@ -448,6 +463,10 @@ class GeminiVeoProvider(_BaseVideoProvider):
             "durationSeconds": params.duration_sec,
             "resolution": params.resolution,
         }
+        if params.size_format == 'auto':
+            del parameters['resolution']
+        if params.motion_level:
+            parameters['motionLevel'] = params.motion_level
         if params.negative_prompt:
             parameters["negativePrompt"] = params.negative_prompt
         if params.with_audio:

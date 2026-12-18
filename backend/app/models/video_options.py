@@ -1,0 +1,97 @@
+"""视频生成目录与提交入口共享的参数约束。"""
+from __future__ import annotations
+
+import re
+from urllib.parse import urlsplit
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+VideoResolution = Literal['480p', '720p', '768p', '1080p', '4k']
+SizeFormat = Literal['pixels', 'size', 'resolution', 'auto']
+
+
+class _VideoOptions(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    modes: list[Literal['text_to_video', 'image_to_video']] = Field(default=['text_to_video', 'image_to_video'], min_length=1, max_length=2)
+    aspectRatios: list[Literal['16:9', '9:16', '1:1']] = Field(default=['16:9', '9:16', '1:1'], min_length=1, max_length=3)
+    durations: list[Annotated[int, Field(ge=2, le=30)]] = Field(default=[4, 5], min_length=1, max_length=29)
+    resolutions: list[VideoResolution] = Field(default=['720p', '1080p'], min_length=1, max_length=5)
+    supportsEndFrame: bool = False
+    supportsAudio: bool = False
+    supportsMotionLevel: bool = False
+    sizeFormat: SizeFormat = 'pixels'
+
+
+def validate_video_override(value: object) -> dict:
+    """校验手动配置或服务声明，仅返回显式字段。无效组合抛出 ValueError。"""
+    try:
+        fields = _VideoOptions.model_validate(value).model_dump(exclude_unset=True)
+    except ValidationError as exc:
+        raise ValueError('视频参数无效，请检查分辨率、比例、时长和生成模式') from exc
+    for key, items in fields.items():
+        if isinstance(items, list):
+            fields[key] = list(dict.fromkeys(items))
+    resolutions = fields.get('resolutions', [])
+    if fields.get('sizeFormat') == 'pixels' and set(resolutions) - {'720p', '1080p'}:
+        raise ValueError('像素尺寸映射仅支持 720p、1080p，请调整尺寸格式')
+    if fields.get('sizeFormat') == 'auto' and len(resolutions) > 1:
+        raise ValueError('沿用服务默认尺寸时只能指定一个分辨率')
+    return fields
+
+
+def resolve_video_options(model_name: str, parameters: dict, discovery: dict | None, base_url: str = '') -> dict:
+    """由模型名、目录声明和已校验的用户配置解析工作台及运行时使用的参数。"""
+    name = model_name.lower().split('/')[-1]
+    options = _VideoOptions().model_dump()
+    source = 'default'
+    host = urlsplit(base_url).hostname
+    if name == 'minimax-h3':
+        # 已知该服务仅接受 768P，未声明传输格式时留给服务选择，避免发送不兼容的像素值。
+        options.update(resolutions=['768p'], sizeFormat='auto', aspectRatios=['16:9'])
+        source = 'builtin' if host == 'cf.api.fan' else 'inferred'
+    elif name in ('sora-2', 'sora-2-pro') and host == 'api.openai.com':
+        options.update(durations=[4, 8, 12], aspectRatios=['16:9', '9:16'])
+        if name == 'sora-2':
+            options.update(resolutions=['720p'])
+        source = 'builtin'
+    elif name.startswith('veo'):
+        source = 'inferred'
+        options.update(durations=[8, 4, 6], aspectRatios=['16:9', '9:16'], supportsEndFrame=True, supportsAudio='veo-2' not in name)
+    elif name.startswith('kling'):
+        source = 'inferred'
+        options.update(durations=[5, 10], supportsEndFrame=True, supportsMotionLevel=True)
+    elif re.match(r'wan[-_.]?\d', name):
+        source = 'inferred'
+        options.update(resolutions=['720p'], aspectRatios=['16:9', '9:16'], supportsEndFrame='flf2v' in name)
+        if 'i2v' in name or 'flf2v' in name:
+            options.update(modes=['image_to_video'])
+        if 't2v' in name:
+            options.update(modes=['text_to_video'])
+    elif 'sora' in name:
+        source = 'inferred'
+        # 兼容网关沿用原有时长，官方接口的限制不适用于所有同名模型。
+        options.update(durations=[5, 10], supportsAudio=True)
+    elif 'end-frame' in name or 'flf2v' in name:
+        options.update(supportsEndFrame=True)
+        source = 'inferred'
+
+    # 声明可以只覆盖一部分字段。分辨率变化时不能沿用不适用的旧尺寸编码。
+    for origin, patch in [('provider', (discovery or {}).get('video_options')), ('manual', (parameters or {}).get('video'))]:
+        if not patch:
+            continue
+        source = origin
+        options.update(patch)
+        if 'sizeFormat' in patch and 'resolutions' not in patch:
+            if patch['sizeFormat'] == 'pixels' and set(options['resolutions']) - {'720p', '1080p'}:
+                options['resolutions'] = ['720p', '1080p']
+            if patch['sizeFormat'] == 'auto':
+                options['resolutions'] = options['resolutions'][:1]
+        if 'resolutions' in patch and 'sizeFormat' not in patch:
+            if options['sizeFormat'] == 'pixels' and set(options['resolutions']) - {'720p', '1080p'}:
+                options['sizeFormat'] = 'resolution'
+            if options['sizeFormat'] == 'auto' and len(options['resolutions']) > 1:
+                options['sizeFormat'] = 'resolution'
+    if 'image_to_video' not in options['modes']:
+        options['supportsEndFrame'] = False
+    return {**options, 'source': source}

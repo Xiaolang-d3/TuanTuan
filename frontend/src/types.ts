@@ -176,7 +176,20 @@ export type ModelConnection = {
   revision: number;
 };
 export type ReasoningEffort = "low" | "medium" | "high";
+/** 视频生成各入口共享的有效参数，source 表示优先级最高的配置来源。 */
+export type VideoOptions = {
+  modes: ("text_to_video" | "image_to_video")[];
+  resolutions: ("480p" | "720p" | "768p" | "1080p" | "4k")[];
+  aspectRatios: ("16:9" | "9:16" | "1:1")[];
+  durations: number[];
+  supportsEndFrame: boolean;
+  supportsAudio: boolean;
+  supportsMotionLevel: boolean;
+  sizeFormat: "pixels" | "size" | "resolution" | "auto";
+  source: "manual" | "provider" | "builtin" | "inferred" | "default";
+};
 export type ModelProfile = {
+  video_options?: VideoOptions;
   id: string;
   connection_id: string;
   model_name: string;

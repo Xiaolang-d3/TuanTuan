@@ -238,6 +238,40 @@ def test_routing_policy_api_checks_versions_and_effective_execution_model(client
     assert unavailable.status_code == 400 and "停用" in unavailable.json()["detail"]
 
 
+def test_video_options_follow_discovery_until_overridden(client, monkeypatch):
+    from app.agent.model_purposes import resolve_purpose_connection
+    from app.models.catalog_discovery import DiscoveredModels, normalize_catalog
+
+    _, connection, profile = create(client, "video", "synthetic-key", "sora-2")
+    entries = normalize_catalog([
+        {"id": "sora-2", "kind": "video", "video_options": {"durations": [4, 8]}},
+        {"id": "bad", "kind": "video", "video_options": {"durations": [-1]}},
+    ])
+    assert "video_options" not in entries[1]
+    provider = SimpleNamespace(name="openai", models_url="https://video.example.test/v1/models",
+                               list_models=AsyncMock(return_value=DiscoveredModels(entries)))
+    monkeypatch.setattr(model, "build_model_provider", lambda **kwargs: provider)
+    discovery = client.post(f"/agent/model-connections/{connection['id']}/discover")
+    assert discovery.status_code == 200, discovery.text
+    catalog = client.get("/agent/model-connections").json()
+    saved = next(item for item in catalog["profiles"] if item["id"] == profile["id"])
+    assert saved["discovery"]["video_options"] == {"durations": [4, 8]}
+    assert saved["video_options"]["durations"] == [4, 8]
+    path = f"/agent/model-profiles/{profile['id']}"
+    invalid = client.patch(path, json={"expected_revision": saved["revision"], "parameters": {"video": {"durations": [-1]}}})
+    assert invalid.status_code == 400
+    for video in ({"durations": [8]}, None):
+        response = client.patch(path, json={"expected_revision": saved["revision"], "parameters": {"temperature": 0, "video": video}})
+        assert response.status_code == 200, response.text
+        saved = next(item for item in response.json()["profiles"] if item["id"] == profile["id"])
+        assert saved["parameters"].get("video") == video
+        assert saved["video_options"]["durations"] == ([8] if video else [4, 8])
+        assert saved["video_options"]["source"] == ("manual" if video else "provider")
+        runtime = resolve_purpose_connection("video", profile_id=profile["id"])
+        assert runtime["video_options"] == saved["video_options"]
+        assert runtime["parameters"] == {"temperature": 0}
+
+
 def test_connection_directory_without_placeholder_profile(client, monkeypatch):
     response = client.post('/agent/model-connections', json={
         'name': 'shared-service', 'model_base_url': 'https://shared.example.test/v1',

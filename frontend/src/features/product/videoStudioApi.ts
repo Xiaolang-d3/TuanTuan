@@ -1,13 +1,13 @@
 import { ApiError, createApiClient, fetchWithTimeout } from "../../api/client";
 import { sessionHeaders } from "../../api/sessionHeaders";
-import type { LibrarySource, ModelCatalog, ModelConnection, ModelProfile } from "../../types";
+import type { LibrarySource, ModelCatalog, ModelConnection, ModelProfile, VideoOptions } from "../../types";
 import { modelCategories } from "../chat/model-categories";
 import { createImageStudioApi } from "./imageStudioApi";
 
 export type VideoMode = "text_to_video" | "image_to_video";
 export type VideoStatus = "queued" | "running" | "done" | "failed" | "uncertain" | "cancelled";
 export type VideoAspectRatio = "16:9" | "9:16" | "1:1";
-export type VideoResolution = "720p" | "1080p";
+export type VideoResolution = VideoOptions["resolutions"][number];
 export type VideoMotionLevel = "gentle" | "normal" | "dynamic";
 export type VideoStylePreset = "none" | "product_ad" | "cinema" | "anime" | "aerial_timelapse" | "documentary";
 export type VideoEnhanceMode = "balanced" | "realistic_camera" | "mood_atmosphere" | "ambient_audio";
@@ -31,18 +31,12 @@ export type VideoReferenceCandidate = {
   loadOriginal: (signal?: AbortSignal) => Promise<Blob>;
 };
 
-export type VideoModelOption = {
+/** 可供视频工作区选择的模型参数、来源与计费信息。 */
+export type VideoModelOption = VideoOptions & {
   id: string;
   name: string;
   serviceName: string;
   summary: string;
-  modes: VideoMode[];
-  aspectRatios: VideoAspectRatio[];
-  durations: number[];
-  resolutions: VideoResolution[];
-  supportsEndFrame: boolean;
-  supportsAudio: boolean;
-  supportsMotionLevel: boolean;
   requiresBoundaryConfirmation: boolean;
   usdPerSec720p: number | null;
   usdPerSec1080p: number | null;
@@ -193,17 +187,9 @@ function isLocalEndpoint(baseUrl: string): boolean {
   return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(baseUrl.trim());
 }
 
-/**
- * 根据模型档案与连接信息推断支持的视频能力参数。
- * @param profile 模型档案。
- * @param connection 所属服务连接。
- */
-export function inferVideoModelOption(profile: ModelProfile, connection?: ModelConnection): VideoModelOption {
-  const normalized = profile.model_name.trim().toLowerCase();
-  const baseUrl = connection?.model_base_url ?? "";
-  const local = isLocalEndpoint(baseUrl);
-  const serviceName = connection?.name || "模型连接";
-
+// 旧版模型目录没有 video_options，仅在此时按名称推断。
+function legacyVideoOptions(name: string): VideoOptions {
+  const normalized = name.trim().toLowerCase();
   const isVeo = /veo/.test(normalized);
   const isSora = /sora/.test(normalized);
   const isKling = /kling/.test(normalized);
@@ -219,16 +205,9 @@ export function inferVideoModelOption(profile: ModelProfile, connection?: ModelC
   const resolutions: VideoResolution[] = isWan ? ["720p"] : ["720p", "1080p"];
   const aspectRatios: VideoAspectRatio[] = isWan ? ["16:9", "9:16"] : ["16:9", "9:16", "1:1"];
 
-  const tags = [
-    modes.includes("image_to_video") ? (supportsEndFrame ? "首尾帧" : "图生/文生") : "仅文生",
-    supportsAudio ? "原生音频" : supportsMotionLevel ? "运动强度" : "无声",
-  ];
-
   return {
-    id: profile.id,
-    name: profile.model_name,
-    serviceName,
-    summary: tags.join(" · "),
+    source: "inferred",
+    sizeFormat: "pixels",
     modes,
     aspectRatios,
     durations,
@@ -236,6 +215,26 @@ export function inferVideoModelOption(profile: ModelProfile, connection?: ModelC
     supportsEndFrame,
     supportsAudio,
     supportsMotionLevel,
+  };
+}
+
+/** 根据模型档案与可选连接返回工作区选项，优先采用服务端解析的视频参数。 */
+export function inferVideoModelOption(profile: ModelProfile, connection?: ModelConnection): VideoModelOption {
+  const baseUrl = connection?.model_base_url ?? "";
+  const local = isLocalEndpoint(baseUrl);
+  const options = profile.video_options ?? legacyVideoOptions(profile.model_name);
+  const tags = [
+    options.modes.length > 1 ? "图生/文生" : `仅${VIDEO_MODE_TEXT[options.modes[0]]}`,
+    options.supportsEndFrame && "首尾帧",
+    options.supportsAudio ? "原生音频" : "无声",
+    options.supportsMotionLevel && "运动强度",
+  ];
+  return {
+    ...options,
+    id: profile.id,
+    name: profile.model_name,
+    serviceName: connection?.name || "模型连接",
+    summary: tags.filter(Boolean).join(" · "),
     requiresBoundaryConfirmation: !local && Boolean(baseUrl),
     usdPerSec720p: local ? 0 : null,
     usdPerSec1080p: local ? 0 : null,
@@ -282,7 +281,7 @@ export function estimateGenerationCostUsd(
   withAudio: boolean,
 ): number | null {
   if (model.isLocalFree) return 0;
-  const perSec = resolution === "1080p" ? model.usdPerSec1080p : model.usdPerSec720p;
+  const perSec = resolution === "1080p" ? model.usdPerSec1080p : resolution === "720p" ? model.usdPerSec720p : null;
   if (perSec === null) return null;
   const multiplier = model.supportsAudio && withAudio ? model.audioMultiplier : 1;
   return Number((perSec * durationSec * multiplier).toFixed(2));

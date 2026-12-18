@@ -18,6 +18,8 @@ from ..db import db_domain_version
 from ..workspace import resolve_db_path
 from ..model_connection import normalize_api_root, resolve_model_connection
 from ..models.catalog_discovery import _public_cached_entry, discovered_entry, provider_capabilities
+from ..models.selection import model_output_types
+from ..models.video_options import resolve_video_options, validate_video_override
 from ..model_protocol import model_protocol_candidates, model_protocol_for_profile, PROTOCOL_LABELS, connection_protocol_label, normalize_detected_protocol, normalize_model_protocol, resolve_model_protocol
 from ..secret_store import secret_backend_name, secret_storage_writable, secret_reference_backend, SecretStoreUnavailable
 from .. import platform_models
@@ -277,7 +279,7 @@ def _ensure_catalog(db_path) -> None:
 
 def get_model_catalog(db_path: str | Path | None = None) -> dict[str, Any]:
     """读取当前连接版本的模型目录，返回有效能力及编辑用的原始覆盖值。"""
-    from .model_purposes import catalog_vision_statuses, profile_with_vision_status, purpose_defaults, model_output_types, supported_purposes
+    from .model_purposes import catalog_vision_statuses, profile_with_vision_status, purpose_defaults, supported_purposes
     _ensure_catalog(db_path)
 
     def _load():
@@ -311,6 +313,8 @@ def get_model_catalog(db_path: str | Path | None = None) -> dict[str, Any]:
     for profile in profiles:
         source = sources[profile["connection_id"]]
         types, origin = model_output_types(profile, source)
+        if "video" in types:
+            profile["video_options"] = resolve_video_options(profile["model_name"], profile["parameters"], profile.get("discovery"), source["effective_base_url"])
         purpose_profile = profile_with_vision_status(profile, source, vision_records.get(profile["id"], {}))
         profile.update(
             output_types=types, output_types_source=origin, vision_status=purpose_profile["vision_status"],
@@ -347,6 +351,7 @@ def get_service_connection(connection_id: str, db_path: str | Path | None = None
 
 
 def get_profile_connection(profile_id: str | None = None, db_path: str | Path | None = None, selection: dict[str, Any] | None = None, *, resolve_credentials: bool = True) -> dict[str, Any]:
+    """按档案或运行快照解析连接，独立返回视频选项；凭证不可用或快照失效时抛出异常。"""
     if selection is not None and not resolve_credentials:
         raise ValueError("恢复运行必须校验实际凭证，不能使用配置预览")
     _ensure_catalog(db_path)
@@ -409,8 +414,10 @@ def get_profile_connection(profile_id: str | None = None, db_path: str | Path | 
         detected and detected not in model_protocol_candidates(profile["model_name"], profile_protocol, connection["effective_base_url"])
     ):
         detected = None
-    resolved.update(profile_id=profile["id"], connection_id=connection["id"], profile_revision=profile["revision"], connection_revision=connection["revision"], secret_ref=connection["secret_ref"], credential_fingerprint=credential_fingerprint, data_boundary=connection["data_boundary"], parameters=profile["parameters"], capabilities=profile["capabilities"], context_limit=profile["context_limit"], price_per_million_input=profile["price_per_million_input"], price_per_million_output=profile["price_per_million_output"], config_revision=config_revision, connection_configured_base_url=connection["base_url"], api_key_source=source if resolved["api_key"] else "none", secret_migration_warning=warning)
+    resolved.update(profile_id=profile["id"], connection_id=connection["id"], profile_revision=profile["revision"], connection_revision=connection["revision"], secret_ref=connection["secret_ref"], credential_fingerprint=credential_fingerprint, data_boundary=connection["data_boundary"], parameters={key: value for key, value in profile["parameters"].items() if key != "video"}, capabilities=profile["capabilities"], context_limit=profile["context_limit"], price_per_million_input=profile["price_per_million_input"], price_per_million_output=profile["price_per_million_output"], config_revision=config_revision, connection_configured_base_url=connection["base_url"], api_key_source=source if resolved["api_key"] else "none", secret_migration_warning=warning)
     resolved.update(connection_effective_base_url=connection["effective_base_url"], detected_protocol=detected, reasoning_effort=normalize_reasoning_effort(profile.get("reasoning_effort")))
+    if "video" in model_output_types(profile, connection)[0]:
+        resolved["video_options"] = resolve_video_options(profile["model_name"], profile["parameters"], profile.get("discovery"), connection["effective_base_url"])
     resolved.update(api_key_configured=configured, credential_status=status, api_key_source=source)
     resolved.update(fields)
     if not resolve_credentials:
@@ -630,8 +637,11 @@ def _validated_profile(values, current=None):
     if not model_name:
         raise ValueError("模型名称不能为空")
     parameters = dict(result.get("parameters") or {})
-    if set(parameters) - {"temperature", "max_output_tokens"}:
-        raise ValueError("模型参数仅支持 temperature 和 max_output_tokens")
+    if set(parameters) - {"temperature", "max_output_tokens", "video"}:
+        raise ValueError("模型参数仅支持 temperature、max_output_tokens 和 video")
+    video = parameters.pop("video", None)
+    if video is not None and video != {}:
+        parameters["video"] = validate_video_override(video)
     if "temperature" in parameters and (isinstance(parameters["temperature"], bool) or not isinstance(parameters["temperature"], (int, float)) or not math.isfinite(parameters["temperature"]) or not 0 <= parameters["temperature"] <= 2):
         raise ValueError("temperature 需要在 0 到 2 之间")
     if "max_output_tokens" in parameters and (isinstance(parameters["max_output_tokens"], bool) or not isinstance(parameters["max_output_tokens"], int) or parameters["max_output_tokens"] <= 0):

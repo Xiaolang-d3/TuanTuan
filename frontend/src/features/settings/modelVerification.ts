@@ -39,12 +39,14 @@ function waitForPoll(signal: AbortSignal) {
 
 /**
  * 使用 fetchJson 验证指定 profileId 的 purpose，返回验证状态和安全提示，接口错误转为结果。
+ * videoParams 使用确认窗口中显示的时长、分辨率与比例。
  * onSubmitting 在发送生成请求前记录工作台任务编号。受理后通知 onAccepted，传入 taskId 时仅查询原任务。signal 取消等待，不撤销已提交任务。
  */
 export async function verifyModel(
   fetchJson: ReturnType<typeof createApiClient>, profileId: string, purpose: 'chat' | 'vision' | 'image' | 'video',
   onAccepted: (taskId: string) => void, signal: AbortSignal, taskId?: string,
   onSubmitting?: (requestId: string) => void,
+  videoParams: Pick<VideoGenerateRequest, 'duration_sec' | 'resolution' | 'aspect_ratio'> = { duration_sec: 5, resolution: '720p', aspect_ratio: '16:9' },
 ): Promise<Result> {
   const profile = `/agent/model-profiles/${encodeURIComponent(profileId)}`;
   const post = (data: unknown): RequestInit => ({
@@ -87,8 +89,7 @@ export async function verifyModel(
       }
       if (purpose === 'video') {
         const body: VideoGenerateRequest = {
-          ...request, mode: 'text_to_video', prompt: '蓝天中一朵白云缓慢飘过。', aspect_ratio: '16:9',
-          duration_sec: 5, resolution: '720p', with_audio: false,
+          ...request, ...videoParams, mode: 'text_to_video', prompt: '蓝天中一朵白云缓慢飘过。', with_audio: false,
         };
         onSubmitting?.(request.request_id);
         taskId = (await fetchJson<VideoTask>('/video-studio/generate', post(body), 330_000)).id;

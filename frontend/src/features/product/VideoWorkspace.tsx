@@ -612,22 +612,26 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
     };
   }, [activePollSignature, api, enabled, serviceReady, syncToastForTask]);
 
-  function handleModelChange(nextId: string) {
-    const nextModel = models.find(item => item.id === nextId);
-    if (!nextModel) return;
-    setModelId(nextId);
-    setBoundaryConfirmed(false);
-    if (!nextModel.modes.includes(mode)) {
-      setMode(nextModel.modes[0]);
+  // 草稿恢复、目录刷新、模型切换和历史复用都可能带入当前模型不再支持的参数。
+  const validMode = selectedModel?.modes.includes(mode);
+  const validRatio = selectedModel?.aspectRatios.includes(aspectRatio);
+  const validDuration = selectedModel?.durations.includes(durationSec);
+  const validResolution = selectedModel?.resolutions.includes(resolution);
+  useEffect(() => {
+    if (!selectedModel) return;
+    if (!validMode) {
+      setMode(selectedModel.modes[0]);
       setParentTaskId(undefined);
-      setNotice(`${nextModel.name} 仅支持${VIDEO_MODE_TEXT[nextModel.modes[0]]}，已自动切换模式。`);
     }
-    if (!nextModel.aspectRatios.includes(aspectRatio)) setAspectRatio(nextModel.aspectRatios[0]);
-    if (!nextModel.durations.includes(durationSec)) setDurationSec(nextModel.durations[0]);
-    if (!nextModel.resolutions.includes(resolution)) setResolution(nextModel.resolutions[0]);
-    if (!nextModel.supportsAudio) setWithAudio(false);
-    if (!nextModel.supportsEndFrame) setLastFrame(undefined);
-  }
+    if (!validRatio) setAspectRatio(selectedModel.aspectRatios[0]);
+    if (!validDuration) setDurationSec(selectedModel.durations[0]);
+    if (!validResolution) setResolution(selectedModel.resolutions[0]);
+    if (!selectedModel.supportsAudio) setWithAudio(false);
+    if (!selectedModel.supportsEndFrame) setLastFrame(undefined);
+    if (!validMode || !validRatio || !validDuration || !validResolution) {
+      setNotice(`已根据 ${selectedModel.name} 调整不支持的参数，请核对后再生成。`);
+    }
+  }, [selectedModel, validMode, validRatio, validDuration, validResolution]);
 
   function handleModeChange(nextMode: VideoMode) {
     if (selectedModel && !selectedModel.modes.includes(nextMode)) {
@@ -700,7 +704,8 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
     setDurationSec(task.durationSec);
     setResolution(task.resolution);
     setWithAudio(targetModel ? targetModel.supportsAudio && task.withAudio : task.withAudio);
-    if (task.motionLevel) setMotionLevel(task.motionLevel);
+    setMotionLevel(task.motionLevel ?? "normal");
+    setStylePreset("none");
     setNegativePrompt(task.negativePrompt ?? "");
     setSeed(task.seed ?? "");
     setFirstFrame(task.firstFrame);
@@ -715,8 +720,13 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
   function extendFromTail(task: VideoTask, frameUrl: string) {
     const targetModel = selectedModel?.modes.includes("image_to_video")
       ? selectedModel
-      : models.find(item => item.modes.includes("image_to_video")) ?? selectedModel;
-    if (targetModel && targetModel.id !== modelId) setModelId(targetModel.id);
+      : models.find(item => item.modes.includes("image_to_video"));
+    if (!targetModel) {
+      setFocusedTaskId(null);
+      setNotice("请先配置支持图生视频的模型再续拍。");
+      return;
+    }
+    setModelId(targetModel.id);
     setMode("image_to_video");
     setFirstFrame({
       id: `tail-${task.id}-${Date.now()}`,
@@ -728,9 +738,7 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
     });
     setLastFrame(undefined);
     setParentTaskId(task.id);
-    if (targetModel) {
-      setAspectRatio(targetModel.aspectRatios.includes(task.aspectRatio) ? task.aspectRatio : targetModel.aspectRatios[0]);
-    }
+    setAspectRatio(task.aspectRatio);
     setPrompt(`延续上一镜头的动作与光影，${task.prompt}`);
     setPromptBeforeEnhance(null);
     setBoundaryConfirmed(false);
@@ -811,14 +819,14 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
   }
 
   const hasConfiguredModels = models.length > 0;
-  const executionReady = hasConfiguredModels && serviceReady && Boolean(preview?.eligible);
+  const executionReady = hasConfiguredModels && serviceReady && preview?.eligible && preview.profile_id === selectedModel?.id;
   const needsBoundaryCheck = mode === "image_to_video" && !!firstFrame && Boolean(selectedModel?.requiresBoundaryConfirmation);
   const missingFirstFrame = mode === "image_to_video" && !firstFrame;
   const atConcurrencyLimit = activeTasks.length >= MAX_ACTIVE_TASKS;
 
   const canSubmit = enabled
     && executionReady
-    && !!selectedModel
+    && validMode && validRatio && validDuration && validResolution
     && !submitting
     && !atConcurrencyLimit
     && !!prompt.trim()
@@ -1309,14 +1317,16 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
             <div className="video-composer-top-left">
               <Tabs value={mode} onValueChange={value => handleModeChange(value as VideoMode)}>
                 <TabsList className="video-mode-tabs" aria-label="视频生成模式">
-                  <TabsTrigger value="text_to_video" className="video-mode-tab">文生视频</TabsTrigger>
-                  <TabsTrigger
-                    value="image_to_video"
-                    className="video-mode-tab"
-                    aria-disabled={selectedModel && !selectedModel.modes.includes("image_to_video") ? true : undefined}
-                  >
-                    图生视频
-                  </TabsTrigger>
+                  {(["text_to_video", "image_to_video"] as const).map(item => (
+                    <TabsTrigger
+                      key={item}
+                      value={item}
+                      className="video-mode-tab"
+                      disabled={!!selectedModel && !selectedModel.modes.includes(item)}
+                    >
+                      {VIDEO_MODE_TEXT[item]}
+                    </TabsTrigger>
+                  ))}
                 </TabsList>
               </Tabs>
 
@@ -1342,14 +1352,21 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
                     aria-label="视频模型"
                     disabled={!enabled}
                     value={selectedModel.id}
-                    onChange={event => handleModelChange(event.target.value)}
+                    onChange={event => {
+                      setModelId(event.target.value);
+                      setBoundaryConfirmed(false);
+                      setNotice("");
+                    }}
                   >
                     {models.map(item => (
                       <option key={item.id} value={item.id}>{item.name} · {item.serviceName}</option>
                     ))}
                   </select>
                 </label>
-                <span className="video-model-summary">{selectedModel.summary}</span>
+                <span className="video-model-summary">
+                  {selectedModel.summary}
+                  {(selectedModel.source === "default" || selectedModel.source === "inferred" || selectedModel.sizeFormat === "auto") && " · 参数未经验证，请核对模型配置"}
+                </span>
               </div>
             ) : (
               <span className="video-model-summary">

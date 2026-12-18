@@ -486,7 +486,7 @@ export function UnifiedModelManager({ userEmail, onStartChat, catalog, loading, 
               {row.connection.scope !== "platform" && row.profile?.enabled && connectionAvailable(row.connection) &&
                 <ModelVerificationPanel key={verificationKey(userEmail, row.profile, row.connection)}
                   storageKey={userEmail ? verificationKey(userEmail, row.profile, row.connection) : undefined}
-                  name={modelOptionName(row)} profileId={row.profile.id}
+                  name={modelOptionName(row)} profileId={row.profile.id} videoOptions={row.profile.video_options}
                   purposes={purposeOrder.filter(type => type === "vision" ? purposeAvailable(row, "chat") && !isSubscriptionConnection(row.connection) : purposeAvailable(row, type))} fetchJson={fetchJson}
                   disabled={locked || loading || inspectorDirty} onReload={onReload} />}
             </div>

@@ -6,6 +6,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 
+from .video_options import validate_video_override
+
 
 _ALL_KINDS = ContextVar("all_catalog_kinds", default=False)
 _CONTEXT_WINDOW_KEYS = ("context_window", "context_length", "max_model_len", "max_context_tokens", "input_token_limit")
@@ -41,6 +43,18 @@ def rejected_kind_parameter(error):
     if any(word in body for word in ("api_key", "api key", "authentication", "unauthorized", "permission")):
         return False
     return "kind" in body and any(word in body for word in ("unsupported", "unknown", "unexpected", "unrecognized", "extra_forbidden", "not permitted"))
+
+
+def _copy_video_options(data, entry):
+    if "video_options" not in data:
+        return
+    # 服务商和旧缓存的可选字段无效时，保留同一条目的其他能力。
+    try:
+        options = validate_video_override(data["video_options"])
+    except ValueError:
+        return
+    if options:
+        entry["video_options"] = options
 
 
 def normalize_catalog(items, *, api_key=""):
@@ -90,6 +104,7 @@ def normalize_catalog(items, *, api_key=""):
         max_output = _positive_int(data, ("max_output_tokens",))
         if max_output is not None:
             entry["max_output_tokens"] = max_output
+        _copy_video_options(data, entry)
         entries.append(entry)
     return entries
 
@@ -185,6 +200,7 @@ def _public_cached_entry(model_id, metadata_json):
     max_output = _positive_int(data, ("max_output_tokens",))
     if max_output is not None:
         result["max_output_tokens"] = max_output
+    _copy_video_options(data, result)
     return result
 
 

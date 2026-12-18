@@ -36,7 +36,7 @@ class ProfileCreateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     connection_id: str = Field(min_length=1, max_length=120)
     model_name: str = Field(min_length=1, max_length=120)
-    parameters: dict[str, float | int] = Field(default_factory=dict)
+    parameters: dict[str, float | int | dict[str, object] | None] = Field(default_factory=dict)
     context_limit: int | None = Field(default=None, ge=1)
     reasoning_effort: ReasoningEffort | None = None
 
@@ -52,7 +52,7 @@ class ProfileUpdateIn(BaseModel):
     expected_revision: int = Field(ge=0)
     model_name: str | None = Field(default=None, min_length=1, max_length=120)
     enabled: bool | None = None
-    parameters: dict[str, float | int] | None = None
+    parameters: dict[str, float | int | dict[str, object] | None] | None = None
     context_limit: int | None = Field(default=None, ge=1)
     capabilities: dict[Literal["vision", "tools", "streaming", "chat", "image_generation", "video_generation"], Literal["supported", "unsupported", "unknown"]] | None = None
     price_per_million_input: float | None = Field(default=None, ge=0)
