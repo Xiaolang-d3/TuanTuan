@@ -70,6 +70,7 @@ test("manages services and cross-service model defaults through the real setting
     if (path === "/agent/settings") return send(savedSettings());
     if (path === "/agent/chatgpt-subscription") return send({ show_entry: false, available: false, configured: false, plan_enabled: false, status: "unavailable", accounts: [] });
     if (path === "/agent/model-monitor") return send(monitor());
+    if (path === "/agent/model-profiles/primary-chat/test-chat") return send({ reply: "OK" });
     if (path === "/agent/models/capabilities") return send({ model_name: savedSettings().model_name, provider: "openai", provider_label: "OpenAI", protocol: "openai", protocol_label: "OpenAI", vision: capFlag, streaming: capFlag, tools: capFlag, probed: false, probe_error: null });
     if (path === "/agent/model-connections") {
       if (emptyStart) return send({ ...catalog, connections: [], profiles: [], purpose_defaults: { chat: null, image: null } });
@@ -163,8 +164,18 @@ test("manages services and cross-service model defaults through the real setting
     await page.screenshot({ path: resolve(output, "product-desktop-overview.png"), fullPage: true, animations: "disabled" });
     await page.getByRole("button", { name: "模型列表", exact: true }).click();
     const disabledModel = model("deepseek-chat");
-    await expect(modelList.getByRole("listitem")).toHaveText(["gpt-4.1", "deepseek-chat"]);
-    await expect(modelList.getByRole("button")).toHaveCount(0);
+    await expect(modelList.locator("li strong")).toHaveText(["gpt-4.1", "deepseek-chat"]);
+    await expect(modelList.getByRole("button", { name: "编辑能力 gpt-4.1 · 文本服务" })).toBeEnabled();
+    await expect(modelList.getByRole("button", { name: "启用 deepseek-chat · 文本服务" })).toBeEnabled();
+    const check = modelList.getByRole("button", { name: "测试能力 gpt-4.1 · 文本服务" });
+    await check.press("Enter");
+    const verification = page.getByRole("dialog", { name: "测试能力" });
+    await expect(verification.getByText(/可能产生费用/)).toBeVisible();
+    await verification.getByRole("button", { name: "开始测试" }).click();
+    await expect(verification.getByText("文本 · 已验证")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(modelList.getByText("文本 · 已验证")).toBeVisible();
+    await expect(check).toBeFocused();
     await disabledModel.click();
     await expect(modelList.getByRole("group")).toHaveCount(0);
     const writesBeforeViewing = requests.filter(item => item.startsWith("PATCH")).length;
@@ -311,7 +322,7 @@ test("manages services and cross-service model defaults through the real setting
     await expect(page.getByRole("button", { name: "添加服务", exact: true })).toBeInViewport();
     await page.screenshot({ path: resolve(output, "product-narrow-models.png"), fullPage: true, animations: "disabled" });
     await disabledModel.tap();
-    await expect(modelList.getByRole("button")).toHaveCount(0);
+    await expect(modelList.getByRole("button", { name: "编辑能力 gpt-4.1 · 文本服务" })).toBeVisible();
     await expect(modelList.getByRole("group")).toHaveCount(0);
     await expect(management).toHaveCount(0);
     await page.getByRole("button", { name: "基础配置", exact: true }).click();
@@ -362,7 +373,7 @@ test("manages services and cross-service model defaults through the real setting
     await page.getByRole("textbox", { name: "搜索模型" }).fill(longModel);
     const matchingModel = model(longModel);
     await expect(matchingModel).toBeVisible();
-    await expect(modelList.getByRole("listitem")).toHaveText(longModel);
+    await expect(modelList.locator("li strong")).toHaveText(longModel);
     await matchingModel.tap();
     await expect(modelList.getByRole("group")).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

@@ -603,19 +603,25 @@ async def model_profile_capabilities_probe(profile_id: str) -> dict[str, Any]:
     if protocol_requires_api_key(connection["resolved_model_protocol"]) and not connection["api_key"]:
         raise HTTPException(status_code=400, detail="请先为该连接保存 API Key")
     provider = _provider_for(connection, min(get_settings().model_timeout_seconds, 20))
+    # 本次实测独立于历史记录和用户覆盖，避免将有效配置误报为验证成功。
+    probe_status = "unknown"
+    probe_error_code = None
     probe_error = None
     try:
         with model_call_scope(connection, stage="vision_probe"):
             async with asyncio.timeout(_diagnostic_timeout()):
                 vision = await provider.probe_vision()
         _remember_probe(profile_id, vision)
+        probe_status = vision["status"]
     except TimeoutError:
+        probe_error_code = "request_timeout"
         probe_error = "图片输入检测超时，请重试"
     except ModelProviderError as exc:
-        probe_error = str(exc)
+        probe_error_code = exc.code
+        probe_error = str(exc.redact(connection.get("api_key")))
     except Exception:
         probe_error = "图片输入检测失败，请确认服务配置后重试"
-    return {**_profile_report(profile_id), "probe_error": probe_error}
+    return {**_profile_report(profile_id), "probe_error": probe_error, "probe_status": probe_status, "probe_error_code": probe_error_code}
 
 
 @router.post("/agent/models/capabilities")

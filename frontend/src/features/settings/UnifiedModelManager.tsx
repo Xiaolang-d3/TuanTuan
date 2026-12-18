@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Star, ChevronRight, ArrowRight, ChevronDown, Eye, Image, MessageCircle, Plus, RefreshCw, Search, Server, SlidersHorizontal, Video } from "lucide-react";
 import type { createApiClient } from "../../api/client";
+import { ActionButton, StatusBadge } from "../../components/ui";
 import { Switch } from "../../components/ui/Switch";
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger, ComboboxValue } from "../../components/ui/combobox";
 import type { ModelCatalog, ModelCatalogEntry, ModelConnection, ModelProfile } from "../../types";
@@ -9,6 +10,7 @@ import { inferredOutputTypes, type ModelCategory } from "../chat/model-categorie
 import { UnifiedConnectionEditor } from "./UnifiedConnectionEditor";
 import { UnifiedModelInspector } from "./UnifiedModelInspector";
 import { ModelWelcome } from "./ModelWelcome";
+import { ModelVerificationPanel } from "./ModelVerificationPanel";
 import "./model-connections.css";
 import "./unified-model-manager.css";
 import "./model-overview.css";
@@ -129,17 +131,25 @@ export function UnifiedModelManager({ userEmail, onStartChat, catalog, loading, 
   }, [tab, pickerPurpose, locked, loading]);
 
   const rows: Row[] = [];
-  for (const connection of tab === "models" ? catalog.connections : []) {
+  for (const connection of tab === "models" || pickerPurpose ? catalog.connections : []) {
     const saved = new Map<string, ModelProfile>();
-    for (const profile of catalog.profiles.filter(item => item.connection_id === connection.id)) {
+    const profiles = catalog.profiles.filter(item => item.connection_id === connection.id);
+    for (const profile of profiles) {
       const previous = saved.get(profile.model_name);
       if (!previous || (!previous.enabled && profile.enabled) || purposeOrder.some(purpose => profile.id === catalog.purpose_defaults?.[purpose])) saved.set(profile.model_name, profile);
     }
     const source = discovery.catalogs.find(item => item.connection_id === connection.id);
-    for (const name of new Set([...saved.keys(), ...(source?.models ?? [])])) {
-      const profile = saved.get(name);
-      const entry = source?.entries?.find(item => item.id === name) ?? profile?.discovery ?? undefined;
-      rows.push({ connection, name, profile, entry, types: profile?.output_types ?? entry?.output_types ?? inferredOutputTypes(name, connection.detected_protocol || connection.model_protocol, profile?.capabilities) });
+    const entries = new Map(source?.entries?.map(entry => [entry.id, entry]));
+    // 列表按模型 ID 合并，场景选择器需要保留同名档案各自支持的用途。
+    for (const profile of pickerPurpose ? profiles : saved.values()) {
+      const name = profile.model_name;
+      const entry = entries.get(name) ?? profile.discovery ?? undefined;
+      rows.push({ connection, name, profile, entry, types: profile.output_types ?? entry?.output_types ?? inferredOutputTypes(name, connection.detected_protocol || connection.model_protocol, profile.capabilities) });
+    }
+    for (const name of source?.models ?? []) {
+      if (saved.has(name)) continue;
+      const entry = entries.get(name);
+      rows.push({ connection, name, entry, types: entry?.output_types ?? inferredOutputTypes(name, connection.detected_protocol || connection.model_protocol) });
     }
   }
   const visible = rows.filter(row => (!serviceId || row.connection.id === serviceId) && `${row.name} ${row.entry?.display_name ?? ""} ${row.connection.name}`.toLowerCase().includes(query.trim().toLowerCase()) && (category === "all" || (category === "unknown" ? !row.types.length : row.types.includes(category as ModelCategory))) && (availability === "all" || (availability === "enabled" ? row.profile?.enabled && row.connection.enabled : !row.profile?.enabled || !row.connection.enabled)))
@@ -256,7 +266,7 @@ export function UnifiedModelManager({ userEmail, onStartChat, catalog, loading, 
         writePicks(storageKey + ":recent", next);
       }
       if (fromPicker) closePicker();
-      if (tab === "models" && row === quickRow) { setQuickKey(""); setTab("overview"); }
+      if (tab === "models" && row === quickRow) { setQuickKey(""); setInspector(null); setTab("overview"); }
       setNotice(row ? `已用于${purpose === "chat" ? "日常对话" : defaultPurposes[purpose].title}，从后续新任务生效。` : `${defaultPurposes[purpose].title}已设为自动选择，从后续新任务生效。`);
       try { await onApplied(); } catch { if (active.current === owner) setNotice("默认模型已保存，摘要未刷新，请重新读取配置核对。"); }
     });
@@ -385,7 +395,16 @@ export function UnifiedModelManager({ userEmail, onStartChat, catalog, loading, 
             const next = favorites.includes(id) ? favorites.filter(value => value !== id) : [...favorites, id];
             setFavorites(next);
             writePicks(storageKey + ":favorites", next);
-          }} id={`${pickerId}-${purpose}`} purpose={purpose} currentId={defaults?.[purpose]} catalog={catalog} locked={locked || loading || !purposeReady} error={pickerError} focusSearch={focusPickerSearch.current} onCancel={closePicker} onSave={row => useModel(row, purpose, true)} onConnect={addService} onManage={() => { resetFilters(); setCategory(purpose === "vision" ? "chat" : purpose); setServiceId(null); setAdvancedMode(purpose === "vision"); changeTab("models"); }} />}
+          }} id={`${pickerId}-${purpose}`} purpose={purpose} currentId={defaults?.[purpose]} rows={rows} onRepair={row => {
+            if (isSubscriptionConnection(row.connection) && !connectionAvailable(row.connection)) { changeTab("services"); return; }
+            if (!row.connection.enabled) {
+              void run(async () => { await onMutate(`/agent/model-connections/${encodeURIComponent(row.connection.id)}`, "PATCH", { enabled: true, expected_revision: row.connection.revision }); });
+              return;
+            }
+            if (repairLabel(row, purpose) === "编辑服务") { changeTab("services", () => setEditor({ owner, connection: row.connection })); return; }
+            if (!row.profile?.enabled) { toggle(row); return; }
+            changeTab("models", () => { resetFilters(); setServiceId(row.connection.id); inspect(row, true); });
+          }} locked={locked || loading || !purposeReady} error={pickerError} focusSearch={focusPickerSearch.current} onCancel={closePicker} onSave={row => useModel(row, purpose, true)} onConnect={addService} onManage={() => { resetFilters(); setCategory(purpose === "vision" ? "chat" : purpose); setServiceId(null); setAdvancedMode(purpose === "vision"); changeTab("models"); }} />}
         </div>;
       })}
     </section>
@@ -451,14 +470,34 @@ export function UnifiedModelManager({ userEmail, onStartChat, catalog, loading, 
           </Combobox>
           {quickRow && <div className="unified-actions">
             {purposeOrder.filter(purpose => defaults?.[purpose] !== undefined && purposeAvailable(quickRow, purpose)).map(purpose =>
-              <button key={purpose} type="button" className="unified-primary" disabled={locked || !ready || !connectionAvailable(quickRow.connection)} onClick={() => useModel(quickRow, purpose)}>
+              <button key={purpose} type="button" className="unified-primary" disabled={locked || loading || inspectorDirty || !ready || !connectionAvailable(quickRow.connection)} onClick={() => useModel(quickRow, purpose)}>
                 用于{purpose === "chat" ? "日常对话" : defaultPurposes[purpose].title}
               </button>)}
             {quickRow.connection.scope !== "platform" && <button type="button" disabled={locked} onClick={() => { setAdvancedMode(true); setManagedModelKey(quickKey); }}>查看能力与参数</button>}
           </div>}
         </div>}
         {visible.length > 0 && <ul className="unified-model-list" role="list" aria-label="模型目录">
-          {visible.map(row => <li key={modelKey(row)}>{modelDisplayName(row)}</li>)}
+          {visible.map(row => <li key={modelKey(row)} aria-label={modelOptionName(row)}>
+            <div className="unified-model-copy">
+              <strong>{modelDisplayName(row)}</strong>
+              <small>{row.connection.name || row.connection.model_base_url}{modelDisplayName(row) !== row.name && ` · ${row.name}`}</small>
+              <ModelBadges row={row} defaults={defaults} />
+              {row.types.filter(type => !purposeAvailable(row, type)).map(type => <small key={type}>{incompatibleMessage(type)}</small>)}
+              {row.connection.scope !== "platform" && row.profile?.enabled && connectionAvailable(row.connection) &&
+                <ModelVerificationPanel key={verificationKey(userEmail, row.profile, row.connection)}
+                  storageKey={userEmail ? verificationKey(userEmail, row.profile, row.connection) : undefined}
+                  name={modelOptionName(row)} profileId={row.profile.id}
+                  purposes={purposeOrder.filter(type => type === "vision" ? purposeAvailable(row, "chat") && !isSubscriptionConnection(row.connection) : purposeAvailable(row, type))} fetchJson={fetchJson}
+                  disabled={locked || loading || inspectorDirty} onReload={onReload} />}
+            </div>
+            {!advancedMode && <div className="unified-actions unified-model-actions">
+              {row.connection.scope !== "platform" && connectionAvailable(row.connection) && (row.profile?.enabled
+                ? <ActionButton size="sm" disabled={locked || loading} aria-label={`编辑能力 ${modelOptionName(row)}`} onClick={event => inspect(row, true, event.currentTarget)}>编辑能力</ActionButton>
+                : <ActionButton size="sm" disabled={locked || loading} aria-label={`启用 ${modelOptionName(row)}`} onClick={() => toggle(row)}>启用</ActionButton>)}
+              {row.profile?.enabled && connectionAvailable(row.connection) && purposeOrder.filter(purpose => defaults?.[purpose] !== undefined && defaults[purpose] !== row.profile?.id && purposeAvailable(row, purpose)).map(purpose =>
+                <ActionButton key={purpose} size="sm" disabled={locked || loading || !ready || inspectorDirty} aria-label={`设为${defaultPurposes[purpose].badge} ${modelOptionName(row)}`} onClick={() => useModel(row, purpose)}>设为{defaultPurposes[purpose].badge}</ActionButton>)}
+            </div>}
+          </li>)}
         </ul>}
         {!visible.length && hasServices ? <div className="unified-empty">
           <h4>{discoveryBusy ? "正在获取模型…" : hasFilters ? "没有符合条件的模型" : "还没有可选模型"}</h4>
@@ -562,14 +601,52 @@ function writePicks(key: string, ids: string[]) {
   catch { /* 不影响后端已保存的用途配置。 */ }
 }
 
-function DefaultModelPicker({ favorites, recent, onFavorite, id, purpose, currentId, catalog, locked, error, focusSearch, onCancel, onSave, onConnect, onManage }: {
+function verificationKey(user: string | undefined, profile: ModelProfile, connection: ModelConnection) {
+  return `tuantuan:verification:${JSON.stringify([user, connection.id, connection.revision, profile.id, profile.revision, profile.model_name, profile.output_types])}`;
+}
+
+function incompatibleMessage(purpose: DefaultPurpose) {
+  const label = purpose === "chat" ? "文本对话" : defaultPurposes[purpose].title;
+  return `已识别为${label}模型，当前服务接口暂不兼容${label}，请检查接口配置。`;
+}
+
+function unavailableReason(row: Row, purpose: DefaultPurpose) {
+  if (!row.connection.enabled) return "服务已停用";
+  if (!connectionAvailable(row.connection)) return isSubscriptionConnection(row.connection) ? "订阅登录不可用" : "缺少 API Key";
+  if (!row.profile?.enabled) return "模型未启用";
+  if (purposeAvailable(row, purpose)) return "";
+  if (isSubscriptionConnection(row.connection)) return "订阅仅支持文本对话";
+  if (!row.types.length) return "输出能力待确认";
+  if (purpose === "vision") {
+    if (row.profile.context_limit) return "图像理解不支持自定义文本上下文限制";
+    const status = row.profile.vision_status ?? row.profile.capabilities?.vision;
+    if (status === "unsupported") return "当前模型不支持图片输入";
+    if (status !== "supported") return "未确认图片输入能力";
+    if (row.profile.capabilities?.streaming === "unsupported") return "图像理解需要支持流式输出，请检查能力配置。";
+  }
+  const label = purpose === "chat" ? "文本对话" : defaultPurposes[purpose].title;
+  return row.types.includes(purpose === "vision" ? "chat" : purpose) ? incompatibleMessage(purpose) : `模型未声明${label}`;
+}
+
+function repairLabel(row: Row, purpose: DefaultPurpose) {
+  if (row.connection.scope === "platform") return "";
+  if (isSubscriptionConnection(row.connection) && !connectionAvailable(row.connection)) return "管理订阅";
+  if (!row.connection.enabled) return "启用服务";
+  if (!connectionAvailable(row.connection)) return "编辑服务";
+  if (!row.profile?.enabled) return "启用";
+  if (purpose !== "vision" && row.types.includes(purpose) && !purposeAvailable(row, purpose) && !isSubscriptionConnection(row.connection)) return "编辑服务";
+  return isSubscriptionConnection(row.connection) ? "" : "编辑能力";
+}
+
+function DefaultModelPicker({ favorites, recent, onFavorite, id, purpose, currentId, rows, onRepair, locked, error, focusSearch, onCancel, onSave, onConnect, onManage }: {
   favorites: string[];
   recent: string[];
   onFavorite: (id: string) => void;
   id: string;
   purpose: DefaultPurpose;
   currentId: string | null | undefined;
-  catalog: ModelCatalog;
+  rows: Row[];
+  onRepair: (row: Row) => void;
   locked: boolean;
   error: string;
   focusSearch: boolean;
@@ -593,30 +670,23 @@ function DefaultModelPicker({ favorites, recent, onFavorite, id, purpose, curren
     }
   }, [focusSearch]);
 
-  const candidates = useMemo(() => {
-    const connections = new Map(catalog.connections.filter(connectionAvailable).map(item => [item.id, item]));
-    const rows = [];
-    for (const profile of catalog.profiles) {
-      const connection = connections.get(profile.connection_id);
-      if (!profile.enabled || !connection) continue;
-      const row = {
-        connection,
-        profile,
-        name: profile.model_name,
-        entry: profile.discovery ?? undefined,
-        types: profile.output_types ?? profile.discovery?.output_types ?? inferredOutputTypes(profile.model_name, connection.detected_protocol || connection.model_protocol, profile.capabilities)
-      };
-      if (purposeAvailable(row, purpose)) rows.push(row);
-    }
-    return rows.sort((first, second) => Number(second.profile.id === currentId) - Number(first.profile.id === currentId));
-  }, [catalog.connections, catalog.profiles, currentId, purpose]);
+  const candidates: (Row & { profile: ModelProfile })[] = [];
+  const unavailable = [];
+  for (const row of rows) {
+    const reason = unavailableReason(row, purpose);
+    if (reason) unavailable.push({ row, reason, action: repairLabel(row, purpose) });
+    if (!reason && row.profile) candidates.push({ ...row, profile: row.profile });
+  }
+  candidates.sort((first, second) => Number(second.profile.id === currentId) - Number(first.profile.id === currentId));
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const results = candidates.filter(row => {
-    if (group === "收藏" && !favorites.includes(row.profile.id)) return false;
-    if (group === "最近使用" && !recent.includes(row.profile.id)) return false;
+  function matches(row: Row) {
+    if (group === "收藏" && (!row.profile || !favorites.includes(row.profile.id))) return false;
+    if (group === "最近使用" && (!row.profile || !recent.includes(row.profile.id))) return false;
     const searchable = `${row.name} ${row.entry?.display_name ?? ""} ${row.connection.name || row.connection.model_base_url}`.toLowerCase();
     return terms.every(term => searchable.includes(term));
-  });
+  }
+  const results = candidates.filter(matches);
+  const blocked = unavailable.filter(({ row }) => matches(row));
   if (group === "最近使用") results.sort((a, b) => recent.indexOf(a.profile.id) - recent.indexOf(b.profile.id));
   const selected = candidates.find(row => row.profile.id === selection);
   const changed = (selection === null || Boolean(selected)) && selection !== (currentId ?? null);
@@ -626,7 +696,7 @@ function DefaultModelPicker({ favorites, recent, onFavorite, id, purpose, curren
   return <section ref={panel} id={id} className="unified-default-picker" aria-label={label} tabIndex={-1} onKeyDown={event => {
     if (event.key === "Escape" && !locked) { event.stopPropagation(); onCancel(); }
   }}>
-    {candidates.length > 0 && <label className="unified-search"><Search size={15} aria-hidden="true" /><input ref={search} aria-label="搜索可用模型" placeholder="搜索模型名称、ID 或服务" value={query} disabled={locked} onChange={event => { setQuery(event.target.value); setLimit(pickerPageSize); }} /></label>}
+    {rows.length > 0 && <label className="unified-search"><Search size={15} aria-hidden="true" /><input ref={search} aria-label="搜索可用模型" placeholder="搜索模型名称、ID 或服务" value={query} disabled={locked} onChange={event => { setQuery(event.target.value); setLimit(pickerPageSize); }} /></label>}
     {candidates.length > 0 && <div className="unified-actions model-groups">{["全部", "收藏", "最近使用"].map(item =>
       <button key={item} type="button" aria-pressed={group === item} onClick={() => { setGroup(item); setLimit(pickerPageSize); }}>{item}</button>)}</div>}
     <div role="group" aria-label="默认模型选项" className="unified-picker-choices">
@@ -647,13 +717,23 @@ function DefaultModelPicker({ favorites, recent, onFavorite, id, purpose, curren
         </div>)}
       </div>}
     </div>
-    {candidates.length > 0 && !results.length && <p role="status">{!query && group !== "全部" ? "暂无" + group + "的模型" : "没有匹配的模型，试试其他关键词。"}</p>}
+    {rows.length > 0 && !results.length && !blocked.length && <p role="status">{!query && group !== "全部" ? "暂无" + group + "的模型" : "没有匹配的模型，试试其他关键词。"}</p>}
     {results.length > limit && <button type="button" disabled={locked} onClick={() => setLimit(value => value + pickerPageSize)}>显示更多（共 {results.length} 个）</button>}
     {changed && selected && !results.slice(0, limit).includes(selected) && <p>已选 {selected.entry?.display_name || selected.name} · {selected.connection.name || selected.connection.model_base_url}</p>}
     {!candidates.length && <>
       <p>{defaultPurposes[purpose].empty}。</p>
       {purpose === "vision" && <p>请在模型列表中确认图片输入能力，并选择未设置文本上下文限制的档案。</p>}
       <div className="unified-actions"><button type="button" disabled={locked} onClick={onConnect}>连接模型服务</button><button type="button" disabled={locked} onClick={onManage}>前往模型列表</button></div>
+    </>}
+    {blocked.length > 0 && <>
+      <p>暂不可用（{blocked.length}）</p>
+      <ul className="unified-unavailable" aria-label="暂不可用的模型">
+        {blocked.slice(0, limit).map(({ row, reason, action }) => <li key={row.profile?.id ?? modelKey(row)}>
+          <div className="unified-model-copy"><strong>{modelOptionName(row)}</strong><small>{reason}</small></div>
+          {action && <ActionButton size="sm" disabled={locked} aria-label={`${action} ${modelOptionName(row)}`} onClick={() => onRepair(row)}>{action}</ActionButton>}
+        </li>)}
+      </ul>
+      {blocked.length > limit && <button type="button" disabled={locked} onClick={() => setLimit(value => value + pickerPageSize)}>显示更多不可用模型</button>}
     </>}
     {error && <p role="alert">{error}</p>}
     <div className="unified-actions unified-picker-actions">
@@ -668,6 +748,20 @@ function modelOptionName(row: Row) {
   const name = modelDisplayName(row);
   const service = row.connection.name || row.connection.model_base_url;
   return `${name} · ${service}${name !== row.name ? ` · ${row.name}` : ""}`;
+}
+
+function ModelBadges({ row, defaults }: { row: Row; defaults: ModelCatalog["purpose_defaults"] }) {
+  const source = row.profile?.output_types_source ?? row.entry?.output_types_source ?? (row.types.length ? "inferred" : "unknown");
+  const status = row.profile?.vision_status ?? row.profile?.capabilities?.vision;
+  const vision = row.profile?.supported_purposes?.includes("vision") || status === "supported" ||
+    (!row.profile && row.entry?.input_types?.includes("image") && row.types.includes("chat"));
+  return <div className="unified-row-meta">
+    <StatusBadge tone={row.profile?.enabled ? "success" : "neutral"}>{row.profile?.enabled ? "已启用" : "未启用"}</StatusBadge>
+    {row.types.map(type => <StatusBadge key={type}>{({ chat: "文本", image: "图片生成", video: "视频生成" })[type]}</StatusBadge>)}
+    {vision && <StatusBadge>图像理解</StatusBadge>}
+    {row.profile && purposeOrder.filter(purpose => defaults?.[purpose] === row.profile?.id).map(purpose => <StatusBadge tone="info" key={`default-${purpose}`}>{defaultPurposes[purpose].badge}</StatusBadge>)}
+    <small>{({ configured: "手动配置", provider: "服务声明", inferred: "自动识别", database: "模型数据库", unknown: "能力待确认" })[source]}</small>
+  </div>;
 }
 
 function ManagedModelActions({ row, defaults, locked, ready, onUse, onInspect, onEditConnection, connectionEditorOpen, onToggle }: {
@@ -685,13 +779,8 @@ function ManagedModelActions({ row, defaults, locked, ready, onUse, onInspect, o
   const explanation = !configured && subscription ? "请在基础配置中管理 ChatGPT 订阅登录。" : !row.connection.enabled ? "服务已停用，请编辑服务后启用。" : !configured ? "请先编辑服务，配置可用密钥。" : needsCapabilities ? "输出能力待确认，确认后才能选择默认用途。" : !purposes.length ? "已识别输出类型，但当前接口尚未接入此用途；确认能力不会新增接口。" : "";
 
   return <div className="unified-managed-model" role="group" aria-label={`${modelDisplayName(row)}的详情`}>
-    <div className="unified-row-meta">
-      {row.types.map(type => <span className="unified-type" key={type}>{({ chat: "文本", image: "图片", video: "视频" })[type]}</span>)}
-      <span className="unified-type">{enabled ? "已启用" : "未启用"}</span>
-      {purposes.filter(isCurrent).map(purpose => <span className="unified-type" key={purpose}>{defaultPurposes[purpose].badge}</span>)}
-    </div>
+    <ModelBadges row={row} defaults={defaults} />
     {explanation ? <small>{explanation}</small> : null}
-    <small>{row.profile?.output_types_source === "configured" ? "手动配置" : row.entry?.output_types_source === "provider" ? "服务声明" : row.types.length ? "自动识别" : "能力待确认"}</small>
     <div className="unified-actions unified-model-actions">
       {!configured && !subscription && <button type="button" disabled={locked || connectionEditorOpen} onClick={onEditConnection}>编辑服务</button>}
       {configured && needsCapabilities && <button type="button" disabled={locked} onClick={event => onInspect(true, event.currentTarget)}>确认输出能力</button>}

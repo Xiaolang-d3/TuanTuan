@@ -80,7 +80,9 @@ def test_cached_evidence_bound_to_service_revision_and_never_from_name_guess(tmp
         conn.execute("INSERT INTO model_connections (id, name, protocol, base_url, effective_base_url, data_boundary, revision) VALUES ('s1', 'One', 'auto', 'https://example.test', 'https://example.test', 'one', 1)")
         conn.execute("INSERT INTO model_connections (id, name, protocol, base_url, effective_base_url, data_boundary, revision) VALUES ('s2', 'Two', 'auto', 'https://other.test', 'https://other.test', 'two', 1)")
         entries = normalize_catalog([{"id": "raw/shared", "kind": "image"}, {"id": "gpt-image-2"}])
+        entries.append({"id": "MiniMax-H3", "output_types": ["chat"], "output_types_source": "inferred"})
         assert store_discovery(conn, "s1", 1, entries)
+        assert discovered_entry(conn, "s1", 1, "MiniMax-H3")["output_types"] == ["video"]
         assert discovered_entry(conn, "s1", 1, "raw/shared")["output_types"] == ["image"]
         assert discovered_capabilities(conn, "s1", 1, "raw/shared") == {"chat": "unsupported", "image_generation": "supported", "video_generation": "unsupported"}
         assert discovered_capabilities(conn, "s1", 1, "gpt-image-2") == {}
@@ -164,10 +166,74 @@ def test_discovery_api_saves_trusted_alias_evidence_before_ensure(client, monkey
     assert result.status_code == 200, result.text
     profile = next(item for item in result.json()["profiles"] if item["connection_id"] == connection["id"])
     assert profile["supported_purposes"] == ["image"]
+    assert profile["output_types_source"] == "provider"
+    assert profile["capabilities"]["image_generation"] == "supported"
+    assert profile["capability_overrides"]["image_generation"] == "unknown"
     assert profile["discovery"]["display_name"] == "Image group"
     assert "synthetic-catalog-key" not in result.text
     selected = client.post("/agent/model-defaults/image", json={"profile_id": profile["id"], "expected_version": result.json()["purpose_version"]})
     assert selected.status_code == 200, selected.text
+
+
+@pytest.mark.parametrize("metadata", [
+    {"architecture": {"input_modalities": ["image", "text"], "output_modalities": ["text"]}},
+    {"input_modalities": ["image", "text"], "output_modalities": ["text"]},
+    {"modalities": {"input": ["image", "text"]}, "output_modalities": ["text"]},
+])
+def test_provider_input_and_output_are_independent(metadata):
+    entry, = normalize_catalog([{"id": "private", **metadata}])
+    assert entry == {"id": "private", "input_types": ["image", "text"],
+                     "output_types": ["chat"], "output_types_source": "provider"}
+
+
+def test_saved_profile_follows_provider_refresh_and_manual_reset(client):
+    from app.agent.model_catalog import ensure_service_model_profile
+    from app.agent.model_purposes import resolve_purpose_connection, preview_model_selection
+    from test_model_catalog_api import create
+
+    _, source, profile = create(client, "gateway", "fake-discovery-key", "private")
+    profile_id = profile["id"]
+
+    def refresh(output, image_input=True):
+        inputs = ["image"] if image_input else ["text"]
+        entries = normalize_catalog([{"id": "private", "modalities": {"input": inputs, "output": [output]}}])
+        with connect() as conn:
+            assert store_discovery(conn, source["id"], source["revision"], entries)
+        return next(item for item in client.get("/agent/model-connections").json()["profiles"] if item["id"] == profile_id)
+
+    def configure(revision, status):
+        response = client.patch(f"/agent/model-profiles/{profile_id}", json={
+            "expected_revision": revision, "capabilities": {"chat": status},
+        })
+        assert response.status_code == 200, response.text
+        return next(item for item in response.json()["profiles"] if item["id"] == profile_id)
+
+    discovered = refresh("text")
+    assert discovered["output_types_source"] == "provider"
+    assert discovered["supported_purposes"] == ["chat", "vision"]
+    assert resolve_purpose_connection("vision", profile_id)["capabilities"]["vision"] == "supported"
+    path = f"/agent/model-profiles/{profile_id}/capabilities"
+    assert client.put(path, json={"overrides": {"vision": "unsupported"}}).status_code == 200
+    assert not preview_model_selection("vision", profile_id)["eligible"]
+    assert refresh("text")["vision_status"] == "unsupported"
+    assert client.put(path, json={"overrides": {"vision": None}}).status_code == 200
+    assert preview_model_selection("vision", profile_id)["eligible"]
+    assert refresh("text", image_input=False)["supported_purposes"] == ["chat"]
+    assert client.put(path, json={"overrides": {"vision": "supported"}}).status_code == 200
+    assert resolve_purpose_connection("vision", profile_id)["profile_id"] == profile_id
+    assert client.put(path, json={"overrides": {"vision": None}}).status_code == 200
+    assert not preview_model_selection("vision", profile_id)["eligible"]
+    override = configure(profile["revision"], "unsupported")
+    assert override["output_types_source"] == "configured"
+    assert refresh("text")["supported_purposes"] == []
+    assert not preview_model_selection("chat", profile_id)["eligible"]
+    reset = configure(override["revision"], "unknown")
+    assert reset["output_types_source"] == "provider"
+    assert preview_model_selection("chat", profile_id)["eligible"]
+    assert refresh("image")["output_types"] == ["image"]
+    reused = ensure_service_model_profile(source["id"], {"model_name": "private", "expected_revision": source["revision"]})
+    assert reused["id"] == profile_id and reused["capabilities"]["image_generation"] == "supported"
+    assert not preview_model_selection("chat", profile_id)["eligible"]
 
 
 def test_unsaved_draft_discovery_never_replaces_saved_service_evidence(monkeypatch):

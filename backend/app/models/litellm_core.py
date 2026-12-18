@@ -15,10 +15,14 @@ place:
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
 from contextlib import contextmanager
+from functools import cache
+from importlib.util import find_spec
+from pathlib import Path
 from time import perf_counter
 from typing import Any
 
@@ -181,6 +185,24 @@ def hosted_http_handler(timeout_seconds: float):
     from ..model_network import PublicModelTransport
 
     return AsyncHTTPHandler(timeout=timeout_seconds, transport=PublicModelTransport(), follow_redirects=False)
+
+
+@cache
+def _bundled_modes() -> dict[str, str]:
+    # 只读随依赖发布的离线目录，避免打开设置页时导入整个 SDK。
+    spec = find_spec("litellm")
+    if not spec or not spec.origin:
+        return {}
+    path = Path(spec.origin).with_name("model_prices_and_context_window_backup.json")
+    if not path.is_file():
+        return {}
+    records = json.loads(path.read_text(encoding="utf-8"))
+    return {key.lower(): entry["mode"] for key, entry in records.items() if entry.get("mode")}
+
+
+def bundled_model_mode(model: str) -> str | None:
+    """按完整模型 ID 查询本地 LiteLLM 目录，未收录时返回 None。"""
+    return _bundled_modes().get(model.strip().lower())
 
 
 def litellm_loaded() -> bool:

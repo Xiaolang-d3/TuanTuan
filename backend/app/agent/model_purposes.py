@@ -68,12 +68,12 @@ def selection_catalog(db_path=None, *, include_vision=False):
     Avoid catalog initialization: migrating an old credential or authenticating
     to a keychain requires an actual settings/runtime action.
     """
-    from .model_catalog import _decode_connection, _decode_profile
+    from .model_catalog import _catalog_profiles, _decode_connection
     from ..secret_store import SecretStoreUnavailable, secret_reference_backend
 
     with settings.connect(db_path) as conn:
         sources = [_decode_connection(row) for row in conn.execute("SELECT * FROM model_connections WHERE deleted_at IS NULL ORDER BY created_at, id")]
-        profiles = [_decode_profile(row) for row in conn.execute("SELECT p.* FROM model_profiles p JOIN model_connections c ON c.id=p.connection_id WHERE c.deleted_at IS NULL AND p.deleted_at IS NULL ORDER BY p.created_at, p.id")]
+        profiles = _catalog_profiles(conn)
         if include_vision:
             vision_records = catalog_vision_statuses(conn)
             source_map = {source["id"]: source for source in sources}
@@ -123,8 +123,9 @@ def selection_catalog(db_path=None, *, include_vision=False):
 
 
 def preview_model_selection(purpose, profile_id=None, db_path=None):
+    """按用途预览档案的选择结果，图像理解同时读取用户设置和视觉证据。"""
     with settings._settings_lock(db_path):
-        catalog = selection_catalog(db_path)
+        catalog = selection_catalog(db_path, include_vision=purpose == "vision")
         return select_model_for_purpose(catalog, purpose, profile_id, strict_capabilities=catalog["strict_capabilities"])
 
 
@@ -132,11 +133,15 @@ def resolve_purpose_connection(purpose, profile_id=None, *, action=None, preferr
     """Bind a new purpose choice and then validate its live credentials."""
     from .model_catalog import get_profile_connection
     with settings._settings_lock(None):
-        catalog = selection_catalog()
+        catalog = selection_catalog(include_vision=purpose == "vision")
         result = select_model_for_purpose(catalog, purpose, profile_id, action=action, strict_capabilities=catalog["strict_capabilities"], preferred_profile_id=preferred_profile_id)
         if not result["eligible"]:
             raise ValueError(result["error"])
         connection = get_profile_connection(result["profile_id"])
+        if purpose == "vision":
+            # 复核连接时沿用选择阶段解析出的用户设置、目录和探测证据。
+            chosen = next(item for item in catalog["profiles"] if item["id"] == result["profile_id"])
+            connection["vision_status"] = chosen["vision_status"]
         source = {**connection, "protocol": connection["model_protocol"], "api_key_configured": connection.get("api_key_configured", bool(connection.get("api_key")))}
         rejection = purpose_exclusion(connection, source, purpose, action=action, strict_capabilities=catalog["strict_capabilities"])
         if rejection:

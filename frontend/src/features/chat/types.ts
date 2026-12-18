@@ -304,7 +304,7 @@ export type ChatWorkspaceProps = ResultServices & {
   voiceInput?: import("./voiceInput").VoiceInputService;
   conversationTitle?: string;
   currentModelName?: string;
-  modelProfiles?: Array<{ id: string; model_name: string; connection_name: string; connection_id?: string; capabilities?: Record<string, unknown> | null }>;
+  modelProfiles?: Array<{ id: string; model_name: string; connection_name: string; connection_id?: string; capabilities?: Record<string, unknown> | null; supported_purposes?: import("../../types").ModelProfile["supported_purposes"] }>;
   modelSettings?: ComposerModelSettings;
   serviceModels?: ServiceModelCatalog;
   additionalServiceModels?: ServiceModelCatalog[];
