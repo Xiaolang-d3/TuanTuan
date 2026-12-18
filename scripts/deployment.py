@@ -474,6 +474,10 @@ def deploy_lock(root: Path):
 
 
 def once(root: Path, *, retry: bool = False) -> None:
+    """检查部署根目录 root 并尝试部署一次，retry 允许手动重试失败的版本。
+
+    无需部署或部署成功时返回 None。准备或激活失败时记录阶段与耗时，再抛出原异常。
+    """
     config = read_json(root / "config.json")
     if not config or not config.get("enabled"):
         return
@@ -495,6 +499,8 @@ def once(root: Path, *, retry: bool = False) -> None:
             retry_at = failed.get("retry_at")
             if retry_at is None or time.time() < retry_at:
                 return
+        # 耗时使用单调时钟，准备阶段包含激活前的版本复核。重试时间仍用系统时间。
+        started = phase_started = time.monotonic()
         phase = "prepare"
         try:
             if prepare(root, config, revision) is None:
@@ -502,11 +508,14 @@ def once(root: Path, *, retry: bool = False) -> None:
             # An older CI run must not overwrite a newer main deployment.
             if latest_revision() != revision:
                 return
+            phase_started = time.monotonic()
             phase = "activate"
             activate(root, config, revision)
         except Exception as error:
+            ended = time.monotonic()
             attempts = failed.get("attempts", 0) + 1 if same_failure and not retry else 1
             failure = {"revision": revision, "error": type(error).__name__,
+                       "phase_seconds": round(ended - phase_started, 3), "total_seconds": round(ended - started, 3),
                        "time": int(time.time()), "phase": phase, "attempts": attempts}
             transient = isinstance(error, (TimeoutError, URLError, subprocess.TimeoutExpired, subprocess.CalledProcessError))
             if isinstance(error, HTTPError):
@@ -518,7 +527,9 @@ def once(root: Path, *, retry: bool = False) -> None:
                 failure["retry_at"] = failure["time"] + 60 * 2 ** (attempts - 1)
             write_json(root / "last-failure.json", failure)
             raise
-        print(f"Deployed {revision} to https://xiaocheng.online")
+        ended = time.monotonic()
+        print(f"Deployed {revision} to https://xiaocheng.online "
+              f"prepare={phase_started - started:.3f}s activate={ended - phase_started:.3f}s total={ended - started:.3f}s")
 
 
 def configure(root: Path, data: Path, python: Path, port: int) -> None:

@@ -1,3 +1,4 @@
+// @vitest-environment node
 // The application tsconfig is browser-only, while Vitest provides these Node APIs at runtime.
 // @ts-expect-error Node types are intentionally not part of the production frontend.
 import { readFileSync } from "node:fs";

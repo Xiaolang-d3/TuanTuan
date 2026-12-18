@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { createHomeAnalysisConversation, homeAnalysisDraft } from "./analysis-draft";
 import type { Conversation } from "../../types";
