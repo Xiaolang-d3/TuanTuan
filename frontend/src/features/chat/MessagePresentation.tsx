@@ -649,7 +649,8 @@ export const RunProcess = memo(function RunProcess({ agent, sources: suppliedSou
               {missing && <span>待核实：{missing}</span>}
             </span>}
           </RunTraceLine>
-          {streaming && !announceOnly && <LiveDuration startedAt={agent?.started_at} activity={stopping || liveEntry?.tool === "ask_user" ? null
+          {streaming && !announceOnly && <LiveDuration startedAt={agent?.started_at}
+            searchStartedAt={searching ? liveEntry.event.started_at : undefined} activity={stopping || liveEntry?.tool === "ask_user" ? null
             : `${agent?.events.length ?? 0}:${liveEntry?.id}:${title}:${content.length}`} />}
           {!expanded && sources.length > 0 && <TraceSites sources={sources} />}
           {(!verified || compactSteps) && meter}
@@ -1359,7 +1360,9 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
   );
 }, areChatTurnPropsEqual);
 
-function LiveDuration({ startedAt, activity }: { startedAt?: string | null; activity: string | null }) {
+function LiveDuration({ startedAt, searchStartedAt, activity }: {
+  startedAt?: string | null; searchStartedAt?: string | null; activity: string | null;
+}) {
   const [mounted] = useState(Date.now);
   const lastActivity = useRef(mounted);
   const [{ now, idle }, setClock] = useState({ now: mounted, idle: 0 });
@@ -1368,7 +1371,9 @@ function LiveDuration({ startedAt, activity }: { startedAt?: string | null; acti
     lastActivity.current = Date.now();
     if (idle >= 30_000) setClock({ now: Date.now(), idle: 0 });
   }, [activity]);
-  const started = startedAt ? Date.parse(startedAt) : NaN;
+  // 优先显示整轮耗时，只有检索时间的事件按本次调用计时。
+  const start = startedAt ?? searchStartedAt;
+  const started = start ? Date.parse(start) : NaN;
   const timed = Number.isFinite(started);
   const seconds = Math.max(0, Math.floor((now - (timed ? started : mounted)) / 1000));
   useEffect(() => {
@@ -1393,5 +1398,6 @@ function LiveDuration({ startedAt, activity }: { startedAt?: string | null; acti
   }, []);
   if (!seconds) return null;
   const hint = !activity || idle < 30_000 ? "" : idle < 60_000 ? "等待更新 " : `${Math.floor(idle / 60_000)} 分钟未更新 `;
-  return <small className="step-meter" title={timed ? "本轮任务耗时" : "本次查看已等待时间"}>{hint}· {formatDuration(seconds * 1000)}</small>;
+  const label = !timed ? "本次查看已等待时间" : startedAt ? "本轮任务耗时" : "本次检索耗时";
+  return <small className="step-meter" title={label}>{hint}· <span>{formatDuration(seconds * 1000)}</span></small>;
 }
