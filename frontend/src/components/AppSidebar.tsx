@@ -49,7 +49,7 @@ type AppSidebarProps = {
   onOpenWeixin?: () => void;
 };
 
-/** 主导航按账号记住桌面宽度，临时展开时保持正文位置不动。 */
+/** 主导航按账号记住桌面宽度，收起态仅通过切换按钮展开。 */
 export const AppSidebar = memo(function AppSidebar({
   widthKey,
   collapsed,
@@ -77,14 +77,7 @@ export const AppSidebar = memo(function AppSidebar({
 
   const rail = useRef<HTMLElement>(null);
   const dragOffset = useRef(0);
-  const hoverTimer = useRef<number>(0);
-  const [preview, setPreview] = useState(false);
   const [width, setWidth] = useState(176);
-  const folded = collapsed && !preview;
-  const stopPreview = () => {
-    window.clearTimeout(hoverTimer.current);
-    setPreview(false);
-  };
 
   useLayoutEffect(() => {
     if (!widthKey) return;
@@ -95,21 +88,6 @@ export const AppSidebar = memo(function AppSidebar({
     shell.style.setProperty("--sidebar-width", initial + "px");
     return () => { shell.style.removeProperty("--sidebar-width"); };
   }, [widthKey]);
-
-  useEffect(() => {
-    stopPreview();
-    return () => window.clearTimeout(hoverTimer.current);
-  }, [collapsed, activeView]);
-
-  useEffect(() => {
-    if (!preview) return;
-    // 悬停展开时焦点可能仍在正文，Escape 也应收起浮层。
-    const dismiss = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setPreview(false);
-    };
-    document.addEventListener("keydown", dismiss);
-    return () => document.removeEventListener("keydown", dismiss);
-  }, [preview]);
 
   // 拖动期间仅更新尺寸变量，结束后再保存，避免整个工作区随指针重渲染。
   function resize(next: number, commit: boolean) {
@@ -136,7 +114,7 @@ export const AppSidebar = memo(function AppSidebar({
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(position);
     observer?.observe(nav);
     return () => observer?.disconnect();
-  }, [highlighted, folded, collapsed, weixinActive]);
+  }, [highlighted, collapsed, weixinActive]);
 
   const inChat = isActive("chat") && !weixinActive;
   const primaryItems: SidebarItem[] = [
@@ -163,12 +141,12 @@ export const AppSidebar = memo(function AppSidebar({
         className={`nav-item ${item.active ? "active" : ""} ${extraClass}`.trim()}
         key={item.key}
         href={item.href}
-        onClick={(event) => { stopPreview(); followInApp(event, item.onClick); }}
+        onClick={(event) => followInApp(event, item.onClick)}
         onMouseEnter={() => item.prefetch && onPrefetchPage(item.prefetch)}
         onFocus={() => item.prefetch && onPrefetchPage(item.prefetch)}
         aria-current={item.current}
         aria-label={item.label}
-        title={folded ? item.label : undefined}
+        title={collapsed ? item.label : undefined}
         draggable={false}
       >
         {item.icon}<span>{extraClass === "mobile-nav-item" ? item.mobileLabel ?? item.label : item.label}</span>
@@ -177,12 +155,7 @@ export const AppSidebar = memo(function AppSidebar({
   }
 
   return (
-    <aside ref={rail} className={`sidebar context-navigation shell-light${folded ? " collapsed" : ""}`}
-      data-floating={collapsed && preview || undefined}
-      onMouseLeave={event => {
-        if (!event.currentTarget.querySelector(".nav-desktop :focus-visible")) stopPreview();
-      }}
-      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) stopPreview(); }}>
+    <aside ref={rail} className={`sidebar context-navigation shell-light${collapsed ? " collapsed" : ""}`}>
       {widthKey && !collapsed && <div role="separator" className="rail-grip" aria-label="侧边栏宽度" aria-orientation="vertical"
         aria-valuenow={width} aria-valuemin={176} aria-valuemax={320} tabIndex={0} title="拖动调整宽度，双击恢复默认"
         onDoubleClick={() => resize(176, true)}
@@ -223,12 +196,12 @@ export const AppSidebar = memo(function AppSidebar({
           className="sidebar-toggle sidebar-header-toggle"
           type="button"
           onClick={onToggle}
-          title={preview ? "固定侧边栏" : collapsed ? "展开侧边栏" : "收起侧边栏"}
-          aria-label={preview ? "固定侧边栏" : collapsed ? "展开侧边栏" : "收起侧边栏"}
-          aria-expanded={!folded}
+          title={collapsed ? "展开侧边栏" : "收起侧边栏"}
+          aria-label={collapsed ? "展开侧边栏" : "收起侧边栏"}
+          aria-expanded={!collapsed}
           aria-controls="app-primary-navigation"
         >
-          {folded ? (
+          {collapsed ? (
             <span className="sidebar-toggle-logo" aria-hidden="true">
               <img src="/tuantuan-mark.svg" alt="" />
             </span>
@@ -237,12 +210,7 @@ export const AppSidebar = memo(function AppSidebar({
         </button>
       </div>
 
-      <nav className="nav nav-desktop" id="app-primary-navigation" aria-label="主导航"
-        onMouseEnter={() => {
-          if (folded && window.matchMedia("(hover: hover)").matches) hoverTimer.current = window.setTimeout(() => setPreview(true), 240);
-        }}
-        onMouseLeave={() => window.clearTimeout(hoverTimer.current)}
-        onFocus={event => { if (collapsed && event.target.matches(":focus-visible")) setPreview(true); }}>
+      <nav className="nav nav-desktop" id="app-primary-navigation" aria-label="主导航">
         {desktopItems.map((item) => renderItem(item))}
         {collapsed && renderItem(settings)}
       </nav>

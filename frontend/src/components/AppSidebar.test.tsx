@@ -209,4 +209,54 @@ describe("AppSidebar", () => {
     expect(screen.queryByRole("button", { name: "分析" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "项目解析" })).not.toBeInTheDocument();
   });
+
+  it("keeps the collapsed sidebar folded on hover or focus, shows item tooltips, and expands only via the toggle button", () => {
+    const originalMatchMedia = window.matchMedia;
+    vi.useFakeTimers();
+    try {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: vi.fn(() => ({ matches: true } as MediaQueryList))
+      });
+      const props = renderSidebar(undefined, true, "dashboard");
+      const aside = document.querySelector("aside.sidebar")!;
+      const desktopNav = within(screen.getByRole("navigation", { name: "主导航" }));
+      const toggle = screen.getByRole("button", { name: "展开侧边栏" });
+
+      expect(aside).toHaveClass("collapsed");
+      expect(aside).not.toHaveAttribute("data-floating");
+
+      fireEvent.mouseEnter(screen.getByRole("navigation", { name: "主导航" }));
+      fireEvent.mouseEnter(desktopNav.getByRole("link", { name: "对话" }));
+      vi.advanceTimersByTime(500);
+
+      expect(aside).toHaveClass("collapsed");
+      expect(aside).not.toHaveAttribute("data-floating");
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      for (const label of ["工作台", "对话", "我的作品", "技能中心", "设置"]) {
+        expect(desktopNav.getByRole("link", { name: label })).toHaveAttribute("title", label);
+      }
+
+      const worksLink = desktopNav.getByRole("link", { name: "我的作品" });
+      fireEvent.focus(worksLink);
+      expect(aside).toHaveClass("collapsed");
+      expect(aside).not.toHaveAttribute("data-floating");
+
+      fireEvent.click(worksLink);
+      expect(props.onSelectNav).toHaveBeenCalledWith("works");
+      expect(props.onToggle).not.toHaveBeenCalled();
+      expect(aside).toHaveClass("collapsed");
+
+      fireEvent.click(toggle);
+      expect(props.onToggle).toHaveBeenCalledOnce();
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia
+      });
+      vi.useRealTimers();
+    }
+  });
 });
