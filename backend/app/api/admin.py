@@ -5,7 +5,7 @@ import asyncio
 import csv
 import io
 import time
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -34,7 +34,7 @@ from ..database_lifecycle import database_status
 from ..db import connect
 from ..model_protocol import protocol_requires_api_key
 from ..models import ModelProviderError, build_model_provider
-from ..models.catalog_discovery import all_model_kinds, normalize_catalog
+from ..models.catalog_discovery import all_model_kinds, normalize_catalog, store_discovery
 from ..observability.model_monitor import ERROR_LABELS
 from ..secret_store import SecretStoreUnavailable
 from ..version import APP_VERSION
@@ -430,7 +430,7 @@ def set_default(payload: DefaultProfileIn, actor: dict[str, Any] = Depends(requi
 
 @router.post("/model/connections/{connection_id}/discover")
 async def discover(connection_id: str) -> dict[str, Any]:
-    """用平台保存的凭证读取上游模型列表，供管理员挑选要发布的模型。"""
+    """按连接 ID 获取并缓存平台模型目录，返回模型列表和声明，连接或上游异常转为 HTTP 错误。"""
     path = platform_models.ensure_platform_db()
     try:
         connection = await asyncio.to_thread(model_catalog.get_service_connection, connection_id, path)
@@ -438,10 +438,19 @@ async def discover(connection_id: str) -> dict[str, Any]:
             model=connection["model_name"], base_url=connection["model_base_url"],
             api_key=connection["api_key"], protocol=connection["model_protocol"], timeout_seconds=20,
         )
+        started_at = datetime.now(timezone.utc)
         with all_model_kinds():
             models = await provider.list_models()
-        # 上游声明了模型类型就用上游的，否则按模型名推断，管理员可在模型列表里修正。
-        return {"models": list(models), "entries": getattr(models, "entries", None) or normalize_catalog(models)}
+        entries = getattr(models, "entries", None) or normalize_catalog(models, api_key=connection["api_key"])
+
+        def save_catalog():
+            with model_catalog.connect(path) as conn:
+                return store_discovery(conn, connection_id, connection["connection_revision"], entries,
+                                       api_key=connection["api_key"], started_at=started_at)
+
+        if not await asyncio.to_thread(save_catalog):
+            raise HTTPException(status_code=409, detail="连接已更新，请重新获取模型列表")
+        return {"models": list(models), "entries": entries}
     except (ValueError, SecretStoreUnavailable) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ModelProviderError as exc:

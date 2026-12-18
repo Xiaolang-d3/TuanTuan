@@ -1,12 +1,74 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { createApiClient } from "../../api/client";
+import type { VideoOptions } from "../../types";
 import { UnifiedModelInspector } from "./UnifiedModelInspector";
 
 vi.mock("./ModelProfileCapabilities", () => ({ ModelProfileCapabilities: ({ disabled }: { disabled: boolean }) => <button disabled={disabled}>能力检测</button> }));
 afterEach(cleanup);
 const profile = { id: "p1", connection_id: "c1", model_name: "test", enabled: true, revision: 1, parameters: { temperature: 0.5 } };
 const fetchJson = vi.fn().mockResolvedValue({ protocol: "responses", capabilities: { reasoning: { status: "supported" } } }) as unknown as ReturnType<typeof createApiClient>;
+
+const video = {
+  modes: ["text_to_video", "image_to_video"], aspectRatios: ["16:9"], durations: [5], resolutions: ["720p"],
+  supportsEndFrame: true, supportsAudio: false, supportsMotionLevel: false, sizeFormat: "pixels",
+} satisfies Omit<VideoOptions, "source">;
+
+it("clears unsaved video changes when the model no longer supports video", () => {
+  const onDirtyChange = vi.fn();
+  const props = { fetchJson, busy: false, error: "", onMutate: vi.fn(), onClose: vi.fn(), onDirtyChange };
+  const { rerender } = render(<UnifiedModelInspector {...props} profile={{ ...profile, video_options: { ...video, source: "provider" } }} />);
+  fireEvent.click(screen.getByRole("button", { name: "编辑视频参数" }));
+  fireEvent.click(screen.getByLabelText("9:16"));
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+  rerender(<UnifiedModelInspector {...props} profile={profile} />);
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+});
+
+it("edits video options, validates the request format and preserves other parameters across revisions", async () => {
+  const onMutate = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+  const onDirtyChange = vi.fn();
+  const props = { fetchJson, busy: false, error: "", onMutate, onClose: vi.fn(), onDirtyChange };
+  const model = { ...profile, video_options: { ...video, source: "builtin" as const } };
+  const { rerender } = render(<UnifiedModelInspector {...props} profile={model} />);
+  fireEvent.click(screen.getByRole("button", { name: "编辑视频参数" }));
+  fireEvent.click(screen.getByLabelText("图生视频"));
+  expect(screen.getByLabelText("尾帧")).toBeDisabled();
+  fireEvent.click(screen.getByLabelText("音频"));
+  fireEvent.click(screen.getByLabelText("768P"));
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+  expect(screen.getByRole("alert")).toHaveTextContent("720P");
+  fireEvent.change(screen.getByLabelText("尺寸传参方式"), { target: { value: "auto" } });
+  expect(screen.getByRole("alert")).toHaveTextContent("一种分辨率");
+  fireEvent.change(screen.getByLabelText("尺寸传参方式"), { target: { value: "resolution" } });
+  fireEvent.change(screen.getByLabelText("时长（秒）"), { target: { value: "1,31" } });
+  expect(screen.getByRole("button", { name: "保存视频参数" })).toBeDisabled();
+  expect(onMutate).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("时长（秒）"), { target: { value: "2，6,30" } });
+  rerender(<UnifiedModelInspector {...props} profile={{ ...model, revision: 3, parameters: { temperature: 1 } }} />);
+  fireEvent.click(screen.getByRole("button", { name: "保存视频参数" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("保留");
+  expect(screen.getByLabelText("时长（秒）")).toHaveValue("2，6,30");
+  fireEvent.click(screen.getByRole("button", { name: "保存视频参数" }));
+  expect(onMutate).toHaveBeenLastCalledWith("/agent/model-profiles/p1", "PATCH", {
+    expected_revision: 3, parameters: { temperature: 1, video: { ...video, modes: ["text_to_video"], supportsEndFrame: false,
+      supportsAudio: true, durations: [2, 6, 30], resolutions: ["720p", "768p"], sizeFormat: "resolution" } },
+  });
+  await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false));
+});
+
+it("offers video controls only for video profiles and removes only the manual override on reset", async () => {
+  const onMutate = vi.fn().mockResolvedValue(true);
+  const props = { fetchJson, busy: false, error: "", onMutate, onClose: vi.fn() };
+  const { rerender } = render(<UnifiedModelInspector {...props} profile={profile} />);
+  expect(screen.queryByText("编辑视频参数")).not.toBeInTheDocument();
+  const model = { ...profile, parameters: { ...profile.parameters, video }, video_options: { ...video, source: "manual" as const } };
+  rerender(<UnifiedModelInspector {...props} profile={model} readOnly />);
+  expect(screen.getByText("编辑视频参数").closest("button")).toBeDisabled();
+  rerender(<UnifiedModelInspector {...props} profile={model} />);
+  fireEvent.click(screen.getByRole("button", { name: "恢复自动视频参数" }));
+  await waitFor(() => expect(onMutate).toHaveBeenCalledWith("/agent/model-profiles/p1", "PATCH", { parameters: profile.parameters, expected_revision: 1 }));
+});
 
 it("aggregates drafts, retains collapsed capability edits and saves with the latest revision", async () => {
   const onMutate = vi.fn().mockResolvedValue(false);

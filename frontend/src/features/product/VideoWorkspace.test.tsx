@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../api/client";
-import { createVideoStudioApi, inferVideoModelOption, type VideoModelOption, type VideoReferenceCandidate, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
+import { createVideoStudioApi, estimateGenerationCostUsd, inferVideoModelOption, type VideoModelOption, type VideoReferenceCandidate, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
 import { VideoWorkspace } from "./VideoWorkspace";
 
 const SAMPLE_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -334,6 +334,66 @@ describe("VideoWorkspace", () => {
     fireEvent.click(within(batchBar).getByRole("button", { name: "选中失败/已取消" }));
     fireEvent.click(within(batchBar).getByRole("button", { name: "批量删除" }));
     await waitFor(() => expect(api.remove).toHaveBeenCalledWith("task-3"));
+  });
+
+  it("uses model-specific parameters for stale drafts and retries after switching models", async () => {
+    const model = inferVideoModelOption({
+      id: "p-veo", connection_id: "c-ext", model_name: "veo-3.1", enabled: true, revision: 1,
+      video_options: {
+        source: "manual", sizeFormat: "resolution", modes: ["text_to_video"], aspectRatios: ["9:16"],
+        durations: [6, 12], resolutions: ["768p", "4k"], supportsAudio: false, supportsEndFrame: false, supportsMotionLevel: true,
+      },
+    });
+    sessionStorage.setItem("tuantuan:video-studio:draft:default", JSON.stringify({
+      mode: "image_to_video", durationSec: 8, resolution: "1080p", aspectRatio: "16:9", prompt: "草稿",
+    }));
+    const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([model, makeModels()[1]]) });
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    await screen.findByText(/雨夜霓虹街道慢推镜头/);
+    const disabledMode = screen.getByRole("tab", { name: "图生视频" });
+    expect(disabledMode).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(disabledMode);
+    expect(screen.getByRole("tab", { name: "文生视频" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "6s" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "9:16" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("switch", { name: "原生音频" })).toBeNull();
+    const generate = screen.getByRole("button", { name: "生成视频" });
+    fireEvent.change(screen.getByLabelText("视频模型"), { target: { value: "p-wan" } });
+    expect(generate).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "6s" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "复用重试" }));
+    expect(api.generate).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "6s" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "调整视频参数" }));
+    const resolution = await screen.findByLabelText("移动端视频分辨率");
+    expect(resolution).toHaveValue("768p");
+    expect(within(resolution).getAllByRole("option").map(item => item.textContent)).toEqual(["768p", "4k"]);
+    fireEvent.change(resolution, { target: { value: "4k" } });
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
+    fireEvent.click(generate);
+    await waitFor(() => expect(api.generate).toHaveBeenCalledWith(expect.objectContaining({
+      profile_id: "p-veo", duration_sec: 6, resolution: "4k", aspect_ratio: "9:16", with_audio: false,
+      motion_level: "normal", mode: "text_to_video", prompt: makeTasks()[2].prompt,
+    })));
+  });
+
+  it("requires a first frame for an image-only model and marks unverified settings", async () => {
+    const model = inferVideoModelOption({
+      id: "p-veo", connection_id: "c-ext", model_name: "custom", enabled: true, revision: 1,
+      video_options: {
+        source: "inferred", sizeFormat: "auto", modes: ["image_to_video"], aspectRatios: ["1:1"],
+        durations: [3], resolutions: ["480p"], supportsAudio: false, supportsEndFrame: false, supportsMotionLevel: false,
+      },
+    });
+    const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([model]) });
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    await screen.findByText(/雨夜霓虹街道慢推镜头/);
+    expect(screen.getByText(/参数未经验证/)).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "文生视频" })).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(screen.getByRole("button", { name: "复用重试" }));
+    expect(screen.getByRole("button", { name: "选择首帧" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "生成视频" })).toBeDisabled();
+    expect(estimateGenerationCostUsd({ ...model, usdPerSec720p: 0.2 }, 3, "480p", false)).toBeNull();
   });
 
   it("lists video models by executable purpose ahead of local guesses", async () => {

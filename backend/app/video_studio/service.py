@@ -21,6 +21,7 @@ from ..agent.model_purposes import resolve_purpose_connection
 from ..chat.artifacts import ArtifactConflict, write_archive_snapshot
 from ..db import connect, json_dump
 from ..library.sources import _safe_filename, get_source_file
+from ..models.video_options import VideoResolution
 from ..models.video_providers import (
     VideoFrameInput,
     VideoGenerationParams,
@@ -82,7 +83,7 @@ class VideoGenerateIn(BaseModel):
     profile_id: str = Field(min_length=1, max_length=120)
     aspect_ratio: Literal["16:9", "9:16", "1:1"] = "16:9"
     duration_sec: int = Field(default=5, ge=2, le=30)
-    resolution: Literal["720p", "1080p"] = "720p"
+    resolution: VideoResolution = "720p"
     with_audio: bool = False
     motion_level: Literal["gentle", "normal", "dynamic"] | None = None
     seed: str = Field(default="", max_length=64)
@@ -618,6 +619,23 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
             return _task_to_dict(existing)
 
     connection = resolve_purpose_connection("video", profile_id=request.profile_id)
+    # 已受理任务按原编号查询；仅新任务按当前模型配置校验，避免历史参数再次提交。
+    options = connection['video_options']
+    for label, value, key in (
+        ('分辨率', request.resolution, 'resolutions'), ('时长', request.duration_sec, 'durations'),
+        ('画面比例', request.aspect_ratio, 'aspectRatios'), ('生成模式', request.mode, 'modes'),
+    ):
+        if value not in options[key]:
+            allowed = '、'.join(str(item) for item in options[key])
+            raise ValueError(f'当前模型不支持此{label}，可选值为 {allowed}，请重新选择或调整模型设置')
+    if request.with_audio and not options['supportsAudio']:
+        raise ValueError('当前模型不支持生成音频')
+    if request.motion_level and not options['supportsMotionLevel']:
+        raise ValueError('当前模型不支持运动强度')
+    if request.last_frame and (request.mode != 'image_to_video' or not options['supportsEndFrame']):
+        raise ValueError('当前模式或模型不支持尾帧')
+    if request.first_frame and request.mode != 'image_to_video':
+        raise ValueError('请切换到图生视频后使用首帧')
     configured_base = str(connection.get("connection_configured_base_url") or "").strip()
     if request.mode == "image_to_video" and request.first_frame is not None:
         if configured_base and not _is_local_endpoint(configured_base) and not request.confirm_data_boundary:
@@ -646,6 +664,7 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
         aspect_ratio=request.aspect_ratio,
         duration_sec=request.duration_sec,
         resolution=request.resolution,
+        size_format=options['sizeFormat'],
         with_audio=request.with_audio,
         motion_level=request.motion_level,
         seed=request.seed.strip(),

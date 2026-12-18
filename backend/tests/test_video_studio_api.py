@@ -74,6 +74,40 @@ def video_client(tmp_path, monkeypatch):
         yield client, {"external": video_profile_id, "local": local_profile_id}
 
 
+def test_h3_rejects_stale_parameters_before_creating_tasks(video_client, monkeypatch):
+    client, _ = video_client
+    service = create_model_connection({
+        'name': 'H3', 'api_key': 'test', 'model_base_url': 'https://cf.api.fan/v1',
+        'model_protocol': 'auto', 'model_name': 'MiniMax-H3',
+    })
+    profile = next(p for p in get_model_catalog()['profiles'] if p['connection_id'] == service['id'])
+    assert profile['video_options']['resolutions'] == ['768p']
+    assert profile['video_options']['sizeFormat'] == 'auto'
+    sent = []
+
+    def reject(request):
+        sent.append(request.read())
+        return httpx.Response(400, json={'error': {'message': '仅支持分辨率 768P'}})
+
+    build = video_service.build_video_provider
+    monkeypatch.setattr(video_service, 'build_video_provider', lambda connection: build(connection, transport=httpx.MockTransport(reject)))
+    body = dict(mode='text_to_video', prompt='云', profile_id=profile['id'], resolution='768p')
+    for patch, hint in [({'resolution': '1080p'}, '768p'), ({'duration_sec': 25}, '时长'),
+                        ({'aspect_ratio': '9:16'}, '比例'), ({'with_audio': True}, '音频'), ({'motion_level': 'gentle'}, '运动')]:
+        task_id = str(uuid4())
+        response = client.post('/video-studio/generate', json={**body, **patch, 'request_id': task_id})
+        assert response.status_code == 400 and hint in response.json()['detail']
+        assert client.get(f'/video-studio/tasks/{task_id}').status_code == 404
+    assert not sent
+    valid = {**body, 'request_id': str(uuid4())}
+    assert client.post('/video-studio/generate', json=valid).status_code == 202
+    task = _wait_until_settled(client, valid['request_id'])
+    assert task['resolution'] == '768p' and task['status'] == 'failed'
+    assert '尺寸传参方式' in task['error']
+    assert client.post('/video-studio/generate', json=valid).json()['id'] == task['id']
+    assert len(sent) == 1 and b'name="size"' not in sent[0] and b'name="resolution"' not in sent[0]
+
+
 def test_video_generation_lifecycle_files_archive_and_delete(video_client, monkeypatch):
     client, profiles = video_client
     poll_calls = 0

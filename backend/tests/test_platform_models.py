@@ -105,6 +105,31 @@ def test_disabled_platform_connection_is_hidden(clients):
     assert not [p for p in clients["user"].get("/agent/model-connections").json()["profiles"] if p.get("scope") == "platform"]
 
 
+def test_platform_video_options_are_public_without_raw_parameters(clients, monkeypatch):
+    from app.models.catalog_discovery import DiscoveredModels, normalize_catalog
+
+    class Provider:
+        async def list_models(self):
+            return DiscoveredModels(normalize_catalog([{"id": "sora-2", "kind": "video", "video_options": {"supportsAudio": True}}]))
+
+    admin = clients["admin"]
+    profile = admin.post("/admin/model/connections", json={
+        "name": "视频", "model_base_url": "https://video.example.test/v1", "model_protocol": "openai",
+        "api_key": "synthetic-key", "model_name": "sora-2",
+    }).json()["profiles"][0]
+    monkeypatch.setattr("app.api.admin.build_model_provider", lambda **kwargs: Provider())
+    assert admin.post(f"/admin/model/connections/{profile['connection_id']}/discover").status_code == 200
+    updated = admin.patch(f"/admin/model/profiles/{profile['id']}", json={
+        "expected_revision": profile["revision"], "parameters": {"video": {"durations": [8]}},
+    })
+    assert updated.status_code == 200, updated.text
+    catalog = clients["user"].get("/agent/model-connections").json()
+    public = next(item for item in catalog["profiles"] if item.get("scope") == "platform")
+    assert public["video_options"]["durations"] == [8]
+    assert public["video_options"]["supportsAudio"] is True
+    assert "parameters" not in public
+
+
 def test_platform_profile_resolves_with_platform_key(clients):
     from app.agent.model_catalog import get_profile_connection
     from app.workspace import use_workspace, workspace_root_for

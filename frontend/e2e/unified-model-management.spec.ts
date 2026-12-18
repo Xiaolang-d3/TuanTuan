@@ -382,6 +382,28 @@ test("manages services and cross-service model defaults through the real setting
     await expect(page.getByRole("region", { name: "选择图片生成模型" })).toContainText("没有可用的图片模型");
     await page.getByRole("button", { name: "连接模型服务", exact: true }).click();
     await expect(page.getByRole("form", { name: "添加服务" })).toBeVisible();
+    catalog.profiles.push({ id: "h3", model_name: "MiniMax-H3", connection_id: "primary", enabled: true, revision: 1,
+      supported_purposes: ["video"], output_types: ["video"], video_options: {
+        modes: ["text_to_video"], resolutions: ["768p"], durations: [6], aspectRatios: ["16:9"], sizeFormat: "auto",
+        supportsAudio: false, supportsEndFrame: false, supportsMotionLevel: false, source: "builtin",
+      } });
+    await page.reload();
+    await page.getByRole("button", { name: "模型列表", exact: true }).tap();
+    await modelList.getByRole("button", { name: /测试能力 MiniMax-H3/ }).press("Enter");
+    await expect(verification).toContainText("6 秒的 768p 视频");
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "高级设置", exact: true }).tap();
+    await manageModel("MiniMax-H3 · 文本服务");
+    await parameters.tap();
+    const video = page.getByRole("region", { name: "视频参数", exact: true });
+    await video.getByRole("button", { name: "编辑视频参数" }).tap();
+    await video.getByLabel("尺寸传参方式").selectOption("pixels");
+    await expect(video.getByRole("alert")).toContainText("像素尺寸仅支持");
+    await expect(video.getByRole("button", { name: "保存视频参数" })).toBeDisabled();
+    await video.getByLabel("尺寸传参方式").selectOption("size");
+    await expect(video.getByRole("button", { name: "保存视频参数" })).toBeEnabled();
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await video.getByRole("button", { name: "取消视频参数修改" }).tap();
     await Promise.all(responseChecks);
     expect(unexpected).toEqual([]); expect(errors).toEqual([]); expect(escaped).toEqual([]);
     expect(requests.some(path => /\/reveal-key|\/probe|\/check|\/chat\/send|\/images\/generations/.test(path))).toBe(false);

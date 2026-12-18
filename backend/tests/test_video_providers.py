@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from app.model_protocol import is_video_generation_model, video_wire_protocol
+from app.models.video_options import resolve_video_options, validate_video_override
 from app.models.video_providers import (
     GeminiVeoProvider,
     OpenAIVideosProvider,
@@ -16,6 +17,40 @@ from app.models.video_providers import (
     VideoRequestError,
     build_video_provider,
 )
+
+def test_video_options_depend_on_service_and_explicit_fields():
+    official = resolve_video_options('sora-2', {}, None, 'https://api.openai.com/v1')
+    assert official['durations'] == [4, 8, 12] and official['resolutions'] == ['720p']
+    assert resolve_video_options('vendor/wan2.1-i2v', {}, None)['modes'] == ['image_to_video']
+    assert resolve_video_options('other', {}, None)['source'] == 'default'
+    options = resolve_video_options('MiniMax-H3', {'video': {'sizeFormat': 'size'}}, {'video_options': {'durations': [6]}})
+    assert options['durations'] == [6] and options['sizeFormat'] == 'size' and options['resolutions'] == ['768p']
+    assert options['source'] == 'manual'
+    for invalid in [{'sizeFormat': 'pixels', 'resolutions': ['768p']}, {'modes': []}, {'durations': [True]},
+                    {'sizeFormat': 'auto', 'resolutions': ['720p', '1080p']}, {'supportsAudio': 'false'}]:
+        with pytest.raises(ValueError):
+            validate_video_override(invalid)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('anyio_backend', ['asyncio'])
+@pytest.mark.parametrize('fmt', ['auto', 'size', 'resolution'])
+async def test_vendor_resolution_never_substitutes_pixels(fmt):
+    requests = []
+
+    async def handler(request):
+        requests.append((await request.aread()).decode())
+        return httpx.Response(200, json={'id': 'job'})
+
+    async with OpenAIVideosProvider(api_key='test', model='MiniMax-H3', base_url='https://video.example.test',
+                                    transport=httpx.MockTransport(handler)) as provider:
+        await provider.create_video(VideoGenerationParams(mode='text_to_video', prompt='云', resolution='768p', size_format=fmt))
+    body, = requests
+    assert '1280x720' not in body and '1792x1024' not in body
+    assert ('name="size"' in body) == (fmt == 'size')
+    assert ('name="resolution"' in body) == (fmt == 'resolution')
+    assert ('768P' in body) == (fmt != 'auto')
+
 
 _FAKE_MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
 
