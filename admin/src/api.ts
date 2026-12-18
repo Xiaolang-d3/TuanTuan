@@ -140,16 +140,6 @@ export type ModelHealth = {
 };
 export type ModelHealthMap = Record<string, ModelHealth>;
 export type ModelTestResult = { ok: boolean; profile_id: string; model_name: string; latency_ms: number; error_code: string; message: string };
-export type FallbackPolicy = {
-  enabled: boolean;
-  fallback_profile_ids: string[];
-  context_window_profile_ids: string[];
-  content_policy_profile_ids: string[];
-  retry_policy: { timeout: number; rate_limit: number; server_error: number };
-  allowed_fails: number;
-  cooldown_seconds: number;
-  revision: number;
-};
 export type AdminUser = {
   id: number;
   email: string;

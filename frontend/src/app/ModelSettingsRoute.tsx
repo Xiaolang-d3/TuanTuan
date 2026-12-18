@@ -8,7 +8,6 @@ const ModelConnectionManager = lazy(() => import("../features/settings/ModelConn
 const UnifiedModelManager = lazy(() => import("../features/settings/UnifiedModelManager").then((module) => ({ default: module.UnifiedModelManager })));
 const ChatGPTSubscriptionSettings = lazy(() => import("../features/settings/ChatGPTSubscriptionSettings").then((module) => ({ default: module.ChatGPTSubscriptionSettings })));
 const ModelRoutingPanel = lazy(() => import("../features/settings/ModelRoutingPanel").then((module) => ({ default: module.ModelRoutingPanel })));
-const ModelFallbackSettings = lazy(() => import("../features/settings/ModelFallbackSettings").then((module) => ({ default: module.ModelFallbackSettings })));
 const ModelUsageRules = lazy(() => import("../features/settings/ModelUsageRules").then((module) => ({ default: module.ModelUsageRules })));
 
 const ModelSettingsPage = lazy(() => import("../features/settings/ModelSettingsPage").then((module) => ({
@@ -19,6 +18,7 @@ type Props = {
   preferences: ReturnType<typeof useAgentPreferences>;
   fetchJson: ReturnType<typeof createApiClient>;
   userEmail: string;
+  onStartChat: () => void;
   purpose?: "image";
   errorMessage: string;
 };
@@ -28,7 +28,7 @@ type Props = {
  * @param props 当前账号的配置状态以及进入页面时选中的用途。
  * @returns 模型设置页面、读取状态或重试提示。
  */
-export function ModelSettingsRoute({ preferences, fetchJson, userEmail, purpose, errorMessage }: Props) {
+export function ModelSettingsRoute({ preferences, fetchJson, userEmail, purpose, errorMessage, onStartChat }: Props) {
   const {
     modelSettingsReady, modelSettingsLoadError, modelSettingsEditing, modelSaveUnknown,
     agentSettings, savedAgentSettings, agentSettingsBusy, defaultModelHasDraft,
@@ -48,7 +48,7 @@ export function ModelSettingsRoute({ preferences, fetchJson, userEmail, purpose,
     ) : <PageLoading label="正在读取模型配置…" />;
   }
 
-  // 平台模型只读且由平台维护，连接管理、路由与降级只面向用户自有模型。
+  // 平台模型只读，连接管理与路由只面向用户自有模型。
   const ownCatalog = {
     ...modelCatalog.catalog,
     connections: modelCatalog.catalog.connections.filter(item => item.scope !== "platform"),
@@ -70,14 +70,15 @@ export function ModelSettingsRoute({ preferences, fetchJson, userEmail, purpose,
         fetchJson={fetchJson} secretWritable={savedAgentSettings.secret_storage_writable}
         onReload={modelCatalog.reload} onMutate={modelCatalog.mutate} onEnsureProfile={modelCatalog.ensureProfile}
         onApplied={refreshDefaultModelSelection} advanced={advanced} initialPurpose={purpose}
+        onStartChat={onStartChat} userEmail={userEmail}
         additionalConnectionActions={<ChatGPTSubscriptionSettings fetchJson={fetchJson} onChanged={refreshChatGPTSubscription}
           disabled={modelCatalog.busy || agentSettingsBusy || Boolean(modelSaveUnknown)} />}
       /> : undefined}
       error={errorMessage}
       purposeManager={modelCatalog.catalog.purpose_defaults ? <ModelUsageRules catalog={modelCatalog.catalog} busy={modelCatalog.busy || agentSettingsBusy} loading={modelCatalog.loading} onMutate={modelCatalog.mutate} onApplied={refreshDefaultModelSelection} /> : modelCatalog.loading && !modelCatalog.loaded ? <p role="status">正在读取使用规则…</p> : undefined}
-      routingManager={<><ModelFallbackSettings fetchJson={fetchJson} catalog={ownCatalog} busy={modelCatalog.busy || agentSettingsBusy} /><ModelRoutingPanel key={userEmail} fetchJson={fetchJson} catalog={ownCatalog}
+      routingManager={<ModelRoutingPanel key={userEmail} fetchJson={fetchJson} catalog={ownCatalog}
         disabled={agentSettingsBusy || modelCatalog.busy || Boolean(modelSaveUnknown)}
-        onApplied={async () => { await modelCatalog.reload(); await refreshDefaultModelSelection(); }} /></>}
+        onApplied={async () => { await modelCatalog.reload(); await refreshDefaultModelSelection(); }} />}
       connectionManager={<ModelConnectionManager
         singleService
         fetchJson={fetchJson} catalog={ownCatalog} loading={modelCatalog.loading}

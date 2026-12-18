@@ -27,7 +27,7 @@ from ..models import ModelProviderError, OpenAICompatibleProvider, build_model_p
 from ..models.catalog_discovery import all_model_kinds, normalize_catalog, read_cached_catalog, store_discovery
 from ..model_protocol import connection_protocol_label, normalize_model_protocol, protocol_requires_api_key
 from .schemas import AgentSettingsIn, ModelCapabilitiesIn, ModelDiscoveryIn
-from .model_contracts import CapabilityOverridesIn, ConnectionCreateIn, ConnectionUpdateIn, DefaultProfileIn, FallbackPolicyIn, ProfileCreateIn, ProfileUpdateIn, RoutingPolicyIn, ServiceModelIn, PurposeDefaultIn
+from .model_contracts import CapabilityOverridesIn, ConnectionCreateIn, ConnectionUpdateIn, DefaultProfileIn, ProfileCreateIn, ProfileUpdateIn, RoutingPolicyIn, ServiceModelIn, PurposeDefaultIn
 
 
 router = APIRouter()
@@ -516,29 +516,6 @@ def model_layer_get() -> dict[str, Any]:
     }
 
 
-@router.get("/agent/model-fallbacks")
-def model_fallbacks_get() -> dict[str, Any]:
-    from ..agent.model_routing import get_fallback_policy
-    from ..models.factory import model_backend
-
-    return {**get_fallback_policy(), "backend": model_backend()}
-
-
-@router.put("/agent/model-fallbacks")
-def model_fallbacks_put(payload: FallbackPolicyIn) -> dict[str, Any]:
-    from ..agent.model_routing import save_fallback_policy
-    from ..models.factory import model_backend
-
-    try:
-        policy = save_fallback_policy(payload.model_dump(exclude_unset=True))
-    except AgentSettingsConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    reload_agent_components()
-    return {**policy, "backend": model_backend()}
-
-
 def _profile_report(profile_id: str) -> dict[str, Any]:
     from ..agent.model_routing import profile_capability_report
 
@@ -548,6 +525,47 @@ def _profile_report(profile_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class ChatTestIn(BaseModel):
+    """限制单次试聊的输入长度，避免把诊断请求当作完整会话。"""
+
+    message: str = Field(min_length=1, max_length=300, pattern=r"\S")
+
+
+@router.post("/agent/model-profiles/{profile_id}/test-chat")
+async def test_chat_profile(profile_id: str, payload: ChatTestIn) -> dict[str, Any]:
+    """按指定档案试聊一次，返回回复或脱敏诊断，档案不可用时返回 400。"""
+    from ..agent.model_purposes import resolve_purpose_connection
+    from ..domain import AgentMessage, ModelRequest
+    from ..redaction import redact_secrets
+
+    try:
+        connection = resolve_purpose_connection("chat", profile_id)
+    except ModelProviderError as exc:
+        raise HTTPException(status_code=429, detail={"message": str(exc), "code": exc.code}) from exc
+    except (ValueError, SecretStoreUnavailable) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    stage = "model_test"
+    result = {"model": connection["model_name"], "connection_id": connection["connection_id"], "stage": stage}
+    request = ModelRequest(
+        messages=[AgentMessage(role="user", content=payload.message)],
+        parameters={"max_output_tokens": 256},
+        include_chat_system_prompt=False,
+        allow_option_fallback=False,
+    )
+    try:
+        with model_call_scope(connection, stage=stage):
+            provider = _provider_for(connection, _diagnostic_timeout())
+            async with asyncio.timeout(_diagnostic_timeout()):
+                reply = await provider.generate(request)
+    except ModelProviderError as exc:
+        return {**result, "error_code": exc.code, "message": str(exc.redact(connection.get("api_key")))}
+    except TimeoutError:
+        return {**result, "error_code": "request_timeout", "message": "响应超时，请稍后重试。"}
+    if not reply.content.strip():
+        return {**result, "error_code": "empty_response", "message": "模型没有返回文本。"}
+    return {**result, "reply": redact_secrets(reply.content, [connection.get("api_key")])}
 
 
 @router.get("/agent/model-profiles/{profile_id}/capabilities")

@@ -44,9 +44,65 @@ async function findAndManageModel(name: string, optionName: string | RegExp) {
 }
 
 describe("UnifiedModelManager", () => {
+  it("keeps enabled platform models usable without exposing credentials", async () => {
+    const p = props({ catalog: {
+      ...catalog,
+      connections: [{ ...catalog.connections[0], scope: "platform", id: "platform:one", api_key_configured: false }],
+      profiles: [{ ...catalog.profiles[0], connection_id: "platform:one", id: "platform:p1" }],
+      purpose_defaults: { chat: "platform:p1", image: null }
+    } });
+    render(<UnifiedModelManager {...p} />);
+    fireEvent.click(screen.getByRole("button", { name: "更换模型" }));
+    expect(screen.getByRole("radio", { name: /gpt-4.1.*服务甲/ })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: /收藏 gpt-4.1/ }));
+    fireEvent.click(screen.getByRole("button", { name: "收藏" }));
+    expect(screen.getByRole("radio", { name: /gpt-4.1.*服务甲/ })).toBeVisible();
+    expect(p.onMutate).not.toHaveBeenCalled();
+  });
+
+  it("uses the exact connection and version for quick setup", async () => {
+    const p = props();
+    render(<UnifiedModelManager {...p} />);
+    fireEvent.click(screen.getByRole("button", { name: "模型列表" }));
+    fireEvent.click(screen.getByRole("combobox", { name: "快速启用" }));
+    fireEvent.click(await screen.findByRole("option", { name: "gpt-4.1 · 服务乙" }));
+    fireEvent.click(screen.getByRole("button", { name: "用于日常对话" }));
+    await waitFor(() => expect(p.onMutate).toHaveBeenCalledWith("/agent/model-defaults/chat", "POST", {
+      profile_id: "p2", expected_version: 7
+    }));
+    expect(await screen.findByRole("region", { name: "当前默认模型" })).toBeVisible();
+  });
+
+  it("tests only the selected profile and keeps the diagnosis without changing defaults", async () => {
+    const p = props();
+    p.fetchJson.mockResolvedValue({ model: "gpt-4.1", connection_id: "one", stage: "model_test", error_code: "service_unavailable", message: "503" });
+    render(<UnifiedModelManager {...p} />);
+    fireEvent.click(screen.getByRole("button", { name: "测试一下" }));
+    fireEvent.click(screen.getByRole("button", { name: "发送测试" }));
+    const alert = await screen.findByRole("alert");
+    for (const item of ["gpt-4.1", "one", "model_test", "service_unavailable"]) expect(alert).toHaveTextContent(item);
+    expect(p.fetchJson).toHaveBeenCalledTimes(1);
+    expect(p.fetchJson).toHaveBeenCalledWith("/agent/model-profiles/p1/test-chat", expect.objectContaining({ method: "POST" }));
+    expect(p.onMutate).not.toHaveBeenCalled();
+  });
+
+  it("does not save an invalid preset or send its key to another service", async () => {
+    const p = props();
+    p.fetchJson.mockRejectedValue(new Error("failure"));
+    render(<UnifiedModelManager {...p} />);
+    fireEvent.click(screen.getByRole("button", { name: "添加服务" }));
+    fireEvent.click(screen.getByRole("button", { name: "DeepSeek" }));
+    fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "fake-value" } });
+    fireEvent.click(screen.getByRole("button", { name: "验证并连接" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("无法读取模型目录");
+    expect(p.onMutate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "智谱" }));
+    expect(screen.getByLabelText("API Key")).toHaveValue("");
+  });
+
   it("keeps service management separate from scenario defaults", () => {
     render(<UnifiedModelManager {...props()} />);
-    expect(screen.getByRole("button", { name: "模型配置" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "场景默认模型" })).toHaveAttribute("aria-pressed", "true");
     const defaults = screen.getByRole("region", { name: "当前默认模型" });
     expect(within(defaults).getByRole("heading", { name: "图像理解" })).toBeVisible();
     expect(within(defaults).getByRole("heading", { name: "视频生成" })).toBeVisible();
@@ -283,6 +339,7 @@ describe("UnifiedModelManager", () => {
     fireEvent.click(form.getByRole("button", { name: "测试连接" }));
     expect(await form.findByRole("status")).toHaveTextContent("尚未保存配置");
     expect(p.fetchJson).toHaveBeenCalledWith("/agent/models/discover?draft_only=true", {
+      headers: { "Content-Type": "application/json" }, signal: expect.any(AbortSignal),
       method: "POST", body: JSON.stringify({ model_base_url: "https://draft.test/v1", model_protocol: "auto", api_key: "test-key" }),
     });
     expect(p.onMutate).not.toHaveBeenCalled();

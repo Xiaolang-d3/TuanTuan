@@ -568,37 +568,10 @@ def test_platform_policy_registration_quota_and_announcement(clients):
             get_profile_connection(profile_id)
 
 
-def test_platform_fallback_routing_and_bootstrap_integration(clients):
-    from app import platform_models
-    from app.agent.bootstrap import _routing_revision, _with_fallbacks
-
+def test_platform_fallback_policy_api_is_retired(clients):
     admin = clients["admin"]
-    connection = admin.post("/admin/model/connections", json={
-        "name": "平台", "model_base_url": "https://upstream.example.test/v1", "model_protocol": "openai",
-        "api_key": "sk-platform-secret"}).json()["connections"][0]
-    for name in ("gpt-4.1", "gpt-4.1-mini"):
-        admin.post("/admin/model/profiles", json={"connection_id": connection["id"], "model_name": name})
-    profiles = {p["model_name"]: p for p in admin.get("/admin/model/catalog").json()["profiles"]}
-    for profile in profiles.values():
-        admin.patch(f"/admin/model/profiles/{profile['id']}", json={"expected_revision": profile["revision"], "enabled": True})
-
-    current = admin.get("/admin/model/fallbacks").json()
-    assert current["enabled"] is False
-    saved = admin.put("/admin/model/fallbacks", json={
-        "expected_revision": current["revision"],
-        "enabled": True,
-        "fallback_profile_ids": [profiles["gpt-4.1-mini"]["id"]],
-        "retry_policy": {"timeout": 1, "rate_limit": 2, "server_error": 1},
-        "allowed_fails": 2,
-        "cooldown_seconds": 30,
-    })
-    assert saved.status_code == 200
-    policy = platform_models.get_platform_fallback_policy()
-    assert policy["enabled"] is True
-    assert policy["fallback_profile_ids"] == [f"platform:{profiles['gpt-4.1-mini']['id']}"]
-    assert policy["retry_policy"]["rate_limit"] == 2
-    assert _routing_revision() is not None
-    assert callable(_with_fallbacks)
+    assert admin.get("/admin/model/fallbacks").status_code == 404
+    assert admin.put("/admin/model/fallbacks", json={"enabled": True}).status_code in {404, 405}
 
 
 def test_platform_error_rate_alert_webhook_and_qq_cooldown(clients, monkeypatch):

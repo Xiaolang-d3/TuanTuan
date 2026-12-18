@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Catalog, Connection, FallbackPolicy, ModelHealthMap, ModelTestResult, Profile, request } from "./api";
+import { Catalog, Connection, ModelHealthMap, ModelTestResult, Profile, request } from "./api";
 import { Banner, ConfirmDialog, EmptyState, Icon, LoadingBlock, StatusBadge, Toast, formatTime } from "./ui";
 
 /** 供应商预设：选择后自动填入名称、地址与协议，只需再填密钥。 */
@@ -47,76 +47,9 @@ function priceSummary(profile: Profile) {
 
 const json = (method: string, body: unknown) => ({ method, body: JSON.stringify(body) });
 
-function OrderedFallbackList({
-  title,
-  limit,
-  selectedIds,
-  choices,
-  connectionNames,
-  onChange,
-}: {
-  title: string;
-  limit: number;
-  selectedIds: string[];
-  choices: Profile[];
-  connectionNames: Map<string, string>;
-  onChange: (next: string[]) => void;
-}) {
-  const available = choices.filter((item) => !selectedIds.includes(item.id));
-  const labelOf = (id: string) => {
-    const profile = choices.find((item) => item.id === id);
-    if (!profile) return id;
-    const conn = connectionNames.get(profile.connection_id);
-    return conn ? `${profile.model_name} · ${conn}` : profile.model_name;
-  };
-  const move = (index: number, delta: number) => {
-    const target = index + delta;
-    if (target < 0 || target >= selectedIds.length) return;
-    const copy = [...selectedIds];
-    [copy[index], copy[target]] = [copy[target], copy[index]];
-    onChange(copy);
-  };
-
-  return (
-    <div className="stack">
-      <strong>{title} <small className="muted">按顺序优先降级（最多 {limit} 个）</small></strong>
-      {selectedIds.length > 0 && (
-        <ol className="ordered-list">
-          {selectedIds.map((id, idx) => (
-            <li key={id} className="ordered-item">
-              <StatusBadge tone="info">#{idx + 1}</StatusBadge>
-              <span>{labelOf(id)}</span>
-              <span className="spacer" />
-              <button type="button" className="small" disabled={idx === 0} onClick={() => move(idx, -1)}>上移</button>
-              <button type="button" className="small" disabled={idx === selectedIds.length - 1} onClick={() => move(idx, 1)}>下移</button>
-              <button type="button" className="small danger" onClick={() => onChange(selectedIds.filter((item) => item !== id))}>移除</button>
-            </li>
-          ))}
-        </ol>
-      )}
-      {selectedIds.length < limit && (
-        <select
-          aria-label={`添加${title}`}
-          value=""
-          onChange={(event) => {
-            if (event.target.value) onChange([...selectedIds, event.target.value]);
-          }}
-        >
-          <option value="">{available.length ? "选择并添加到末尾…" : "暂无更多可选模型"}</option>
-          {available.map((profile) => (
-            <option key={profile.id} value={profile.id}>{labelOf(profile.id)}</option>
-          ))}
-        </select>
-      )}
-    </div>
-  );
-}
-
 export function ModelsPage() {
-  const [subTab, setSubTab] = useState<"suppliers" | "fallbacks">("suppliers");
   const [catalog, setCatalog] = useState<Catalog>();
   const [health, setHealth] = useState<ModelHealthMap>({});
-  const [fallback, setFallback] = useState<FallbackPolicy>();
   const [testResults, setTestResults] = useState<Record<string, ModelTestResult>>({});
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -134,12 +67,6 @@ export function ModelsPage() {
 
   const loadHealth = () => {
     void request<ModelHealthMap>("/admin/model/health?hours=24").then(setHealth, () => undefined);
-  };
-
-  const loadFallbacks = () => {
-    void request<FallbackPolicy>("/admin/model/fallbacks").then((data) => {
-      if (data && Array.isArray(data.fallback_profile_ids)) setFallback(data);
-    }, () => undefined);
   };
 
   const run = async <T,>(label: string, action: () => Promise<T>) => {
@@ -167,7 +94,6 @@ export function ModelsPage() {
       setCatalog(next);
       setSelectedId(next.connections[0]?.id);
       loadHealth();
-      loadFallbacks();
     });
   }, []);
 
@@ -293,28 +219,6 @@ export function ModelsPage() {
   };
 
   const choices = (purpose: keyof typeof PURPOSE_LABELS) => (catalog?.profiles ?? []).filter((profile) => profile.enabled && profile.supported_purposes.includes(purpose) && connections.find((item) => item.id === profile.connection_id)?.enabled);
-  const chatChoices = choices("chat");
-
-  const saveFallbacks = async () => {
-    if (!fallback) return;
-    const saved = await run("fallbacks", () =>
-      request<FallbackPolicy>("/admin/model/fallbacks", json("PUT", {
-        expected_revision: fallback.revision,
-        enabled: fallback.enabled,
-        fallback_profile_ids: fallback.fallback_profile_ids,
-        context_window_profile_ids: fallback.context_window_profile_ids,
-        content_policy_profile_ids: fallback.content_policy_profile_ids,
-        retry_policy: fallback.retry_policy,
-        allowed_fails: fallback.allowed_fails,
-        cooldown_seconds: fallback.cooldown_seconds,
-      })),
-    );
-    if (saved) {
-      setFallback(saved);
-      setNotice("平台备用路由配置已保存");
-    }
-  };
-
   const connectionForm = (
     <form
       className="stack"
@@ -586,149 +490,52 @@ export function ModelsPage() {
 
   return (
     <div className="stack-column">
-      <div className="row">
-        <div className="tabs" role="tablist" aria-label="模型管理视图">
-          <button type="button" role="tab" aria-selected={subTab === "suppliers"} className={`tab-btn ${subTab === "suppliers" ? "active" : ""}`} onClick={() => setSubTab("suppliers")}>
-            供应商与模型
-          </button>
-          <button type="button" role="tab" aria-selected={subTab === "fallbacks"} className={`tab-btn ${subTab === "fallbacks" ? "active" : ""}`} onClick={() => setSubTab("fallbacks")}>
-            备用降级路由
-          </button>
-        </div>
-      </div>
-
       <Banner tone="error" message={error} onClose={() => setError("")} />
       <Banner tone="success" message={notice} onClose={() => setNotice("")} />
       <Toast tone={error ? "error" : "success"} message={error || notice} onClose={() => { setError(""); setNotice(""); }} />
 
-      {subTab === "suppliers" ? (
-        <div className="split">
-          <aside className="provider-sidebar">
-            <button type="button" className="primary" onClick={() => select("new")}><Icon name="plus" /> 添加供应商</button>
-            <ul className="providers">
-              {connections.map((item) => (
-                <li key={item.id}>
-                  <button type="button" className={item.id === selectedId ? "active" : ""} onClick={() => select(item.id)}>
-                    <strong>{item.name || item.model_base_url}</strong>
-                    <small>{(catalog?.profiles ?? []).filter((profile) => profile.connection_id === item.id).length} 个模型 · {(catalog?.profiles ?? []).filter((profile) => profile.connection_id === item.id && profile.enabled).length} 个已发布{item.enabled ? "" : " · 供应商已停用"}</small>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {catalog && !connections.length && <p className="muted">还没有供应商。</p>}
-          </aside>
-          <div className="stack-column">
-            {catalog && (
-              <section className="panel">
-                <div className="panel-header">
-                  <h3>平台默认模型 <small className="muted">用户没有自己设置时使用；只列出已发布且支持该用途的模型</small></h3>
-                </div>
-                <div className="stack">
-                  {(Object.keys(PURPOSE_LABELS) as (keyof typeof PURPOSE_LABELS)[]).map((purpose) => (
-                    <label key={purpose}>{PURPOSE_LABELS[purpose]}
-                      <select
-                        value={catalog.purpose_defaults[purpose] ?? ""}
-                        disabled={Boolean(busy)}
-                        onChange={(event) => void mutate(`/admin/model/defaults/${purpose}`, json("POST", { profile_id: event.target.value || null, expected_version: catalog.purpose_version }))}
-                      >
-                        <option value="">{choices(purpose).length ? "未设置" : purpose === "vision" ? "暂无可选：需要已发布且支持图片输入的对话模型" : "暂无可选：先发布模型"}</option>
-                        {choices(purpose).map((profile) => <option key={profile.id} value={profile.id}>{profile.model_name} · {connectionNames.get(profile.connection_id)}</option>)}
-                      </select>
-                    </label>
-                  ))}
-                </div>
-              </section>
-            )}
-            {selectedId === "new" && <section className="panel"><h3>添加模型供应商</h3>{connectionForm}</section>}
-            {detail}
-            {!selectedId && <EmptyState title="未选择供应商" description="选择左侧供应商查看和管理模型，或添加新的供应商。" />}
-          </div>
-        </div>
-      ) : (
-        <section className="panel">
-          <div className="panel-header">
-            <h3>平台备用路由（自动降级） <small className="muted">用户未自设备用路由时，对平台对话模型自动生效</small></h3>
-          </div>
-          {!fallback ? <LoadingBlock text="正在加载备用路由策略…" /> : (
-            <div className="stack-column">
-              <label className="inline">
-                <input
-                  type="checkbox"
-                  checked={fallback.enabled}
-                  onChange={(event) => setFallback({ ...fallback, enabled: event.target.checked })}
-                />
-                启用平台故障自动降级
-              </label>
-              <OrderedFallbackList
-                title="通用备用模型"
-                limit={5}
-                selectedIds={fallback.fallback_profile_ids}
-                choices={chatChoices}
-                connectionNames={connectionNames}
-                onChange={(next) => setFallback({ ...fallback, fallback_profile_ids: next })}
-              />
-              <OrderedFallbackList
-                title="上下文超限备用"
-                limit={2}
-                selectedIds={fallback.context_window_profile_ids}
-                choices={chatChoices}
-                connectionNames={connectionNames}
-                onChange={(next) => setFallback({ ...fallback, context_window_profile_ids: next })}
-              />
-              <OrderedFallbackList
-                title="内容策略备用"
-                limit={2}
-                selectedIds={fallback.content_policy_profile_ids}
-                choices={chatChoices}
-                connectionNames={connectionNames}
-                onChange={(next) => setFallback({ ...fallback, content_policy_profile_ids: next })}
-              />
-              <div className="form-grid-2">
-                <label>超时重试次数 (0-3)
-                  <input
-                    type="number" min={0} max={3}
-                    value={fallback.retry_policy.timeout}
-                    onChange={(event) => setFallback({ ...fallback, retry_policy: { ...fallback.retry_policy, timeout: Number(event.target.value || 0) } })}
-                  />
-                </label>
-                <label>限流重试次数 (0-3)
-                  <input
-                    type="number" min={0} max={3}
-                    value={fallback.retry_policy.rate_limit}
-                    onChange={(event) => setFallback({ ...fallback, retry_policy: { ...fallback.retry_policy, rate_limit: Number(event.target.value || 0) } })}
-                  />
-                </label>
-                <label>服务异常重试次数 (0-3)
-                  <input
-                    type="number" min={0} max={3}
-                    value={fallback.retry_policy.server_error}
-                    onChange={(event) => setFallback({ ...fallback, retry_policy: { ...fallback.retry_policy, server_error: Number(event.target.value || 0) } })}
-                  />
-                </label>
-                <label>连续失败熔断阈值
-                  <input
-                    type="number" min={1} max={20}
-                    value={fallback.allowed_fails}
-                    onChange={(event) => setFallback({ ...fallback, allowed_fails: Number(event.target.value || 3) })}
-                  />
-                </label>
-                <label>熔断冷却时间 (秒)
-                  <input
-                    type="number" min={0} max={3600}
-                    value={fallback.cooldown_seconds}
-                    onChange={(event) => setFallback({ ...fallback, cooldown_seconds: Number(event.target.value || 60) })}
-                  />
-                </label>
-              </div>
-              <div className="row">
-                <button type="button" className="primary-inline" disabled={Boolean(busy)} onClick={() => void saveFallbacks()}>
-                  {busy === "fallbacks" ? "保存中…" : "保存备用路由"}
+      <div className="split">
+        <aside className="provider-sidebar">
+          <button type="button" className="primary" onClick={() => select("new")}><Icon name="plus" /> 添加供应商</button>
+          <ul className="providers">
+            {connections.map((item) => (
+              <li key={item.id}>
+                <button type="button" className={item.id === selectedId ? "active" : ""} onClick={() => select(item.id)}>
+                  <strong>{item.name || item.model_base_url}</strong>
+                  <small>{(catalog?.profiles ?? []).filter((profile) => profile.connection_id === item.id).length} 个模型 · {(catalog?.profiles ?? []).filter((profile) => profile.connection_id === item.id && profile.enabled).length} 个已发布{item.enabled ? "" : " · 供应商已停用"}</small>
                 </button>
+              </li>
+            ))}
+          </ul>
+          {catalog && !connections.length && <p className="muted">还没有供应商。</p>}
+        </aside>
+        <div className="stack-column">
+          {catalog && (
+            <section className="panel">
+              <div className="panel-header">
+                <h3>平台默认模型 <small className="muted">用户没有自己设置时使用；只列出已发布且支持该用途的模型</small></h3>
               </div>
-            </div>
+              <div className="stack">
+                {(Object.keys(PURPOSE_LABELS) as (keyof typeof PURPOSE_LABELS)[]).map((purpose) => (
+                  <label key={purpose}>{PURPOSE_LABELS[purpose]}
+                    <select
+                      value={catalog.purpose_defaults[purpose] ?? ""}
+                      disabled={Boolean(busy)}
+                      onChange={(event) => void mutate(`/admin/model/defaults/${purpose}`, json("POST", { profile_id: event.target.value || null, expected_version: catalog.purpose_version }))}
+                    >
+                      <option value="">{choices(purpose).length ? "未设置" : purpose === "vision" ? "暂无可选：需要已发布且支持图片输入的对话模型" : "暂无可选：先发布模型"}</option>
+                      {choices(purpose).map((profile) => <option key={profile.id} value={profile.id}>{profile.model_name} · {connectionNames.get(profile.connection_id)}</option>)}
+                    </select>
+                  </label>
+                ))}
+              </div>
+            </section>
           )}
-        </section>
-      )}
+          {selectedId === "new" && <section className="panel"><h3>添加模型供应商</h3>{connectionForm}</section>}
+          {detail}
+          {!selectedId && <EmptyState title="未选择供应商" description="选择左侧供应商查看和管理模型，或添加新的供应商。" />}
+        </div>
+      </div>
 
       {editingProfile && (
         <div className="modal-backdrop" role="presentation" onClick={() => setEditingProfile(undefined)}>

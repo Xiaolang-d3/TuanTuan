@@ -779,9 +779,8 @@ class AgentRuntime:
                             needs_public_web = understanding.kind == "web_search" or "public_web" in understanding.sources
                         else:
                             needs_public_web |= understanding.kind == "web_search"
-                except ModelProviderError as exc:
-                    if exc.code in {"model_capability_unavailable", "model_context_limit", "model_not_configured"}:
-                        raise
+                except ModelProviderError:
+                    raise
                 except Exception:
                     pass
             if force_web:
@@ -4018,15 +4017,18 @@ class AgentRuntime:
                     type="cancelled" if cancelled.status == "cancelled" else "completed", result=cancelled,
                 ))
             except Exception as exc:
-                overflow = isinstance(exc, ModelProviderError) and exc.code in {"model_context_limit", "context_window_exceeded"}
+                model_error = exc if isinstance(exc, ModelProviderError) else None
                 failed = AgentRunResult(
-                    content=str(exc) if overflow else "Agent 流式执行发生未知异常。",
+                    content=str(model_error) if model_error else "Agent 流式执行发生未知异常。",
                     provider=self._model_provider,
                     model_selection=deepcopy(effective_selection),
                     platform=platform_name or self._platform_name,
                     rounds=0,
                     status="failed",
-                    error=ToolError(code=exc.code if overflow else "stream_failed", message=str(exc)),
+                    error=ToolError(
+                        code=model_error.code if model_error else "stream_failed",
+                        message=str(exc), retryable=model_error.retryable if model_error else False,
+                    ),
                 )
                 if self._run_store is not None:
                     failed = self._run_store.finish(execution_id, failed) or failed
@@ -4068,13 +4070,14 @@ class AgentRuntime:
         provider, selection, request = self._select_stage_model(provider, stage, request)
         labels = {"classify": ("正在理解你的请求", "已理解请求"), "plan": ("正在规划步骤", "已完成规划")}
         progress = ToolEvent(round=0, tool_call_id=f"model-stage-{stage}", tool_name="agent_run_state",
-                             status="running", message=labels[stage][0], data={"stage": stage}) if stage in labels else None
+                             status="running", message=labels[stage][0], data=self._model_event_identity(selection, stage)) if stage in labels else None
         started_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
         started_clock = perf_counter()
         if progress is not None:
             progress.started_at = started_at
             await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=progress))
         succeeded = False
+        failure_code = None
         try:
             with model_call_scope(selection, self._run_context.get(), stage=stage):
                 response = (
@@ -4084,14 +4087,22 @@ class AgentRuntime:
                 self._record_local_evidence(request)
             succeeded = True
             return response
+        except ModelProviderError as exc:
+            failure_code = exc.code
+            raise
         finally:
             if progress is not None:
                 await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=progress.model_copy(update={
                     "status": "done" if succeeded else "failed",
                     "message": labels[stage][1] if succeeded else "本阶段已结束",
+                    "data": {**progress.data, "code": failure_code} if failure_code else progress.data,
                     "completed_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                     "duration_ms": max(0, round((perf_counter() - started_clock) * 1000)),
                 })))
+
+    @staticmethod
+    def _model_event_identity(selection: dict[str, Any], stage: str) -> dict[str, Any]:
+        return {"stage": stage, **{key: selection[key] for key in ("model_name", "profile_id", "connection_id") if key in selection}}
 
     async def _initial_plan_response(
         self, provider, request: ModelRequest, started: float, callback: StreamCallback | None,
@@ -4194,10 +4205,11 @@ class AgentRuntime:
         provider, selection, request = self._select_stage_model(provider, "execute", request, streaming=event_callback is not None)
         progress = ToolEvent(round=0, tool_call_id=f"model-stage-execute-{uuid.uuid4().hex}", tool_name="agent_run_state",
                              status="running", message=f"正在整理 {len(stream_cite_sources)} 个来源" if stream_cite_sources else "正在等待模型响应",
-                             data={"stage": "execute", **({"streaming_answer": True, "source_count": len(stream_cite_sources)}
+                             data={**self._model_event_identity(selection, "execute"), **({"streaming_answer": True, "source_count": len(stream_cite_sources)}
                                                          if stream_cite_sources is not None else {})})
         await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=progress))
         succeeded = False
+        failure_code = None
         try:
             with model_call_scope(selection, self._run_context.get(), stage="execute"):
                 response = await self._generate_response_unscoped(
@@ -4215,9 +4227,13 @@ class AgentRuntime:
             ))
             succeeded = True
             return response
+        except ModelProviderError as exc:
+            failure_code = exc.code
+            raise
         finally:
             await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=progress.model_copy(update={
                 "status": "done" if succeeded else "failed", "message": "模型已响应" if succeeded else "模型调用未完成",
+                "data": {**progress.data, "code": failure_code} if failure_code else progress.data,
             })))
 
     async def _generate_response_unscoped(
