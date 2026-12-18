@@ -40,7 +40,7 @@ it("按调用回看关键词、实际数量及耗时，旧记录无耗时不推�
   expect(rows[1]).not.toHaveTextContent("秒");
 });
 
-it("相同网址合并保留原文，正文和链接卡按精确片段定位，重复引用共用编号", () => {
+it("相同网址合并保留原文，正文按精确片段定位且不重复展示摘要，重复引用共用编号", () => {
   const sources = webSourcesFromAgent({ ...run, events: [{ ...search, status: "done", data: { sources: [
     first, second, { ...first, evidence_excerpt: "九点开馆。" },
   ] } }] });
@@ -50,14 +50,15 @@ it("相同网址合并保留原文，正文和链接卡按精确片段定位，�
   expect(sources[0].evidence_excerpt).toBe("九点开馆。");
   const open = vi.fn();
   render(<><MarkdownContent sources={sources} onOpenSource={open}>{content}</MarkdownContent>
-    <WebAnswerLinks links={links} last={false} partial={false} onOpen={open} /></>);
+    <WebAnswerLinks links={links} last={false} partial={false} /></>);
   const citations = screen.getAllByRole("link", { name: "来源 2：费用" });
   expect(citations).toHaveLength(2);
   fireEvent.click(citations[1]);
   expect(open).toHaveBeenCalledWith(1);
-  fireEvent.click(screen.getByRole("button", { name: "查看来源 1" }));
+  fireEvent.click(screen.getByRole("link", { name: "来源 1：时间" }));
   expect(open).toHaveBeenLastCalledWith(0);
-  expect(screen.getByText("九点开馆。")).toBeVisible();
+  expect(screen.queryByText("九点开馆。")).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "回答中的链接" })).not.toBeInTheDocument();
 });
 
 it("仅高亮所选原文，摘要标明性质，无匹配也保留原网页", () => {

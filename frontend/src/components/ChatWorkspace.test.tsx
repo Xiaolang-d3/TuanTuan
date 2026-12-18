@@ -1747,12 +1747,21 @@ describe("ChatWorkspace", () => {
     expect(screen.queryByText("团团 · 面试准备")).not.toBeInTheDocument();
   });
 
+  it("续写指令在消息和历史中只显示继续写", () => {
+    const instruction = "请从以下回答的断点继续写，只补充后续内容，不重复已有文字或已完成的操作。\n\n第一段";
+    renderChat([message, assistantMessage("第一段"), { ...message, id: 13, content: instruction }, assistantMessage("第二段", 14)]);
+    expect(screen.getByText("继续写", { selector: ".message.user p" })).toBeVisible();
+    expect(screen.queryByText(/请从以下回答/)).not.toBeInTheDocument();
+    expect(screen.getByText("第一段")).toBeVisible();
+  });
+
   it("服务端中断且已有部分正文时显示手动续写", () => {
     const retryDraft = { content: "原问题", attachmentIds: [], visionAttachmentIds: [], runId: "partial", reason: "interrupted" as const, partialContent: "已完成的第一段" };
-    const props = renderChat([message], { retryDraft });
-    expect(screen.getByLabelText("任务恢复提示")).toHaveTextContent("服务端中断");
+    const props = renderChat([{ ...message, content: retryDraft.content }, assistantMessage(retryDraft.partialContent, -11)], { retryDraft });
+    expect(screen.getByLabelText("任务恢复提示")).toHaveTextContent("已保留部分回答，是否继续？");
+    expect(screen.queryByText("查看保留的内容")).not.toBeInTheDocument();
     expect(props.onSend).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "续写" }));
+    fireEvent.click(screen.getByRole("button", { name: "继续写" }));
     expect(props.onRetry).toHaveBeenCalledWith(retryDraft);
   });
 
@@ -2049,6 +2058,114 @@ describe("ChatWorkspace", () => {
     expect(screen.getByLabelText("输入消息")).toHaveValue("");
   });
 
+  it.each(["ask_user", "search_public_web", "create_presentation", "dsh_approval", "dsh_clarification"])("keeps an answered clarification as a single question and user reply (%s)", (tool) => {
+    const question = assistantMessage("你想看哪张地图？");
+    question.payload = { agent: {
+      provider: "test", platform: "local", rounds: 1, status: "waiting_user",
+      events: [{ round: 1, tool_call_id: "ask-1", tool_name: tool,
+        status: tool === "dsh_clarification" ? "waiting_user" : "waiting_approval", message: question.content,
+        data: { clarification: { question: question.content, options: [{ label: "霓虹町" }] } } }]
+    } };
+    renderChat([message, question, { ...message, id: 13, content: "霓虹町" }]);
+
+    expect(screen.queryByLabelText("需要你确认后继续")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("当前任务提醒")).not.toBeInTheDocument();
+    expect(screen.queryByText("等待确认")).not.toBeInTheDocument();
+    expect(screen.queryByText("受阻")).not.toBeInTheDocument();
+    expect(screen.getByText(question.content)).toBeVisible();
+    expect(screen.getByText("霓虹町", { selector: ".message.user *" })).toBeVisible();
+  });
+
+  it.each([[2, 12], [1, 14]])("isolates identical approvals by conversation %i and message %i", (conversationId, id) => {
+    const question = "是否允许执行？";
+    const agent: AgentRunResult = {
+      provider: "test", platform: "local", rounds: 1, status: "waiting_user",
+      events: [{ round: 1, tool_call_id: "approve", tool_name: "update_note", status: "waiting_approval",
+        message: question, data: { clarification: { question, options: [{ label: "允许" }] } } }]
+    };
+    const pending = { ...assistantMessage(question), payload: { agent } };
+    const { view, ...props } = renderChat([message, pending]);
+    const choice = () => screen.getByRole("radio", { name: "允许" });
+    fireEvent.click(choice());
+    view.rerender(<ChatWorkspace {...props} messages={[message, { ...pending }]} />);
+    expect(choice()).toBeChecked();
+    view.rerender(<ChatWorkspace {...props} currentConversationId={conversationId}
+      conversations={[{ ...conversation, id: conversationId }]} messages={[message, { ...pending, id }]} />);
+    expect(choice()).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "继续" })).toBeDisabled();
+  });
+
+  it.each(["允许执行这个操作", "不要执行这个操作"])("retains the full approval question and reply: %s", (reply) => {
+    const summary = "“更新笔记”需要确认后才能执行";
+    const question = "“更新笔记”会修改本地数据并需要你确认：\n标题=季度计划\n是否允许执行？";
+    const agent: AgentRunResult = {
+      provider: "test", platform: "local", rounds: 1, status: "waiting_user",
+      events: [{ round: 1, tool_call_id: "approve", tool_name: "update_note", status: "waiting_approval",
+        message: summary, data: { clarification: { question, options: [{ label: reply }] } } }]
+    };
+    renderChat([message, { ...assistantMessage(summary), payload: { agent } }, { ...message, id: 13, content: reply }]);
+    const log = screen.getByRole("log");
+    expect(log).toHaveTextContent(question.replace(/\n/g, " "));
+    expect(log).not.toHaveTextContent(summary);
+    expect(within(log).getByText(reply)).toBeVisible();
+  });
+
+  it.each(["waiting_user", "cancelled"] as const)("部分回答末尾的追问仅在等待时显示一次 %s", status => {
+    const question = "选哪个区域？";
+    const agent: AgentRunResult = {
+      provider: "test", platform: "local", rounds: 1, status,
+      events: [{ round: 1, tool_call_id: "ask", tool_name: "ask_user", status: "waiting_approval",
+        message: question, data: { clarification: { question, options: [{ label: "东区" }] } } }]
+    };
+    renderChat([message, { ...assistantMessage(`已汇总。\n\n${question}`), payload: { agent } }]);
+    expect(screen.getByText("已汇总。")).toBeVisible();
+    expect(screen.queryAllByText(question)).toHaveLength(status === "waiting_user" ? 1 : 0);
+    if (status === "cancelled") expect(screen.getByText("已停止")).toBeVisible();
+  });
+
+  it("keeps the partial answer and moves its clarification into history after replying", async () => {
+    const question = "还需要按地区细分吗？";
+    const agent: AgentRunResult = {
+      provider: "test", platform: "dsh", rounds: 1, status: "waiting_user",
+      events: [{ round: 1, tool_call_id: "ask", tool_name: "dsh_clarification", status: "waiting_user",
+        message: question, data: { clarification: { question, options: [{ label: "需要" }] } } }]
+    };
+    const partial = { ...assistantMessage("已汇总总额。"), payload: { agent } };
+    const chat = renderChat([message, partial], { latestAgent: agent });
+    expect(screen.getByText(partial.content)).toBeVisible();
+    expect(within(screen.getByLabelText("需要你确认后继续")).getByText(question)).toBeVisible();
+    chat.view.rerender(<ChatWorkspace {...chat} messages={[message, partial, { ...message, id: 13, content: "需要" }]} />);
+    expect(screen.queryByLabelText("需要你确认后继续")).not.toBeInTheDocument();
+    expect(screen.getByText(partial.content)).toBeVisible();
+    expect(await within(screen.getByRole("log")).findByText(question)).toBeVisible();
+  });
+
+  it.each(["waiting_user", "cancelled", "failed"] as const)("shows only the current approval state (%s)", (status) => {
+    const prompt = "联网搜索需要确认：即将发送查询";
+    const question = "是否允许发送这条查询？";
+    const agent: AgentRunResult = {
+      provider: "test", platform: "local", rounds: 1, status,
+      error: status === "failed" ? { code: "timeout", message: "搜索超时", retryable: true } : null,
+      events: [{ round: 1, tool_call_id: "search-1", tool_name: "search_public_web",
+        status: "waiting_approval", message: prompt, data: { clarification: { question, options: [{ label: "允许" }] } } }]
+    };
+    renderChat([message, { ...assistantMessage(status === "failed" ? "搜索未完成" : prompt), payload: { agent } }]);
+    if (status === "failed") {
+      expect(screen.getByText("搜索超时")).toBeVisible();
+      expect(screen.getByRole("button", { name: "重试回答" })).toBeEnabled();
+      return;
+    }
+    expect(screen.queryByText(prompt)).not.toBeInTheDocument();
+    expect(screen.queryByText("等待确认")).not.toBeInTheDocument();
+    if (status === "cancelled") {
+      expect(screen.getByText("已停止")).toBeVisible();
+      expect(screen.queryByText(question)).not.toBeInTheDocument();
+      return;
+    }
+    expect(screen.getByText(question)).toBeVisible();
+    expect(screen.queryByLabelText("思考与执行过程")).not.toBeInTheDocument();
+  });
+
   it("shows clarification choices in the composer and sends the selected option", async () => {
     const onSend = vi.fn();
     const onSuggestedAction = vi.fn();
@@ -2148,7 +2265,8 @@ describe("ChatWorkspace", () => {
     expect(screen.queryByRole("button", { name: /继续处理/ })).not.toBeInTheDocument();
     expect(screen.queryByText("已暂停，等待你的操作")).not.toBeInTheDocument();
     expect(document.querySelector(".message-run-result")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("输出结果")).toHaveTextContent("你指的是哪家公司？");
+    expect(screen.queryByLabelText("输出结果")).not.toBeInTheDocument();
+    expect(screen.getByText("你指的是哪家公司？")).toBeVisible();
 
     const proceed = within(clarifier).getByRole("button", { name: "继续" });
     expect(proceed).toBeDisabled();
@@ -2779,6 +2897,7 @@ describe("ChatWorkspace", () => {
     expect(within(screen.getByLabelText("对话操作栏")).getAllByRole("button")).toHaveLength(3);
     expect(screen.queryByRole("button", { name: "来源详情" })).not.toBeInTheDocument();
     const sourceDetails = screen.getByRole("button", { name: "查看全部 1 个来源" });
+    expect(sourceDetails).toHaveTextContent("参考来源 · 1 个网页");
     sourceDetails.focus();
     fireEvent.click(sourceDetails);
     const panel = screen.getByRole("complementary", { name: "来源详情" });

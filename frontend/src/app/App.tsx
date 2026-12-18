@@ -529,7 +529,7 @@ export function App({
       handleNextStep();
       return;
     }
-    void sendChatMessage("检查刚才的失败原因，告诉我最简单的恢复步骤");
+    void sendChatMessage("继续处理");
   }
 
   useEffect(() => {

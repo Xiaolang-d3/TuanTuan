@@ -734,14 +734,6 @@
 }
 
 .chat-workspace .web-sources-label { font-weight: 500; }
-.chat-workspace .web-sources-count {
-  padding: 1px 6px;
-  border-radius: 5px;
-  color: var(--color-text-muted);
-  background: color-mix(in srgb, var(--color-text-muted) 8%, transparent);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
 .chat-workspace .web-sources-arrow {
   color: var(--color-text-muted);
   transition: transform .16s ease;

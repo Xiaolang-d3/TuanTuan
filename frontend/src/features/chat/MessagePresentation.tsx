@@ -73,6 +73,12 @@ function uncertainWriteAnswer(run: AgentRunResult, content: string): string {
   return `上次写入中断，结果尚未确认。为避免重复写入，系统已停止自动执行。请先检查${destination}。如果已经写入，无需再次提交；只有确认缺失时，才单独提交缺失的内容。`;
 }
 
+/** 从工具事件的确认数据读取卡片原文，缺少问题时返回空字符串。 */
+export function clarificationQuestion(raw: unknown): string {
+  return raw && typeof raw === "object" && "question" in raw && typeof raw.question === "string"
+    ? raw.question.trim() : "";
+}
+
 function RunErrorNote({ run, content }: { run?: AgentRunResult; content: string }) {
   if (!run) return null;
   const failed = run.status === "failed";
@@ -791,8 +797,7 @@ function WebSourcesPanel({ sources, onOpen }: { sources: WebSource[]; onOpen?: (
         onClick={onOpen}
       >
         <span className="web-sources-symbol" aria-hidden="true"><BookOpen size={15} /></span>
-        <span className="web-sources-label">检索来源</span>
-        <span className="web-sources-count">{sources.length}</span>
+        <span className="web-sources-label">参考来源 · {sources.length} 个网页</span>
         <ChevronRight className="web-sources-arrow" size={14} aria-hidden="true" />
       </button>
     </section>
@@ -957,6 +962,7 @@ function areChatTurnPropsEqual(prev: ChatTurnProps, next: ChatTurnProps): boolea
   const nextSource = next.state.metadata.custom.source as ChatMessage | undefined;
   if (prevSource !== nextSource) return false;
   if (prev.state.isLast !== next.state.isLast) return false;
+  if (next.state.isLast && nextSource?.payload?.agent?.status === "waiting_user" && prev.chatBusy !== next.chatBusy) return false;
   if (prev.state.composer.isEditing !== next.state.composer.isEditing) return false;
   const prevActive = Boolean((prev.chatBusy && prevSource && prevSource.id < 0) || prevSource?.payload?.image_edit_pending);
   const nextActive = Boolean((next.chatBusy && nextSource && nextSource.id < 0) || nextSource?.payload?.image_edit_pending);
@@ -1181,7 +1187,23 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
   const mayRegenerate = !uncertainWrite && !source.payload?.image_proposal && !agent?.image_generation_prompt
     && !agent?.assets?.some((asset) => asset.origin === "generated")
     && !agent?.events.some((event) => event.tool_name === "image_generation");
-  const resultContent = uncertainWrite && agent ? uncertainWriteAnswer(agent, source.content) : resultOnlyContent(source.content, Boolean(thoughtEvent?.message));
+  const body = uncertainWrite && agent ? uncertainWriteAnswer(agent, source.content) : resultOnlyContent(source.content, Boolean(thoughtEvent?.message));
+  // 审批摘要可能与卡片措辞不同，部分回答也可能完全不含追问。
+  const waiting = agent?.status === "waiting_user";
+  const prompt = waiting || agent?.status === "cancelled"
+    ? [...agent.events].reverse().find(event => event.data?.clarification || event.status === "waiting_approval" || event.status === "waiting_user")
+    : undefined;
+  const question = clarificationQuestion(prompt?.data?.clarification) || prompt?.message.trim();
+  // 仅移除末尾与确认卡或工具摘要完全相同的追问，保留已经生成的正文。
+  const suffix = prompt && [question, prompt.message.trim()].find(text => text && body.trimEnd().endsWith(text));
+  const answer = suffix ? body.trimEnd().slice(0, -suffix.length).trimEnd() : body;
+  const promptOnly = prompt && !answer.trim()
+    && !agent?.assets?.length && !agent?.attachment_readings?.length;
+  if (promptOnly && waiting && state.isLast && prompt.data?.clarification && !chatBusy) return null;
+  const cancelledPrompt = agent?.status === "cancelled" && prompt;
+  const resultContent = cancelledPrompt || (waiting && state.isLast && prompt?.data?.clarification && !chatBusy) ? answer
+    : waiting && !state.isLast && question && !answer.includes(question)
+      ? answer ? `${answer}\n\n${question}` : question : body;
   const partialWebAnswer = agent?.status !== "done";
   const webAnswer = !isActiveAssistant && webSources.length > 0 && agent?.events.some(event => event.tool_name === "search_public_web")
     && (!partialWebAnswer || agent.stop_reason === "partial_result");
@@ -1259,15 +1281,17 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
       <div className="message-content" ref={messageContentRef} onMouseUp={captureSelection} onKeyUp={captureSelection}>
         {source.role === "assistant" ? (
           <>
-            <RunProcess agent={agent} sources={webSources} streaming={isActiveAssistant} stopping={stopping && isActiveAssistant}
-              content={draftPending ? "" : resultContent} imageDeliveryPending={imageDeliveryPending}
-              imageDurationMs={proposal ? currentProposal?.durationMs ?? null : undefined} />
+            {cancelledPrompt ? <span role="status">已停止</span> : !waiting && (
+              <RunProcess agent={agent} sources={webSources} streaming={isActiveAssistant} stopping={stopping && isActiveAssistant}
+                content={draftPending ? "" : resultContent} imageDeliveryPending={imageDeliveryPending}
+                imageDurationMs={proposal ? currentProposal?.durationMs ?? null : undefined} />
+            )}
             {agent?.attachment_readings?.length ? <AttachmentReadings readings={agent.attachment_readings} evidence={localEvidence} /> : null}
             {imagePending ? <section className="message-image-output" aria-label="输出结果">{resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}<ImageGenerationProgress /></section> : assets.length ? <section className="message-image-output" aria-label="输出结果">{blocks.length ? blocks.map((block, index) => block.type === "image" ? imageBlock(block.asset_id) : <MarkdownContent key={`text-${index}`} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{block.text}</MarkdownContent>) : resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}{assets.filter(asset => !seenAssets.has(asset.id)).map(asset => imageBlock(asset.id))}</section> : <>
               {showAnswer ? <section className="message-result message-dialog" aria-label="输出结果"><MarkdownContent shopping={shopping} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent></section> : null}
             </>}
             {webAnswer && (
-              <WebAnswerLinks links={answerLinks} partial={partialWebAnswer} last={state.isLast} onOpen={openResearch} />
+              <WebAnswerLinks links={answerLinks} partial={partialWebAnswer} last={state.isLast} />
             )}
             {state.isLast && !isActiveAssistant && !uncertainWrite && !proposal && !assets.length && !shopping && !answerLinks.length &&
               (!agent || agent.status === "done" && agent.stop_reason !== "partial_result") &&
@@ -1284,7 +1308,7 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
                 {...imageProposals}
               />
             ) : null}
-            {!isActiveAssistant ? <div className="message-footer">
+            {!isActiveAssistant && !(cancelledPrompt && promptOnly) ? <div className="message-footer">
               <div className="message-footer-tools">
                 {revisions && !chatBusy && <AnswerVersions actions={revisions} answer={source.id} />}
                 <WebSourcesPanel sources={webSources} onOpen={() => openResearch()} />
