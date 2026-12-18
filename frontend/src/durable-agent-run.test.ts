@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "./features/chat/types";
 import { interruptedRunRetryDraft, type DurableAgentRunSummary } from "./durable-agent-run";

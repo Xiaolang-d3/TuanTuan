@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ModelCatalog } from "../types";
 import { composerModelSources } from "./model-sources";

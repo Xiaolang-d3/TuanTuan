@@ -170,7 +170,10 @@ def test_gemini_generate_and_stream(server):
     assert events[-1].response.tool_calls[0].arguments == {"query": "团团"}
 
 
-def test_ollama_generate_and_stream_cost_zero(server):
+def test_ollama_generate_and_stream_cost_zero(server, monkeypatch):
+    # LiteLLM 查询模型元数据时可能不传 api_base，也要走测试服务。
+    monkeypatch.setenv("OLLAMA_API_BASE", server.url)
+    monkeypatch.setenv("OLLAMA_API_KEY", "test-only")
     provider = LiteLLMProvider("", "qwen3", server.url, 10, protocol="ollama")
     response = run(provider.generate(request(tool_choice="required")))
     chat = [entry for entry in server.requests if entry["path"] == "/api/chat"][-1]

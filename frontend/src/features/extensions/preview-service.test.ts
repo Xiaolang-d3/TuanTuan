@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { createExtensionPreview, parseSkill, parsePlugin, validateMcp, previewPresentation } from "./preview-service";
 import { appRouteHash, parseAppHash } from "../../routing";

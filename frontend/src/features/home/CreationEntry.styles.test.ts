@@ -1,3 +1,4 @@
+// @vitest-environment node
 // @ts-expect-error Node types are intentionally not part of the production frontend.
 import { readFileSync } from "node:fs";
 // @ts-expect-error Node types are intentionally not part of the production frontend.

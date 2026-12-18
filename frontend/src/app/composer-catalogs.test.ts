@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ModelProfile } from "../types";
 import type { ServiceModelCatalog } from "../features/chat/types";

@@ -124,7 +124,11 @@ def test_auth_error_without_matching_fallback_maps_code(server):
     assert caught.value.code == "authentication_failed"
 
 
-def test_retry_policy_retries_server_errors(server):
+def test_retry_policy_retries_server_errors(server, monkeypatch):
+    from litellm import Router
+
+    # 只消除退避等待，保留真实的 503 响应、重试和回退。
+    monkeypatch.setattr(Router, "_time_to_sleep_before_retry", lambda *args, **kwargs: 0)
     server.errors["/primary/"] = (503, {"error": {"message": "overloaded"}})
     primary, backup = target(server, "primary"), target(server, "backup")
     provider = routed(primary, {"general": [backup]}, retry_policy={"timeout": 0, "rate_limit": 0, "server_error": 2})
