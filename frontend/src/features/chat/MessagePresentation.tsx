@@ -5,7 +5,7 @@ import "./research-sources.css";
 import "./web-research.css";
 import { WebAnswerLinks, citedWebLinks } from "./WebAnswerLinks";
 import { webSourceLabel } from "./webSourceLabel";
-import { canonicalCitationUrl, MarkdownContent, SourceFavicon, sourceDomain, type WebSource } from "./ChatMarkdown";
+import { canonicalCitationUrl, MarkdownContent, SourceFavicon, sourceDomain, sourcePreview, type WebSource } from "./ChatMarkdown";
 export type { WebSource } from "./ChatMarkdown";
 import type { AgentRunResult, ChatAttachment, ChatClarification, ChatImageProposalServices, ChatMessage, ChatSessionContext } from "./types";
 import type { LocalEvidence } from "./local-evidence";
@@ -391,21 +391,105 @@ const traceToolIcons = new Map([
   ["citation_validator", ShieldCheck], ["agent_delivery_review", ShieldCheck], ["delivery_validator", ShieldCheck]
 ]);
 
-function RunTraceLine({ title, status, summary, elapsed, children, tool }: {
-  title: string; status: string; summary?: boolean; elapsed?: string; children?: ReactNode; tool?: string;
+function RunTraceLine({ title, status, summary, elapsed, children, tool, smooth }: {
+  title: string; smooth?: boolean; status: string; summary?: boolean; elapsed?: string; children?: ReactNode; tool?: string;
 }) {
   const failed = status === "failed" || status === "blocked";
   const toolIcon = tool && traceToolIcons.get(tool);
-  const Icon = failed ? CircleAlert : status === "cancelled" ? Minus
+  const Icon = failed || status === "partial" ? CircleAlert : status === "cancelled" ? Minus
     : toolIcon || (status === "running" ? (summary ? Sparkles : CircleDot) : status === "done" ? CheckCircle2 : Circle);
   const label = status === "unknown" ? "未完成" : status === "cancelled" ? "已停止" : taskStatusLabels[status];
   return <TraceLine status={failed ? "error" : status === "running" || status === "pending" ? status : undefined} role={summary ? "status" : undefined}>
     <TraceIcon><Icon size={16} strokeWidth={1.7} /></TraceIcon>
-    <TraceTitle key={summary ? title : undefined}>{title}</TraceTitle>
+    {smooth ? <ActivityTitle title={title} /> : <TraceTitle key={summary ? title : undefined}>{title}</TraceTitle>}
     {elapsed && <TraceDescription>· 用时 {elapsed}</TraceDescription>}
     {!summary && label && !(failed && title.endsWith(label)) && <span className={failed ? undefined : "sr-only"}>{label}</span>}
     {children}
   </TraceLine>;
+}
+
+function ActivityTitle({ title }: { title: string }) {
+  const [visible, setVisible] = useState(title);
+  const changedAt = useRef(Date.now());
+  // 以实际展示时间为起点，连续更新只替换待展示内容，避免不断推迟。
+  useEffect(() => {
+    if (visible === title) return;
+    const delay = 500 - (Date.now() - changedAt.current);
+    const show = () => {
+      changedAt.current = Date.now();
+      setVisible(title);
+    };
+    if (delay <= 0) return show();
+    const timer = window.setTimeout(show, delay);
+    return () => window.clearTimeout(timer);
+  }, [title, visible]);
+  return <TraceTitle key={visible}>{visible}</TraceTitle>;
+}
+
+const progressLabels = new Map([
+  ["正在规划", "正在梳理你的需求"], ["正在规划步骤", "正在梳理你的需求"],
+  ["正在核对检索证据", "正在核对资料来源"], ["正在检索公开资料", "正在查找相关资料"],
+  ["正在核对任务结果", "正在检查结果"], ["正在核对草稿", "正在完善回答"],
+  ["正在核对回复与来源", "正在确认引用是否准确"]
+]);
+
+const groupLabels = new Map([
+  ["search_public_web", "搜索公开资料"], ["search_library", "检索资料库"], ["get_library_context", "读取资料"]
+]);
+
+type TraceEntry = ReturnType<typeof processEntries>[number];
+
+function groupTrace(entries: TraceEntry[]) {
+  const groups: TraceEntry[][] = [];
+  for (const entry of entries) {
+    const previous = groups.at(-1);
+    // 保留失败和进行中的独立记录，避免把补查误标为成功。
+    if (entry.status === "done" && groupLabels.has(entry.tool)
+        && previous?.[0].tool === entry.tool && previous[0].status === "done") {
+      previous.push(entry);
+      continue;
+    }
+    groups.push([entry]);
+  }
+  return groups;
+}
+
+const TraceSites = memo(function TraceSites({ sources }: { sources: WebSource[] }) {
+  const domains = [...new Set(sources.map(source => sourceDomain(source)))];
+  return <span className="trace-sites" aria-hidden="true">{domains.slice(0, 3).map(domain =>
+    <SourceFavicon key={domain} domain={domain} title={domain} />)}
+    {domains.length > 3 && <small>+{domains.length - 3}</small>}
+  </span>;
+});
+
+function TraceToggle({ expanded, sources }: { expanded: boolean; sources: WebSource[] }) {
+  // 由工作区共用的 ChatActionHints 处理悬停、键盘焦点和 Escape。
+  const preview = sources.slice(0, 3).map(source => `${source.title} · ${sourceDomain(source)}`);
+  if (sources.length > 3) preview.push(`另有 ${sources.length - 3} 个来源`);
+  return <TraceCollapsibleTrigger aria-label={`${expanded ? "收起" : "展开"}思考与执行过程`}
+    title={!expanded && sources.length ? preview.join("\n") : undefined} />;
+}
+
+function TraceSources({ sources, agent }: { sources: WebSource[]; agent?: AgentRunResult }) {
+  const panel = useContext(ResearchPanelActionsContext);
+  return <TraceCollapsible className="trace-sources">
+    <TraceCollapsibleTrigger aria-label={`预览 ${sources.length} 个来源`}>
+      <TraceSites sources={sources} />
+      预览 {sources.length} 个来源
+    </TraceCollapsibleTrigger>
+    <TraceCollapsibleContent>
+      {sources.slice(0, panel ? 3 : sources.length).map((source, index) => {
+        const preview = sourcePreview(source);
+        const detail = <><strong>{source.title}</strong><small>{sourceDomain(source)}</small>
+          {preview.text && <span>{preview.label} · <span>{preview.text}</span></span>}</>;
+        return panel ? <button type="button" key={source.url} className="trace-preview"
+          onClick={() => panel.openDetails(agent, sources, index)}>{detail}</button>
+          : <a className="trace-preview" key={source.url} href={source.url} target="_blank" rel="noreferrer">{detail}</a>;
+      })}
+      {panel && sources.length > 3 && <button type="button" className="trace-more"
+        onClick={() => panel.openDetails(agent, sources, 3)}>查看其余 {sources.length - 3} 个来源</button>}
+    </TraceCollapsibleContent>
+  </TraceCollapsible>;
 }
 
 function formatDuration(ms?: number | null) {
@@ -420,26 +504,35 @@ function formatDuration(ms?: number | null) {
 }
 
 /** 展示当前进度、来源核验结果和按顺序排列的公开执行记录。
+ * @param props.agent 本轮任务的公开状态和事件。
+ * @param props.streaming 是否仍在接收本轮输出。
+ * @param props.stopping 是否正在停止本轮任务。
+ * @param props.content 已接收的回答正文。
+ * @returns 进度摘要和可展开的记录，没有可展示信息时返回 null。
+ * @param props.sources 消息已有的去重来源，与侧栏使用相同的编号。
  * @param props.imageDeliveryPending 图片尚未交付时保留执行记录，暂不显示成功摘要。
  * @param props.imageDurationMs 独立图片任务的服务端耗时。null 表示回执没有耗时，undefined 表示使用智能体运行耗时。
  */
-export function RunProcess({ agent, streaming, stopping = false, content = "", imageDeliveryPending = false, imageDurationMs }: {
+export const RunProcess = memo(function RunProcess({ agent, sources: suppliedSources, streaming, stopping = false, content = "", imageDeliveryPending = false, imageDurationMs }: {
   agent?: AgentRunResult;
+  sources?: WebSource[];
   imageDeliveryPending?: boolean;
   imageDurationMs?: number | null;
   streaming: boolean;
   stopping?: boolean;
   content?: string;
 }) {
-  const phase = streaming ? "running" : "terminal";
-  const [disclosure, setDisclosure] = useState<typeof phase | null>(null);
-  const expanded = disclosure === phase;
-  useEffect(() => { setDisclosure(null); }, [streaming]);
+  const [expanded, setExpanded] = useState(false);
+  const [showAll, setShowAll] = useState(false);
 
-  if (isImagePending(agent, streaming, stopping)) return null;
-  const steps = planStepsFromAgent(agent, streaming);
-  const entries = processEntries(agent, streaming, steps);
-  const latest = [...entries].reverse();
+  // 流式正文更新时沿用同一份事件快照，避免按字重建计划和记录。
+  const { steps, entries, latest, sources, searchCount, concurrent } = useMemo(() => {
+    const steps = planStepsFromAgent(agent, streaming);
+    const entries = processEntries(agent, streaming, steps);
+    return { steps, entries, latest: [...entries].reverse(), sources: suppliedSources ?? webSourcesFromAgent(agent),
+      concurrent: entries.filter(entry => entry.status === "running" && ["search_public_web", "search_library"].includes(entry.tool)).length,
+      searchCount: entries.filter(entry => entry.tool === "search_public_web" && entry.status === "done").length };
+  }, [agent?.events, agent?.plan, streaming, suppliedSources]);
   const liveEntry = latest.find(entry => entry.status === "running");
   // 来源核验按最近一次完成的复核更新。旧记录没有计数，不能用来源数或检索次数推算。
   const check = latest.find(entry => entry.tool === "web_evidence_check" && entry.status === "done")?.event.data;
@@ -463,12 +556,14 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
   const answering = content.trim() && (!liveEntry || liveEntry.event.data?.stage === "execute");
   const activeTitle = stopping ? "正在停止" : stageTitle ? stageTitle : isAnalyzing ? "正在分析" : isPlanning ? "正在规划"
     : answering ? "正在回答"
-    : planStep?.title || (liveEntry?.tool === "ask_user" ? "等待确认" : agent?.progress?.message)
+    : liveEntry?.tool === "ask_user" ? "等待确认" : planStep?.title || agent?.progress?.message
       || (liveEntry && !["agent_run_state", "model_provider", "agent_tool"].includes(liveEntry.tool) ? liveEntry.text : undefined)
       || (entries.length ? "正在处理" : "正在分析");
   const partial = agent?.error?.code === "task_evidence_incomplete"
     || (agent?.error?.code === "web_evidence_incomplete" && agent.stop_reason === "partial_result");
-  const timeline = entries.flatMap(entry => {
+  const timeline = useMemo(() => entries.flatMap(entry => {
+    if (steps.length && entry.tool === "agent_planner" && entry.status === "done"
+        && !entry.event.data?.evidence_replan && entry.event.data?.plan) return [];
     // 部分交付已说明证据缺口，保留工具和终稿的具体错误，省去重复的契约核验提示。
     if (partial && check && entry.tool === "completion_validator" && entry.status === "failed"
         && Array.isArray(entry.event.data?.verification)
@@ -477,9 +572,28 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
     if (["agent_thinking", "model_provider", "agent_tool", "agent_loop_guard"].includes(entry.tool)
         || (entry.tool === "agent_run_state" && entry.event.data?.stage === "execute")) return [];
     return [entry];
-  });
+  }), [entries, steps, partial, check]);
+  const { byStep, remaining, hidden } = useMemo(() => {
+    const byStep = new Map<string, TraceEntry[]>();
+    const remaining: TraceEntry[] = [];
+    if (!expanded) return { byStep, remaining, hidden: 0 };
+    for (const step of steps) if (step.id) byStep.set(step.id, []);
+    // 只收纳已完成的旧记录，异常、确认和正在执行的操作始终可见。
+    const earlier = timeline.length > 6 ? timeline.slice(0, -3).filter(entry => entry.status === "done") : [];
+    const omitted = new Set(showAll ? [] : earlier);
+    for (const entry of timeline) {
+      if (omitted.has(entry)) continue;
+      const id = entry.event.data?.step_id;
+      const bucket = id ? byStep.get(id) : undefined;
+      (bucket ?? remaining).push(entry);
+    }
+    return { byStep, remaining, hidden: earlier.length };
+  }, [expanded, steps, timeline, showAll]);
+  if (streaming && !stopping && !agent?.assets?.length
+      && entries.some(entry => entry.tool === "image_generation" && entry.status === "running")) return null;
   const completed = !streaming && !imageDeliveryPending && agent?.status === "done";
-  const elapsed = completed ? formatDuration(imageDurationMs === undefined ? agent.duration_ms : imageDurationMs) : undefined;
+  const elapsed = completed ? formatDuration(imageDurationMs === undefined ? agent.duration_ms : imageDurationMs)
+    : partial && !streaming ? formatDuration(agent?.duration_ms) : undefined;
   const terminalTitle = completed ? "已完成" : agent?.status === "cancelled" ? "已停止"
     : agent?.status === "waiting_user" ? "等待确认" : agent?.status === "failed"
       ? partial ? "部分结果" : isUncertainWrite(agent) ? "写入结果待核对"
@@ -489,6 +603,11 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
   // 只有一个正在进行的内部阶段时，摘要已经展示全部信息。
   const onlyStage = streaming && !stopping && stageTitle && timeline.length === 1 && timeline[0] === liveEntry;
   const hasDetails = steps.length > 0 || (timeline.length > 0 && !onlyStage);
+  // 没有可展开记录的纯文字回答从首段起占用原等待位置，保留读屏播报。
+  const plainAnswer = !hasDetails && !sources.length && !agent?.assets?.length && imageDurationMs === undefined
+    && !imageDeliveryPending && !stopping && !agent?.error && content.trim().length > 0;
+  if (plainAnswer && completed) return null;
+  const announceOnly = plainAnswer && streaming && answering;
   if (!streaming && !hasDetails && !terminalTitle) {
     // 预留成功摘要的高度，预览就绪时图片无需移动。
     return imageDeliveryPending && agent?.status === "done"
@@ -496,56 +615,96 @@ export function RunProcess({ agent, streaming, stopping = false, content = "", i
       : null;
   }
 
-  const sourceCount = (completed || partial || searching) && entries.some(entry => entry.tool === "search_public_web")
-    ? webSourcesFromAgent(agent).length : 0;
+  const stats = [(completed || partial) && searchCount > 1 && `${searchCount} 次搜索`,
+    (completed || partial) && sources.length && `${sources.length} 个来源`].filter(Boolean).join(" · ");
   const summarizing = liveEntry?.event.data?.streaming_answer && liveEntry.event.data.source_count;
-  const checking = verified && currentPhase === "核对与交付";
-  const title = searching ? searchProgress(planStep?.title || liveEntry.text, liveEntry.event, sourceCount || undefined)
+  const checking = currentPhase === "核对与交付" && (verified || (liveEntry
+    && ["task_evidence_check", "agent_delivery_review"].includes(liveEntry.tool)
+    && !isGenericTaskMessage(liveEntry.event.message, liveEntry.tool)));
+  const activityTitle = searching ? searchProgress(planStep?.title || progressLabels.get(liveEntry.text) || liveEntry.text, liveEntry.event, sources.length || undefined)
     : streaming ? (liveEntry && !stopping && (checking || summarizing) ? liveEntry.text : activeTitle)
-    : sourceCount ? `${terminalTitle} · ${sourceCount} 个来源` : terminalTitle || "思考与执行过程";
+    : terminalTitle || "思考与执行过程";
+  const parallel = streaming && !stopping && concurrent > 1 && (searching || liveEntry?.tool === "search_library");
+  const title = parallel ? `正在同时检索 ${concurrent} 项资料 · ${activityTitle}` : progressLabels.get(activityTitle) ?? activityTitle;
+  const smooth = streaming && !expanded && !stopping && !answering && !parallel && !!liveEntry
+    && !stageTitle && liveEntry.tool !== "ask_user" && !agent?.error
+    && !["failed", "blocked", "waiting_approval"].includes(entries.at(-1)?.status ?? "");
   const status = streaming ? "running"
     : partial ? "partial" : !completed && agent?.status === "done" ? "unknown" : agent?.status ?? "unknown";
-  const meter = steps.length > 0 && <small className={expanded ? "step-meter" : "sr-only"}>步骤 {steps.filter(step => step.status === "done").length} / {steps.length}</small>;
-  return <section className="run-process run-trace" aria-label="思考与执行过程">
+  const compactSteps = !expanded && steps.length > 1 && (partial || (streaming && !stopping && !answering));
+  const doneSteps = steps.filter(step => step.status === "done").length;
+  const meter = steps.length > 0 && <small className={expanded || compactSteps ? "step-meter" : "sr-only"}>
+    {compactSteps ? `已完成 ${doneSteps} / ${steps.length} 步` : `步骤 ${doneSteps} / ${steps.length}`}
+  </small>;
+  return <section className={announceOnly ? "sr-only" : "run-process run-trace"} aria-label="思考与执行过程">
     <Trace>
-      <TraceCollapsible open={expanded} onOpenChange={open => setDisclosure(open ? phase : null)}>
+      <TraceCollapsible open={expanded} onOpenChange={setExpanded}>
         <div className="run-trace-summary">
-          <RunTraceLine title={title} status={status} elapsed={elapsed} summary>
-            {verified && <span className={expanded ? "web-evidence-progress" : "sr-only"}>
-              {meter}
+          <RunTraceLine title={title} status={status} elapsed={elapsed} summary smooth={smooth}>
+            {stats && <span className={expanded ? "trace-stats" : "sr-only"}> · {stats}</span>}
+            {!streaming && terminalTitle === "生成失败" && agent?.error?.retryable && <TraceDescription> · 可重试</TraceDescription>}
+            {verified && <span className={expanded || (partial && missing) ? "web-evidence-progress" : "sr-only"}>
+              {!compactSteps && meter}
               <span>{verified}</span>
               {missing && <span>待核实：{missing}</span>}
             </span>}
           </RunTraceLine>
-          {streaming && <LiveDuration startedAt={agent?.started_at} />}
-          {!verified && meter}
-          {hasDetails && <TraceCollapsibleTrigger aria-label={`${expanded ? "收起" : "展开"}思考与执行过程`} />}
+          {streaming && !announceOnly && <LiveDuration startedAt={agent?.started_at} activity={stopping || liveEntry?.tool === "ask_user" ? null
+            : `${agent?.events.length ?? 0}:${liveEntry?.id}:${title}:${content.length}`} />}
+          {!expanded && sources.length > 0 && <TraceSites sources={sources} />}
+          {(!verified || compactSteps) && meter}
+          {hasDetails && <TraceToggle expanded={expanded} sources={sources} />}
         </div>
         {hasDetails && <TraceCollapsibleContent>
+          {hidden > 0 && <button type="button" className="trace-history" aria-expanded={showAll}
+            onClick={() => setShowAll(!showAll)}>{showAll ? "收起早期记录" : `查看之前的 ${hidden} 条记录`}</button>}
           {steps.length > 0 && <ol className="run-trace-plan" aria-label="任务步骤">{steps.map((step, index) => {
             const stepStatus = step.status === "running" && (!streaming || stopping) ? "unknown" : step.status;
             return <li key={step.id || index} aria-current={stepStatus === "running" && step === currentStep ? "step" : undefined}>
               <RunTraceLine title={step.title} status={stepStatus} />
+              {step.id && renderRecords(byStep.get(step.id), `${step.title}的记录`, step.title)}
             </li>;
           })}</ol>}
-          {timeline.length > 0 && <ol className="run-trace-events" aria-label="任务过程">{timeline.map(entry => {
-            const entryStatus = partial && entry.tool === "agent_finalizer" && entry.status === "failed" ? "partial"
-              : entry.status === "waiting_approval" ? "blocked"
-              : entry.status === "running" && (!streaming || stopping) ? agent?.status === "cancelled" || stopping ? "cancelled" : "blocked"
-                : entry.status;
-            const search = entry.tool === "search_public_web";
-            return <li key={entry.id}><RunTraceLine
-              title={search ? searchProgress(entry.text, entry.event) : entry.text}
-              elapsed={search ? formatDuration(entry.event.duration_ms) : undefined}
-              tool={entry.tool} status={entryStatus}
-            /></li>;
-          })}</ol>}
+          {renderRecords(remaining, "任务过程")}
+          {sources.length > 0 && <TraceSources sources={sources} agent={agent} />}
         </TraceCollapsibleContent>}
       </TraceCollapsible>
       {!streaming && <RunErrorNote run={agent} content={`${title}\n${missing}\n${content}`} />}
     </Trace>
   </section>;
-}
+
+  function renderRecords(records: TraceEntry[] | undefined, label: string, stepTitle?: string) {
+    if (!records?.length) return null;
+    return <ol className="run-trace-events" aria-label={label}>{groupTrace(records).map(group => {
+      const entry = group[0];
+      // 只合并明确重复的成功文案，保留原始查询、来源和耗时供展开查看。
+      const repeated = entry.status === "done" && groupLabels.has(entry.tool) && entry.text.replace(/^已/, "") === stepTitle;
+      if (group.length > 1 || repeated) {
+        const count = entry.event.data?.source_count;
+        const groupTitle = group.length === 1 && entry.tool === "search_public_web" && typeof count === "number"
+          ? `搜索 1 次 · ${count} 个来源` : `${groupLabels.get(entry.tool)} · ${group.length} 次`;
+        return <li key={entry.id}><TraceCollapsible className="trace-group">
+          <TraceCollapsibleTrigger aria-label={groupTitle}>
+            <RunTraceLine title={groupTitle} tool={entry.tool} status="done" />
+          </TraceCollapsibleTrigger>
+          <TraceCollapsibleContent>{group.map(item => <RunTraceLine key={item.id}
+            title={item.tool === "search_public_web" ? searchProgress(item.text, item.event) : item.text}
+            elapsed={formatDuration(item.event.duration_ms)} status="done" />)}</TraceCollapsibleContent>
+        </TraceCollapsible></li>;
+      }
+      const entryStatus = partial && entry.tool === "agent_finalizer" && entry.status === "failed" ? "partial"
+        : entry.status === "waiting_approval" ? "blocked"
+        : entry.status === "running" && (!streaming || stopping) ? agent?.status === "cancelled" || stopping ? "cancelled" : "blocked"
+          : entry.status;
+      const search = entry.tool === "search_public_web";
+      return <li key={entry.id}><RunTraceLine
+        title={search ? searchProgress(entry.text, entry.event) : entry.text}
+        elapsed={search ? formatDuration(entry.event.duration_ms) : undefined}
+        tool={entry.tool} status={entryStatus}
+      /></li>;
+    })}</ol>;
+  }
+});
 
 export function ComposerClarification({
   clarification,
@@ -1099,7 +1258,7 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
       <div className="message-content" ref={messageContentRef} onMouseUp={captureSelection} onKeyUp={captureSelection}>
         {source.role === "assistant" ? (
           <>
-            <RunProcess agent={agent} streaming={isActiveAssistant} stopping={stopping && isActiveAssistant}
+            <RunProcess agent={agent} sources={webSources} streaming={isActiveAssistant} stopping={stopping && isActiveAssistant}
               content={draftPending ? "" : resultContent} imageDeliveryPending={imageDeliveryPending}
               imageDurationMs={proposal ? currentProposal?.durationMs ?? null : undefined} />
             {agent?.attachment_readings?.length ? <AttachmentReadings readings={agent.attachment_readings} evidence={localEvidence} /> : null}
@@ -1200,16 +1359,39 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
   );
 }, areChatTurnPropsEqual);
 
-function LiveDuration({ startedAt }: { startedAt?: string | null }) {
+function LiveDuration({ startedAt, activity }: { startedAt?: string | null; activity: string | null }) {
   const [mounted] = useState(Date.now);
-  const [now, setNow] = useState(Date.now);
+  const lastActivity = useRef(mounted);
+  const [{ now, idle }, setClock] = useState({ now: mounted, idle: 0 });
+  // 正文逐字更新只重置时间戳，等待提示与总耗时共用一个时钟。
+  useEffect(() => {
+    lastActivity.current = Date.now();
+    if (idle >= 30_000) setClock({ now: Date.now(), idle: 0 });
+  }, [activity]);
   const started = startedAt ? Date.parse(startedAt) : NaN;
   const timed = Number.isFinite(started);
   const seconds = Math.max(0, Math.floor((now - (timed ? started : mounted)) / 1000));
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    const tick = () => {
+      const now = Date.now();
+      setClock({ now, idle: now - lastActivity.current });
+    };
+    // 后台暂停刷新，回到前台时按实际时间补齐耗时。
+    let timer: number | undefined;
+    const syncVisibility = () => {
+      window.clearInterval(timer);
+      if (document.hidden) return;
+      tick();
+      timer = window.setInterval(tick, 1000);
+    };
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", syncVisibility);
+    };
   }, []);
   if (!seconds) return null;
-  return <small className="step-meter" title={timed ? "本轮任务耗时" : "本次查看已等待时间"}>· {formatDuration(seconds * 1000)}</small>;
+  const hint = !activity || idle < 30_000 ? "" : idle < 60_000 ? "等待更新 " : `${Math.floor(idle / 60_000)} 分钟未更新 `;
+  return <small className="step-meter" title={timed ? "本轮任务耗时" : "本次查看已等待时间"}>{hint}· {formatDuration(seconds * 1000)}</small>;
 }

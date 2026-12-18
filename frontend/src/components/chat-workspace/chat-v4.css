@@ -322,6 +322,7 @@
 .chat-hint-positioner { z-index: 1500; pointer-events: none; }
 .chat-hint-positioner[data-anchor-hidden] { visibility: hidden; }
 .chat-action-hint {
+  white-space: pre-line;
   max-width: min(28em, 85vw); padding: 5px 9px; border-radius: 7px;
   color: var(--color-surface); background: var(--color-text); box-shadow: var(--shadow-md);
   font-size: 12px; line-height: 1.5; overflow-wrap: anywhere;
