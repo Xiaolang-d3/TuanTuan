@@ -414,8 +414,8 @@ export function createVideoStudioApi(
         if (!profile.enabled) continue;
         const conn = connections.get(profile.connection_id);
         if (!conn || !conn.enabled) continue;
-        const categories = modelCategories(profile.model_name, conn.model_protocol, profile.capabilities);
-        if (!categories.includes("video")) continue;
+        const purposes = profile.supported_purposes ?? profile.output_types ?? modelCategories(profile.model_name, conn.model_protocol, profile.capabilities);
+        if (!purposes.includes("video")) continue;
         options.push(inferVideoModelOption(profile, conn));
       }
       return options;

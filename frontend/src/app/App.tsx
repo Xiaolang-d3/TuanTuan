@@ -1216,7 +1216,7 @@ export function App({
             conversationTitle={currentConversation?.title}
             currentModelName={conversationModels.currentModelName}
             defaultModelName={conversationModels.defaultModelName}
-            modelProfiles={activeModelProfiles.map(profile => ({ id: profile.id, model_name: profile.model_name, connection_id: profile.connection_id, capabilities: profile.capabilities, connection_name: modelCatalog.catalog.connections.find(connection => connection.id === profile.connection_id)?.name || "模型连接" }))}
+            modelProfiles={activeModelProfiles.map(profile => ({ id: profile.id, model_name: profile.model_name, connection_id: profile.connection_id, capabilities: profile.capabilities, supported_purposes: profile.supported_purposes, connection_name: modelCatalog.catalog.connections.find(connection => connection.id === profile.connection_id)?.name || "模型连接" }))}
             serviceModels={conversationModels.serviceModels}
             additionalServiceModels={conversationModels.additionalServiceModels}
             onDiscoverServiceModels={conversationModels.discoverServiceModels}

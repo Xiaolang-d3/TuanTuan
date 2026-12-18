@@ -6,6 +6,26 @@ from app.agent.model_router import bind_text_model
 from test_model_catalog_api import client  # noqa: F401
 
 
+@pytest.mark.parametrize("name", [
+    "MiniMax-H3", "minimax/h3", "MiniMax-Hailuo-2.3", "Hailuo-02", "runway-gen4-turbo",
+    "pika-2.2", "luma-ray-2", "vidu2.0", "pixverse-v5", "fal-ai/kling-video/v2/master/image-to-video",
+])
+def test_video_family_aliases_are_not_used_as_chat(name):
+    profile = {"model_name": name}
+    assert model_purposes.supported_purposes(profile, {"protocol": "openai"}) == ["video"]
+    assert model_purposes.supported_purposes(profile, {"protocol": "anthropic"}) == []
+
+
+def test_local_metadata_respects_full_identity_and_manual_changes():
+    profile = {"model_name": "fal_ai/minimax/h3/text-to-video"}
+    assert model_purposes.model_output_types(profile, {}) == (["video"], "database")
+    profile["capabilities"] = {"video_generation": "unsupported", "chat": "supported"}
+    assert model_purposes.model_output_types(profile, {}) == (["chat"], "configured")
+    assert model_purposes.model_output_types({"model_name": "MiniMax-M2"}, {})[0] == ["chat"]
+    for name in ("private-h3", "minimax-private", "private-video-understanding", "pikafoo"):
+        assert model_purposes.model_output_types({"model_name": name}, {}) == ([], "unknown")
+
+
 def sample_catalog():
     return {
         "connections": [

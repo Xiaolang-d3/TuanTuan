@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { eventDuration, formatExecutionTime, toolCallDetails, type RunEvent } from "./tool-call-details";
 

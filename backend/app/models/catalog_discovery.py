@@ -44,6 +44,7 @@ def rejected_kind_parameter(error):
 
 
 def normalize_catalog(items, *, api_key=""):
+    """将服务商目录投影为可缓存条目，分别识别输入和输出能力。"""
     from .selection import model_output_types
 
     entries = []
@@ -63,16 +64,17 @@ def normalize_catalog(items, *, api_key=""):
         identity = identity.strip()
         seen.add(identity)
         modalities = data.get("modalities")
-        inputs = modalities.get("input") if isinstance(modalities, dict) else modalities
-        outputs = modalities.get("output") if isinstance(modalities, dict) else data.get("output_modalities")
+        architecture = data.get("architecture") if isinstance(data.get("architecture"), dict) else {}
+        # OpenRouter 将输入和输出分别放在 architecture 中。平铺的 modalities 只说明输入。
+        inputs = (modalities.get("input") if isinstance(modalities, dict) else modalities) or data.get("input_modalities") or architecture.get("input_modalities")
+        outputs = (modalities.get("output") if isinstance(modalities, dict) else None) or data.get("output_modalities") or architecture.get("output_modalities")
         output_map = {"text": "chat", "chat": "chat", "image": "image", "video": "video"}
         kind = data.get("kind")
         declared = [output_map[kind]] if isinstance(kind, str) and kind in output_map else []
         if isinstance(outputs, list):
             declared.extend(output_map[value] for value in outputs if isinstance(value, str) and value in output_map)
-        inferred, source = model_output_types({"model_name": identity}, {})
-        entry = {"id": identity, "output_types": list(dict.fromkeys(declared)) if declared else inferred,
-                 "output_types_source": "provider" if declared else source}
+        types, source = (list(dict.fromkeys(declared)), "provider") if declared else model_output_types({"model_name": identity}, {})
+        entry = {"id": identity, "output_types": types, "output_types_source": source}
         if isinstance(inputs, list):
             entry["input_types"] = list(dict.fromkeys(value for value in inputs if isinstance(value, str) and value in {"text", "image", "audio", "video"}))
         for key in ("display_name", "owned_by"):
@@ -161,7 +163,12 @@ def _public_cached_entry(model_id, metadata_json):
         value = data.get(key)
         if isinstance(value, list):
             result[key] = list(dict.fromkeys(item for item in value if isinstance(item, str) and item in allowed))
-    if data.get("output_types_source") in ("provider", "inferred", "unknown", "configured"):
+    # 旧版名称推断可能已失效，读取时重算，保留服务声明和显式配置。
+    if data.get("output_types_source") in ("inferred", "unknown", "database"):
+        from .selection import model_output_types
+
+        result["output_types"], result["output_types_source"] = model_output_types({"model_name": model_id}, {})
+    if data.get("output_types_source") in ("provider", "configured"):
         result["output_types_source"] = data["output_types_source"]
     for key in ("display_name", "owned_by"):
         value = data.get(key)
@@ -238,13 +245,21 @@ def discovered_entry(conn, connection_id, revision, model_name):
         "SELECT metadata_json FROM model_catalog_entries WHERE connection_id=? AND connection_revision=? AND model_id=?",
         (connection_id, revision, model_name),
     ).fetchone()
-    return json.loads(row["metadata_json"]) if row else None
+    return _public_cached_entry(model_name, row["metadata_json"]) if row else None
 
 
 def discovered_capabilities(conn, connection_id, revision, model_name):
-    entry = discovered_entry(conn, connection_id, revision, model_name)
-    if not entry or entry["output_types_source"] != "provider":
-        return {}
-    return {key: "supported" if kind in entry["output_types"] else "unsupported" for kind, key in (
-        ("chat", "chat"), ("image", "image_generation"), ("video", "video_generation"),
-    )}
+    """返回指定连接版本和模型由服务商声明的能力，忽略推断结果。"""
+    return provider_capabilities(discovered_entry(conn, connection_id, revision, model_name) or {})
+
+
+def provider_capabilities(entry):
+    """从已规范化的目录条目提取服务商明确声明的输入和输出能力。"""
+    capabilities = {}
+    if entry.get("output_types_source") == "provider" and entry.get("output_types"):
+        capabilities = {key: "supported" if kind in entry["output_types"] else "unsupported" for kind, key in (
+            ("chat", "chat"), ("image", "image_generation"), ("video", "video_generation"),
+        )}
+    if entry.get("input_types"):
+        capabilities["vision"] = "supported" if "image" in entry["input_types"] else "unsupported"
+    return capabilities

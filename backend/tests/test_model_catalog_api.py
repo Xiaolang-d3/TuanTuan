@@ -25,6 +25,19 @@ def client(tmp_path, monkeypatch):
     authenticated.close()
 
 
+def test_vision_test_reports_current_probe_separately_from_user_override(client, monkeypatch):
+    _, _, profile = create(client, "gateway", "synthetic-key", "gpt-4.1")
+    path = f"/agent/model-profiles/{profile['id']}/capabilities"
+    assert client.put(path, json={"overrides": {"vision": "supported"}}).status_code == 200
+    provider = SimpleNamespace(probe_vision=AsyncMock(side_effect=[{"status": "unsupported"}, TimeoutError()]))
+    monkeypatch.setattr(model, "_provider_for", lambda *args: provider)
+    rejected = client.post(f"{path}/probe").json()
+    assert rejected["probe_status"] == "unsupported"
+    timeout = client.post(f"{path}/probe").json()
+    assert timeout["probe_status"] == "unknown"
+    assert timeout["probe_error_code"] == "request_timeout"
+
+
 def create(client, name, key, model_name="shared-model-name"):
     response = client.post("/agent/model-connections", json={
         "name": name, "model_base_url": f"https://{name}.example.test/v1",

@@ -24,6 +24,19 @@ def choose(client, kind, profile_id, version=None):
     return client.post(f"/agent/model-defaults/{kind}", json={"profile_id": profile_id, "expected_version": version})
 
 
+def test_minimax_h3_can_be_saved_and_resolved_as_video_default(client):
+    from app.agent.model_purposes import preview_model_selection
+    from test_model_catalog_api import create
+
+    _, _, profile = create(client, "gateway", "synthetic-key", "MiniMax-H3")
+    assert profile["output_types"] == ["video"]
+    assert profile["supported_purposes"] == ["video"]
+    assert choose(client, "video", profile["id"]).status_code == 200
+    assert client.get("/agent/model-connections").json()["purpose_defaults"]["video"] == profile["id"]
+    selected = preview_model_selection("video")
+    assert selected["eligible"] and selected["profile_id"] == profile["id"]
+
+
 def test_shared_provider_has_independent_defaults_and_conflict_protection(client):
     source, profiles = shared_models(client)
     initial = client.get("/agent/model-connections").json()

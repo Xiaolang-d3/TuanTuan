@@ -1,7 +1,18 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { modelCategories } from "./model-categories";
+import { inferredOutputTypes, modelCategories } from "./model-categories";
 
 describe("model output categories", () => {
+  it.each(["MiniMax-H3", "minimax/h3", "MiniMax-Hailuo-2.3", "runway-gen4-turbo", "pika-2.2", "luma-ray-2", "vidu2.0", "pixverse-v5", "fal-ai/kling-video/v2/master/image-to-video"])("recognizes %s without guessing chat", name => {
+    expect(inferredOutputTypes(name)).toEqual(["video"]);
+    expect(inferredOutputTypes(name, "auto", { video_generation: "unsupported" })).toEqual([]);
+  });
+
+  it("keeps unknown aliases unconfirmed and respects multi-output overrides", () => {
+    expect(inferredOutputTypes("minimax-private")).toEqual([]);
+    expect(inferredOutputTypes("MiniMax-M2")).toEqual(["chat"]);
+    expect(inferredOutputTypes("custom", "auto", { chat: "supported", video_generation: "supported" })).toEqual(["chat", "video"]);
+  });
   it.each(["gpt-5.5", "qwen3-vl", "gemini-3-pro", "custom-video-understanding"])("keeps %s in conversation even when it can see images or videos", name => {
     expect(modelCategories(name, "auto", { vision: "supported" })).toEqual(["chat"]);
   });

@@ -4,6 +4,17 @@ import { ModelOutputSettings } from "./ModelOutputSettings";
 import type { ModelProfile } from "../../types";
 
 afterEach(cleanup);
+
+it("edits only overrides and restores automatic provider detection", async () => {
+  const onSave = vi.fn().mockResolvedValue(true);
+  const item: ModelProfile = { ...profile, output_types_source: "configured", capabilities: { chat: "supported", video_generation: "unsupported" }, capability_overrides: { video_generation: "unsupported" } };
+  render(<ModelOutputSettings profile={item} busy={false} onSave={onSave} />);
+  fireEvent.click(screen.getByRole("button", { name: "编辑能力" }));
+  expect(screen.getByLabelText("custom-alias 对话输出")).toHaveValue("unknown");
+  fireEvent.click(screen.getByRole("button", { name: "恢复自动识别" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存模型能力" }));
+  await waitFor(() => expect(onSave).toHaveBeenCalledWith({ chat: "unknown", image_generation: "unknown", video_generation: "unknown" }));
+});
 const profile = { id: "custom", connection_id: "shared", model_name: "custom-alias", enabled: true, revision: 3 };
 it("shows capability controls only while editing and saves output abilities separately", async () => {
   const onSave = vi.fn().mockResolvedValue(true);

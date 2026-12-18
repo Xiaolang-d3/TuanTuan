@@ -7,6 +7,16 @@ on:
       - main
   workflow_dispatch:
     inputs:
+      pytest_workers:
+        description: "pytest workers for full backend regression"
+        type: choice
+        options: ["2", "3", "4"]
+        default: "2"
+      eval_jobs:
+        description: "Parallel offline Agent Eval samples"
+        type: choice
+        options: ["2", "4"]
+        default: "2"
       e2e_suite:
         description: "Browser acceptance scope; full regression is manual only."
         type: choice
@@ -103,11 +113,18 @@ jobs:
         working-directory: backend
         env:
           EMBEDDING_BACKEND: hash
+          PYTEST_WORKERS: ${{ inputs.pytest_workers || '2' }}
         # Keep tests from each file together while running the full suite.
-        run: python -m pytest tests -q -n 2 --dist loadfile --durations=20 --junitxml=pytest-report.xml
+        run: |
+          trap 'echo "- pytest ($PYTEST_WORKERS workers): ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"' EXIT
+          python -m pytest tests -q -n "$PYTEST_WORKERS" --dist loadfile --durations=20 --junitxml=pytest-report.xml
       - name: Run Agent Eval smoke suite
         working-directory: backend
-        run: python -m evals --store "$RUNNER_TEMP/tuantuan-evals" run --suite smoke --mode offline --jobs 2
+        env:
+          EVAL_JOBS: ${{ inputs.eval_jobs || '2' }}
+        run: |
+          trap 'echo "- Agent Eval ($EVAL_JOBS jobs): ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"' EXIT
+          python -m evals --store "$RUNNER_TEMP/tuantuan-evals" run --suite smoke --mode offline --jobs "$EVAL_JOBS"
       - name: Upload Agent Eval reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -162,16 +179,17 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: |
+            frontend/package-lock.json
+            admin/package-lock.json
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
       - name: Run frontend unit tests
         working-directory: frontend
-        run: npm run test
-      - name: Build frontend
-        working-directory: frontend
-        run: npm run build
+        run: |
+          trap 'echo "- Vitest: ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"' EXIT
+          npm run test
       - name: Install admin console dependencies
         working-directory: admin
         run: npm ci
@@ -181,19 +199,44 @@ jobs:
       - name: Build admin console
         working-directory: admin
         run: npm run build
-      - name: Upload frontend dist
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
-        with:
-          name: frontend-dist
-          path: frontend/dist
-          retention-days: 14
       - name: Upload admin console dist
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: admin-dist
           path: admin/dist
+          if-no-files-found: error
+          retention-days: 14
+
+  frontend-build:
+    needs: validate-ref
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || '' }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          trap 'echo "- TypeScript + Vite: ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"' EXIT
+          npm run build
+      - name: Upload frontend dist
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          if-no-files-found: error
           retention-days: 14
 
   frontend-e2e:
@@ -202,7 +245,7 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: frontend-unit
+    needs: frontend-build
     steps:
       - uses: actions/checkout@v7
         with:
@@ -252,6 +295,7 @@ jobs:
           E2E_PYTHON: python
           E2E_SUITE: ${{ github.event_name == 'workflow_dispatch' && inputs.e2e_suite || 'core' }}
         run: |
+          trap 'echo "- Playwright ($E2E_SUITE): ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"' EXIT
           if [ "$E2E_SUITE" = full ]; then
             npm run test:e2e -- --reporter=github,line
           else
@@ -282,6 +326,7 @@ jobs:
       - validate-ref
       - backend-tests
       - frontend-unit
+      - frontend-build
       - frontend-e2e
     steps:
       - name: Require event-appropriate CI jobs
@@ -292,6 +337,7 @@ jobs:
           test "${{ needs.validate-ref.result }}" = success
           test "${{ needs.backend-tests.result }}" = success
           test "${{ needs.frontend-unit.result }}" = success
+          test "${{ needs.frontend-build.result }}" = success
           if [ "$EVENT_NAME" = pull_request ]; then
             test "${{ needs.frontend-e2e.result }}" = skipped
           else
