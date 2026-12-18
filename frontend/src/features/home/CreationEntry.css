@@ -868,7 +868,6 @@
 }
 @media (max-width: 540px) {
   :root[data-theme="dark"] .home-page--creation .creation-entry-form { padding: 8px; }
-  .home-page--creation .composer-input-hint:not(:has(.composer-character-count)) { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .home-page--creation .creation-prompt-surface button { transition: none; }

@@ -351,4 +351,11 @@ describe("App performance gates", () => {
       );
     });
   });
+
+  it("does not show the first-run onboarding guide on a fresh dashboard visit", async () => {
+    window.localStorage.clear();
+    renderApp();
+    expect(await screen.findByTestId("mock-home-page")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "先接上模型，再让它开始干活" })).not.toBeInTheDocument();
+  });
 });

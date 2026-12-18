@@ -8,7 +8,6 @@ import { useTheme } from "../features/appearance/ThemeProvider";
 import { useWeixinBot } from '../features/chat/useWeixinBot';
 import { useWeixinStatus } from '../features/chat/useWeixinStatus';
 import { ExtensionPreviewProvider } from "../features/extensions/ExtensionPreviewContext";
-import { SkillPicker } from "../features/extensions/SkillPicker";
 import { LocalCitationProvider } from "../features/chat/LocalCitation";
 import { PageMemory, usePageMemory, usePageScroll } from "./pageMemory";
 import { PageLoading } from "../components/PageLoading";
@@ -29,7 +28,6 @@ import type { AuthUser, UpdateSession } from "../features/auth/session";
 import { AssistantSurface } from "../components/AssistantSurface";
 import { AIWorkspaceModules } from "../features/chat/AIWorkspaceModules";
 import { AppSidebar, type ProductNavKey } from "../components/AppSidebar";
-import { useFirstRun } from "../features/onboarding/useFirstRun";
 import { AppIdentityMenu } from "../components/AppIdentityMenu";
 import { AppTopBar } from "../components/AppTopBar";
 import { ActionButton } from "../components/ui/ActionButton";
@@ -147,10 +145,6 @@ const GlobalSearch = lazy(() => import("../features/product/GlobalSearch").then(
   default: module.GlobalSearch
 })));
 
-const FirstRunGuide = lazy(() => import("../features/onboarding/FirstRunGuide").then((module) => ({
-  default: module.FirstRunGuide
-})));
-
 const ConversationDialog = lazy(() => import("../components/ConversationDialog").then((module) => ({
   default: module.ConversationDialog
 })));
@@ -192,7 +186,6 @@ export function App({
   updateSession: UpdateSession;
 }) {
   const userEmail = user.email;
-  const firstRun = useFirstRun(userEmail);
   const fetchJson = useMemo(() => createApiClient(apiBase, accessToken), [apiBase, accessToken]);
   const imageStudioApi = useMemo(() => createImageStudioApi(apiBase, accessToken, fetchJson), [apiBase, accessToken, fetchJson]);
   const documentReviewService = useMemo(() => createDocumentReviewService(apiBase, accessToken), [apiBase, accessToken]);
@@ -951,12 +944,6 @@ export function App({
                 onWebSearchChange={enabled => homeCreation.updateForm(form => ({ ...form, webSearch: enabled,
                   webSearchOptions: form.webSearchOptions && { ...form.webSearchOptions, enabled } }))}
                 webSearchStrategy={homeCreation.preferences.webSearchOptions?.strategy}
-                skillPicker={<SkillPicker
-                  side="bottom"
-                  disabled={!databaseReady || conversationBusy || chatBusy}
-                  selectedSkillId={homeCreation.preferences.skillId}
-                  onSelectSkill={selectHomeSkill}
-                />}
                 modelPicker={<ComposerModelPicker
                   configured={capabilities?.configured !== false}
                   currentModelName={conversationModels.currentModelName}
@@ -1194,22 +1181,6 @@ export function App({
         ) : null}
 
       </section>
-
-      {firstRun.shouldShow && activeView === "dashboard" ? (
-        <Suspense fallback={null}>
-          <FirstRunGuide
-            onDismiss={firstRun.complete}
-            onOpenModelSettings={() => {
-              firstRun.complete();
-              navigateRoute({ section: "settings", page: "model" });
-            }}
-            onOpenLibrary={() => {
-              firstRun.complete();
-              navigateRoute({ section: "files" });
-            }}
-          />
-        </Suspense>
-      ) : null}
 
       <AssistantSurface page={activeView === "chat"} open={assistantOpen} busy={chatBusy} onClose={() => setAssistantOpen(false)} onExpand={() => { setAssistantOpen(false); navigateRoute({ section: "chat", conversationId: currentConversationId ?? undefined }); }}>
 

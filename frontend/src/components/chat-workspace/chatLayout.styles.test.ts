@@ -39,6 +39,8 @@ describe("mobile composer", () => {
     const panel = rule(chat, ".chat-workspace.is-page.has-history .chat-main > .chat-composer:not(:has(.composer-slash-menu))");
     expect(panel).toContain("max-height: calc(var(--composer-viewport-height, 100dvh) - 56px)");
     expect(panel).toContain("overflow-y: auto");
+    const emptyPanel = rule(css("components/ChatWorkspace"), ".assistant-page .chat-workspace.is-empty .chat-main > .chat-composer:not(:has(.composer-slash-menu))");
+    expect(emptyPanel).toContain("overflow-y: auto");
     const footer = rule(chat, ".chat-workspace.is-page .creation-entry-footer");
     expect(footer).toContain("position: sticky");
     expect(footer).toContain("bottom: 0");

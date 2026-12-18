@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { ExtensionPreviewProvider } from "../extensions/ExtensionPreviewContext";
 import { CreationEntry } from "./CreationEntry";
 import { CreationInspiration } from "./CreationInspiration";
 
@@ -360,8 +361,9 @@ it("opens slash format commands on '/' and inserts template on Enter without sen
   const input = screen.getByRole("textbox", { name: "工作台草稿" });
   expect(input.closest(".composer-slash-anchor")).toHaveAttribute("data-slash-placement", "bottom");
   fireEvent.change(input, { target: { value: "/" } });
-  const menu = screen.getByRole("listbox", { name: "可视化格式快捷指令" });
-  expect(within(menu).getAllByRole("option")).toHaveLength(5);
+  const menu = screen.getByRole("listbox", { name: "快捷指令" });
+  expect(within(menu).getAllByRole("option")).toHaveLength(6);
+  fireEvent.keyDown(input, { key: "ArrowDown" });
   fireEvent.keyDown(input, { key: "ArrowDown" });
   fireEvent.keyDown(input, { key: "Enter" });
   expect(input).toHaveValue("请整理数据并用图表可视化：");
@@ -512,18 +514,45 @@ it("centers the selected inspiration category and fades only scrollable edges", 
   expect(filters).not.toHaveClass("can-scroll-right");
 });
 
-it("renders skillPicker in composer tools, exposes coding templates, supports quick send and persisted collapse", () => {
+it("selects and clears skills via '/' menu without a toolbar button, exposes coding templates, and persists collapse", async () => {
   localStorage.clear();
   const options = props();
-  const view = render(
-    <CreationEntry
-      {...options}
-      accountKey="tester@example.com"
-      skillPicker={<button type="button">技能</button>}
-    />
-  );
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+    extensions: [
+      { id: "weekly", kind: "skill", name: "周报助手", description: "整理每周进展", source: "user", enabled: true, permissions: [], user_invocable: true },
+    ],
+    connections: [],
+    execution: { available: true, reason: "" },
+  }), { status: 200 }));
+  function StatefulHome({ accountKey }: { accountKey?: string }) {
+    const [draft, setDraft] = useState("");
+    const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null);
+    return (
+      <ExtensionPreviewProvider apiBase="/api" accessToken="test-session">
+        <CreationEntry
+          {...options}
+          accountKey={accountKey}
+          draft={draft}
+          onDraft={setDraft}
+          selectedSkillId={selectedSkillId}
+          onSelectSkill={setSelectedSkillId}
+        />
+      </ExtensionPreviewProvider>
+    );
+  }
+  const view = render(<StatefulHome accountKey="tester@example.com" />);
   const search = screen.getByRole("button", { name: "联网搜索" });
-  expect(search.parentElement).toContainElement(screen.getByRole("button", { name: "技能" }));
+  expect(within(search.parentElement!).queryByRole("button", { name: "技能" })).not.toBeInTheDocument();
+
+  const input = screen.getByRole("textbox", { name: "工作台草稿" });
+  fireEvent.change(input, { target: { value: "/" } });
+  const menu = screen.getByRole("listbox", { name: "快捷指令" });
+  await waitFor(() => expect(within(menu).getByRole("option", { name: /周报助手/ })).toBeInTheDocument());
+  fireEvent.click(within(menu).getByRole("option", { name: /周报助手/ }));
+  expect(input).toHaveValue("");
+  expect(screen.getByRole("status", { name: "当前技能：周报助手" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "取消技能 周报助手" }));
+  expect(screen.queryByRole("status", { name: "当前技能：周报助手" })).not.toBeInTheDocument();
 
   const filters = screen.getByRole("group", { name: "灵感分类" });
   fireEvent.click(screen.getByRole("button", { name: "实用模板" }));
@@ -542,6 +571,7 @@ it("renders skillPicker in composer tools, exposes coding templates, supports qu
   expect(screen.queryByRole("group", { name: "灵感分类" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "展开" }));
   expect(screen.getByRole("group", { name: "灵感分类" })).toBeInTheDocument();
+  fetchMock.mockRestore();
   localStorage.clear();
 });
 
@@ -617,7 +647,7 @@ it("does not consume slash-menu shortcuts during IME composition", () => {
   const options = props();
   render(<CreationEntry {...options} draft="/" />);
   const input = screen.getByRole("textbox", { name: "工作台草稿" });
-  expect(screen.getByRole("listbox", { name: "可视化格式快捷指令" })).toBeInTheDocument();
+  expect(screen.getByRole("listbox", { name: "快捷指令" })).toBeInTheDocument();
   fireEvent.keyDown(input, { key: "Enter", isComposing: true });
   expect(options.onDraft).not.toHaveBeenCalled();
   expect(options.onOpen).not.toHaveBeenCalled();

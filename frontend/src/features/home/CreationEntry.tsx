@@ -3,7 +3,7 @@ import { useImageMode, type ImageModeProps } from "../extensions/SkillPicker";
 import type { WebSearchOptions } from "../chat/types";
 import type { HomeDraftStore } from "../../app/homeDraftStore";
 import { flushSync } from "react-dom";
-import { Bot, GalleryThumbnails, Library, Presentation, Video } from "lucide-react";
+import { Bot, GalleryThumbnails, Library, Plug, Presentation, Video } from "lucide-react";
 import { useVoiceAnswer } from "../../hooks/useVoiceAnswer";
 import { chatAttachmentKind, MAX_CHAT_ATTACHMENTS } from "../chat/attachment-formats";
 import { VoiceDraftEditor } from "../chat/voiceDraft";
@@ -12,6 +12,7 @@ import mascot from "./tuantuan-wave.svg";
 import { CreationInspiration } from "./CreationInspiration";
 import { draftFileKey, HomeDraftAttachments } from "./HomeDraftAttachments";
 import { MAX_COMPOSER_TEXT_LENGTH, PromptComposer } from "../../components/PromptComposer";
+import type { SlashCommand } from "../../components/chat-workspace/ComposerSlashMenu";
 
 export type CreationMode = "chat" | "images";
 export type CreationDrafts = Record<CreationMode, string>;
@@ -33,7 +34,6 @@ type CreationEntryProps = ImageModeProps & {
   webSearchStrategy?: WebSearchOptions["strategy"];
   webSearchAvailable: boolean;
   onWebSearchChange: (enabled: boolean) => void;
-  skillPicker?: ReactNode;
   modelPicker?: ReactNode;
   modelIssue?: string;
   chatModelBlocked?: boolean;
@@ -58,7 +58,7 @@ export function StoredCreationEntry({ draftStore, ...props }: Omit<CreationEntry
 export function CreationEntry({
   accountKey, draft, files, onFiles, onDraft, onDraftCommit, onOpen, onOpenVideo, onOpenSkills, onOpenWorks, onOpenLibrary, voiceInput, ready, busy,
   webSearchEnabled, webSearchAvailable, webSearchStrategy, onWebSearchChange,
-  skillPicker, modelPicker, modelIssue, chatModelBlocked = false, selectedSkillId, onSelectSkill, imageOptions,
+  modelPicker, modelIssue, chatModelBlocked = false, selectedSkillId, onSelectSkill, imageOptions,
 }: CreationEntryProps) {
   const imageMode = useImageMode({ selectedSkillId, imageOptions });
   const draftInput = useRef<HTMLTextAreaElement>(null);
@@ -212,6 +212,20 @@ export function CreationEntry({
     iconRef: voiceIconRef, onToggle: toggleVoice,
   }), [voice.listening, controlsDisabled, voiceLabel, toggleVoice]);
   const submit = useMemo(() => ({ mode: "send" as const, disabled: controlsDisabled || imageMode.blocked, label: action, title: action }), [controlsDisabled, imageMode.blocked, action]);
+  const homeSlashCommands = useMemo<SlashCommand[]>(() => [
+    {
+      id: "tool:extensions",
+      group: "tool",
+      command: "/外部连接",
+      label: "外部连接",
+      aliases: ["extensions", "mcp", "plugins", "plugin", "waibulianjie", "lianjie", "chajian", "技能管理", "管理技能", "插件", "连接"],
+      description: "管理技能、插件与 MCP 外部连接",
+      icon: Plug,
+      onExecute: () => {
+        window.location.hash = "#/settings/extensions";
+      },
+    },
+  ], []);
 
   return (
     <section className="creation-entry" aria-label="工作台">
@@ -239,7 +253,10 @@ export function CreationEntry({
         fileInputAriaLabel="选择对话附件"
         inputHeader={filesHeader}
         webSearch={webSearch}
-        extraTools={skillPicker}
+        selectedSkillId={selectedSkillId}
+        onSelectSkill={onSelectSkill}
+        skillDisabled={controlsDisabled}
+        extraSlashCommands={homeSlashCommands}
         modelPicker={!imageMode.active && modelPicker}
         voice={voiceControls}
         submit={submit}

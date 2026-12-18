@@ -1,5 +1,7 @@
 import {
   useCallback,
+  useContext,
+  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
@@ -12,10 +14,12 @@ import {
   type Ref,
   type RefObject,
 } from "react";
-import { ArrowUp, Globe, LoaderCircle, Mic, Plus, Square } from "lucide-react";
+import { ArrowUp, BookOpen, Globe, LoaderCircle, Mic, Plus, Square, X } from "lucide-react";
 import { CHAT_ATTACHMENT_ACCEPT } from "../features/chat/attachment-formats";
-import { ComposerSlashMenu, filterSlashCommands, matchSlashQuery } from "./chat-workspace/ComposerSlashMenu";
+import { useExtensionPreview } from "../features/extensions/ExtensionPreviewContext";
+import { ComposerSlashMenu, SLASH_FORMAT_COMMANDS, filterSlashCommands, matchSlashQuery, type SlashCommand } from "./chat-workspace/ComposerSlashMenu";
 import type { WebSearchOptions } from "../features/chat/types";
+import { Feedback } from "./ui/Feedback";
 import "./PromptComposer.css";
 
 export const MAX_COMPOSER_TEXT_LENGTH = 200_000;
@@ -93,7 +97,10 @@ export type PromptComposerProps = {
   inputHeader?: ReactNode;
   children?: ReactNode;
   leadingTools?: ReactNode;
-  extraTools?: ReactNode;
+  selectedSkillId?: string | null;
+  onSelectSkill?: (id: string | null) => void;
+  skillDisabled?: boolean;
+  extraSlashCommands?: SlashCommand[];
   webSearch?: PromptComposerWebSearch;
   modelPicker?: ReactNode;
   expanded?: boolean;
@@ -105,8 +112,6 @@ export type PromptComposerProps = {
   onInputKeyDownCapture?: React.KeyboardEventHandler<HTMLTextAreaElement>;
   voice?: PromptComposerVoice;
   submit: PromptComposerSubmit;
-  keepHintVisible?: boolean;
-  footerTools?: ReactNode;
 };
 
 /** 首页与对话页共用的输入组件：统一处理自适应高度、键盘发送、斜杠指令、拖拽与粘贴上传。 */
@@ -132,13 +137,14 @@ export function PromptComposer({
   inputHeader,
   children,
   leadingTools,
-  extraTools,
+  selectedSkillId,
+  onSelectSkill,
+  skillDisabled = false,
+  extraSlashCommands,
   webSearch,
   modelPicker, expanded, inputMenu, actionTools, dropHint, convertLongPaste, reportUnsupportedFiles, onInputKeyDownCapture,
   voice,
   submit,
-  keepHintVisible = false,
-  footerTools,
 }: PromptComposerProps) {
   const internalInputRef = useRef<HTMLTextAreaElement>(null);
   const internalFileInputRef = useRef<HTMLInputElement>(null);
@@ -146,18 +152,77 @@ export function PromptComposer({
   const resolvedFileInputRef = fileInputRef ?? internalFileInputRef;
   const generatedHintId = useId();
   const resolvedHintId = hintId ?? generatedHintId;
+  const preview = useExtensionPreview();
+  const feedback = useContext(Feedback);
 
-  const [focused, setFocused] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
   const [slashActiveIndex, setSlashActiveIndex] = useState(0);
 
   const slashQuery = slashEnabled ? matchSlashQuery(value) : null;
-  const matchedSlashCommands = slashQuery !== null ? filterSlashCommands(slashQuery) : [];
-  const slashOpen = slashQuery !== null && slashDismissedFor !== value && matchedSlashCommands.length > 0;
+  const wasSlashOpenRef = useRef(false);
+  const fetchedSkillIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const isSlashOpen = slashQuery !== null;
+    const justOpened = isSlashOpen && !wasSlashOpenRef.current;
+    wasSlashOpenRef.current = isSlashOpen;
+    if (justOpened && !preview.isPreview && onSelectSkill && !skillDisabled) {
+      void preview.refresh().catch(() => undefined);
+    }
+  }, [slashQuery, preview, onSelectSkill, skillDisabled]);
+
+  useEffect(() => {
+    if (!selectedSkillId || preview.isPreview) {
+      fetchedSkillIdRef.current = null;
+      return;
+    }
+    if (preview.items.some((item) => item.id === selectedSkillId) || fetchedSkillIdRef.current === selectedSkillId) return;
+    fetchedSkillIdRef.current = selectedSkillId;
+    void preview.refresh().catch(() => undefined);
+  }, [selectedSkillId, preview]);
+
+  const skills = useMemo(
+    () => (preview.isPreview ? [] : preview.items.filter((item) => item.kind === "skill" && item.enabled && item.user_invocable !== false)),
+    [preview.isPreview, preview.items]
+  );
+
+  const allSlashCommands = useMemo<SlashCommand[]>(() => {
+    const skillCommands: SlashCommand[] = onSelectSkill && !skillDisabled
+      ? skills.map((item) => {
+          const isSelected = selectedSkillId === item.id;
+          return {
+            id: `skill:${item.id}`,
+            group: "skill",
+            command: `/${item.name}`,
+            label: item.name,
+            aliases: [item.id, item.name],
+            description: item.description || "使用此技能处理当前任务",
+            active: isSelected,
+            icon: BookOpen,
+            onExecute: () => {
+              onSelectSkill(isSelected ? null : item.id);
+              feedback?.add({
+                id: "skill-choice",
+                title: isSelected ? "已取消技能" : `已选择技能 · ${item.name}`,
+                timeout: 2600,
+              });
+            },
+          };
+        })
+      : [];
+    return [...skillCommands, ...(extraSlashCommands ?? []), ...SLASH_FORMAT_COMMANDS];
+  }, [onSelectSkill, skillDisabled, skills, selectedSkillId, feedback, extraSlashCommands]);
+
+  const matchedSlashCommands = slashQuery !== null ? filterSlashCommands(slashQuery, allSlashCommands) : [];
+  const showSlashStatus = slashQuery !== null && !skillDisabled && Boolean(onSelectSkill) && (preview.loading || Boolean(preview.error));
+  const slashOpen = slashQuery !== null && slashDismissedFor !== value && (matchedSlashCommands.length > 0 || showSlashStatus);
   const activeSlashIndex = Math.min(slashActiveIndex, Math.max(0, matchedSlashCommands.length - 1));
+  const selectedSkill = selectedSkillId ? preview.items.find((item) => item.id === selectedSkillId) : undefined;
+  const activeSkillLabel = selectedSkillId
+    ? selectedSkill?.name || (selectedSkillId === "ppt-master" ? "PPT 制作" : selectedSkillId === "imagegen" ? "生图与改图" : selectedSkillId)
+    : "";
   const showDragging = isDragging && Boolean(onSelectFiles) && !dropDisabled;
-  const showHint = focused || keepHintVisible || value.length >= COMPOSER_CHAR_COUNT_THRESHOLD;
   const webSearchActive = webSearch ? webSearch.available && webSearch.enabled : false;
 
   const heightMotion = useRef<Animation | null>(null);
@@ -231,10 +296,21 @@ export function PromptComposer({
     scheduleResize();
   }, [value, expanded, scheduleResize]);
 
-  function applySlashTemplate(template: string) {
-    onChange(template);
+  function applySlashCommand(command: SlashCommand) {
     setSlashDismissedFor(null);
     setSlashActiveIndex(0);
+    if (command.onExecute) {
+      onChange("");
+      command.onExecute();
+      if (command.group === "skill") {
+        requestAnimationFrame(() => {
+          resolvedInputRef.current?.focus();
+        });
+      }
+      return;
+    }
+    const template = command.template ?? "";
+    onChange(template);
     requestAnimationFrame(() => {
       const input = resolvedInputRef.current;
       if (!input) return;
@@ -250,11 +326,13 @@ export function PromptComposer({
     if (slashOpen) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
+        if (!matchedSlashCommands.length) return;
         setSlashActiveIndex((activeSlashIndex + 1) % matchedSlashCommands.length);
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
+        if (!matchedSlashCommands.length) return;
         setSlashActiveIndex((activeSlashIndex - 1 + matchedSlashCommands.length) % matchedSlashCommands.length);
         return;
       }
@@ -266,7 +344,7 @@ export function PromptComposer({
       if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
         event.preventDefault();
         const picked = matchedSlashCommands[activeSlashIndex];
-        if (picked) applySlashTemplate(picked.template);
+        if (picked) applySlashCommand(picked);
         return;
       }
     }
@@ -349,7 +427,6 @@ export function PromptComposer({
             <span>{webSearchActive ? webSearch.strategy === "required" ? "强制联网" : "智能联网" : "联网搜索"}</span>
           </button>
         ) : null}
-        {extraTools}
       </div>
       <div className="creation-entry-actions">
         {actionTools}
@@ -405,24 +482,7 @@ export function PromptComposer({
         )}
       </div>
     </div>
-  ), [leadingTools, hasFileAction, attachmentDisabled, resolvedFileInputRef, webSearch, webSearchActive, extraTools, actionTools, modelPicker, voice, submit]);
-
-  const hintBar = (
-    <div className={`composer-input-hint${showHint ? " is-active" : ""}`} aria-hidden={!showHint}>
-      <span className="composer-keyboard-hint" aria-hidden="true">
-        <kbd>Enter</kbd><span>发送</span><span className="composer-hint-divider">·</span>
-        <kbd>Shift</kbd><span>+</span><kbd>Enter</kbd><span>换行</span>
-      </span>
-      <span className="composer-touch-hint" aria-hidden="true">
-        回车换行 · 点击 <ArrowUp size={12} /> 发送
-      </span>
-      {value.length >= COMPOSER_CHAR_COUNT_THRESHOLD && (
-        <span className="composer-character-count" role="status">
-          {value.length.toLocaleString()} / {maxLength.toLocaleString()} 字
-        </span>
-      )}
-    </div>
-  );
+  ), [leadingTools, hasFileAction, attachmentDisabled, resolvedFileInputRef, webSearch, webSearchActive, actionTools, modelPicker, voice, submit]);
 
   return (
     <div
@@ -455,22 +515,44 @@ export function PromptComposer({
           <ComposerSlashMenu
             commands={matchedSlashCommands}
             activeIndex={activeSlashIndex}
+            loadingSkills={!skillDisabled && Boolean(onSelectSkill) && preview.loading}
+            skillsError={!skillDisabled && Boolean(onSelectSkill) ? preview.error : ""}
             onHoverIndex={setSlashActiveIndex}
-            onSelect={(command) => applySlashTemplate(command.template)}
+            onSelect={applySlashCommand}
           />
         ) : null}
         <form
           className="creation-entry-form creation-prompt-surface"
           data-has-text={value.trim().length > 0}
-          onFocusCapture={() => setFocused(true)}
-          onBlurCapture={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
-          }}
           onSubmit={(event) => {
             event.preventDefault();
             if (submit.mode === "send" && !submit.disabled) onSubmit();
           }}
         >
+          {selectedSkillId ? (
+            <div className="composer-active-skill" role="status" aria-label={`当前技能：${activeSkillLabel}`}>
+              <span className="composer-active-skill-pill">
+                <BookOpen size={13} aria-hidden="true" />
+                <span>{activeSkillLabel}</span>
+                {onSelectSkill ? (
+                  <button
+                    type="button"
+                    className="composer-active-skill-clear"
+                    disabled={skillDisabled}
+                    aria-label={`取消技能 ${activeSkillLabel}`}
+                    title="取消当前技能"
+                    onClick={() => {
+                      onSelectSkill(null);
+                      feedback?.add({ id: "skill-choice", title: "已取消技能", timeout: 2600 });
+                      resolvedInputRef.current?.focus();
+                    }}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                ) : null}
+              </span>
+            </div>
+          ) : null}
           {inputHeader}
           <textarea
             ref={resolvedInputRef}
@@ -480,7 +562,11 @@ export function PromptComposer({
             maxLength={maxLength}
             value={value}
             placeholder={placeholder}
-            onChange={(event) => onChange(event.target.value)}
+            onChange={(event) => {
+              setSlashDismissedFor(null);
+              setSlashActiveIndex(0);
+              onChange(event.target.value);
+            }}
             onBlur={onInputBlur}
             onKeyDownCapture={onInputKeyDownCapture}
             onKeyDown={handleKeyDown}
@@ -492,17 +578,15 @@ export function PromptComposer({
         </form>
       </div>
       <span id={resolvedHintId} className="sr-only">
-        <span className="composer-keyboard-hint">Enter 发送 · Shift + Enter 换行</span>
-        <span className="composer-touch-hint">回车换行，点击发送按钮发送</span>
+        Enter 发送 · Shift + Enter 换行
       </span>
-      {footerTools ? (
-        <div className="composer-footer">
-          <div className="composer-tools-bar" role="group" aria-label="技能与外部工具">
-            {footerTools}
-          </div>
-          {hintBar}
+      {value.length >= COMPOSER_CHAR_COUNT_THRESHOLD ? (
+        <div className="composer-input-hint is-active">
+          <span className="composer-character-count" role="status">
+            {value.length.toLocaleString()} / {maxLength.toLocaleString()} 字
+          </span>
         </div>
-      ) : hintBar}
+      ) : null}
       {showDragging && !dropHint ? <div className="composer-drop-hint" aria-live="polite">松开即可添加图片或文档</div> : null}
     </div>
   );

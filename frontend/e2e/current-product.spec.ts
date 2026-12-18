@@ -161,8 +161,7 @@ test("skills center preselects the image skill in a new chat without starting a 
   await action.focus();
   await action.press("Enter");
   await expect(page).toHaveURL(/#\/chat\/2$/);
-  await page.getByRole("button", { name: "技能", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: "可用技能" }).getByRole("button", { name: "生图与改图" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("status", { name: "当前技能：生图与改图" })).toBeVisible();
   expect(writes).toEqual(["/conversations"]);
 });
 
@@ -751,7 +750,8 @@ test("long conversations keep one scroll viewport without blank space above the 
   await assertSingleViewport();
   const composer = page.locator(".chat-composer");
   expect((await composer.locator(".creation-entry-form").boundingBox())!.height).toBeLessThanOrEqual(130);
-  await expect(composer.getByRole("group", { name: "技能与外部工具" })).toBeInViewport();
+  await expect(composer.getByRole("group", { name: "技能与外部工具" })).toHaveCount(0);
+  await expect(composer.locator(".creation-entry-form")).toBeInViewport();
   expect((await composer.boundingBox())!.height).toBeLessThanOrEqual(200);
   const [questionBox, answerBox] = await Promise.all([
     // The question includes its in-flow toolbar, even while the controls are hidden.

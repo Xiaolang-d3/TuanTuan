@@ -288,11 +288,12 @@ for (const width of [1280, 390]) {
     await expect(page.getByRole("button", { name: "重命名对话：阅读测试" })).toBeVisible();
     const header = page.getByLabel("对话操作栏");
     expect(await header.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    const skill = page.getByRole("group", { name: "技能与外部工具" }).getByRole("button", { name: "技能", exact: true });
-    await expect(skill).toBeInViewport();
-    const skillBox = (await skill.boundingBox())!;
-    const formBox = (await form.boundingBox())!;
-    expect(skillBox.y).toBeGreaterThanOrEqual(formBox.y + formBox.height - 1);
+    await expect(page.getByRole("group", { name: "技能与外部工具" })).toHaveCount(0);
+    await input.fill("/");
+    const slashMenu = page.getByRole("listbox", { name: "快捷指令" });
+    await expect(slashMenu.getByRole("option", { name: /行程助手/ })).toBeVisible();
+    await expect(slashMenu.getByRole("option", { name: /未启用技能/ })).toHaveCount(0);
+    await input.fill("");
     await input.press("ArrowUp");
     await expect(input).toHaveValue("补充预算");
     expect(await glow()).toEqual(["creation-border-glow", "6s"]);
