@@ -336,6 +336,18 @@ describe("VideoWorkspace", () => {
     await waitFor(() => expect(api.remove).toHaveBeenCalledWith("task-3"));
   });
 
+  it("lists video models by executable purpose ahead of local guesses", async () => {
+    const fetchJson = vi.fn().mockResolvedValue({
+      connections: [{ id: "a", name: "Gateway", enabled: true, api_key_configured: true, model_protocol: "auto" }],
+      profiles: [
+        { id: "alias", connection_id: "a", enabled: true, model_name: "custom", supported_purposes: ["video"] },
+        { id: "blocked", connection_id: "a", enabled: true, model_name: "sora-2", supported_purposes: [] },
+      ],
+    });
+    const models = await createVideoStudioApi("/api", "", fetchJson).listModels();
+    expect(models.map(model => model.id)).toEqual(["alias"]);
+  });
+
   it("handles 404/501 gracefully in createVideoStudioApi history()", async () => {
     const fetchJson = vi.fn().mockRejectedValue(new ApiError("Not Found", 404));
     const client = createVideoStudioApi("/api", "token", fetchJson);

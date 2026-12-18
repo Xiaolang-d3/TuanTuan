@@ -17,6 +17,7 @@ from .. import chatgpt_subscription as subscription
 from ..db import db_domain_version
 from ..workspace import resolve_db_path
 from ..model_connection import normalize_api_root, resolve_model_connection
+from ..models.catalog_discovery import _public_cached_entry, discovered_entry, provider_capabilities
 from ..model_protocol import model_protocol_candidates, model_protocol_for_profile, PROTOCOL_LABELS, connection_protocol_label, normalize_detected_protocol, normalize_model_protocol, resolve_model_protocol
 from ..secret_store import secret_backend_name, secret_storage_writable, secret_reference_backend, SecretStoreUnavailable
 from .. import platform_models
@@ -85,7 +86,40 @@ def _connection(conn, connection_id: str) -> dict[str, Any]:
     return _decode_connection(row)
 
 
+def _with_discovery(profile, entry):
+    if not entry:
+        return profile
+    overrides = profile["capabilities"]
+    evidence = provider_capabilities(entry)
+    # 仅在读取时合并，避免把目录证据写成永久覆盖。用户设为 unknown 即恢复跟随目录。
+    effective = {**overrides, **{key: value for key, value in evidence.items() if overrides.get(key, "unknown") == "unknown"}}
+    result = {**profile, "discovery": entry, "capability_overrides": overrides, "capabilities": effective}
+    if "chat" in evidence and all(overrides.get(key, "unknown") == "unknown" for key in ("chat", "image_generation", "video_generation")):
+        result["output_types_source"] = "provider"
+    return result
+
+
+def _catalog_profiles(conn):
+    rows = conn.execute("""SELECT p.*, e.metadata_json FROM model_profiles p
+        JOIN model_connections c ON c.id=p.connection_id
+        LEFT JOIN model_catalog_entries e ON e.connection_id=c.id AND e.connection_revision=c.revision AND e.model_id=p.model_name
+        WHERE c.deleted_at IS NULL AND p.deleted_at IS NULL ORDER BY p.created_at, p.id""")
+    profiles = []
+    for row in rows:
+        profile = _decode_profile(row)
+        metadata = profile.pop("metadata_json")
+        entry = _public_cached_entry(profile["model_name"], metadata) if metadata else None
+        profiles.append(_with_discovery(profile, entry))
+    return profiles
+
+
 def _profile(conn, profile_id: str) -> dict[str, Any]:
+    profile = _saved_profile(conn, profile_id)
+    source = _connection(conn, profile["connection_id"])
+    return _with_discovery(profile, discovered_entry(conn, source["id"], source["revision"], profile["model_name"]))
+
+
+def _saved_profile(conn, profile_id: str) -> dict[str, Any]:
     row = conn.execute("SELECT * FROM model_profiles WHERE id = ?", (profile_id,)).fetchone()
     if row is None:
         raise ValueError("模型档案不存在")
@@ -242,24 +276,19 @@ def _ensure_catalog(db_path) -> None:
 
 
 def get_model_catalog(db_path: str | Path | None = None) -> dict[str, Any]:
+    """读取当前连接版本的模型目录，返回有效能力及编辑用的原始覆盖值。"""
     from .model_purposes import catalog_vision_statuses, profile_with_vision_status, purpose_defaults, model_output_types, supported_purposes
-    from ..models.catalog_discovery import discovered_entry
     _ensure_catalog(db_path)
 
     def _load():
         with connect(db_path) as conn:
             connections = [_decode_connection(row) for row in conn.execute("SELECT * FROM model_connections WHERE deleted_at IS NULL ORDER BY created_at, id")]
-            profiles = [_decode_profile(row) for row in conn.execute("SELECT p.* FROM model_profiles p JOIN model_connections c ON c.id=p.connection_id WHERE c.deleted_at IS NULL AND p.deleted_at IS NULL ORDER BY p.created_at, p.id")]
+            profiles = _catalog_profiles(conn)
             row = conn.execute("SELECT default_model_profile_id, config_revision FROM agent_settings WHERE id = 1").fetchone()
             policy = conn.execute("SELECT payload_json FROM model_routing_policy WHERE id=1").fetchone()
             execution_profile = (json.loads(policy[0]) if policy else {}).get("roles", {}).get("execute") or row["default_model_profile_id"]
             defaults, purpose_version = purpose_defaults(conn)
             vision_records = catalog_vision_statuses(conn)
-            connection_versions = {item["id"]: item["revision"] for item in connections}
-            for profile in profiles:
-                entry = discovered_entry(conn, profile["connection_id"], connection_versions[profile["connection_id"]], profile["model_name"])
-                if entry:
-                    profile["discovery"] = entry
         return connections, profiles, row, policy, execution_profile, defaults, purpose_version, vision_records
 
     try:
@@ -283,7 +312,10 @@ def get_model_catalog(db_path: str | Path | None = None) -> dict[str, Any]:
         source = sources[profile["connection_id"]]
         types, origin = model_output_types(profile, source)
         purpose_profile = profile_with_vision_status(profile, source, vision_records.get(profile["id"], {}))
-        profile.update(output_types=types, output_types_source=origin, supported_purposes=supported_purposes(purpose_profile, source))
+        profile.update(
+            output_types=types, output_types_source=origin, vision_status=purpose_profile["vision_status"],
+            supported_purposes=supported_purposes(purpose_profile, source),
+        )
     catalog = {"connections": [_public_connection(item, db_path) for item in connections], "profiles": profiles, "default_profile_id": row["default_model_profile_id"], "effective_execution_profile_id": execution_profile, "config_revision": row["config_revision"], "purpose_defaults": defaults, "purpose_version": purpose_version, "service_connection_id": service["id"] if service else None}
     return catalog if platform_models.is_platform_db(db_path) else platform_models.merge_platform_catalog(catalog)
 
@@ -633,7 +665,6 @@ def _write_profile(conn, record):
 def _subscription_profile(conn, connection, profile):
     if connection.get("auth_kind") != subscription.AUTH_KIND:
         return profile
-    from ..models.catalog_discovery import discovered_entry
 
     entry = discovered_entry(conn, connection["id"], connection["revision"], profile["model_name"])
     if not entry:
@@ -670,20 +701,19 @@ def ensure_service_model_profile(connection_id: str, values: dict[str, Any], db_
         )]
         existing = next((profile for profile in matches if profile["enabled"]), None)
         if existing:
-            return existing
+            return _with_discovery(existing, discovered_entry(conn, connection_id, connection["revision"], model_name))
         if matches:
             raise ValueError("此模型已停用，请在模型设置中启用")
-        from ..models.catalog_discovery import discovered_capabilities
-        capabilities = discovered_capabilities(conn, connection_id, connection["revision"], model_name)
-        record = {"id": str(uuid4()), "connection_id": connection_id, "revision": 1, **_subscription_profile(conn, connection, _validated_profile({"model_name": model_name, "capabilities": capabilities}))}
+        record = {"id": str(uuid4()), "connection_id": connection_id, "revision": 1, **_subscription_profile(conn, connection, _validated_profile({"model_name": model_name}))}
         _write_profile(conn, record)
         return _profile(conn, record["id"])
     return _mutate(f"ensure_service_profile:{connection_id}", values, db_path, operation)
 
 
 def update_model_profile(profile_id: str, values: dict[str, Any], db_path: str | Path | None = None) -> dict[str, Any]:
+    """按档案版本更新用户设置，并基于当前目录校验默认用途是否仍然可用。"""
     def operation(conn, _candidates):
-        current = _profile(conn, profile_id)
+        current = _saved_profile(conn, profile_id)
         if current.get("deleted_at"):
             raise ValueError("模型档案已删除")
         _check_revision(current, values)
@@ -704,7 +734,9 @@ def update_model_profile(profile_id: str, values: dict[str, Any], db_path: str |
         if not record["enabled"]:
             protect_purpose_defaults(conn, profile_id=profile_id)
         defaults, _ = purpose_defaults(conn)
-        purpose_record = profile_with_vision_status(record, source, catalog_vision_statuses(conn, profile_id).get(profile_id, {}), load_model_metadata=True) if defaults["vision"] == profile_id else record
+        purpose_record = _with_discovery(record, discovered_entry(conn, source["id"], source["revision"], record["model_name"]))
+        if defaults["vision"] == profile_id:
+            purpose_record = profile_with_vision_status(purpose_record, source, catalog_vision_statuses(conn, profile_id).get(profile_id, {}), load_model_metadata=True)
         for kind, selected in defaults.items():
             if selected == profile_id and kind not in supported_purposes(purpose_record, source):
                 raise ValueError("此模型正用于默认用途，请先更换默认模型再修改能力")
@@ -775,7 +807,7 @@ def remove_model_connection(connection_id: str, values: dict[str, Any], db_path:
 def remove_model_profile(profile_id: str, values: dict[str, Any], db_path: str | Path | None = None) -> dict[str, Any]:
     """软删除单个模型档案，保留历史调用绑定并防止误删默认模型。"""
     def operation(conn, _candidates):
-        current = _profile(conn, profile_id)
+        current = _saved_profile(conn, profile_id)
         if current.get("deleted_at"):
             raise ValueError("模型档案已删除")
         _check_revision(current, values)
@@ -812,7 +844,7 @@ def save_default_agent_settings(values: dict[str, Any], db_path: str | Path | No
                 if field in values and field not in {"model_name", "model_base_url", "model_protocol"}:
                     conn.execute(f"UPDATE agent_settings SET {field} = ? WHERE id = 1", (values[field],))
             return None
-        profile = _profile(conn, row["default_model_profile_id"])
+        profile = _saved_profile(conn, row["default_model_profile_id"])
         if "model_name" in values and not str(values["model_name"] or "").strip():
             raise ValueError("模型名称不能为空")
         if not str(values.get("api_key") or "").strip():
@@ -823,7 +855,7 @@ def save_default_agent_settings(values: dict[str, Any], db_path: str | Path | No
         connection_changes = {key: values[key] for key in ("model_base_url", "model_protocol", "api_key") if key in values}
         if not created and connection_changes and (values.get("api_key") or any(values.get(key) != row[key] for key in ("model_base_url", "model_protocol") if key in values)):
             _updated_connection(conn, profile["connection_id"], connection_changes, db_path, candidates, str(values.get("model_name", profile["model_name"])))
-            profile = _profile(conn, profile["id"])
+            profile = _saved_profile(conn, profile["id"])
         if "model_name" in values and values["model_name"] != profile["model_name"]:
             profile = {**profile, **_validated_profile({"model_name": values["model_name"], "capabilities": {**profile["capabilities"], "image_generation": "unknown"}}, profile), "revision": profile["revision"] + 1}
             _write_profile(conn, profile)

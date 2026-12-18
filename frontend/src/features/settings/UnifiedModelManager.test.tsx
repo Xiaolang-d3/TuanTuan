@@ -60,6 +60,130 @@ describe("UnifiedModelManager", () => {
     expect(p.onMutate).not.toHaveBeenCalled();
   });
 
+  it("shows capabilities, source and scoped actions directly in the directory", async () => {
+    const p = props({ catalog: { ...catalog, purpose_defaults: { ...catalog.purpose_defaults, vision: null }, profiles: [
+      { ...catalog.profiles[0], supported_purposes: ["chat", "vision"], output_types_source: "configured" },
+      { ...catalog.profiles[1], output_types_source: "database", capabilities: { vision: "supported" }, vision_status: "unsupported" },
+      { ...catalog.profiles[2], output_types_source: "provider" },
+      { ...catalog.profiles[3], output_types_source: "inferred" }
+    ] } });
+    render(<UnifiedModelManager {...p} />);
+    fireEvent.click(screen.getByRole("button", { name: "模型列表" }));
+    const first = within(screen.getByRole("listitem", { name: "gpt-4.1 · 服务甲" }));
+    for (const text of ["已启用", "文本", "图像理解", "手动配置", "文本默认"]) expect(first.getByText(text)).toBeVisible();
+    for (const text of ["模型数据库", "服务声明", "自动识别", "图片生成", "视频生成"]) expect(screen.getByText(text)).toBeVisible();
+    expect(within(screen.getByRole("listitem", { name: "gpt-4.1 · 服务乙" })).queryByText("图像理解")).not.toBeInTheDocument();
+    expect(first.queryByRole("button", { name: /设为文本默认/ })).not.toBeInTheDocument();
+    const edit = first.getByRole("button", { name: /编辑能力/ });
+    fireEvent.click(edit);
+    expect(screen.getByText("高级能力与上下文").parentElement).toHaveAttribute("open");
+    fireEvent.click(screen.getByRole("button", { name: "收起参数" }));
+    expect(edit).toHaveFocus();
+    expect(p.onMutate).not.toHaveBeenCalled();
+    fireEvent.click(first.getByRole("button", { name: /设为图像理解默认/ }));
+    await waitFor(() => expect(p.onMutate).toHaveBeenCalledWith("/agent/model-defaults/vision", "POST", { profile_id: "p1", expected_version: 7 }));
+  });
+
+  it("confirms video billing, resumes the same task and isolates results by user and revision", async () => {
+    const fetchJson = vi.fn(async (path: string) => {
+      if (path === "/video-studio/generate") return { id: "task-1" };
+      if (path === "/video-studio/tasks/task-1") return { id: "task-1", modelId: "video", status: "uncertain" };
+      return { models: [] };
+    });
+    const view = (userEmail: string, revision = 1) => <UnifiedModelManager {...props({ userEmail, fetchJson, catalog: {
+      ...catalog, profiles: [{ ...catalog.profiles[3], revision, supported_purposes: ["video"] }]
+    } })} />;
+    const { rerender } = render(view("video@example.test"));
+    fireEvent.click(screen.getByRole("button", { name: "模型列表" }));
+    const open = () => fireEvent.click(screen.getByRole("button", { name: /测试能力 sora-2/ }));
+    const posted = () => fetchJson.mock.calls.filter(([path]) => path === "/video-studio/generate");
+    open();
+    expect(screen.getByText(/可能产生费用/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "开始测试" }));
+    expect(posted()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(posted()).toHaveLength(0);
+    open();
+    fireEvent.click(screen.getByRole("button", { name: "开始测试" }));
+    const confirm = screen.getByRole("button", { name: "确认生成并测试" });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await screen.findByRole("button", { name: "查询进度" });
+    expect(posted()).toHaveLength(1);
+    rerender(view("other@example.test"));
+    expect(screen.getByText("视频生成 · 未验证")).toBeVisible();
+    rerender(view("video@example.test"));
+    expect(screen.getByText("视频生成 · 待确认")).toBeVisible();
+    fetchJson.mockResolvedValueOnce({ id: "task-1", modelId: "video", status: "done" });
+    open();
+    fireEvent.click(screen.getByRole("button", { name: "查询进度" }));
+    const dialog = within(screen.getByRole("dialog", { name: "测试能力" }));
+    await dialog.findByText("视频生成 · 已验证");
+    fireEvent.click(dialog.getByRole("button", { name: "关闭" }));
+    expect(screen.getByText("视频生成 · 已验证")).toBeVisible();
+    expect(posted()).toHaveLength(1);
+    rerender(view("video@example.test", 2));
+    expect(screen.getByText("视频生成 · 未验证")).toBeVisible();
+  });
+
+  it("separates recognized video output from an incompatible service", () => {
+    render(<UnifiedModelManager {...props()} />);
+    fireEvent.click(screen.getByRole("button", { name: "模型列表" }));
+    const row = within(screen.getByRole("listitem", { name: "sora-2 · 服务乙" }));
+    expect(row.getByText(/已识别为视频生成.*接口暂不兼容视频生成/)).toBeVisible();
+    expect(row.queryByRole("button", { name: /测试能力/ })).not.toBeInTheDocument();
+  });
+
+  it("explains unavailable profiles without making them selectable and enables only the requested model", async () => {
+    const p = props({ catalog: { ...catalog, connections: [catalog.connections[0], { ...catalog.connections[1], api_key_configured: false }], profiles: [
+      { ...catalog.profiles[0], enabled: false }, catalog.profiles[1],
+      { ...catalog.profiles[2], connection_id: "one", supported_purposes: [] },
+      { ...catalog.profiles[3], connection_id: "one", output_types: [] }
+    ] } });
+    render(<UnifiedModelManager {...p} />);
+    fireEvent.click(screen.getByRole("button", { name: "选择图片生成模型" }));
+    const picker = within(screen.getByRole("region", { name: "选择图片生成模型" }));
+    expect(picker.getAllByRole("radio")).toHaveLength(1);
+    for (const text of ["模型未启用", "缺少 API Key", "已识别为图片生成模型，当前服务接口暂不兼容图片生成，请检查接口配置。", "输出能力待确认"]) expect(picker.getByText(text)).toBeVisible();
+    fireEvent.click(picker.getByRole("button", { name: "启用 gpt-4.1 · 服务甲" }));
+    await waitFor(() => expect(p.onMutate).toHaveBeenCalledWith("/agent/model-profiles/p1", "PATCH", { enabled: true, expected_revision: 4 }));
+    expect(p.onMutate).toHaveBeenCalledTimes(1);
+    expect(p.onApplied).not.toHaveBeenCalled();
+  });
+
+  it("opens the matching capability editor from an unavailable search result", () => {
+    const p = props();
+    render(<UnifiedModelManager {...p} />);
+    fireEvent.click(screen.getByRole("button", { name: "选择图片生成模型" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索可用模型" }), { target: { value: "gpt-4.1 服务乙" } });
+    expect(screen.queryByText("没有匹配的模型，试试其他关键词。")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "编辑能力 gpt-4.1 · 服务乙" }));
+    expect(screen.getByRole("region", { name: "gpt-4.1 参数设置" })).toHaveTextContent("服务乙");
+    expect(p.onMutate).not.toHaveBeenCalled();
+  });
+
+  it("offers discovered entries for activation without automatically setting defaults", async () => {
+    const p = props();
+    render(<UnifiedModelManager {...p} />);
+    fireEvent.click(screen.getByRole("button", { name: "模型列表" }));
+    fireEvent.click(screen.getByRole("button", { name: "刷新全部服务模型" }));
+    await screen.findAllByText("gateway/custom-id");
+    fireEvent.click(screen.getByRole("button", { name: "场景默认模型" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择图片生成模型" }));
+    fireEvent.click(screen.getByRole("button", { name: "启用 gateway/custom-id · 服务乙" }));
+    await waitFor(() => expect(p.onEnsureProfile).toHaveBeenCalledWith("two", "gateway/custom-id", 3));
+    expect(p.onMutate).not.toHaveBeenCalled();
+  });
+
+  it("retains separate saved profiles of one model when they support different purposes", async () => {
+    const p = props({ catalog: { ...catalog, profiles: [catalog.profiles[0], { ...catalog.profiles[2], connection_id: "one", model_name: "gpt-4.1" }] } });
+    render(<UnifiedModelManager {...p} />);
+    fireEvent.click(screen.getByRole("button", { name: "选择图片生成模型" }));
+    fireEvent.click(screen.getByRole("radio", { name: /gpt-4.1.*服务甲/ }));
+    fireEvent.click(screen.getByRole("button", { name: "设为默认" }));
+    await waitFor(() => expect(p.onMutate).toHaveBeenCalledWith("/agent/model-defaults/image", "POST", { profile_id: "image", expected_version: 7 }));
+  });
+
   it("uses the exact connection and version for quick setup", async () => {
     const p = props();
     render(<UnifiedModelManager {...p} />);
@@ -381,8 +505,10 @@ describe("UnifiedModelManager", () => {
     render(<UnifiedModelManager {...props()} />);
     fireEvent.click(screen.getByRole("button", { name: "模型列表" }));
     const list = within(screen.getByRole("list", { name: "模型目录" }));
-    expect(list.getAllByRole("listitem").map(item => item.textContent)).toEqual(["gpt-4.1", "gpt-4.1", "gpt-image-2", "sora-2"]);
-    expect(list.queryByRole("button")).not.toBeInTheDocument();
+    expect(list.getAllByRole("listitem").map(item => item.getAttribute("aria-label"))).toEqual([
+      "gpt-4.1 · 服务甲", "gpt-4.1 · 服务乙", "gpt-image-2 · 服务乙", "sora-2 · 服务乙"
+    ]);
+    expect(list.getAllByRole("button", { name: /编辑能力/ })).toHaveLength(4);
     expect(list.queryByRole("group")).not.toBeInTheDocument();
     fireEvent.click(list.getAllByRole("listitem")[0]);
     expect(list.queryByRole("group")).not.toBeInTheDocument();
@@ -582,7 +708,8 @@ describe("UnifiedModelManager", () => {
     fireEvent.click(screen.getByRole("button", { name: "模型列表" }));
     const list = within(screen.getByRole("list", { name: "模型目录" }));
     expect(list.getAllByRole("listitem").at(-1)).toHaveTextContent("gpt-4.1");
-    expect(list.queryByRole("button")).not.toBeInTheDocument();
+    expect(list.getByRole("button", { name: "启用 gpt-4.1 · 服务乙" })).toBeEnabled();
+    expect(list.queryByRole("button", { name: "设为文本默认 gpt-4.1 · 服务乙" })).not.toBeInTheDocument();
     manageModel("gpt-4.1 · 服务乙");
     expect(screen.getByRole("group", { name: "gpt-4.1的详情" })).toHaveTextContent("未启用");
     const parameters = screen.getByRole("button", { name: "参数" });

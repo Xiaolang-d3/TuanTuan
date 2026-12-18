@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 
+from .litellm_core import bundled_model_mode
 from ..model_protocol import is_image_generation_model, is_video_generation_model, model_protocol_for_profile, protocol_requires_api_key, resolve_model_protocol, supports_image_edit
 
 
@@ -13,26 +14,44 @@ def is_chatgpt_subscription(connection):
     return bool(connection and connection.get("auth_kind") == "chatgpt_subscription")
 
 
+_OUTPUT_MODES = {"chat": "chat", "responses": "chat", "video_generation": "video", "image_generation": "image"}
+_VIDEO_MODEL = re.compile(
+    r"(?:^|[-_./])(?:sora|veo|kling|seedance|cogvideo[x]?|ltx-video|hunyuan-?video|grok-imagine-video|"
+    r"minimax[-_./]h3|hailuo|runway[-_./]gen|pika|luma[-_./](?:ray|dream-machine)|vidu|pixverse)(?:$|[-_./\d])"
+    r"|(?:^|/)wan[-_.]?\d|/(?:text|image|reference)-to-video$"
+)
+
+
 def model_output_types(profile, connection):
+    """返回有效输出类型和判定来源，显式能力按项覆盖自动判断。"""
     if is_chatgpt_subscription(connection):
         return ["chat"], "provider"
-    name = profile["model_name"].strip().lower().rsplit("/", 1)[-1]
+    identity = profile["model_name"].strip().lower()
+    name = identity.rsplit("/", 1)[-1]
     caps = profile.get("capabilities") or {}
     explicit = [kind for kind, key in (("chat", "chat"), ("image", "image_generation"), ("video", "video_generation")) if caps.get(key) == "supported"]
-    if re.search(r"(?:^|[-_.])(?:sora|veo|kling|seedance|cogvideo|ltx-video|hunyuan-video|grok-imagine-video)(?:$|[-_.\d])|^wan[-_.]?\d", name):
+    mode = bundled_model_mode(identity)
+    if mode:
+        inferred = [_OUTPUT_MODES[mode]] if mode in _OUTPUT_MODES else []
+    elif _VIDEO_MODEL.search(identity):
         inferred = ["video"]
     elif re.search(r"^(?:gpt-image-|chatgpt-image-|dall-e-|imagen[-_.]|flux[-_.]|stable-diffusion|sdxl|sd3[-_.]|qwen-image|z-image|nano-banana|seedream|ideogram|recraft|grok-imagine-image)|^gemini.*[-_.]image(?:$|[-_.])", name) or connection.get("protocol", connection.get("model_protocol")) == "images":
         inferred = ["image"]
     elif re.match(r"^grok-4[.-]7(?:[-.]|$)", name):
         inferred = ["chat", "image"]
-    elif re.match(r"^(?:gpt-|chatgpt-|o[134](?:[-_.]|$)|claude|gemini|qwen|deepseek|grok|llama|mistral|mixtral|gemma|glm|kimi|minimax|doubao|yi-|command-r|phi[-.]|ernie)", name):
+    elif re.match(r"^(?:gpt-|chatgpt-|o[134](?:[-_.]|$)|claude|gemini|qwen|deepseek|grok|llama|mistral|mixtral|gemma|glm|kimi|minimax[-_.](?:m\d|text|abab)|doubao|yi-|command-r|phi[-.]|ernie)", name):
         inferred = ["chat"]
     else:
         inferred = []
     keys = {"chat": "chat", "image": "image_generation", "video": "video_generation"}
     types = [kind for kind in dict.fromkeys([*inferred, *explicit]) if caps.get(keys[kind]) != "unsupported"]
-    source = "configured" if any(caps.get(key) in {"supported", "unsupported"} for key in keys.values()) else "inferred" if inferred else "unknown"
-    return types, source
+    if profile.get("output_types_source") == "provider":
+        return types, "provider"
+    if any(caps.get(key) in {"supported", "unsupported"} for key in keys.values()):
+        return types, "configured"
+    if mode in _OUTPUT_MODES:
+        return types, "database"
+    return types, "inferred" if inferred else "unknown"
 
 
 def supported_purposes(profile, connection):

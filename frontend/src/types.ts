@@ -152,7 +152,7 @@ export type ModelCatalogEntry = {
   owned_by?: string;
   input_types?: string[];
   output_types: ("chat" | "image" | "video")[];
-  output_types_source: "provider" | "inferred" | "configured" | "unknown";
+  output_types_source: "provider" | "database" | "inferred" | "configured" | "unknown";
   context_window?: number;
   max_output_tokens?: number;
 };
@@ -188,7 +188,10 @@ export type ModelProfile = {
   context_limit?: number | null;
   reasoning_effort?: ReasoningEffort | null;
   output_types?: Array<"chat" | "image" | "video">;
-  output_types_source?: "configured" | "inferred" | "unknown";
+  output_types_source?: ModelCatalogEntry["output_types_source"];
+  /** 仅包含手动指定的能力，避免编辑时固化服务商声明。 */
+  capability_overrides?: Record<string, unknown>;
+  vision_status?: "supported" | "unsupported" | "unknown";
   supported_purposes?: Array<"chat" | "image" | "vision" | "video">;
 };
 export type ModelCatalog = {
