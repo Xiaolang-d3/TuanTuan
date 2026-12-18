@@ -24,6 +24,7 @@ it("实时显示检索步骤、关键词、已获来源数和当前调用耗时"
   ] }} />);
   expect(screen.getByRole("status")).toHaveTextContent(/正在检索.*开放时间.*1 个来源/);
   expect(screen.getByText("3 秒")).toBeVisible();
+  expect(screen.getByTitle("本次检索耗时")).toHaveTextContent("3 秒");
 });
 
 it("按调用回看关键词、实际数量及耗时，旧记录无耗时不推算", () => {

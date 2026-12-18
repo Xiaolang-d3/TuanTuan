@@ -2239,8 +2239,9 @@ describe("ChatWorkspace", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     const body = screen.getByRole("region", { name: "思考与执行过程" });
     expect(body).not.toHaveTextContent("已识别为公司公开信息研究，需要先规划并限制可用工具");
-    expect(body).toHaveTextContent("已规划 1 个步骤");
-    expect(body).not.toHaveTextContent("已规划 1 个步骤：核验腾讯科技公开信息");
+    expect(body).not.toHaveTextContent("已规划 1 个步骤");
+    const steps = within(body).getByRole("list", { name: "任务步骤" });
+    expect(within(steps).getByRole("listitem")).toHaveTextContent("核验腾讯科技公开信息进行中");
     expect(body).toHaveTextContent("核验腾讯科技公开信息");
     expect(body).toHaveTextContent("腾讯科技");
     expect(body.closest(".chat-composer")).toBeNull();
@@ -2445,13 +2446,12 @@ describe("ChatWorkspace", () => {
       events: [{ round: 1, tool_call_id: "thought-1", tool_name: "agent_thinking", status: "done", message: "已核对来源并整理结论。" }]
     };
     const props = renderChat([message, { ...assistantMessage("最终回答"), payload: { agent } }], { chatBusy: true });
-    expect(screen.getAllByRole("region", { name: "思考与执行过程" })).toHaveLength(1);
+    expect(screen.queryByRole("region", { name: "思考与执行过程" })).not.toBeInTheDocument();
     expect(props.view.container.querySelectorAll(".message.assistant")).toHaveLength(1);
-    expect(screen.getByText("· 用时 3 秒")).toBeVisible();
+    expect(screen.queryByText("· 用时 3 秒")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "展开思考与执行过程" })).not.toBeInTheDocument();
     expect(screen.queryByText("等待模型响应…")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("status")).toHaveLength(1);
-    expect(screen.getByRole("status")).toHaveTextContent("已完成");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(screen.getByText("最终回答")).toBeVisible();
     expect(props.view.container.querySelector(".run-process .spinning")).not.toBeInTheDocument();
   });
