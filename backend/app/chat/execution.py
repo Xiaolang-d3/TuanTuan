@@ -1013,15 +1013,16 @@ async def _execute_run(
     except RunClaimConflict as exc:
         queue.put_nowait(("run_claim_conflict", {"message": str(exc)}))
     except Exception as exc:
-        overflow = isinstance(exc, ModelProviderError) and exc.code in {"model_context_limit", "context_window_exceeded"}
+        model_error = exc if isinstance(exc, ModelProviderError) else None
         failed_result = AgentRunResult(
-            content=str(exc) if overflow else "流式执行发生异常，本次任务已终止。",
+            content=str(model_error) if model_error else "流式执行发生异常，本次任务已终止。",
             provider=str(model_selection.get("profile_id") or "legacy"),
             model_selection=model_selection,
             platform="manual",
             rounds=0,
             status="failed",
-            error=ToolError(code=exc.code if overflow else "stream_failed", message=str(exc), retryable=not overflow),
+            error=ToolError(code=model_error.code if model_error else "stream_failed", message=str(exc),
+                            retryable=model_error.retryable if model_error else True),
             events=list(streamed_events.values()),
         )
         await _publish_run_result(context, queue, failed_result, "error")

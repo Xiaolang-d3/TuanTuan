@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowRight, ChevronDown, Eye, Image, MessageCircle, Plus, RefreshCw, Search, Server, SlidersHorizontal, Video } from "lucide-react";
+import { Star, ChevronRight, ArrowRight, ChevronDown, Eye, Image, MessageCircle, Plus, RefreshCw, Search, Server, SlidersHorizontal, Video } from "lucide-react";
 import type { createApiClient } from "../../api/client";
 import { Switch } from "../../components/ui/Switch";
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger, ComboboxValue } from "../../components/ui/combobox";
@@ -8,8 +8,10 @@ import { useComposerModelDiscovery } from "../chat/useComposerModelDiscovery";
 import { inferredOutputTypes, type ModelCategory } from "../chat/model-categories";
 import { UnifiedConnectionEditor } from "./UnifiedConnectionEditor";
 import { UnifiedModelInspector } from "./UnifiedModelInspector";
+import { ModelWelcome } from "./ModelWelcome";
 import "./model-connections.css";
 import "./unified-model-manager.css";
+import "./model-overview.css";
 
 export type UnifiedModelManagerProps = {
   catalog: ModelCatalog; loading: boolean; busy: boolean; error: string; secretWritable?: boolean;
@@ -20,6 +22,8 @@ export type UnifiedModelManagerProps = {
   onApplied: () => Promise<void>;
   advanced?: ReactNode;
   additionalConnectionActions?: ReactNode;
+  userEmail?: string;
+  onStartChat?: () => void;
   initialPurpose?: "image";
 };
 type Row = { connection: ModelConnection; name: string; profile?: ModelProfile; entry?: ModelCatalogEntry; types: ModelCategory[] };
@@ -40,11 +44,19 @@ const normalizedAddress = (value?: string | null) => (value ?? "").trim().replac
 type ModelServiceOption = { id: string | null; label: string };
 const allServices: ModelServiceOption = { id: null, label: "全部服务" };
 
-export function UnifiedModelManager({ catalog, loading, busy, error, secretWritable, fetchJson, onReload, onMutate, onEnsureProfile, onApplied, advanced, additionalConnectionActions, initialPurpose }: UnifiedModelManagerProps) {
+/**
+ * 管理各用途模型和服务配置。
+ * @param props 当前用户的模型目录、读写接口与页面导航。
+ * @returns 配置首页、模型列表或服务编辑视图，操作失败在当前视图提示。
+ */
+export function UnifiedModelManager({ userEmail, onStartChat, catalog, loading, busy, error, secretWritable, fetchJson, onReload, onMutate, onEnsureProfile, onApplied, advanced, additionalConnectionActions, initialPurpose }: UnifiedModelManagerProps) {
   const owner = useMemo(() => ({ active: true, initialPurpose }), [fetchJson, initialPurpose]);
   const active = useRef(owner); active.current = owner;
   const latestCatalog = useRef(catalog); latestCatalog.current = catalog;
   const [tab, setTab] = useState<"overview" | "models" | "services">("overview");
+  const storageKey = "tuantuan:model-picks:" + userEmail;
+  const [favorites, setFavorites] = useState<string[]>(() => readPicks(storageKey + ":favorites"));
+  const [recent, setRecent] = useState<string[]>(() => readPicks(storageKey + ":recent"));
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [managedModelKey, setManagedModelKey] = useState<string | null>(null);
   const pickerId = useId();
@@ -104,7 +116,7 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
     const added = catalog.connections.filter(item => pendingConnection.id ? item.id === pendingConnection.id && item.revision !== pendingConnection.revision : item.scope !== "platform" && !pendingConnection.ids.includes(item.id) && normalizedAddress(item.model_base_url) === pendingConnection.address);
     if (added.length !== 1) return;
     setServiceId(added[0].id); setPendingConnection(null);
-    void discovery.discover(true, added[0].id);
+    void discovery.discover(true, added[0].id).then(() => { if (active.current === owner) setNotice(value => value === "服务已保存，正在获取模型列表。" ? "服务已保存。" : value); });
   }, [catalog.connections, pendingConnection, owner, discovery.discover]);
   useEffect(() => {
     if (serviceId && !catalog.connections.some(item => item.id === serviceId)) setServiceId(null);
@@ -132,6 +144,8 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
   }
   const visible = rows.filter(row => (!serviceId || row.connection.id === serviceId) && `${row.name} ${row.entry?.display_name ?? ""} ${row.connection.name}`.toLowerCase().includes(query.trim().toLowerCase()) && (category === "all" || (category === "unknown" ? !row.types.length : row.types.includes(category as ModelCategory))) && (availability === "all" || (availability === "enabled" ? row.profile?.enabled && row.connection.enabled : !row.profile?.enabled || !row.connection.enabled)))
     .sort((first, second) => Number(Boolean(second.profile?.enabled && connectionAvailable(second.connection))) - Number(Boolean(first.profile?.enabled && connectionAvailable(first.connection))));
+  const [quickKey, setQuickKey] = useState("");
+  const quickRow = visible.find(item => modelKey(item) === quickKey);
   const managedModel = advancedMode && managedModelKey ? rows.find(row => modelKey(row) === managedModelKey) : undefined;
   const hasServices = catalog.connections.length > 0;
   const showsModelSetup = tab === "overview" || tab === "models";
@@ -148,6 +162,7 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
       setPickerPurpose(null);
       setPickerError("");
       setManagedModelKey(null);
+      setQuickKey("");
       setTab(next);
       after?.();
     });
@@ -171,6 +186,16 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
     protectInspector(() => { const trigger = inspector?.trigger; setInspector(null); setInspectorDirty(false); trigger?.focus(); });
   }
   const defaults = catalog.purpose_defaults;
+  const chat = catalog.profiles.find(item => item.id === defaults?.chat);
+  const source = catalog.connections.find(item => item.id === chat?.connection_id);
+  const chatUnavailable = Boolean(defaults?.chat && (!chat?.enabled || !source || !connectionAvailable(source) || chat.supported_purposes && !chat.supported_purposes.includes("chat")));
+  function openPicker(purpose: DefaultPurpose, trigger: HTMLButtonElement, keyboard: boolean) {
+    pickerTrigger.current = trigger;
+    focusPickerSearch.current = keyboard || !window.matchMedia?.(narrowModelSettings).matches;
+    restorePickerFocus.current = false;
+    setPickerError("");
+    setPickerPurpose(purpose);
+  }
   const defaultVersion = catalog.purpose_version;
   const ready = defaults !== undefined && defaultVersion !== undefined;
   const removing = removal?.owner === owner ? removal.connection : undefined;
@@ -225,8 +250,14 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
         if (fromPicker) setPickerError("保存未完成，请重试。");
         return;
       }
+      if (id) {
+        const next = [id, ...recent.filter(value => value !== id)].slice(0, 20);
+        setRecent(next);
+        writePicks(storageKey + ":recent", next);
+      }
       if (fromPicker) closePicker();
-      setNotice(row ? `已用于${defaultPurposes[purpose].title}，从后续新任务生效。` : `${defaultPurposes[purpose].title}已设为自动选择，从后续新任务生效。`);
+      if (tab === "models" && row === quickRow) { setQuickKey(""); setTab("overview"); }
+      setNotice(row ? `已用于${purpose === "chat" ? "日常对话" : defaultPurposes[purpose].title}，从后续新任务生效。` : `${defaultPurposes[purpose].title}已设为自动选择，从后续新任务生效。`);
       try { await onApplied(); } catch { if (active.current === owner) setNotice("默认模型已保存，摘要未刷新，请重新读取配置核对。"); }
     });
   }
@@ -263,17 +294,17 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
     });
   }
 
-  return <div className="unified-model-manager model-connections-card">
+  return <div className="unified-model-manager model-connections-card" data-view={tab}>
     <header className="unified-heading">
-      <h2>模型管理</h2>
+      <h2 aria-label="模型管理">模型设置</h2>
       {(hasServices || loading || !showsModelSetup) && <button type="button" className="unified-primary" disabled={locked || loading || editor?.owner === owner} onClick={addService}><Plus size={16} aria-hidden="true" />添加服务</button>}
     </header>
-    <nav className="unified-tabs" aria-label="模型管理内容">
+    <div className="model-nav"><nav className="unified-tabs" aria-label="模型管理内容">
       <button type="button" aria-pressed={tab === "services"} disabled={Boolean(editor || removing)} onClick={() => changeTab("services")}>基础配置</button>
-      <button type="button" aria-pressed={tab !== "services"} disabled={Boolean(editor || removing)} onClick={() => { if (tab === "services") changeTab("overview"); }}>模型配置</button>
+      {tab === "services" && <button type="button" disabled={Boolean(editor || removing)} onClick={() => changeTab("overview")}>模型配置</button>}
     </nav>
     <div className="unified-subnav">
-      {tab !== "services" && <nav aria-label="模型配置内容">
+      {tab !== "services" && hasServices && <nav aria-label="模型配置内容">
         <button type="button" aria-pressed={tab === "overview"} onClick={() => changeTab("overview")}>场景默认模型</button>
         <button type="button" aria-pressed={tab === "models"} onClick={() => changeTab("models")}>模型列表</button>
       </nav>}
@@ -286,6 +317,7 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
         });
       }}><SlidersHorizontal size={14} aria-hidden="true" />{advancedMode ? "收起高级" : "高级设置"}</button>
     </div>
+    </div>
     {error ? <div role="alert" className="unified-alert">{error}<button type="button" disabled={locked || loading} onClick={() => void onReload()}>重新读取</button></div> : null}
     {notice ? <p className="unified-notice" role="status">{notice}</p> : null}
     {pendingInspectorAction ? <div className="unified-discard" role="alert"><p>参数有未保存的修改。可继续编辑并保存，或放弃后继续。</p><button type="button" onClick={() => { setPendingInspectorAction(null); document.querySelector<HTMLElement>(".unified-inspector")?.focus(); }}>继续编辑</button><button type="button" disabled={locked} onClick={() => { if (locked) return; const action = pendingInspectorAction; setPendingInspectorAction(null); setInspectorDirty(false); action(); }}>放弃参数修改并继续</button></div> : null}
@@ -296,8 +328,8 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
         try { await onApplied(); } catch { if (active.current === owner) setNotice("服务已删除，请重新读取配置以刷新摘要。"); }
       }
     }); })}>确认删除</button><button type="button" disabled={locked} onClick={() => setRemoval(null)}>取消删除</button></div></section> : null}
-    {editor?.owner === owner ? <UnifiedConnectionEditor key={editor.connection?.id ?? "new"} connection={editor.connection} currentConnection={catalog.connections.find(item => item.id === editor.connection?.id)} connections={catalog.connections} busy={locked} secretWritable={secretWritable} onCancel={() => setEditor(null)} onTest={async body => {
-      await fetchJson("/agent/models/discover?draft_only=true", { method: "POST", body: JSON.stringify(body) });
+    {editor?.owner === owner ? <UnifiedConnectionEditor key={editor.connection?.id ?? "new"} connection={editor.connection} currentConnection={catalog.connections.find(item => item.id === editor.connection?.id)} connections={catalog.connections} busy={locked} secretWritable={secretWritable} onCancel={() => setEditor(null)} onTest={async (body, signal) => {
+      await fetchJson("/agent/models/discover?draft_only=true", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
     }} onSave={async body => {
       const ids = catalog.connections.map(item => item.id);
       const success = await onMutate(editor.connection ? `/agent/model-connections/${encodeURIComponent(editor.connection.id)}` : "/agent/model-connections", editor.connection ? "PATCH" : "POST", body);
@@ -314,10 +346,18 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
     {showsModelSetup && !hasServices && !loading && editor?.owner !== owner ? <section className="unified-onboarding" aria-labelledby="unified-start-title">
       <Server size={28} aria-hidden="true" />
       <h3 id="unified-start-title">连接模型服务，开始使用</h3>
-      <p>准备好服务商提供的 API 地址和密钥，团团会自动获取可选模型。</p>
+      <p>选择服务商，填入密钥，即可获取可用模型。</p>
       <button type="button" className="unified-primary" disabled={locked} onClick={addService}>连接第一个服务<ArrowRight size={16} aria-hidden="true" /></button>
     </section> : null}
-    {tab === "overview" && hasServices ? <section className="unified-defaults" aria-label="当前默认模型">
+    {tab === "overview" && hasServices ? <>
+      <ModelWelcome key={[chat?.id, chat?.revision, source?.revision].join(":")} profile={chat} connection={source}
+        unavailable={chatUnavailable} busy={locked || loading || !ready} fetchJson={fetchJson}
+        onStartChat={onStartChat} onSelect={(trigger, keyboard) => openPicker("chat", trigger, keyboard)} onInspect={() => changeTab("services", () => {
+          if (source && source.scope !== "platform" && !isSubscriptionConnection(source)) setEditor({ owner, connection: source });
+        })} />
+      <div className="model-overview" data-picking={Boolean(pickerPurpose)}>
+      <section className="unified-defaults" aria-label="当前默认模型">
+      <h3>能力设置</h3>
       {purposeOrder.map(purpose => {
         const defaultId = defaults?.[purpose];
         const profile = catalog.profiles.find(item => item.id === defaultId);
@@ -328,27 +368,43 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
         const purposeReady = ready && (purpose !== "vision" || defaults?.vision !== undefined) && (purpose !== "video" || defaults?.video !== undefined);
         const expanded = pickerPurpose === purpose;
         return <div className="unified-default-item" key={purpose}>
-          <div className="unified-default-summary">
+          <div className="unified-default-summary" data-purpose={purpose}>
             <PurposeIcon size={18} aria-hidden="true" />
             <div>
-              <h3>{purposeInfo.title}</h3>
+              <h3>{purpose === "chat" ? "日常对话" : purposeInfo.title}</h3>
               <strong>{!purposeReady ? loading ? "正在读取默认配置…" : "当前服务端暂未提供配置" : profile ? profile.discovery?.display_name || profile.model_name : defaultId ? "原模型已不可用" : "自动选择"}</strong>
-              <small>{purposeInfo.description}</small>
+              {expanded && <small>{purposeInfo.description}</small>}
               {purposeReady && (profile || defaultId) && <small>{profile ? `${connection?.name || "模型服务"}${usable ? " · 后续新任务使用" : " · 当前不可用，请重新选择"}` : "请选择其他模型或设为自动选择"}</small>}
             </div>
             {purposeReady && <button type="button" aria-label={`${defaultId ? "更换" : "选择"}${purposeInfo.actionName}`} aria-expanded={expanded} aria-controls={expanded ? `${pickerId}-${purpose}` : undefined} disabled={locked || loading || editor?.owner === owner} onClick={event => {
               if (expanded) { closePicker(); return; }
-              pickerTrigger.current = event.currentTarget;
-              focusPickerSearch.current = event.detail === 0 || !window.matchMedia?.(narrowModelSettings).matches;
-              restorePickerFocus.current = false;
-              setPickerError("");
-              setPickerPurpose(purpose);
+              openPicker(purpose, event.currentTarget, event.detail === 0);
             }}>{defaultId ? "更换" : "选择"}<ArrowRight size={13} aria-hidden="true" /></button>}
           </div>
-          {expanded && <DefaultModelPicker id={`${pickerId}-${purpose}`} purpose={purpose} currentId={defaults?.[purpose]} catalog={catalog} locked={locked || loading || !purposeReady} error={pickerError} focusSearch={focusPickerSearch.current} onCancel={closePicker} onSave={row => useModel(row, purpose, true)} onConnect={addService} onManage={() => { resetFilters(); setCategory(purpose === "vision" ? "chat" : purpose); setServiceId(null); setAdvancedMode(true); changeTab("models"); }} />}
+          {expanded && <DefaultModelPicker favorites={favorites} recent={recent} onFavorite={id => {
+            const next = favorites.includes(id) ? favorites.filter(value => value !== id) : [...favorites, id];
+            setFavorites(next);
+            writePicks(storageKey + ":favorites", next);
+          }} id={`${pickerId}-${purpose}`} purpose={purpose} currentId={defaults?.[purpose]} catalog={catalog} locked={locked || loading || !purposeReady} error={pickerError} focusSearch={focusPickerSearch.current} onCancel={closePicker} onSave={row => useModel(row, purpose, true)} onConnect={addService} onManage={() => { resetFilters(); setCategory(purpose === "vision" ? "chat" : purpose); setServiceId(null); setAdvancedMode(purpose === "vision"); changeTab("models"); }} />}
         </div>;
       })}
-    </section> : null}
+    </section>
+    <section className="model-sources">
+      <h3>我的服务 <small>{catalog.connections.length} 个</small></h3>
+      {catalog.connections.map(connection => {
+        const count = catalog.profiles.filter(p => p.connection_id === connection.id && p.enabled).length;
+        return <button type="button" key={connection.id} disabled={locked} onClick={() => {
+          resetFilters(); setServiceId(connection.id); changeTab("models");
+        }}>
+          <Server size={18} aria-hidden="true" />
+          <span>{connection.name || connection.model_base_url}<small>{connection.scope === "platform" ? "平台提供 · " : ""}{count} 个已启用模型</small></span>
+          <small>{!connection.enabled ? "已停用" : connectionAvailable(connection) ? "已配置" : "待配置"}</small>
+          <ChevronRight size={15} aria-hidden="true" />
+        </button>;
+      })}
+      <button type="button" onClick={() => changeTab("services")}><SlidersHorizontal size={16} />管理服务</button>
+    </section>
+    </div></> : null}
     {tab === "models" && hasServices && (
       <section className="unified-directory" aria-label="全部模型">
         <div className="unified-directory-heading">
@@ -381,6 +437,26 @@ export function UnifiedModelManager({ catalog, loading, busy, error, secretWrita
         {hasFilters && <div className="unified-filter-summary"><span>{category !== "all" && `${categories.find(item => item.id === category)?.label} · `}{availability !== "all" && `${availability === "enabled" ? "已启用" : "未启用"} · `}{visible.length} 个结果</span><button type="button" className="unified-reset" onClick={resetFilters}>清除筛选</button></div>}
         {discovery.catalogs.filter(item => item.error && (!serviceId || serviceId === item.connection_id)).map(item => <p key={item.connection_id} role="alert" className="unified-alert">{item.connection_name}：{item.error}。可检查服务地址、接口协议，或手动添加模型 ID。<button type="button" disabled={locked || item.busy} onClick={() => void discovery.discover(true, item.connection_id)}>重试此服务</button></p>)}
         {manual ? <form className="unified-manual" aria-label="手动添加模型" onSubmit={event => { event.preventDefault(); addManual(); }}><label>所属服务<select aria-label="所属服务" value={manualService} onChange={event => setManualService(event.target.value)}>{manualConnections.map(item => <option key={item.id} value={item.id}>{item.name || item.model_base_url}</option>)}</select></label><label>模型 ID<input aria-label="模型 ID" value={manualName} maxLength={120} onChange={event => setManualName(event.target.value)} placeholder="保留服务提供的完整 ID" /></label><button type="submit" disabled={locked || !manualName.trim()}>添加模型</button><button type="button" disabled={locked} onClick={() => { setManual(false); setManualName(""); }}>取消添加</button></form> : null}
+        {visible.length > 0 && !advancedMode && <div className="model-quick">
+          <Combobox items={visible} value={quickRow ?? null} disabled={locked} itemToStringLabel={modelOptionName}
+            isItemEqualToValue={(a, b) => modelKey(a) === modelKey(b)} onValueChange={row => setQuickKey(row ? modelKey(row) : "")}>
+            <ComboboxTrigger aria-label="快速启用" className="unified-service-filter">
+              <span className="unified-service-filter-label"><ComboboxValue placeholder="选择模型并指定用途" /></span>
+            </ComboboxTrigger>
+            <ComboboxContent className="unified-service-filter-popup" aria-label="快速启用">
+              <ComboboxInput aria-label="搜索要启用的模型" placeholder="搜索模型或服务商" />
+              <ComboboxEmpty>没有匹配的模型</ComboboxEmpty>
+              <ComboboxList>{(row: Row) => <ComboboxItem key={modelKey(row)} value={row}>{modelOptionName(row)}</ComboboxItem>}</ComboboxList>
+            </ComboboxContent>
+          </Combobox>
+          {quickRow && <div className="unified-actions">
+            {purposeOrder.filter(purpose => defaults?.[purpose] !== undefined && purposeAvailable(quickRow, purpose)).map(purpose =>
+              <button key={purpose} type="button" className="unified-primary" disabled={locked || !ready || !connectionAvailable(quickRow.connection)} onClick={() => useModel(quickRow, purpose)}>
+                用于{purpose === "chat" ? "日常对话" : defaultPurposes[purpose].title}
+              </button>)}
+            {quickRow.connection.scope !== "platform" && <button type="button" disabled={locked} onClick={() => { setAdvancedMode(true); setManagedModelKey(quickKey); }}>查看能力与参数</button>}
+          </div>}
+        </div>}
         {visible.length > 0 && <ul className="unified-model-list" role="list" aria-label="模型目录">
           {visible.map(row => <li key={modelKey(row)}>{modelDisplayName(row)}</li>)}
         </ul>}
@@ -464,7 +540,7 @@ function isSubscriptionConnection(connection: ModelConnection) {
 }
 
 function connectionAvailable(connection: ModelConnection) {
-  return connection.enabled && (isSubscriptionConnection(connection) ? connection.credential_status === "available" : connection.api_key_configured || isOllamaConnection(connection));
+  return connection.enabled && (connection.scope === "platform" || (isSubscriptionConnection(connection) ? connection.credential_status === "available" : connection.api_key_configured || isOllamaConnection(connection)));
 }
 
 function purposeAvailable(row: Row, purpose: DefaultPurpose) {
@@ -473,7 +549,23 @@ function purposeAvailable(row: Row, purpose: DefaultPurpose) {
   return row.profile?.supported_purposes?.includes(purpose) ?? discoveredPurposeAvailable(row, purpose);
 }
 
-function DefaultModelPicker({ id, purpose, currentId, catalog, locked, error, focusSearch, onCancel, onSave, onConnect, onManage }: {
+// 浏览器禁用存储时，收藏与最近选择仍可在本次设置中使用。
+function readPicks(key: string): string[] {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    return Array.isArray(ids) ? ids.filter(id => typeof id === "string") : [];
+  } catch { return []; }
+}
+
+function writePicks(key: string, ids: string[]) {
+  try { localStorage.setItem(key, JSON.stringify(ids)); }
+  catch { /* 不影响后端已保存的用途配置。 */ }
+}
+
+function DefaultModelPicker({ favorites, recent, onFavorite, id, purpose, currentId, catalog, locked, error, focusSearch, onCancel, onSave, onConnect, onManage }: {
+  favorites: string[];
+  recent: string[];
+  onFavorite: (id: string) => void;
   id: string;
   purpose: DefaultPurpose;
   currentId: string | null | undefined;
@@ -487,6 +579,7 @@ function DefaultModelPicker({ id, purpose, currentId, catalog, locked, error, fo
   onManage: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const [group, setGroup] = useState("全部");
   const [limit, setLimit] = useState(pickerPageSize);
   const [selection, setSelection] = useState(currentId ?? null);
   const search = useRef<HTMLInputElement>(null);
@@ -494,7 +587,10 @@ function DefaultModelPicker({ id, purpose, currentId, catalog, locked, error, fo
   const cancel = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (focusSearch) (search.current ?? cancel.current)?.focus();
-    else panel.current?.focus({ preventScroll: true });
+    else {
+      panel.current?.focus({ preventScroll: true });
+      panel.current?.scrollIntoView?.({ block: "nearest" });
+    }
   }, [focusSearch]);
 
   const candidates = useMemo(() => {
@@ -516,9 +612,12 @@ function DefaultModelPicker({ id, purpose, currentId, catalog, locked, error, fo
   }, [catalog.connections, catalog.profiles, currentId, purpose]);
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const results = candidates.filter(row => {
+    if (group === "收藏" && !favorites.includes(row.profile.id)) return false;
+    if (group === "最近使用" && !recent.includes(row.profile.id)) return false;
     const searchable = `${row.name} ${row.entry?.display_name ?? ""} ${row.connection.name || row.connection.model_base_url}`.toLowerCase();
     return terms.every(term => searchable.includes(term));
   });
+  if (group === "最近使用") results.sort((a, b) => recent.indexOf(a.profile.id) - recent.indexOf(b.profile.id));
   const selected = candidates.find(row => row.profile.id === selection);
   const changed = (selection === null || Boolean(selected)) && selection !== (currentId ?? null);
   const canSave = changed && !locked;
@@ -528,21 +627,27 @@ function DefaultModelPicker({ id, purpose, currentId, catalog, locked, error, fo
     if (event.key === "Escape" && !locked) { event.stopPropagation(); onCancel(); }
   }}>
     {candidates.length > 0 && <label className="unified-search"><Search size={15} aria-hidden="true" /><input ref={search} aria-label="搜索可用模型" placeholder="搜索模型名称、ID 或服务" value={query} disabled={locked} onChange={event => { setQuery(event.target.value); setLimit(pickerPageSize); }} /></label>}
+    {candidates.length > 0 && <div className="unified-actions model-groups">{["全部", "收藏", "最近使用"].map(item =>
+      <button key={item} type="button" aria-pressed={group === item} onClick={() => { setGroup(item); setLimit(pickerPageSize); }}>{item}</button>)}</div>}
     <div role="group" aria-label="默认模型选项" className="unified-picker-choices">
       <label className="unified-picker-option">
         <input type="radio" name={id} checked={selection === null} disabled={locked} onChange={() => setSelection(null)} />
-        <span className="unified-picker-label"><strong>自动选择</strong><small>由团团从已启用的可用模型中选择</small></span>
+        <span className="unified-picker-label"><strong>自动选择</strong><small>未指定时由团团选择。调用失败后不会自动换模型。</small></span>
         {!currentId && <small className="unified-type">当前默认</small>}
       </label>
       {results.length > 0 && <div className="unified-picker-options">
-        {results.slice(0, limit).map(row => <label className="unified-picker-option" key={row.profile.id}>
+        {results.slice(0, limit).map(row => <div className="model-choice" key={row.profile.id}><label className="unified-picker-option">
           <input type="radio" name={id} checked={selection === row.profile.id} disabled={locked} onChange={() => setSelection(row.profile.id)} />
           <span className="unified-picker-label"><strong>{row.entry?.display_name || row.name}</strong><small>{row.connection.name || row.connection.model_base_url}{row.entry?.display_name && row.entry.display_name !== row.name ? ` · ${row.name}` : ""}</small></span>
           {currentId === row.profile.id && <small className="unified-type">当前默认</small>}
-        </label>)}
+        </label>
+          <button type="button" aria-pressed={favorites.includes(row.profile.id)} aria-label={"收藏 " + modelOptionName(row)} onClick={() => onFavorite(row.profile.id)}>
+            <Star size={16} fill={favorites.includes(row.profile.id) ? "currentColor" : "none"} />
+          </button>
+        </div>)}
       </div>}
     </div>
-    {candidates.length > 0 && !results.length && <p role="status">没有匹配的模型，试试其他关键词。</p>}
+    {candidates.length > 0 && !results.length && <p role="status">{!query && group !== "全部" ? "暂无" + group + "的模型" : "没有匹配的模型，试试其他关键词。"}</p>}
     {results.length > limit && <button type="button" disabled={locked} onClick={() => setLimit(value => value + pickerPageSize)}>显示更多（共 {results.length} 个）</button>}
     {changed && selected && !results.slice(0, limit).includes(selected) && <p>已选 {selected.entry?.display_name || selected.name} · {selected.connection.name || selected.connection.model_base_url}</p>}
     {!candidates.length && <>
@@ -553,6 +658,7 @@ function DefaultModelPicker({ id, purpose, currentId, catalog, locked, error, fo
     {error && <p role="alert">{error}</p>}
     <div className="unified-actions unified-picker-actions">
       <button ref={cancel} type="button" disabled={locked} onClick={onCancel}>取消</button>
+      {candidates.length > 0 && <button type="button" disabled={locked} onClick={onManage}>管理更多模型</button>}
       {(candidates.length > 0 || currentId) && <button type="button" className="unified-primary" aria-disabled={!canSave} disabled={!changed} onClick={() => { if (canSave) onSave(selected ?? null); }}>{locked && changed ? "保存中…" : selection === null ? "设为自动选择" : "设为默认"}</button>}
     </div>
   </section>;

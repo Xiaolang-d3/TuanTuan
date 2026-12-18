@@ -65,6 +65,8 @@ test("manages services and cross-service model defaults through the real setting
     if (url.hostname === "fonts.googleapis.com") return route.fulfill({ status: 200, contentType: "text/css", body: "" });
     if (path === "/channels/weixin/events") return route.fulfill({ status: 200, contentType: "text/event-stream", body: ": mocked local events\n\n" });
     const send = (json: unknown) => route.fulfill({ json });
+    if (path === "/theme-init.js" && request.method() === "GET") return route.fulfill({ contentType: "application/javascript", body: "" });
+    if (path === "/system/announcement" && request.method() === "GET") return send({ enabled: false, title: "", body: "", level: "info" });
     if (path === "/agent/settings") return send(savedSettings());
     if (path === "/agent/chatgpt-subscription") return send({ show_entry: false, available: false, configured: false, plan_enabled: false, status: "unavailable", accounts: [] });
     if (path === "/agent/model-monitor") return send(monitor());

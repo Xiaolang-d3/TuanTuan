@@ -323,19 +323,6 @@ export type ProfileCapabilityReport = {
   probe_error?: string | null;
 };
 
-export type ModelRetryPolicy = { timeout: number; rate_limit: number; server_error: number };
-export type ModelFallbackPolicy = {
-  enabled: boolean;
-  fallback_profile_ids: string[];
-  context_window_profile_ids: string[];
-  content_policy_profile_ids: string[];
-  retry_policy: ModelRetryPolicy;
-  allowed_fails: number;
-  cooldown_seconds: number;
-  revision: number;
-  backend?: "litellm" | "native";
-};
-
 export type ModelServiceMonitor = {
   connection_id?: string;
   config_revision?: number;

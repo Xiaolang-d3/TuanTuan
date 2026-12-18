@@ -24,6 +24,21 @@ function expectFieldError(label: string) {
 afterEach(cleanup);
 
 describe("UnifiedConnectionEditor", () => {
+  it("cancels preset verification without saving a late response", async () => {
+    const p = props();
+    const onTest = vi.fn((_body: unknown, signal?: AbortSignal) => new Promise<void>(resolve => {
+      signal?.addEventListener("abort", () => resolve());
+    }));
+    render(<UnifiedConnectionEditor {...p} onTest={onTest} />);
+    submit("DeepSeek");
+    fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "fake" } });
+    submit("验证并连接");
+    submit("取消验证");
+    expect(await screen.findByRole("button", { name: "验证并连接" })).toBeEnabled();
+    expect(onTest.mock.calls[0][1]?.aborted).toBe(true);
+    expect(p.onSave).not.toHaveBeenCalled();
+  });
+
   it("tests the draft without saving or revealing the key", async () => {
     const p = props();
     const onTest = vi.fn().mockResolvedValue(undefined);
@@ -31,7 +46,7 @@ describe("UnifiedConnectionEditor", () => {
     fill("https://draft.test/v1", "private-test-key");
     submit("测试连接");
     expect(await screen.findByRole("status")).toHaveTextContent("尚未保存配置，也未测试生成能力或额度");
-    expect(onTest).toHaveBeenCalledExactlyOnceWith({ model_base_url: "https://draft.test/v1", model_protocol: "auto", api_key: "private-test-key" });
+    expect(onTest).toHaveBeenCalledExactlyOnceWith({ model_base_url: "https://draft.test/v1", model_protocol: "auto", api_key: "private-test-key" }, expect.any(AbortSignal));
     expect(p.onSave).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "显示 API Key" })).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://other.test/v1" } });

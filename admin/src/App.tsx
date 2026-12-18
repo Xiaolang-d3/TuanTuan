@@ -12,7 +12,7 @@ type PageKey = "overview" | "models" | "users" | "usage" | "settings" | "system"
 
 const NAV_ITEMS: { key: PageKey; label: string; description: string; icon: IconName }[] = [
   { key: "overview", label: "总览", description: "核心指标、默认模型健康与运行状态", icon: "overview" },
-  { key: "models", label: "模型与供应商", description: "配置平台供应商、模型能力、定价与备用路由", icon: "models" },
+  { key: "models", label: "模型与供应商", description: "配置平台供应商、模型能力与定价", icon: "models" },
   { key: "users", label: "用户与会话", description: "账号状态、角色权限、在线会话与登录锁管理", icon: "users" },
   { key: "usage", label: "用量与费用", description: "90 天及自定义区间调用趋势、成本统计与导出", icon: "usage" },
   { key: "settings", label: "平台策略", description: "开放注册、调用配额、全站公告与错误率告警", icon: "settings" },

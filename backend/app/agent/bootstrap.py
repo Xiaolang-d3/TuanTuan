@@ -249,23 +249,10 @@ def _uses_platform_model(connection: dict[str, Any]) -> bool:
     )
 
 
-def _routing_revision() -> tuple[int, int] | int:
-    from ..models.factory import model_backend
-    from ..platform_models import get_platform_fallback_policy
-    from .model_routing import get_fallback_policy
-
-    if model_backend() != "litellm":
-        return -1
-    try:
-        return (int(get_fallback_policy()["revision"]), int(get_platform_fallback_policy()["revision"]))
-    except Exception:
-        return 0
-
-
 def _runtime_cache_key(connection: dict[str, Any]) -> tuple[Any, ...]:
     from ..models.factory import model_backend
 
-    backend, routing_revision = ("chatgpt_subscription", -1) if is_chatgpt_subscription(connection) else (model_backend(), _routing_revision())
+    backend = "chatgpt_subscription" if is_chatgpt_subscription(connection) else model_backend()
     return (
         current_user_id(), connection.get("profile_id"), connection.get("profile_revision"),
         connection.get("connection_id"), connection.get("connection_revision"),
@@ -276,7 +263,7 @@ def _runtime_cache_key(connection: dict[str, Any]) -> tuple[Any, ...]:
                value.get("connection_id"), value.get("connection_revision"), value.get("credential_fingerprint"), value.get("selection_reason"), value.get("vision_status"))
               for stage, value in sorted(connection.get("stage_connections", {}).items())),
         connection.get("image_intent"), repr(connection.get("image_selection")),
-        backend, routing_revision, _extension_revision(),
+        backend, _extension_revision(),
     )
 
 
@@ -342,7 +329,7 @@ def _capabilities_payload(
         "tool_specs": [spec.model_dump(mode="json") for spec in tools.specs()],
         "runtime": {
             "max_tool_rounds": settings.model_max_tool_rounds,
-            "model_retry_attempts": settings.model_retry_attempts,
+            "model_retry_attempts": 0,
             "tool_retry_attempts": settings.tool_retry_attempts,
             "tool_timeout_seconds": settings.tool_execution_timeout_seconds,
         },
@@ -389,7 +376,6 @@ def _build_connection_provider(connection: dict[str, Any], timeout_seconds: floa
         price_per_million_input=connection.get("price_per_million_input"),
         price_per_million_output=connection.get("price_per_million_output"),
     )
-    provider = _with_fallbacks(provider, connection, timeout_seconds)
     return configure_model_provider(provider, connection.get("parameters", {}), connection.get("reasoning_effort"))
 
 
@@ -427,7 +413,7 @@ def _build_components(model_connection: dict[str, Any]) -> tuple[AgentRuntime, d
         platform_name="manual",
         max_tool_rounds=settings.model_max_tool_rounds,
         tool_timeout_seconds=settings.tool_execution_timeout_seconds,
-        max_model_retries=settings.model_retry_attempts,
+        max_model_retries=0,
         max_tool_retries=settings.tool_retry_attempts,
         run_store=AgentRunStore(),
     ))
@@ -440,34 +426,6 @@ def _build_components(model_connection: dict[str, Any]) -> tuple[AgentRuntime, d
         configured=True,
     )
     return runtime, capabilities
-
-
-def _with_fallbacks(model: Any, model_connection: dict[str, Any], timeout_seconds: float) -> Any:
-    """Route through litellm.Router when the user configured fallback models."""
-    from ..models.factory import model_backend
-    from ..platform_models import get_platform_fallback_policy, is_platform_id
-    from .model_routing import get_fallback_policy, policy_has_fallbacks
-
-    # An image input is bound to its selected vision profile for the whole turn.
-    if model_connection.get("vision_status") == "supported" or model_backend() != "litellm" or not model_connection.get("profile_id"):
-        return model
-    policy = get_fallback_policy()
-    if not policy_has_fallbacks(policy) and is_platform_id(model_connection.get("profile_id")):
-        policy = get_platform_fallback_policy()
-    if not policy_has_fallbacks(policy):
-        return model
-    from ..models.litellm_router import build_routed_provider
-
-    def load_commercial_profile(profile_id):
-        connection = get_profile_connection(profile_id)
-        if is_chatgpt_subscription(connection):
-            raise ValueError("ChatGPT 订阅不能用作备用模型")
-        return connection
-
-    return build_routed_provider(
-        model, model_connection, policy, timeout_seconds=timeout_seconds,
-        load_profile=load_commercial_profile,
-    )
 
 
 def _cached_components(model_connection: dict[str, Any]) -> tuple[AgentRuntime, dict[str, Any]]:

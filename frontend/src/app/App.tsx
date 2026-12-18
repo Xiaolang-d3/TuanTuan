@@ -1166,7 +1166,7 @@ export function App({
               ) : null}
               {appRoute.page === "memory" ? <MemorySettingsPage fetchJson={fetchJson} /> : null}
               {appRoute.page === "model" ? (
-                <ModelSettingsRoute preferences={agentPreferences} fetchJson={fetchJson} userEmail={userEmail} purpose={appRoute.purpose} errorMessage={errorMessage} />
+                <ModelSettingsRoute preferences={agentPreferences} fetchJson={fetchJson} userEmail={userEmail} purpose={appRoute.purpose} errorMessage={errorMessage} onStartChat={() => void createNewConversation()} />
               ) : null}
               {appRoute.page === "agent" ? <>
                 {modelSettingsReady ? <AgentKernelSettings

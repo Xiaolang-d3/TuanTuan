@@ -84,25 +84,6 @@ CapabilityName = Literal["vision", "tools", "reasoning", "structured_output", "p
 CapabilityValue = Literal["supported", "unsupported"]
 
 
-class RetryPolicyIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    timeout: int = Field(default=0, ge=0, le=3)
-    rate_limit: int = Field(default=0, ge=0, le=3)
-    server_error: int = Field(default=0, ge=0, le=3)
-
-
-class FallbackPolicyIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    expected_revision: int | None = Field(default=None, ge=0)
-    enabled: bool | None = None
-    fallback_profile_ids: list[str] | None = Field(default=None, max_length=5)
-    context_window_profile_ids: list[str] | None = Field(default=None, max_length=2)
-    content_policy_profile_ids: list[str] | None = Field(default=None, max_length=2)
-    retry_policy: RetryPolicyIn | None = None
-    allowed_fails: int | None = Field(default=None, ge=1, le=20)
-    cooldown_seconds: int | None = Field(default=None, ge=0, le=3600)
-
-
 class CapabilityOverridesIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     # null clears a manual override so live probes / LiteLLM data apply again.

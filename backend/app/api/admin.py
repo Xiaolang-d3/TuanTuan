@@ -16,7 +16,6 @@ from .. import platform_models, platform_ops
 from ..agent import model_catalog
 from ..agent.model_capabilities import infer_vision
 from ..agent.model_purposes import save_purpose_default
-from ..agent.model_routing import get_fallback_policy, save_fallback_policy
 from ..agent.settings import AgentSettingsConflict
 from ..auth import (
     QQ_ACCOUNT_SUFFIX,
@@ -41,7 +40,7 @@ from ..secret_store import SecretStoreUnavailable
 from ..version import APP_VERSION
 from ..web_session import request_authorization
 from ..workspace import auth_db_path
-from .model_contracts import ConnectionCreateIn, ConnectionUpdateIn, DefaultProfileIn, FallbackPolicyIn, ProfileCreateIn, ProfileUpdateIn
+from .model_contracts import ConnectionCreateIn, ConnectionUpdateIn, DefaultProfileIn, ProfileCreateIn, ProfileUpdateIn
 
 
 def require_admin(request: Request) -> dict[str, Any]:
@@ -728,33 +727,6 @@ def export_audit_logs(action: str = "", q: str = "", start: str = "", end: str =
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="tuantuan-audit-logs.csv"'},
     )
-
-
-@router.get("/model/fallbacks")
-def platform_fallbacks_get() -> dict[str, Any]:
-    return get_fallback_policy(platform_models.ensure_platform_db())
-
-
-@router.put("/model/fallbacks")
-def platform_fallbacks_put(
-    payload: FallbackPolicyIn,
-    actor: dict[str, Any] = Depends(require_admin),
-) -> dict[str, Any]:
-    path = platform_models.ensure_platform_db()
-    try:
-        policy = save_fallback_policy(payload.model_dump(exclude_unset=True), path)
-    except AgentSettingsConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    _record_audit(
-        actor,
-        "model.fallbacks.update",
-        "platform",
-        "fallbacks",
-        f"备用路由={'启用' if policy['enabled'] else '关闭'}（通用 {len(policy['fallback_profile_ids'])} 个）",
-    )
-    return policy
 
 
 class PlatformPolicyIn(BaseModel):
