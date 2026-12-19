@@ -317,7 +317,9 @@ describe("VideoWorkspace", () => {
     fireEvent.click(await screen.findByRole("button", { name: /查看 雨夜霓虹街道慢推镜头/ }));
     const dialog = screen.getByRole("dialog", { name: "视频详情" });
     expect(within(dialog).getByLabelText("音频波形时间轴")).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button", { name: "下一帧 (.)" }));
+    const nextFrame = within(dialog).getByRole("button", { name: "下一帧" });
+    expect(nextFrame).toHaveAttribute("aria-keyshortcuts", ".");
+    fireEvent.click(nextFrame);
     expect(within(dialog).getByText("00:00.0 / 00:05.0")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "关闭详情" }));
 
@@ -369,10 +371,13 @@ describe("VideoWorkspace", () => {
     expect(resolution).toHaveValue("768p");
     expect(within(resolution).getAllByRole("option").map(item => item.textContent)).toEqual(["768p", "4k"]);
     fireEvent.change(resolution, { target: { value: "4k" } });
+    const durations = screen.getByRole("group", { name: "移动端视频时长" });
+    fireEvent.click(within(durations).getByRole("button", { name: "12s" }));
+    expect(within(durations).getByRole("button", { name: "12s" })).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(screen.getByRole("button", { name: "完成" }));
     fireEvent.click(generate);
     await waitFor(() => expect(api.generate).toHaveBeenCalledWith(expect.objectContaining({
-      profile_id: "p-veo", duration_sec: 6, resolution: "4k", aspect_ratio: "9:16", with_audio: false,
+      profile_id: "p-veo", duration_sec: 12, resolution: "4k", aspect_ratio: "9:16", with_audio: false,
       motion_level: "normal", mode: "text_to_video", prompt: makeTasks()[2].prompt,
     })));
   });
@@ -392,6 +397,7 @@ describe("VideoWorkspace", () => {
     expect(screen.getByRole("tab", { name: "文生视频" })).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(screen.getByRole("button", { name: "复用重试" }));
     expect(screen.getByRole("button", { name: "选择首帧" })).toBeInTheDocument();
+    expect(screen.getByLabelText("视频画面描述")).toHaveAttribute("placeholder", "描述图片如何动起来，也可以直接粘贴截图…");
     expect(screen.getByRole("button", { name: "生成视频" })).toBeDisabled();
     expect(estimateGenerationCostUsd({ ...model, usdPerSec720p: 0.2 }, 3, "480p", false)).toBeNull();
   });

@@ -145,7 +145,10 @@
 .answer-context button.ctx-primary { width: 100%; margin-top: 10px; min-height: 40px; background: var(--color-brand); color: var(--color-on-brand); }
 .answer-context button.ctx-primary:enabled:hover { background: var(--color-brand-strong); }
 .answer-context > footer { flex: none; justify-content: space-between; min-height: 44px; padding: 4px 12px 4px 16px; border-top: 1px solid var(--color-border); }
-@media (pointer: coarse), (max-width: 480px) {
+@media (pointer: coarse), (max-width: 820px) {
+  .answer-context { overflow-y: auto; overscroll-behavior: contain; }
+  .answer-context > header button { min-width: var(--touch-target, 44px); }
+  .answer-context [data-slot="tabs"] { min-height: 132px; }
   .answer-context button:not(:disabled), .answer-context summary, .ctx-settings label, .answer-context .context-source-search input { min-height: 44px; }
   .ctx-review textarea, .answer-context .context-source-search input { font-size: 16px; }
   .ctx-turn { grid-template-columns: 1fr; }

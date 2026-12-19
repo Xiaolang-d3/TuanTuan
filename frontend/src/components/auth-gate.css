@@ -1825,7 +1825,15 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
   .auth-fields { gap: 10px; }
   .auth-field { gap: 4px; }
   .auth-mode-buttons { --auth-segment-pad: 3px; }
-  .auth-mode-buttons button { min-height: 42px; font-size: 14.5px; }
+  .auth-mode-buttons button { min-height: var(--touch-target, 44px); font-size: 14.5px; }
+  .auth-clear-input, .auth-show-password {
+    right: 1px;
+    width: var(--touch-target, 44px);
+    height: var(--touch-target, 44px);
+  }
+  .auth-email-suggestions [role="option"], .auth-remember, .auth-forgot-link, .auth-password-help summary {
+    min-height: var(--touch-target, 44px);
+  }
   .auth-card input:not([type="checkbox"]) { font-size: 16px; }
   .auth-qq-options { gap: 9px; margin-block-start: 2px; }
   .auth-login-options { gap: 36px; }
@@ -1894,11 +1902,11 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
     border-radius: 20px;
   }
   .auth-captcha-close {
-    width: 40px;
-    height: 40px;
+    width: var(--touch-target, 44px);
+    height: var(--touch-target, 44px);
   }
   .auth-captcha-refresh-link {
-    min-height: 36px;
+    min-height: var(--touch-target, 44px);
     padding-block: 4px;
   }
   .auth-captcha-actions {

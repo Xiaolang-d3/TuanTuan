@@ -103,6 +103,19 @@ test("legacy model settings trap and restore focus and stay open until saving co
     await expect(close).toBeFocused();
     await expect(dialog).toBeInViewport({ ratio: 1 });
     await page.screenshot({ path: testInfo.outputPath("shared-model-settings-dialog-mobile.png") });
+    await page.setViewportSize({ width: 320, height: 480 });
+    await expect(address).toHaveCSS("font-size", "16px");
+    for (const control of [address, close, cancel, dialog.getByRole("button", { name: /^(查看|隐藏) API Key$/ })]) {
+      const bounds = (await control.boundingBox())!;
+      expect(bounds.width).toBeGreaterThanOrEqual(44);
+      expect(bounds.height).toBeGreaterThanOrEqual(44);
+    }
+    await dialog.getByText(/^高级选项：接口协议/).click();
+    const protocol = dialog.getByRole("combobox", { name: "接口协议" });
+    await protocol.focus();
+    await expect(protocol).toBeInViewport({ ratio: 1 });
+    expect(await dialog.locator(".model-dialog-body").evaluate(body => body.scrollWidth <= body.clientWidth)).toBe(true);
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.mouse.click(2, 2);
     await expect(dialog).toBeVisible();
     await page.keyboard.press("Escape");

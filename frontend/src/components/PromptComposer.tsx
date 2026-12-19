@@ -19,6 +19,7 @@ import { CHAT_ATTACHMENT_ACCEPT } from "../features/chat/attachment-formats";
 import { useExtensionPreview } from "../features/extensions/ExtensionPreviewContext";
 import { ComposerSlashMenu, SLASH_FORMAT_COMMANDS, filterSlashCommands, matchSlashQuery, type SlashCommand } from "./chat-workspace/ComposerSlashMenu";
 import type { WebSearchOptions } from "../features/chat/types";
+import { useCoarsePointer } from "../hooks/useKeyboardHints";
 import { Feedback } from "./ui/Feedback";
 import "./PromptComposer.css";
 
@@ -150,6 +151,7 @@ export function PromptComposer({
   const internalFileInputRef = useRef<HTMLInputElement>(null);
   const resolvedInputRef = inputRef ?? internalInputRef;
   const resolvedFileInputRef = fileInputRef ?? internalFileInputRef;
+  const coarsePointer = useCoarsePointer();
   const generatedHintId = useId();
   const resolvedHintId = hintId ?? generatedHintId;
   const preview = useExtensionPreview();
@@ -354,7 +356,7 @@ export function PromptComposer({
       || event.ctrlKey
       || event.metaKey
       || event.altKey
-      || window.matchMedia?.("(pointer: coarse)").matches
+      || coarsePointer
     ) {
       return;
     }
@@ -578,7 +580,7 @@ export function PromptComposer({
         </form>
       </div>
       <span id={resolvedHintId} className="sr-only">
-        Enter 发送 · Shift + Enter 换行
+        {coarsePointer ? "回车换行，点击发送按钮发送" : "Enter 发送 · Shift + Enter 换行"}
       </span>
       {value.length >= COMPOSER_CHAR_COUNT_THRESHOLD ? (
         <div className="composer-input-hint is-active">

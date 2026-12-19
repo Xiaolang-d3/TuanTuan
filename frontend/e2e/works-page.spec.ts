@@ -52,10 +52,7 @@ function solidPng(width: number, height: number, rgb: [number, number, number]):
   ]);
 }
 
-test("works gallery timeline, context menu, lightbox compare/fullscreen, batch trash, and mobile layout", async ({ page }) => {
-  const output = resolve("..", "tmp", "works-e2e");
-  await mkdir(output, { recursive: true });
-
+test.beforeEach(async ({ page }) => {
   const now = new Date().toISOString();
   const earlierThisWeek = new Date(Date.now() - 2 * 86_400_000).toISOString();
   const pngA = solidPng(96, 128, [64, 92, 168]);
@@ -261,6 +258,36 @@ test("works gallery timeline, context menu, lightbox compare/fullscreen, batch t
     return route.fulfill({ status: 404, json: { detail: `Unhandled fixture path: ${path}` } });
   });
 
+});
+
+test.describe("touch works controls", () => {
+  test.use({ hasTouch: true });
+
+  for (const width of [375, 960]) {
+    test(`select and preview works at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 812 });
+      await page.goto(`${origin}/#/works`);
+      const section = page.getByRole("region", { name: "我的作品" });
+      const select = section.getByRole("button", { name: "选择 秋日建筑主视觉" });
+      await expect(select).toHaveCSS("min-height", "44px");
+      await select.tap();
+      const dock = section.getByRole("region", { name: "批量操作" });
+      await expect(dock).toContainText("已选 1 项");
+      await expect(dock).toBeInViewport({ ratio: 1 });
+      await dock.getByRole("button", { name: "取消", exact: true }).tap();
+      await section.getByRole("button", { name: "打开 秋日建筑主视觉" }).tap();
+      const dialog = page.getByRole("dialog", { name: "作品详情" });
+      await expect(dialog).toBeVisible();
+      expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      await dialog.getByRole("button", { name: "下一件作品" }).tap();
+      await expect(dialog.getByRole("heading", { name: "森林材质研究.png" })).toBeVisible();
+    });
+  }
+});
+
+test("works gallery timeline, context menu, lightbox compare/fullscreen, batch trash, and mobile layout", async ({ page }) => {
+  const output = resolve("..", "tmp", "works-e2e");
+  await mkdir(output, { recursive: true });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`${origin}/#/works`);
 

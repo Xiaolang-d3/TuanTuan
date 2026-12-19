@@ -25,6 +25,7 @@ import {
   Upload,
   X
 } from "lucide-react";
+import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { Feedback } from "../../components/ui/Feedback";
 import { useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type {
@@ -1080,18 +1081,20 @@ export function MyFilesView(props: MyFilesViewProps) {
                         <thead>
                           <tr>
                             <th className="fl-check">
-                              <input
-                                type="checkbox"
-                                aria-label="选择当前全部文件"
-                                checked={items.every((source) => selectedIds.has(source.id))}
-                                onChange={(event) =>
-                                  setSelected((current) =>
-                                    event.target.checked
-                                      ? [...new Set([...current, ...items.map((source) => source.id)])]
-                                      : current.filter((id) => !items.some((source) => source.id === id))
-                                  )
-                                }
-                              />
+                              <label>
+                                <input
+                                  type="checkbox"
+                                  aria-label="选择当前全部文件"
+                                  checked={items.every((source) => selectedIds.has(source.id))}
+                                  onChange={(event) =>
+                                    setSelected((current) =>
+                                      event.target.checked
+                                        ? [...new Set([...current, ...items.map((source) => source.id)])]
+                                        : current.filter((id) => !items.some((source) => source.id === id))
+                                    )
+                                  }
+                                />
+                              </label>
                             </th>
                             <th>名称</th>
                             <th className="fl-size">大小</th>
@@ -1131,12 +1134,14 @@ export function MyFilesView(props: MyFilesViewProps) {
                                 onClick={(event) => event.stopPropagation()}
                                 onDoubleClick={(event) => event.stopPropagation()}
                               >
-                                <input
-                                  type="checkbox"
-                                  aria-label={`选择 ${source.title}`}
-                                  checked={selectedIds.has(source.id)}
-                                  onChange={() => select(source.id, true)}
-                                />
+                                <label>
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`选择 ${source.title}`}
+                                    checked={selectedIds.has(source.id)}
+                                    onChange={() => select(source.id, true)}
+                                  />
+                                </label>
                               </td>
                               <td>
                                 <div className="fl-filename">
@@ -1193,18 +1198,20 @@ export function MyFilesView(props: MyFilesViewProps) {
                                     <RotateCcw size={17} />
                                   </button>
                                 ) : (
-                                  <div className="fl-menu-wrap">
-                                    <button
-                                      type="button"
-                                      className="fl-icon-button"
-                                      aria-label={`操作 ${source.title}`}
-                                      aria-expanded={menu === source.id}
-                                      onClick={() => setMenu(menu === source.id ? null : source.id)}
-                                    >
+                                  <Popover.Root
+                                    open={menu === source.id}
+                                    onOpenChange={(open) => setMenu(open ? source.id : null)}
+                                  >
+                                    <Popover.Trigger type="button" className="fl-icon-button" aria-label={`操作 ${source.title}`}>
                                       <MoreHorizontal size={20} />
-                                    </button>
+                                    </Popover.Trigger>
                                     {menu === source.id && (
-                                      <div className="fl-menu">
+                                      <PopoverContent
+                                        container={libraryRef}
+                                        align="end"
+                                        className="fl-menu fl-row-menu"
+                                        aria-label={`操作 ${source.title}`}
+                                      >
                                         {[
                                           "快速预览",
                                           "完整打开",
@@ -1240,9 +1247,9 @@ export function MyFilesView(props: MyFilesViewProps) {
                                             {label}
                                           </button>
                                         ))}
-                                      </div>
+                                      </PopoverContent>
                                     )}
-                                  </div>
+                                  </Popover.Root>
                                 )}
                               </td>
                             </tr>

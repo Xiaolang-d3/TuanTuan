@@ -10,7 +10,7 @@ afterEach(() => {
 
 it("换行后继续打字保留动画进度，删除换行时从当前高度收起", () => {
   vi.useFakeTimers();
-  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: true }));
   const composer = (value: string) => <PromptComposer value={value} onChange={vi.fn()} onSubmit={vi.fn()}
     ariaLabel="提问" placeholder="提问" submit={{ mode: "send", label: "发送" }} />;
   const view = render(composer("a"));
@@ -36,7 +36,7 @@ it("换行后继续打字保留动画进度，删除换行时从当前高度收�
 
 it("默认保持紧凑单行高度，输入增多时自动增高并在达到上限后内部滚动", () => {
   vi.useFakeTimers();
-  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: false }));
   const composer = (value: string) => <PromptComposer value={value} onChange={vi.fn()} onSubmit={vi.fn()}
     ariaLabel="提问" placeholder="提问" submit={{ mode: "send", label: "发送" }} />;
   const view = render(composer(""));

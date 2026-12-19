@@ -75,6 +75,35 @@ export const AppSidebar = memo(function AppSidebar({
     current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [highlighted, weixinActive]);
 
+  // 软键盘会缩小可视视口，但固定定位仍相对布局视口。缩放页面时保留浏览器原生行为。
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const root = document.documentElement;
+    const clearKeyboard = () => {
+      root.removeAttribute("data-keyboard-open");
+      root.style.removeProperty("--keyboard-top");
+      root.style.removeProperty("--keyboard-viewport");
+    };
+    const syncKeyboard = () => {
+      if (viewport.scale !== 1 || window.innerHeight - viewport.height < 100) {
+        clearKeyboard();
+        return;
+      }
+      root.setAttribute("data-keyboard-open", "");
+      root.style.setProperty("--keyboard-top", `${viewport.offsetTop}px`);
+      root.style.setProperty("--keyboard-viewport", `${viewport.height}px`);
+    };
+    syncKeyboard();
+    viewport.addEventListener("resize", syncKeyboard);
+    viewport.addEventListener("scroll", syncKeyboard);
+    return () => {
+      viewport.removeEventListener("resize", syncKeyboard);
+      viewport.removeEventListener("scroll", syncKeyboard);
+      clearKeyboard();
+    };
+  }, []);
+
   const rail = useRef<HTMLElement>(null);
   const dragOffset = useRef(0);
   const [width, setWidth] = useState(176);

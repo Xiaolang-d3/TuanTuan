@@ -127,14 +127,14 @@ describe("home composer single-row toolbar", () => {
     expect(narrow).toMatch(/\.creation-entry-actions\s*\{[^}]*flex: none/);
   });
 
-  it("uses compact, non-overlapping utility targets only on narrow phones", () => {
-    const compact = styles.slice(styles.indexOf("/* V2.15: narrow phones"));
+  it("keeps full utility targets even on narrow phones", () => {
+    const compact = styles.slice(styles.indexOf("@media (max-width: 430px)"));
     expect(compact).toContain("@media (max-width: 430px)");
     expect(compact).toContain(".creation-entry-tools .creation-file-button");
     expect(compact).toContain(".creation-entry-actions .creation-voice-button");
-    expect(compact).toContain("width: 40px;");
-    expect(compact).toContain("min-width: 40px;");
-    expect(compact).toContain("min-height: 44px;");
+    expect(compact).toContain("width: var(--touch-target, 44px);");
+    expect(compact).toContain("min-width: var(--touch-target, 44px);");
+    expect(compact).toContain("min-height: var(--touch-target, 44px);");
     expect(compact).not.toContain(".creation-submit");
     expect(compact).toContain("max-width: 164px;");
   });

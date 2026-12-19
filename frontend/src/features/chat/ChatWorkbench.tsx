@@ -1,4 +1,5 @@
 import { PageMemory, usePageState } from "../../app/pageMemory";
+import { useKeyboardHints } from "../../hooks/useKeyboardHints";
 import { useContext, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChangeReview } from "./ChangeReview";
 import { compareBlocks, mergeChanges, type Change } from "./editChanges";
@@ -39,6 +40,7 @@ const widthKey = "tuantuan:workbench-width";
 
 /** 在当前对话旁打开独立副本，窄屏与全屏模式下将焦点限制在可见区域。 */
 export function ChatWorkbench({ onCommands, item, items, onDismiss, scope, visible, services, onOpen, onClose, insert }: DeskProps) {
+  const keyboardHints = useKeyboardHints();
   const [order, setOrder] = usePageState<string[]>("desk.order." + scope, []);
   const [pinned, setPinned] = usePageState<string[]>("desk.pinned." + scope, []);
   const rank = (id: string) => order.includes(id) ? order.indexOf(id) : order.length;
@@ -154,7 +156,7 @@ export function ChatWorkbench({ onCommands, item, items, onDismiss, scope, visib
           })}
         </TabsList>
       </Tabs>
-      {overlay && onCommands && <button type="button" title="全局搜索 · Ctrl / ⌘ K" aria-label="全局搜索" onClick={onCommands}><Search aria-hidden="true" /></button>}
+      {overlay && onCommands && <button type="button" title={keyboardHints ? "全局搜索 · Ctrl / ⌘ K" : "全局搜索"} aria-label="全局搜索" onClick={onCommands}><Search aria-hidden="true" /></button>}
       <button type="button" aria-label="打开内容" title="打开笔记或回答" aria-expanded={list} onClick={() => setList(!list)}><Plus /></button>
       {!compact && <button type="button" aria-label={full ? "恢复分屏" : "全屏工作台"} title={full ? "恢复分屏" : "全屏工作台"} onClick={() => setFull(!full)}>
         {full ? <Minimize2 /> : <Maximize2 />}</button>}

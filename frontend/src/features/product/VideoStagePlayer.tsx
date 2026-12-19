@@ -276,7 +276,9 @@ export function VideoStagePlayer({
       ref={stageRef}
       className="video-stage"
       tabIndex={0}
-      aria-label="视频播放舞台，空格键播放或暂停，逗号和句号逐帧微调"
+      role="group"
+      aria-label="视频播放舞台"
+      aria-keyshortcuts="Space ArrowLeft ArrowRight"
       onKeyDown={handleKeyDown}
     >
       <div className="video-stage-viewport" data-aspect={task.aspectRatio}>
@@ -349,7 +351,8 @@ export function VideoStagePlayer({
         <button
           type="button"
           className="video-stage-btn"
-          aria-label="上一帧 (,)"
+          aria-label="上一帧"
+          aria-keyshortcuts=","
           title="上一帧 (,)"
           onClick={() => stepFrame(-1)}
         >
@@ -368,7 +371,8 @@ export function VideoStagePlayer({
         <button
           type="button"
           className="video-stage-btn"
-          aria-label="下一帧 (.)"
+          aria-label="下一帧"
+          aria-keyshortcuts="."
           title="下一帧 (.)"
           onClick={() => stepFrame(1)}
         >
@@ -436,6 +440,7 @@ export function VideoStagePlayer({
           className="video-stage-btn"
           disabled={!task.withAudio}
           aria-label={!task.withAudio ? "该视频为无声视频" : muted ? "取消静音" : "静音"}
+          aria-keyshortcuts={task.withAudio ? "M" : undefined}
           title={!task.withAudio ? "该视频为无声视频" : muted ? "取消静音 (M)" : "静音 (M)"}
           onClick={() => setMuted(prev => !prev)}
         >

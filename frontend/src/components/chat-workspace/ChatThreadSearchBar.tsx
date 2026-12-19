@@ -5,6 +5,7 @@ import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { ChatMessage } from "../../features/chat/types";
 import type { useConversationScroll } from "../../features/chat/useConversationScroll";
+import { useKeyboardHints } from "../../hooks/useKeyboardHints";
 import "./ChatThreadSearchBar.css";
 
 const CANDIDATE_SELECTOR = ".message-content :is(p, h1, h2, h3, h4, h5, h6, li, tr, pre, .message-dialog)";
@@ -59,6 +60,7 @@ export function ChatThreadSearchBar({
   reveal?: ReturnType<typeof useConversationScroll>["reveal"];
   onClose: () => void;
 }) {
+  const keyboardHints = useKeyboardHints();
   const inputRef = useRef<HTMLInputElement>(null);
   const activeElementRef = useRef<HTMLElement | null>(null);
   const [query, setQuery] = useState("");
@@ -187,13 +189,13 @@ export function ChatThreadSearchBar({
           {loadingAll ? "加载中…" : `加载全部 (+${hiddenCount})`}
         </button>
       ) : null}
-      <button type="button" aria-label="上一处" title="上一处 (Shift+Enter)" disabled={!matches.length} onClick={() => step(-1)}>
+      <button type="button" aria-label="上一处" title={keyboardHints ? "上一处 (Shift+Enter)" : undefined} disabled={!matches.length} onClick={() => step(-1)}>
         <ChevronUp size={15} aria-hidden="true" />
       </button>
-      <button type="button" aria-label="下一处" title="下一处 (Enter)" disabled={!matches.length} onClick={() => step(1)}>
+      <button type="button" aria-label="下一处" title={keyboardHints ? "下一处 (Enter)" : undefined} disabled={!matches.length} onClick={() => step(1)}>
         <ChevronDown size={15} aria-hidden="true" />
       </button>
-      <button type="button" aria-label="关闭查找" title="关闭 (Esc)" onClick={onClose}>
+      <button type="button" aria-label="关闭查找" title={keyboardHints ? "关闭 (Esc)" : undefined} onClick={onClose}>
         <X size={15} aria-hidden="true" />
       </button>
     </div>

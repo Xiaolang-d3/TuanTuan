@@ -328,6 +328,10 @@
   font-size: 11px;
 }
 
+@media (max-width: 820px), (pointer: coarse) {
+  .composer-slash-hint { display: none; }
+}
+
 /* Home-page attachment strip & dark theme support */
 .creation-entry .composer-attachments {
   gap: 10px;

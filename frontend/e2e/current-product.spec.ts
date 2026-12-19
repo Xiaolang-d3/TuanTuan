@@ -208,6 +208,8 @@ test("skills center lists one image skill on mobile and Works still opens the im
   await expect(page.getByRole("article", { name: "生图与改图" }).getByRole("button", { name: "在新对话中选择" })).toBeEnabled();
   await page.screenshot({ path: testInfo.outputPath("skills-center-mobile.png"), animations: "disabled" });
   await mobileNav.getByRole("link", { name: "我的作品" }).click();
+  await expect(page.locator(".works-search-box input")).toBeVisible();
+  await expect(page.locator(".works-kbd")).toBeHidden();
   await page.getByRole("button", { name: "去图片创作" }).click();
   await expect(page).toHaveURL(/#\/images$/);
   await expect(page.getByRole("textbox", { name: "画面描述" })).toHaveValue("尚未提交的图片草稿");
@@ -513,6 +515,188 @@ test("conversation history groups projects and creates a project conversation", 
   await expect(dialog).toHaveCount(0);
 });
 
+test("mobile chat keeps long messages, editor controls and history within reach", async ({ page }) => {
+  const text = "abcdef0123456789".repeat(16);
+  await page.route("**/chat/messages?*", route => route.fulfill({ json: [
+    { id: 1, role: "user", content: text, created_at: conversation.updated_at },
+    { id: 2, role: "assistant", content: `回复 ${text}`, created_at: conversation.updated_at }
+  ] }));
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/#/chat/1");
+  const thread = page.getByRole("log");
+  await expect(thread.getByText(`回复 ${text}`)).toBeVisible();
+  expect(await thread.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  const header = page.locator(".chat-session-header");
+  await expect(header.getByRole("button", { name: "任务中心" })).toBeInViewport({ ratio: 1 });
+  await page.getByRole("textbox", { name: "输入消息" }).fill(text);
+  const expand = page.getByRole("button", { name: "展开编辑器" });
+  await expect(expand).toHaveCSS("height", "44px");
+  await expand.click();
+  await expect(page.getByRole("button", { name: "发送", exact: true })).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: "收起编辑器" }).click();
+  await header.getByRole("button", { name: "对话记录" }).click();
+  const drawer = page.getByRole("dialog", { name: "对话记录" });
+  await expect(drawer.getByRole("searchbox")).toHaveCSS("font-size", "16px");
+  await expect(drawer.getByRole("button", { name: "关闭对话记录" })).toHaveCSS("width", "44px");
+  await page.setViewportSize({ width: 640, height: 320 });
+  await drawer.getByRole("button", { name: `${conversation.title} 的更多操作` }).click();
+  await expect(drawer.getByRole("menuitem", { name: "重命名", exact: true })).toBeInViewport();
+});
+
+test("keyboard hints follow the mobile layout without hiding chat search", async ({ page }) => {
+  await page.route("**/chat/messages?*", route => route.fulfill({ json: [
+    { id: 1, role: "user", content: "测试消息", created_at: conversation.updated_at }
+  ] }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/#/chat/1");
+  await page.getByRole("textbox", { name: "输入消息" }).fill("/");
+  const menu = page.getByRole("listbox", { name: "快捷指令" });
+  const search = menu.getByRole("option", { name: /查找/ });
+  const shortcuts = menu.getByRole("option", { name: /快捷键/ });
+  const hint = menu.getByText(/Enter 确认/);
+  await expect(search).toBeVisible();
+  await expect(shortcuts).toHaveCount(0);
+  await expect(search).not.toContainText("Ctrl+F");
+  await expect(hint).toBeHidden();
+
+  await page.setViewportSize({ width: 1280, height: 844 });
+  await expect(shortcuts).toBeVisible();
+  await expect(search).toContainText("Ctrl+F");
+  await expect(hint).toBeVisible();
+});
+
+test.describe("touch controls", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test.beforeEach(async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const messages = Array.from({ length: 120 }, (_, i) => ({
+      id: 1 + i, role: i % 2 ? "assistant" : "user", content: `测试消息${i}`, created_at: conversation.updated_at
+    }));
+    await page.route("**/chat/messages?*", route => route.fulfill({
+      json: new URL(route.request().url()).searchParams.has("paged")
+        ? { messages: messages.slice(100), has_more: true, next_before_id: 101, remaining_count: 100 }
+        : messages
+    }));
+  });
+
+  test("thread search fits paginated history on small phones", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.goto("/#/chat/1");
+    await page.getByRole("textbox", { name: "输入消息" }).fill("/");
+    await page.getByRole("option", { name: /查找/ }).tap();
+    const panel = page.getByRole("search", { name: "会话内查找" });
+    const field = panel.getByRole("searchbox");
+    await field.fill("测试");
+    const counter = panel.locator(".chat-thread-search-count");
+    await expect(counter).toHaveText(/1 \/ /);
+    await expect(panel.getByRole("button")).toHaveCount(4);
+    await expect(panel.locator("[title]")).toHaveCount(0);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 640 });
+      expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      await expect(field).toHaveCSS("font-size", "16px");
+      for (const button of await panel.getByRole("button").all()) {
+        await expect(button).toBeInViewport({ ratio: 1 });
+        expect(await button.evaluate(el => Math.min(el.clientWidth, el.clientHeight))).toBeGreaterThanOrEqual(44);
+      }
+      await panel.getByRole("button", { name: "下一处" }).tap();
+      await expect(counter).toHaveText(/2 \/ /);
+      await panel.getByRole("button", { name: "上一处" }).tap();
+      await expect(counter).toHaveText(/1 \/ /);
+    }
+    await page.setViewportSize({ width: 320, height: 568 });
+    await panel.getByRole("button", { name: "加载全部历史以搜索完整对话" }).tap();
+    await expect(counter).toHaveText("1 / 120");
+    await expect(panel.getByRole("button")).toHaveCount(3);
+    await panel.getByRole("button", { name: "关闭查找" }).tap();
+    await expect(panel).toBeHidden();
+  });
+
+  test("wide screens hide shortcut guidance and describe Enter correctly", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.goto("/#/chat/1");
+    const input = page.getByRole("textbox", { name: "输入消息" });
+    await input.fill("第一行");
+    await input.press("Enter");
+    await expect(input).toHaveValue("第一行\n");
+    await expect(input).toHaveAccessibleDescription(/回车换行/);
+    await input.fill("/");
+    const menu = page.getByRole("listbox", { name: "快捷指令" });
+    await expect(menu.getByRole("option", { name: /查找/ })).toBeVisible();
+    await expect(menu.getByRole("option", { name: /快捷键/ })).toHaveCount(0);
+    await expect(menu).not.toContainText("Ctrl+F");
+    await expect(menu.getByText(/Enter 确认/)).toBeHidden();
+    await page.goto("/#/home");
+    const trigger = page.getByRole("button", { name: "全局搜索", exact: true });
+    await expect(trigger).toHaveAttribute("title", "全局搜索");
+    await trigger.tap();
+    const dialog = page.getByRole("dialog", { name: "全局搜索" });
+    await expect(dialog.getByRole("textbox", { name: "关键词" })).toHaveCSS("font-size", "16px");
+    await expect(dialog.locator("footer")).toBeHidden();
+  });
+
+  for (const [width, height, visibleHeight] of [[320, 568, 256], [844, 390, 190], [1024, 768, 420]]) {
+    test(`slash menu and search stay above the soft keyboard at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await page.goto("/#/chat/1");
+      await page.getByRole("textbox", { name: "输入消息" }).fill("/");
+      const menu = page.getByRole("listbox", { name: "快捷指令" });
+      await expect(menu.getByRole("option", { name: /查找/ })).toBeVisible();
+      await expect(menu.getByRole("option", { name: /快捷键/ })).toHaveCount(0);
+      const offsetTop = 16;
+      await page.evaluate(({ visibleHeight, offsetTop }) => {
+        const viewport = window.visualViewport!;
+        Object.defineProperty(viewport, "height", { configurable: true, value: visibleHeight });
+        Object.defineProperty(viewport, "offsetTop", { configurable: true, value: offsetTop });
+        viewport.dispatchEvent(new Event("resize"));
+      }, { visibleHeight, offsetTop });
+      await expect(page.locator("html")).toHaveAttribute("data-keyboard-open", "");
+      await expect.poll(() => menu.evaluate(el => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(offsetTop);
+      expect(await menu.evaluate(el => el.clientHeight)).toBeGreaterThanOrEqual(44);
+      const send = page.getByRole("button", { name: "发送", exact: true });
+      expect(await send.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(offsetTop + visibleHeight);
+      await menu.getByRole("option", { name: /查找/ }).tap();
+      const search = page.getByRole("search", { name: "会话内查找" });
+      await expect(search).toBeInViewport({ ratio: 1 });
+      expect(await search.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(offsetTop + visibleHeight);
+      await search.getByRole("button", { name: "关闭查找" }).tap();
+      await page.evaluate(() => {
+        const viewport = window.visualViewport!;
+        Reflect.deleteProperty(viewport, "height");
+        Reflect.deleteProperty(viewport, "offsetTop");
+        viewport.dispatchEvent(new Event("resize"));
+      });
+      await expect(page.locator("html")).not.toHaveAttribute("data-keyboard-open");
+      await expect(send).toBeInViewport({ ratio: 1 });
+    });
+  }
+
+  for (const width of [320, 1024]) {
+    test(`creation records have reachable filters at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 768 });
+      await page.goto("/#/home");
+      await page.getByRole("button", { name: "记录", exact: true }).tap();
+      const popup = page.getByRole("dialog", { name: "创作记录" });
+      await expect(popup).toHaveCSS("opacity", "1");
+      const field = popup.getByLabel("筛选创作记录");
+      await field.fill("资料");
+      await expect(field).toHaveCSS("font-size", "16px");
+      const clear = popup.getByRole("button", { name: "清空筛选" });
+      const close = popup.getByRole("button", { name: "关闭创作记录" });
+      const filters = popup.getByRole("group", { name: "创作类型" }).getByRole("button");
+      for (const control of [field, clear, close, ...await filters.all()]) {
+        const box = (await control.boundingBox())!;
+        expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+      }
+      await clear.tap();
+      await expect(field).toHaveValue("");
+      await close.tap();
+      await expect(popup).toBeHidden();
+    });
+  }
+});
+
 test("global search opens a source without starting a task", async ({ page }, testInfo) => {
   await page.route("**/search?*", async route => {
     expect(route.request().method()).toBe("GET");
@@ -528,6 +712,11 @@ test("global search opens a source without starting a task", async ({ page }, te
   await field.press("Enter");
   const result = dialog.getByRole("button", { name: "图片记录 图片记录" });
   await expect(result).toBeVisible();
+  await page.setViewportSize({ width: 820, height: 844 });
+  await expect(dialog.locator("footer")).toBeHidden();
+  await page.setViewportSize({ width: 821, height: 844 });
+  await expect(dialog.locator("footer")).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
   const shot = testInfo.outputPath("global-search-mobile.png");
   await page.screenshot({ path: shot, animations: "disabled" });
   await testInfo.attach("全局搜索", { path: shot, contentType: "image/png" });
@@ -628,10 +817,14 @@ test("task notifications open the original receipt without resubmitting", async 
 
 test("mobile navigation keeps settings reachable through the account menu", async ({ page }, testInfo) => {
   await page.route("**/agent/settings", route => route.fulfill({ json: defaultAgentSettings }));
-  await page.route("**/works/final", route => route.fulfill({ json: { items: [{
-    id: "mobile-work", kind: "presentation", filename: "活动方案.pptx", created_at: conversation.updated_at,
-    media_type: "application/vnd.openxmlformats-officedocument.presentationml.presentation", size: 18
-  }] } }));
+  await page.route(/\/works\?/, route => route.fulfill({ json: {
+    items: [{
+      key: "final_work:mobile-work", kind: "presentation", origin: "archived", title: "活动方案.pptx",
+      filename: "活动方案.pptx", created_at: conversation.updated_at, size_bytes: 18, summary: "",
+      projects: [], versions: [], slides: [], download_path: "/works/final/mobile-work/file",
+      project_ref: { kind: "final_work", source_id: "mobile-work" }
+    }], total: 1, has_more: false, counts: { image: 0, presentation: 1, trash: 0 }
+  } }));
   await page.addInitScript(() => localStorage.setItem("tuantuan-sidebar:e2e@local.test", "collapsed"));
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 770 });
@@ -651,17 +844,19 @@ test("mobile navigation keeps settings reachable through the account menu", asyn
     await navigation.getByRole("link", { name: "工作台", exact: true }).click();
     const entry = page.getByRole("region", { name: "工作台" });
     await expect(entry.getByRole("textbox", { name: "工作台草稿" })).toBeVisible();
+    await expect(page.locator(".home-content")).toHaveCSS("margin-left", "0px");
     await entry.getByRole("button", { name: "查看视频工作区" }).click();
-    await expect(page.getByText("视频生成尚未接入。")).toBeVisible();
+    await expect(page).toHaveURL(/#\/video$/);
+    await expect(page.getByRole("region", { name: "视频创作工作台" })).toBeVisible();
     await navigation.getByRole("link", { name: "我的作品", exact: true }).click();
     await expect(page).toHaveURL(/#\/works$/);
     const works = page.getByRole("region", { name: "我的作品" });
     await expect(page.locator(".works-page-host > .app-topbar")).toBeHidden();
     await expect(works.getByText("创作空间", { exact: true })).toBeHidden();
-    await expect(works.getByRole("heading", { name: "我的作品", exact: true })).toBeHidden();
+    await expect(works.getByRole("heading", { name: "我的作品", exact: true })).toBeInViewport({ ratio: 1 });
     await expect(works.getByText(/生成的图片和演示文稿都在这里/)).toBeHidden();
     await expect(works.getByRole("button", { name: "去图片创作", exact: true })).toBeVisible();
-    const presentations = works.getByRole("button", { name: "演示文稿", exact: true });
+    const presentations = works.getByRole("button", { name: "演示文稿 1", exact: true });
     await presentations.click();
     await expect(presentations).toHaveAttribute("aria-pressed", "true");
     await expect(presentations).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
@@ -680,7 +875,11 @@ test("mobile navigation keeps settings reachable through the account menu", asyn
     await navigation.getByRole("link", { name: "工作台", exact: true }).click();
     await expect(page).toHaveURL(/#\/home$/);
     await page.getByRole("button", { name: "记录", exact: true }).click();
-    await page.getByRole("dialog", { name: "创作记录" }).getByRole("button", { name: /资料研究/ }).click();
+    const records = page.getByRole("dialog", { name: "创作记录" });
+    await expect(records).toHaveCSS("opacity", "1");
+    const record = records.getByRole("button", { name: /资料研究/ });
+    await expect(record).toBeInViewport({ ratio: 1 });
+    await record.click();
     await expect(page).toHaveURL(/#\/chat\/1$/);
     await expect(page.getByRole("button", { name: /[收展][起开]侧边栏/ })).toBeHidden();
     await expect(page.locator("aside.sidebar")).toHaveClass(/collapsed/);
@@ -719,9 +918,10 @@ test("long conversations keep one scroll viewport without blank space above the 
   ]).flat();
   let currentMessages = messages;
   await page.route("**/chat/messages?*", route => route.fulfill({ json: currentMessages }));
-  await page.route("**/chat/messages/11/tail?*", route => {
+  await page.route("**/conversations/1/fork", route => {
+    expect(route.request().postDataJSON().before_message_id).toBe(11);
     currentMessages = messages.slice(0, -2);
-    return route.fulfill({ json: { messages: messages.slice(-2) } });
+    return route.fulfill({ json: { ...anotherConversation, message_count: currentMessages.length } });
   });
   await page.route("**/ag-ui", route => {
     const { threadId, runId } = route.request().postDataJSON();
@@ -810,13 +1010,15 @@ test("long conversations keep one scroll viewport without blank space above the 
   expect((await sessionHeader.boundingBox())!.height).toBe(44);
   expect((await composer.locator(".creation-entry-form").boundingBox())!.height).toBeLessThanOrEqual(130);
   const regenerate = viewport.getByRole("button", { name: "重新生成回答", exact: true }).last();
+  await expect(regenerate).toHaveCSS("width", "44px");
   await regenerate.focus();
   await regenerate.press("Enter");
   await expect(viewport.getByText("重新生成的回答。", { exact: true })).toBeVisible();
   await expect(composer.getByRole("button", { name: "撤销", exact: true })).toHaveCount(0);
   expect((await viewport.boundingBox())!.height).toBeGreaterThanOrEqual(640 * 0.45);
   const latest = page.getByRole("button", { name: /回到最新/ });
-  await viewport.evaluate(el => { el.scrollTop = 0; });
+  await viewport.hover();
+  await page.mouse.wheel(0, -1200);
   await expect(latest).toBeVisible();
   await expect(latest.locator(".chat-jump-latest-label")).toBeHidden();
   expect((await latest.boundingBox())!.width).toBe(44);
@@ -896,10 +1098,11 @@ test("workbench, new chats and saved chats share the same composer", async ({ pa
     return form.evaluate(el => {
       const style = getComputedStyle(el);
       const frame = el.getBoundingClientRect();
-      const toolbar = el.querySelector(".creation-entry-footer")!.getBoundingClientRect();
+      // 首页滚动区为焦点轮廓留有内边距，比较工具栏内容区的起点。
+      const toolbar = el.querySelector(".creation-entry-footer")!;
       return {
         height: frame.height,
-        toolbarOffset: toolbar.top - frame.top,
+        toolbarOffset: toolbar.getBoundingClientRect().top + parseFloat(getComputedStyle(toolbar).paddingTop) - frame.top,
         background: style.backgroundColor,
         borderRadius: style.borderRadius,
         padding: style.padding
@@ -1180,6 +1383,8 @@ test("keyboard leaves the account menu and returns focus after closing history d
   const accountMenu = page.getByRole("menu", { name: "账号菜单" });
   await expect(page.getByRole("textbox", { name: "输入消息" })).toBeFocused();
   await account.press("ArrowDown");
+  await expect(accountMenu.getByRole("menuitem", { name: "我的文件" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
   await expect(accountMenu.getByRole("menuitem", { name: "账号与安全" })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(accountMenu).toBeHidden();
