@@ -18,9 +18,8 @@
     margin-left: 0;
     padding: 0;
   }
-  .app-shell.has-chat-dock .content.image-studio-host { height: calc(100dvh - 62px); }
+  .app-shell.has-chat-dock .content.image-studio-host { height: calc(100dvh - var(--mobile-nav-height)); }
 }
-@media(max-width:600px){.app-shell.has-chat-dock .content.image-studio-host{height:calc(100dvh - 58px)}}
 .studio, .studio-dialog { color: var(--color-text); background: var(--color-bg); font-family: inherit; }
 .studio { display: flex; flex-direction: column; height: 100%; min-height: 0; position: relative; overflow: hidden; }
 .studio :is(h1,h2,h3,p,figure), .studio-dialog :is(h2,h3,p,figure) { margin: 0; }
@@ -153,6 +152,32 @@
   .studio-dot-matrix::after { animation:none; opacity:.34; }
 }
 @media(forced-colors:active){.studio :is(input,textarea):focus,.studio-composer:focus-within,.studio-dialog textarea:focus{border-color:Highlight}}
+
+@media (max-width: 820px), (any-pointer: coarse) {
+  .studio:has(> .studio-bottom) { overflow-y: auto; }
+  .studio:has(> .studio-bottom) > .studio-scroll { min-height: 100px; }
+  .studio-bottom { max-height: 60%; overflow-y: auto; }
+  .studio:has(> .studio-bottom) .studio-head { flex-wrap: wrap; padding-block: 8px; }
+  .studio-composer { padding: 10px; }
+  .studio-model-picker label { flex-wrap: nowrap; }
+  .studio-model-picker select { min-width: 0; flex: 1; }
+  .studio:has(> .studio-bottom) :is(input[type=search], textarea, select),
+  .studio-dialog :is(textarea, select) { font-size: 16px; }
+  .studio:has(> .studio-bottom) :is(button:not(.studio-card-cover), select, input[type=search]),
+  .studio-dialog :is(button, select),
+  .studio-gallery-dialog :is(header, footer, .studio-gallery-links) button,
+  .studio-model-onboarding summary, .studio-draft-choice summary, .studio-boundary-confirmation {
+    min-width: var(--touch-target, 44px);
+    min-height: var(--touch-target, 44px);
+  }
+  .studio-detail-content, .studio-edit { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 横屏或软键盘压缩可用高度时，改为整页滚动，避免历史和提交区互相挤压。 */
+@media (max-height: 540px) and (max-width: 820px), (max-height: 540px) and (any-pointer: coarse) {
+  .studio:has(> .studio-bottom) > .studio-scroll { flex: none; overflow: visible; }
+  .studio-bottom { max-height: none; overflow: visible; }
+}
 
 /* 作品与生成记录沿用首页图库的分栏、缩略图和大图模式。 */
 .studio-gallery-dialog .studio-original {

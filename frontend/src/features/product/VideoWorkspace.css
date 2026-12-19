@@ -986,7 +986,7 @@
   gap: 12px;
 }
 
-.video-mobile-sheet-body > label {
+.video-mobile-sheet-body > :is(label, .video-sheet-options) {
   display: grid;
   gap: 6px;
   font-size: 13px;
@@ -1439,6 +1439,22 @@
     grid-template-columns: 1fr;
   }
 
+  .video-crop-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ui-dialog-viewport:has(> .video-mobile-sheet) { padding: 0; }
+  .video-mobile-sheet {
+    align-self: end;
+    width: 100%;
+    max-width: 100%;
+    border-bottom: 0;
+    border-radius: 16px 16px 0 0;
+    padding-bottom: max(18px, env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 820px), (any-pointer: coarse) {
   .video-card-hover-actions {
     position: static;
     transform: none;
@@ -1469,17 +1485,47 @@
     justify-content: space-between;
   }
 
-  .video-crop-layout {
-    grid-template-columns: 1fr;
+  .video-studio :is(.video-filter-pills, .video-motion-chips, .video-card-inline-actions, .video-batch-actions) button,
+  .video-studio .video-composer button, .video-studio .video-search-clear,
+  .video-mobile-sheet :is(.video-inline-btn, .video-param-pills button, input, select), .video-popover button,
+  .studio-dialog .video-stage button, .video-stage-timeline, .video-stage-scrubber,
+  .video-crop-controls input[type=range], .video-boundary-confirmation {
+    min-width: var(--touch-target, 44px);
+    min-height: var(--touch-target, 44px);
   }
 
-  .video-mobile-sheet {
-    align-self: end;
-    width: 100%;
-    max-width: 100%;
-    border-bottom: 0;
-    border-radius: 16px 16px 0 0;
+  .video-tools, .video-motion-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-block: 4px;
   }
+  .video-tools > *, .video-motion-chips > button { flex-shrink: 0; }
+  .video-search-box input { padding-right: 52px; }
+  .video-card-body, .video-mobile-sheet-body { grid-template-columns: minmax(0, 1fr); }
+  .video-model-summary, .video-mobile-param-trigger, .video-estimate { overflow-wrap: anywhere; }
+  .video-estimate { white-space: normal; }
+  .video-submit-group .studio-primary { flex: none; }
+  .video-studio .video-mobile-param-trigger { max-width: 100%; }
+  .video-studio .video-mobile-param-trigger svg { flex: none; }
+  .video-mobile-sheet-head {
+    position: sticky;
+    top: -18px;
+    z-index: 1;
+    background: var(--color-surface);
+    padding-block: 8px;
+  }
+  .video-mobile-sheet-body :is(input, select) { min-width: 0; font-size: 16px; }
+  .video-mobile-sheet .video-param-pills button { flex: 1; }
+  .video-mobile-sheet .video-switch::before { content: ''; position: absolute; inset: -12px -5px; }
+  .video-mobile-sheet-row { min-height: var(--touch-target, 44px); }
+  .video-popover { max-height: min(70dvh, var(--available-height, 70dvh)); overflow: auto; }
+
+  .video-frame-slot { display: grid; grid-template-columns: repeat(2, var(--touch-target, 44px)); gap: 4px; }
+  .video-studio .video-frame-trigger { grid-column: 1 / -1; width: 100%; }
+  .video-studio :is(.video-frame-clear, .video-frame-crop) { position: static; }
+  .video-stage { grid-template-columns: minmax(0, 1fr); }
+  .video-stage-viewport { max-width: 100%; }
+  .video-stage-keyframes { flex-wrap: wrap; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { BarChart3, CalendarRange, GitBranch, LayoutGrid, Network, type LucideIcon } from "lucide-react";
 
 export type SlashCommandGroup = "skill" | "tool" | "format";
@@ -122,6 +122,23 @@ export function ComposerSlashMenu({
   onSelect: (command: SlashCommand) => void;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    const anchor = menu?.closest<HTMLElement>('[data-slash-placement="top"]');
+    const panel = anchor?.closest<HTMLElement>(".chat-main");
+    if (!menu || !anchor || !panel) return;
+    // 横屏键盘打开时，菜单最多只能使用表单上方到聊天面板顶部的空间。
+    const measure = () => {
+      const space = anchor.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+      menu.style.setProperty("--slash-space", `${space}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(panel);
+    observer.observe(anchor);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]')[activeIndex]?.scrollIntoView?.({ block: "nearest" });

@@ -11,6 +11,7 @@ import type { ChatAttachment, ChatWorkspaceProps, WebSearchOptions } from "../..
 import { useImageMode } from "../../features/extensions/SkillPicker";
 import { ComposerResources } from "../ComposerResources";
 import { PromptComposer } from "../PromptComposer";
+import { useKeyboardHints } from "../../hooks/useKeyboardHints";
 import type { SlashCommand } from "./ComposerSlashMenu";
 import { ActionButton } from "../ui/ActionButton";
 import type { useComposerAttachments } from "./useComposerAttachments";
@@ -326,6 +327,7 @@ export function ChatComposer(props: ChatComposerProps) {
     </>
   );
 
+  const keyboardHints = useKeyboardHints();
   const openThreadSearch = props.onOpenThreadSearch;
   const openShortcuts = props.onOpenShortcuts;
   const extraSlashCommands = useMemo<SlashCommand[]>(() => {
@@ -350,12 +352,12 @@ export function ChatComposer(props: ChatComposerProps) {
         command: "/查找",
         label: "对话内查找",
         aliases: ["search", "find", "chazhao", "sousuo", "搜索", "查找"],
-        description: "在当前对话中查找内容 (Ctrl+F)",
+        description: keyboardHints ? "在当前对话中查找内容 (Ctrl+F)" : "在当前对话中查找内容",
         icon: Search,
         onExecute: () => openThreadSearch(),
       });
     }
-    if (openShortcuts) {
+    if (keyboardHints && openShortcuts) {
       items.push({
         id: "tool:shortcuts",
         group: "tool",
@@ -368,7 +370,7 @@ export function ChatComposer(props: ChatComposerProps) {
       });
     }
     return items;
-  }, [props.hasMessages, openThreadSearch, openShortcuts]);
+  }, [props.hasMessages, openThreadSearch, openShortcuts, keyboardHints]);
 
   return (
     <div className="chat-composer" data-expanded={expanded} data-glow={props.chatBusy

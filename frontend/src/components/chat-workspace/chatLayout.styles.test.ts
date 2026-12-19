@@ -83,7 +83,7 @@ describe("conversation reading layout", () => {
   });
 
   it("keeps collapsed actions keyboard accessible and exposes them to touch without hover", () => {
-    const touch = workspace.slice(workspace.indexOf("@media (hover: none), (any-pointer: coarse)"));
+    const touch = workspace.slice(workspace.indexOf("@media (max-width: 820px), (hover: none), (any-pointer: coarse)"));
     const actions = rule(touch, ".chat-workspace .chat-thread .message .message-actions");
     expect(actions).toContain("opacity: 1");
     expect(actions).toContain("pointer-events: auto");

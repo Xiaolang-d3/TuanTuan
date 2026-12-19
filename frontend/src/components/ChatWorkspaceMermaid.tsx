@@ -1,4 +1,5 @@
 import { downloadText } from "../features/chat/result-files";
+import { useKeyboardHints } from "../hooks/useKeyboardHints";
 import {
   useEffect,
   useId,
@@ -270,6 +271,7 @@ export function ChatWorkspaceMermaid({
   source: string;
   streaming?: boolean;
 }) {
+  const keyboardHints = useKeyboardHints();
   const source = sourceWithoutMarkdownNewline(rawSource);
   const diagramLabel = useMemo(() => detectDiagramLabel(source), [source]);
   const detectedDirection = useMemo(() => detectFlowchartDirection(source), [source]);
@@ -525,7 +527,7 @@ export function ChatWorkspaceMermaid({
             </div>
             <div
               className="chat-mermaid-viewport"
-              title="拖动平移 · 双击复位 · Ctrl+滚轮缩放"
+              title={keyboardHints ? "拖动平移 · 双击复位 · Ctrl+滚轮缩放" : "拖动平移 · 双击复位"}
               onPointerDown={onPointerDown}
               onPointerMove={onPointerMove}
               onPointerUp={onPointerUp}

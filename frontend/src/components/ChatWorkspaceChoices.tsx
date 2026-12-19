@@ -1,5 +1,6 @@
 import { createContext, useContext, useState } from "react";
 import { ArrowRight, Check, RefreshCw, Lightbulb } from "lucide-react";
+import { useKeyboardHints } from "../hooks/useKeyboardHints";
 import "./ChatWorkspaceChoices.css";
 import "./chat-rich-skeleton.css";
 
@@ -186,6 +187,7 @@ export function ChatWorkspaceChoices({
   source: string;
   streaming?: boolean;
 }) {
+  const keyboardHints = useKeyboardHints();
   const quickReply = useContext(QuickReplyContext);
   const draft = useContext(FollowUpContext);
   const trimmed = source.endsWith("\n") ? source.slice(0, -1) : source;
@@ -236,7 +238,7 @@ export function ChatWorkspaceChoices({
         </div>
         {(page ? alternate : prompts.slice(0, 3)).map((text, index) => (
           <button key={text} type="button" className="followup-action" aria-label={text}
-            title="点击填入草稿，聚焦后 Ctrl / ⌘ + Enter 直接发送" aria-keyshortcuts="Control+Enter Meta+Enter"
+            title={keyboardHints ? "点击填入草稿，聚焦后 Ctrl / ⌘ + Enter 直接发送" : "点击填入草稿"} aria-keyshortcuts="Control+Enter Meta+Enter"
             onKeyDown={event => {
               if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
               event.preventDefault();

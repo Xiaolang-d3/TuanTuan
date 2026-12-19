@@ -241,7 +241,13 @@
   .account-card-footer { align-items: stretch; flex-direction: column; }
   .account-inline-actions .primary-button,
   .account-inline-actions .secondary-button,
-  .account-card-footer .primary-button { width: 100%; justify-content: center; }
+  .account-card-footer .primary-button { width: 100%; justify-content: center; min-height: var(--touch-target, 44px); }
+  .account-avatar-actions button, .account-text-action, .account-session-row button { min-height: var(--touch-target, 44px); }
+  .account-session-row { flex-wrap: wrap; }
+  .account-session-meta, .account-email-row { overflow-wrap: anywhere; }
+  .account-fields input, .account-password-input input { height: var(--touch-target, 44px); font-size: 16px; }
+  .account-password-input input { padding-right: 48px; }
+  .account-password-input button { right: 0; width: var(--touch-target, 44px); height: var(--touch-target, 44px); }
 }
 
 .account-otp-field {

@@ -5,16 +5,19 @@
 .assistant-controls { display: flex; gap: 8px; }
 .assistant-controls button { display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 8px; background: #f4f3fa; color: #443b63; cursor: pointer; }
 .app-shell.chat-focused .content { visibility: hidden; }
-.app-shell.chat-focused .chat-dock.assistant-page { display: flex; top: 0; bottom: 0; right: 0; left: var(--sidebar-width); width: auto; border: 0; box-shadow: none; }
+.app-shell.chat-focused .chat-dock.assistant-page { display: flex; top: var(--keyboard-top, 0px); bottom: 0; right: 0; left: var(--sidebar-width); width: auto; height: var(--keyboard-viewport, auto); border: 0; box-shadow: none; }
 .app-shell.chat-focused:has(.sidebar.collapsed) .chat-dock.assistant-page { left: 72px; }
 .assistant-surface .chat-dock-body { min-height: 0; flex: 1; }
 .assistant-controls button:focus-visible { outline: 3px solid #a89aef; outline-offset: 3px; }
 @media (max-width: 820px) {
   .app-shell.has-chat-dock.shell-light .content { margin-left: 0; }
-  .app-shell.chat-focused .chat-dock.assistant-page, .app-shell.chat-focused:has(.sidebar.collapsed) .chat-dock.assistant-page { left: 0; top: 62px; }
+  .app-shell.chat-focused .chat-dock.assistant-page, .app-shell.chat-focused:has(.sidebar.collapsed) .chat-dock.assistant-page {
+    left: 0;
+    bottom: var(--mobile-nav-height);
+  }
   .chat-dock.assistant-popup { right: 12px; bottom: 82px; width: calc(100vw - 24px); height: min(680px, calc(100dvh - 156px)); }
 }
-@media (max-width: 600px) { .app-shell.chat-focused .chat-dock.assistant-page { top: 58px; } }
+
 
 /* Shared frame: constrain scrolling to the conversation, not the outer window. */
 .chat-dock.assistant-surface { isolation: isolate; color: var(--color-text, #202033); }
@@ -51,7 +54,7 @@
 .assistant-popup .research-panel-backdrop { display: none; }
 .assistant-page .chat-workspace { --chat-column: 760px; }
 @media (max-width: 600px) {
-  .chat-dock.assistant-popup { inset: 62px 8px calc(8px + env(safe-area-inset-bottom)) 8px; width: auto; height: auto; border-radius: 16px; }
+  .chat-dock.assistant-popup { inset: 8px 8px calc(8px + var(--mobile-nav-height)) 8px; width: auto; height: auto; border-radius: 16px; }
   .assistant-surface > .chat-dock-header { padding: 10px 14px; min-height: 58px; }
   .assistant-controls button { width: 40px; height: 40px; }
   .assistant-surface .chat-workspace .chat-composer .composer-input textarea { font-size: 16px !important; }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useKeyboardHints } from "../../hooks/useKeyboardHints";
 import {
   Check,
   ChevronLeft,
@@ -119,6 +120,7 @@ export function WorkLightbox({
   onNotify,
   onClose,
 }: WorkLightboxProps) {
+  const keyboardHints = useKeyboardHints();
   const [versionIdx, setVersionIdx] = useState(() => Math.max(0, work.versions.length - 1));
   const [slideIdx, setSlideIdx] = useState(0);
   const [compareMode, setCompareMode] = useState(false);
@@ -578,7 +580,7 @@ export function WorkLightbox({
                   <button
                     type="button"
                     aria-pressed={compareMode}
-                    title={`${originVersion.label} ↔ ${activeVersion.label} (快捷键 C)`}
+                    title={`${originVersion.label} ↔ ${activeVersion.label}${keyboardHints ? " (快捷键 C)" : ""}`}
                     onClick={() => { setCompareMode(v => !v); setZoomLevel(1); setPan({ x: 0, y: 0 }); }}
                   >
                     {compareMode ? "退出对比" : "与原图对比"}

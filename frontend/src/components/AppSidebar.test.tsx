@@ -30,6 +30,7 @@ describe("AppSidebar", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     delete document.documentElement.dataset.theme;
     document.documentElement.style.colorScheme = "";
   });
@@ -49,6 +50,31 @@ describe("AppSidebar", () => {
     renderSidebar(undefined, true);
     const reset = screen.getByRole("button", { name: "当前浅色，点击切换到深色" });
     expect(reset).toHaveAttribute("title", "当前浅色，点击切换到深色");
+  });
+
+  it.each([390, 844, 1024])("tracks the keyboard viewport at %ipx, ignores pinch zoom and restores the shell", width => {
+    const viewport = Object.assign(new EventTarget(), { height: 800, scale: 1, offsetTop: 0 });
+    vi.stubGlobal("innerWidth", width);
+    vi.stubGlobal("innerHeight", 800);
+    vi.stubGlobal("visualViewport", viewport);
+    renderSidebar();
+    const root = document.documentElement;
+    expect(root).not.toHaveAttribute("data-keyboard-open");
+    viewport.height = 430;
+    viewport.dispatchEvent(new Event("resize"));
+    expect(root).toHaveAttribute("data-keyboard-open");
+    expect(root.style.getPropertyValue("--keyboard-viewport")).toBe("430px");
+    viewport.offsetTop = 24;
+    viewport.dispatchEvent(new Event("scroll"));
+    expect(root.style.getPropertyValue("--keyboard-top")).toBe("24px");
+    viewport.scale = 2;
+    viewport.dispatchEvent(new Event("resize"));
+    expect(root).not.toHaveAttribute("data-keyboard-open");
+    viewport.scale = 1;
+    viewport.dispatchEvent(new Event("resize"));
+    cleanup();
+    expect(root.style.getPropertyValue("--keyboard-viewport")).toBe("");
+    expect(root).not.toHaveAttribute("data-keyboard-open");
   });
 
   it("returns to home from the brand mark", () => {

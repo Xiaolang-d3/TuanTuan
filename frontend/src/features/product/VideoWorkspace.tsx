@@ -1442,7 +1442,7 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
                 }}
                 placeholder={
                   mode === "image_to_video"
-                    ? "描述图片如何动起来（支持 Ctrl+V 直接粘贴截图）…"
+                    ? "描述图片如何动起来，也可以直接粘贴截图…"
                     : "描述画面主体、动作与镜头运动（也可直接粘贴截图切换图生视频）…"
                 }
                 onKeyDown={event => {
@@ -1704,6 +1704,8 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
               type="button"
               className="video-mobile-param-trigger"
               aria-label="调整视频参数"
+              aria-haspopup="dialog"
+              aria-expanded={mobileSheetOpen}
               onClick={() => setMobileSheetOpen(true)}
             >
               <span>
@@ -1751,7 +1753,7 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
             <DialogClose render={<button type="button" className="video-inline-btn" />}>完成</DialogClose>
           </div>
           <div className="video-mobile-sheet-body">
-            <label>
+            <div className="video-sheet-options">
               <span>画幅比例</span>
               <div className="video-param-pills" role="group" aria-label="移动端视频画幅">
                 {availableRatios.map(ratio => (
@@ -1765,8 +1767,8 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
                   </button>
                 ))}
               </div>
-            </label>
-            <label>
+            </div>
+            <div className="video-sheet-options">
               <span>视频时长</span>
               <div className="video-param-pills" role="group" aria-label="移动端视频时长">
                 {availableDurations.map(sec => (
@@ -1780,7 +1782,7 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
                   </button>
                 ))}
               </div>
-            </label>
+            </div>
             {selectedModel?.supportsAudio && (
               <div className="video-mobile-sheet-row">
                 <span>原生音频</span>

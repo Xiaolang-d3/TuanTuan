@@ -2,6 +2,7 @@ import type { VersionLink } from "../features/chat/AnswerVersions";
 import type { ChatMessage as VersionMessage } from "../features/chat/types";
 import { readStorageItem, writeStorageItem } from "../storage";
 import { useAgentPreferences } from "./useAgentPreferences";
+import { useKeyboardHints } from "../hooks/useKeyboardHints";
 import { useConversationModels } from "./useConversationModels";
 import { ModelSettingsRoute } from "./ModelSettingsRoute";
 import { useTheme } from "../features/appearance/ThemeProvider";
@@ -742,11 +743,12 @@ export function App({
     if (searchScope !== creationScope || !pageMemory.has("recent.chat") || conversations.length) return;
     void routeDataCache.load("conversations", loadInitialConversations).catch(() => setNoticeMessage("暂时无法读取最近对话"));
   }, [searchScope, creationScope, pageMemory, routeDataCache, conversations.length, setNoticeMessage]);
+  const keyboardHints = useKeyboardHints();
   function renderWorkspaceActions(onSearch = openSearch) {
     if (!databaseReady) return null;
     return (
       <div className="workspace-actions" role="group" aria-label="工作区工具">
-        <ActionButton variant="ghost" size="sm" aria-label="全局搜索" title="全局搜索 · Ctrl / ⌘ K" icon={<Search aria-hidden="true" size={17} />} onClick={onSearch}>搜索</ActionButton>
+        <ActionButton variant="ghost" size="sm" aria-label="全局搜索" title={keyboardHints ? "全局搜索 · Ctrl / ⌘ K" : "全局搜索"} icon={<Search aria-hidden="true" size={17} />} onClick={onSearch}>搜索</ActionButton>
         <ActionButton variant="ghost" size="sm" aria-label="任务中心" title="任务中心" icon={<ListTodo aria-hidden="true" size={17} />} onClick={openTasks}>任务</ActionButton>
       </div>
     );
