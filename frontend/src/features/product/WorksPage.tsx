@@ -15,7 +15,7 @@ import "./ImageWorkspace.css";
 import { layoutImageHistory } from "./imageHistoryLayout";
 import "./WorksPage.css";
 
-const filters = { image: "图片", presentation: "演示文稿" } as const;
+const filters = { image: "图片", presentation: "演示文稿", video: "视频" } as const;
 type WorkFilter = keyof typeof filters;
 /** 作品来源：archived 为手动存档的定稿，generated 为生成图片，record 为对话中产出的演示文稿。 */
 type GalleryWork = (FinalWork & { origin: "archived" })
@@ -34,6 +34,7 @@ const sources: WorkSource[] = ["images", "files", "generated", "presentations"];
 const sourcesByKind: Record<WorkFilter, WorkSource[]> = {
   image: ["images", "generated"],
   presentation: ["presentations", "files"],
+  video: [],
 };
 const idle = () => Object.fromEntries(sources.map(key => [key, ""])) as Record<WorkSource, string>;
 const busy = () => Object.fromEntries(sources.map(key => [key, true])) as Record<WorkSource, boolean>;
@@ -94,7 +95,7 @@ function FileDetail({ work, api, close }: { work: FinalWork; api: ReturnType<typ
 }
 
 /**
- * 我的作品：集中展示生成的图片、演示文稿与手动存档的定稿。
+ * 我的作品：集中展示生成的图片、演示文稿与视频作品，以及手动存档的定稿。
  * onOpenRecord 打开对话中产出的演示文稿来源。
  */
 export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = true, embedded = false, workspaceActions, onOpenImages, onOpenRecord, linkedWork, onCloseLinkedWork }: StudioConnection & {
@@ -118,7 +119,7 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
   const [selected, setSelected] = useState<GalleryWork | null>(null);
   const [retry, setRetry] = useState(0);
   const [filter, setFilter] = usePageState<WorkFilter>("works.filter", "image");
-  const [counts, setCounts] = usePageState("works.counts", { image: 24, presentation: 24 });
+  const [counts, setCounts] = usePageState("works.counts", { image: 24, presentation: 24, video: 24 });
   const count = counts[filter];
   const scroll = useGalleryScroll(filter);
   const initialSnapshot = useRef(snapshot);
@@ -219,7 +220,7 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
 
   return <section className="studio" aria-label="我的作品">
     <header className="studio-head works-page-head">
-      <div className="works-page-heading"><p className="studio-kicker">创作空间</p>{embedded ? <h2>我的作品</h2> : <h1>我的作品</h1>}<p>生成的图片和演示文稿都在这里；存档的定稿独立于来源保存。</p></div>
+      <div className="works-page-heading"><p className="studio-kicker">创作空间</p>{embedded ? <h2>我的作品</h2> : <h1>我的作品</h1>}<p>生成的图片、演示文稿和视频都在这里；存档的定稿独立于来源保存。</p></div>
       <div className="works-page-actions">{workspaceActions}<button onClick={onOpenImages}>去图片创作<ArrowRight size={15}/></button></div>
     </header>
     <div ref={scroll} className="studio-scroll" aria-busy={pending}>
@@ -233,7 +234,7 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
       </div>
       {linkedWork && !linked && settled && <p role="status">关联的作品已不存在。</p>}
       {failed && <p role="alert" className="studio-error">部分作品未能读取。 <button onClick={() => setRetry(value => value + 1)}>重新加载</button></p>}
-      {pending && !visible.length ? <PageLoading label="正在读取作品…" layout="gallery" /> : !failed && !visible.length ? <div className="studio-empty"><Archive/><h2>还没有{filters[filter]}</h2><p>在工作台生成图片或 PPT 后，会自动出现在这里。</p></div> : null}
+      {pending && !visible.length ? <PageLoading label="正在读取作品…" layout="gallery" /> : !failed && !visible.length ? <div className="studio-empty"><Archive/><h2>还没有{filters[filter]}</h2><p>{filter === "video" ? "视频生成接入后，作品会自动出现在这里。" : "在工作台生成图片或 PPT 后，会自动出现在这里。"}</p></div> : null}
       <div ref={gallery} className={`studio-grid${filter === "image" ? " studio-image-gallery" : ""}${layout ? " studio-image-gallery-packed" : ""}`}
         style={layout ? { height: layout.height } : undefined}>
         {tiles.map(({ work, asset, tile }) => <article className="studio-card" key={`${work.origin}:${work.kind}:${work.id}`}

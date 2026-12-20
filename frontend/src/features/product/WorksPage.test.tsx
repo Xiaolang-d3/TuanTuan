@@ -17,9 +17,13 @@ it("为每张作品卡片只保留一个可聚焦的打开入口，标题和封�
 
   const filterGroup = within(screen.getByRole("group", { name: "作品类型" }));
   expect(filterGroup.getAllByRole("button").map((button) => button.textContent)).toEqual([
-    "图片", "演示文稿"
+    "图片", "演示文稿", "视频"
   ]);
   expect(filterGroup.getByRole("button", { name: "图片" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(filterGroup.getByRole("button", { name: "视频" }));
+  expect(screen.getByRole("heading", { name: "还没有视频" })).toBeInTheDocument();
+  expect(screen.getByText("视频生成接入后，作品会自动出现在这里。")).toBeInTheDocument();
+  fireEvent.click(filterGroup.getByRole("button", { name: "图片" }));
   fireEvent.click(filterGroup.getByRole("button", { name: "演示文稿" }));
   const finalized = await screen.findByRole("button", { name: "打开 周报.pptx" });
   const original = await screen.findByRole("button", { name: "打开 月报" });
