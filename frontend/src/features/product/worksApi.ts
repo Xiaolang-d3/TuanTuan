@@ -2,7 +2,7 @@ import { ApiError, fetchWithTimeout, type createApiClient } from "../../api/clie
 import { sessionHeaders } from "../../api/sessionHeaders";
 import type { ProjectKind } from "./projectsApi";
 
-export type WorkKind = "image" | "presentation";
+export type WorkKind = "image" | "presentation" | "video";
 export type WorkSort = "newest" | "oldest";
 
 export type WorkVersion = {
@@ -62,7 +62,7 @@ export type WorksListResponse = {
   items: WorkItem[];
   total: number;
   has_more: boolean;
-  counts: { image: number; presentation: number; trash: number };
+  counts: { image: number; presentation: number; video?: number; trash: number };
 };
 
 export type WorksQuery = {

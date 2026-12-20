@@ -167,7 +167,11 @@ describe("WorksPage upgraded interactions", () => {
     );
 
     const filterGroup = within(screen.getByRole("group", { name: "作品类型" }));
-    expect(filterGroup.getAllByRole("button")).toHaveLength(2);
+    expect(filterGroup.getAllByRole("button")).toHaveLength(3);
+    fireEvent.click(filterGroup.getByRole("button", { name: /视频/ }));
+    expect(await screen.findByRole("heading", { name: "还没有视频" })).toBeVisible();
+    expect(screen.getByText("视频生成接入后，作品会自动出现在这里。")).toBeVisible();
+    fireEvent.click(filterGroup.getByRole("button", { name: /图片/ }));
     expect(await screen.findByText("2 版本")).toBeVisible();
     expect(screen.getByRole("region", { name: "今天" })).toBeVisible();
 

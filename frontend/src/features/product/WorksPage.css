@@ -47,7 +47,7 @@
   position: relative;
   isolation: isolate;
   display: inline-grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 2px;
   padding: 3px;
   background: var(--color-surface-emphasis);
@@ -92,7 +92,7 @@
     position: absolute;
     z-index: -1;
     inset: 3px auto 3px 3px;
-    width: calc(50% - 4px);
+    width: calc(33.333% - 4px);
     background: var(--color-surface);
     border-radius: 9px;
     box-shadow: 0 1px 3px rgb(0 0 0 / 10%), 0 0 0 1px rgb(0 0 0 / 4%);
@@ -102,8 +102,11 @@
     background: var(--color-surface-emphasis);
     box-shadow: 0 1px 4px rgb(0 0 0 / 45%), inset 0 1px 0 rgb(255 255 255 / 6%);
   }
-  .final-work-filters:has(button:last-child[aria-pressed="true"])::before {
+  .final-work-filters:has(button:nth-child(2)[aria-pressed="true"])::before {
     translate: calc(100% + 2px) 0;
+  }
+  .final-work-filters:has(button:nth-child(3)[aria-pressed="true"])::before {
+    translate: calc(200% + 4px) 0;
   }
   .studio .final-work-filters button[aria-pressed="true"],
   :root[data-theme="dark"] .studio .final-work-filters button[aria-pressed="true"] {

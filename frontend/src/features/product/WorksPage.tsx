@@ -28,7 +28,7 @@ import { buildProjectItem, copyImageBlobToClipboard, formatWorkBytes, WorkLightb
 import { createWorksApi, downloadFilename, type WorkItem, type WorkKind, type WorksListResponse, type WorkSort } from "./worksApi";
 import "./WorksPage.css";
 
-const filters: Record<WorkKind, string> = { image: "图片", presentation: "演示文稿" };
+const filters: Record<WorkKind, string> = { image: "图片", presentation: "演示文稿", video: "视频" };
 const PAGE_SIZE = 24;
 
 type WorksSnapshot = {
@@ -116,7 +116,12 @@ export function WorksPage({
   const [items, setItems] = useState<WorkItem[]>(initialSnapshot?.response.items ?? []);
   const [total, setTotal] = useState(initialSnapshot?.response.total ?? 0);
   const [hasMore, setHasMore] = useState(initialSnapshot?.response.has_more ?? false);
-  const [counts, setCounts] = useState(initialSnapshot?.response.counts ?? { image: 0, presentation: 0, trash: 0 });
+  const [counts, setCounts] = useState(() => ({
+    image: initialSnapshot?.response.counts.image ?? 0,
+    presentation: initialSnapshot?.response.counts.presentation ?? 0,
+    video: initialSnapshot?.response.counts.video ?? 0,
+    trash: initialSnapshot?.response.counts.trash ?? 0,
+  }));
   const [loading, setLoading] = useState(!initialSnapshot);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
@@ -259,13 +264,23 @@ export function WorksPage({
     else setLoadingMore(true);
     setError("");
 
+    if (filter === "video") {
+      setItems([]);
+      setTotal(0);
+      setHasMore(false);
+      setCounts(current => ({ ...current, video: 0 }));
+      setLoading(false);
+      setLoadingMore(false);
+      return () => controller.abort();
+    }
+
     api.list({ kind: filter, q: query, starred: starredOnly, trashed: trashMode, sort, limit: PAGE_SIZE, offset, signal: controller.signal })
       .then(result => {
         if (controller.signal.aborted) return;
         setItems(previous => (offset === 0 ? result.items : [...new Map([...previous, ...result.items].map(item => [item.key, item])).values()]));
         setTotal(result.total);
         setHasMore(result.has_more);
-        setCounts(result.counts);
+        setCounts({ ...result.counts, video: result.counts.video ?? 0 });
         if (defaultView && !embedded) {
           memory?.set("works.snapshot.v2", { created: Date.now(), response: result } satisfies WorksSnapshot);
         }
@@ -588,7 +603,7 @@ export function WorksPage({
         <div className="works-page-heading">
           <p className="studio-kicker">创作空间</p>
           {embedded ? <h2>我的作品</h2> : <h1>我的作品</h1>}
-          <p>生成的图片和演示文稿都会汇集在这里，随时查看、对比版本、整理或继续创作。</p>
+          <p>生成的图片、演示文稿和视频都会汇集在这里，随时查看、对比版本、整理或继续创作。</p>
         </div>
         <div className="works-page-actions">
           {workspaceActions}
@@ -752,7 +767,9 @@ export function WorksPage({
                 ? "删除的作品会暂存在这里，随时可恢复。"
                 : hasActiveFilters
                   ? "尝试调整搜索关键词或关闭收藏筛选。"
-                  : "在工作台生成图片或 PPT 后，会自动出现在这里。"}
+                  : filter === "video"
+                    ? "视频生成接入后，作品会自动出现在这里。"
+                    : "在工作台生成图片或 PPT 后，会自动出现在这里。"}
             </p>
             {trashMode ? (
               <button type="button" onClick={() => { setTrashMode(false); setConfirmKey(null); setOffset(0); }}>
