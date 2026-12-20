@@ -14,18 +14,14 @@ function callbacks() {
 }
 
 describe("product pages", () => {
-  it("states video limitations without presenting a generation action", () => {
-    const props = callbacks();
-    render(<VideoPage {...props} />);
-    expect(screen.getByText("视频生成尚未接入。")).toBeInTheDocument();
-    expect(screen.getByText("图生视频的首版范围待定，目前还不能在这里生成视频。")).toBeInTheDocument();
-    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /生成视频/ })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "返回对话" }));
-    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    expect(props.onOpenChat).toHaveBeenCalledTimes(1);
-    expect(props.onOpenSettings).toHaveBeenCalledTimes(1);
-    expect(props.onOpenLibrary).not.toHaveBeenCalled();
+  it("renders the video workspace and submits the first shot", async () => {
+    const fetchJson = vi.fn().mockImplementation((path: string) => Promise.resolve(path === "/video-studio/options"
+      ? { provider_configured: true, models: [], modes: ["text-to-video", "image-to-video"], durations: [5], resolutions: ["1280x720"] }
+      : { items: [] }));
+    render(<VideoPage {...callbacks()} apiBase="/api" accessToken="token" fetchJson={fetchJson as ReturnType<typeof createApiClient>} ready />);
+    expect(await screen.findByRole("heading", { name: "视频生成工作台" })).toBeVisible();
+    fireEvent.change(screen.getByLabelText("描述画面"), { target: { value: "海边的狗迎风奔跑" } });
+    expect(screen.getByRole("button", { name: "生成视频" })).toBeEnabled();
   });
 
   it("opens and downloads an archived image work", async () => {
@@ -49,7 +45,7 @@ describe("product pages", () => {
     const onOpenRecord=vi.fn();
     render(<WorksPage apiBase="/api" accessToken="" ready fetchJson={fetchJson as ReturnType<typeof createApiClient>} onOpenImages={vi.fn()} onOpenRecord={onOpenRecord}/>);
     const filters = within(screen.getByRole("group", { name: "作品类型" }));
-    expect(filters.getAllByRole("button").map(button => button.textContent)).toEqual(["图片", "演示文稿"]);
+    expect(filters.getAllByRole("button").map(button => button.textContent)).toEqual(["图片", "演示文稿", "视频"]);
     expect(filters.getByRole("button", { name: "图片" })).toHaveAttribute("aria-pressed", "true");
     expect(await screen.findByRole("button", { name: "打开 海报.png" })).toBeVisible();
     expect(screen.queryByText("海报.png")).not.toBeInTheDocument();
@@ -99,25 +95,25 @@ it("restores the recent gallery, revalidates expired entries and isolates sessio
   }
   const first = visit(memory);
   await waitFor(() => expect(memory.has("works.snapshot")).toBe(true));
-  expect(fetchJson).toHaveBeenCalledTimes(4);
+  expect(fetchJson).toHaveBeenCalledTimes(5);
   fireEvent.click(screen.getByRole("button", { name: "演示文稿" }));
   first.unmount();
   const back = visit(memory);
   expect(screen.getByRole("button", { name: "演示文稿" })).toHaveAttribute("aria-pressed", "true");
-  expect(fetchJson).toHaveBeenCalledTimes(4);
+  expect(fetchJson).toHaveBeenCalledTimes(5);
   back.unmount();
   clock.mockReturnValue(116_000);
   const expired = visit(memory);
   await waitFor(() => expect(screen.getByLabelText("刷新作品")).toBeEnabled());
-  expect(fetchJson).toHaveBeenCalledTimes(8);
+  expect(fetchJson).toHaveBeenCalledTimes(10);
   expired.unmount();
   const link = visit(memory, "final_work:123");
   await screen.findByText("关联的作品已不存在。");
-  expect(fetchJson).toHaveBeenCalledTimes(12);
+  expect(fetchJson).toHaveBeenCalledTimes(15);
   link.unmount();
   visit(new Map());
   expect(screen.getByRole("button", { name: "图片" })).toHaveAttribute("aria-pressed", "true");
-  await waitFor(() => expect(fetchJson).toHaveBeenCalledTimes(16));
+  await waitFor(() => expect(fetchJson).toHaveBeenCalledTimes(20));
 });
 
 it("does not cache a partial response and supports an explicit retry", async () => {
@@ -130,5 +126,5 @@ it("does not cache a partial response and supports an explicit retry", async () 
   expect(memory.has("works.snapshot")).toBe(false);
   fireEvent.click(screen.getByText("重新加载"));
   await waitFor(() => expect(memory.has("works.snapshot")).toBe(true));
-  expect(fetchJson).toHaveBeenCalledTimes(8);
+  expect(fetchJson).toHaveBeenCalledTimes(10);
 });

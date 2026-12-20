@@ -26,11 +26,12 @@ _TITLES = {
     "library.source_backfill": "资料正文提取",
     "image.generate": "图片生成",
     "image.edit": "图片编辑",
+    "video.generate": "视频生成",
 }
 
 
 class TaskSource(BaseModel):
-    kind: Literal["image", "chat"]
+    kind: Literal["image", "video", "chat"]
     id: str
 
 
@@ -92,6 +93,14 @@ WITH jobs AS (
            NULL AS revision
     FROM image_studio_tasks t
     WHERE t.status!='done' OR EXISTS (SELECT 1 FROM chat_image_assets a WHERE a.operation_id=t.id)
+), video AS (
+    SELECT j.id, 'video.generate' AS kind,
+           CASE j.status WHEN 'ready' THEN 'completed' WHEN 'failed' THEN 'failed'
+                WHEN 'cancelled' THEN 'cancelled' WHEN 'uncertain' THEN 'outcome_unknown'
+                ELSE 'running' END AS status,
+           j.updated_at AS recorded_at, 'video' AS source_kind,
+           CAST(s.project_id AS TEXT) AS source_id, NULL AS revision
+    FROM video_generation_jobs j JOIN video_shots s ON s.id=j.shot_id
 ), chat_images AS (
     SELECT o.id, CASE WHEN json_type(o.selection_json, '$.edit_digest') IS NULL
                       THEN 'image.generate' ELSE 'image.edit' END AS kind,
@@ -109,7 +118,7 @@ WITH jobs AS (
     WHERE NOT EXISTS (SELECT 1 FROM image_studio_tasks t WHERE t.id=o.id)
       AND (o.status!='done' OR EXISTS (SELECT 1 FROM chat_image_assets a WHERE a.operation_id=o.id))
 ), tasks AS (
-    SELECT * FROM jobs UNION ALL SELECT * FROM studio UNION ALL SELECT * FROM chat_images
+    SELECT * FROM jobs UNION ALL SELECT * FROM studio UNION ALL SELECT * FROM video UNION ALL SELECT * FROM chat_images
 )
 SELECT id, kind, status, strftime('%Y-%m-%dT%H:%M:%fZ', recorded_at) AS updated_at,
        source_kind, source_id, revision

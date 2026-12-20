@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, History, Image, MessageCircle, Presentation, Search, X } from "lucide-react";
+import { ArrowRight, Film, History, Image, MessageCircle, Presentation, Search, X } from "lucide-react";
 import { ActionButton } from "../../components/ui/ActionButton";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { creationKinds, readCreationRecords, type CreationKind, type CreationRecord, type FetchCreationJson } from "./creationRecordsApi";
@@ -7,7 +7,7 @@ import { createImageStudioApi, type ImageStudioApi } from "./imageStudioApi";
 import { StudioThumb } from "./StudioMedia";
 import "./CreationRecords.css";
 
-const icons = { chat: MessageCircle, image: Image, presentation: Presentation };
+const icons = { chat: MessageCircle, image: Image, presentation: Presentation, video: Film };
 const statuses: Record<string, string> = {
   active: "进行中", archived: "已归档", queued: "排队中", running: "进行中", done: "已完成",
   succeeded: "已完成", completed: "已完成", failed: "失败", uncertain: "结果待确认",

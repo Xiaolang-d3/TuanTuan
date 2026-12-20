@@ -21,7 +21,7 @@ it("为每张作品卡片只保留一个可聚焦的打开入口，标题和封�
   ]);
   expect(filterGroup.getByRole("button", { name: "图片" })).toHaveAttribute("aria-pressed", "true");
   fireEvent.click(filterGroup.getByRole("button", { name: "视频" }));
-  expect(screen.getByRole("heading", { name: "还没有视频" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "还没有视频" })).toBeInTheDocument();
   expect(screen.getByText("视频生成接入后，作品会自动出现在这里。")).toBeInTheDocument();
   fireEvent.click(filterGroup.getByRole("button", { name: "图片" }));
   fireEvent.click(filterGroup.getByRole("button", { name: "演示文稿" }));

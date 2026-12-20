@@ -369,7 +369,7 @@ describe("App identity placement", () => {
     ["#/resources/works", "我的作品", "我的作品", "#/works"],
     ["#/skills", "技能中心", "技能中心", "#/skills"],
     ["#/images", "图片创作", null, "#/images"],
-    ["#/video", "视频", null, "#/video"]
+    ["#/video", "视频生成工作台", null, "#/video"]
   ])("opens %s as an addressable product page", async (hash, heading, label, expectedHash) => {
     window.history.replaceState(null, "", hash);
     const { container } = renderApp();

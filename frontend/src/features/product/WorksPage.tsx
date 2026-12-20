@@ -1,9 +1,10 @@
 import { useGalleryScroll, usePageState, PageMemory } from "../../app/pageMemory";
 import { PageLoading } from "../../components/PageLoading";
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { RefreshCw, Archive, ArrowRight, Download, Presentation } from "lucide-react";
+import { RefreshCw, Archive, ArrowRight, Download, Presentation, Film } from "lucide-react";
 import { ActionButton } from "../../components/ui/ActionButton";
 import { createImageStudioApi, type StudioWork } from "./imageStudioApi";
+import { createVideoStudioApi } from "./videoStudioApi";
 import { readCreationRecords, type CreationRecord } from "./creationRecordsApi";
 import type { ChatAttachment } from "../chat/types";
 import { createFinalWorksApi, type FinalWork } from "./finalWorksApi";
@@ -21,20 +22,22 @@ type WorkFilter = keyof typeof filters;
 type GalleryWork = (FinalWork & { origin: "archived" })
   | { origin: "archived"; id: string; kind: "image"; filename: string; created_at: string; image: StudioWork }
   | { origin: "generated"; id: string; kind: "image"; filename: string; created_at: string; asset: ChatAttachment }
-  | { origin: "record"; id: string; kind: "presentation"; filename: string; created_at: string; conversation_id: number | null };
+  | { origin: "record"; id: string; kind: "presentation"; filename: string; created_at: string; conversation_id: number | null }
+  | { origin: "video"; id: string; kind: "video"; filename: string; created_at: string; poster_asset_id: string | null; video_asset_id: string | null; prompt: string };
 type WorkSnapshot = {
   created: number;
   images: StudioWork[];
   files: FinalWork[];
   generated: GalleryWork[];
   presentations: GalleryWork[];
+  videos: GalleryWork[];
 };
-type WorkSource = "images" | "files" | "generated" | "presentations";
-const sources: WorkSource[] = ["images", "files", "generated", "presentations"];
+type WorkSource = "images" | "files" | "generated" | "presentations" | "videos";
+const sources: WorkSource[] = ["images", "files", "generated", "presentations", "videos"];
 const sourcesByKind: Record<WorkFilter, WorkSource[]> = {
   image: ["images", "generated"],
   presentation: ["presentations", "files"],
-  video: [],
+  video: ["videos"],
 };
 const idle = () => Object.fromEntries(sources.map(key => [key, ""])) as Record<WorkSource, string>;
 const busy = () => Object.fromEntries(sources.map(key => [key, true])) as Record<WorkSource, boolean>;
@@ -94,6 +97,24 @@ function FileDetail({ work, api, close }: { work: FinalWork; api: ReturnType<typ
   </StudioDialog>;
 }
 
+function VideoDetail({ work, api, close }: { work: Extract<GalleryWork, { origin: "video" }>; api: ReturnType<typeof createVideoStudioApi>; close: () => void }) {
+  const video = useStudioBlob(work.video_asset_id ?? undefined, api.file);
+  const poster = useStudioBlob(work.poster_asset_id ?? undefined, api.poster);
+  return <StudioDialog title="视频详情" onClose={close}>
+    <div className="studio-work-preview final-work-detail">
+      <div className="studio-original video-original">
+        {video.error ? <div><p role="alert">{video.error}</p><button onClick={video.retry}>重新加载视频</button></div>
+          : video.file ? <video controls preload="metadata" poster={poster.file?.url} src={video.file.url} aria-label={work.filename}/>
+            : <p role="status">正在读取视频…</p>}
+      </div>
+      <h3>{work.filename}</h3>
+      <p>{new Date(work.created_at).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}</p>
+      <p className="studio-prompt-text">{work.prompt}</p>
+      <button className="studio-primary" disabled={!video.file} onClick={() => { if (video.file) downloadBlob(video.file.blob, work.filename); }}><Download size={15} aria-hidden="true"/>下载视频</button>
+    </div>
+  </StudioDialog>;
+}
+
 /**
  * 我的作品：集中展示生成的图片、演示文稿与视频作品，以及手动存档的定稿。
  * onOpenRecord 打开对话中产出的演示文稿来源。
@@ -106,6 +127,7 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
 }) {
   const api = useMemo(() => createImageStudioApi(apiBase, accessToken, fetchJson), [apiBase, accessToken, fetchJson]);
   const finalApi = useMemo(() => createFinalWorksApi(apiBase, accessToken, fetchJson), [apiBase, accessToken, fetchJson]);
+  const videoApi = useMemo(() => createVideoStudioApi(apiBase, accessToken, fetchJson), [apiBase, accessToken, fetchJson]);
   const memory = useContext(PageMemory);
   // 快照只存元数据，深链打开、主动刷新和部分失败均不复用过期结果。
   const [snapshot] = useState(() => ready && !linkedWork && !embedded
@@ -114,6 +136,7 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
   const [files, setFiles] = useState<FinalWork[]>(snapshot?.files ?? []);
   const [generated, setGenerated] = useState<GalleryWork[]>(snapshot?.generated ?? []);
   const [presentations, setPresentations] = useState<GalleryWork[]>(snapshot?.presentations ?? []);
+  const [videos, setVideos] = useState<GalleryWork[]>(snapshot?.videos ?? []);
   const [loading, setLoading] = useState(busy);
   const [errors, setErrors] = useState(idle);
   const [selected, setSelected] = useState<GalleryWork | null>(null);
@@ -141,7 +164,7 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
   useEffect(() => {
     if (!active || !ready) return;
     if (initialSnapshot.current && !retry && !linkedWork && Date.now() - initialSnapshot.current.created < 15_000) {
-      setLoading({ images: false, files: false, generated: false, presentations: false });
+      setLoading({ images: false, files: false, generated: false, presentations: false, videos: false });
       return;
     }
     initialSnapshot.current = undefined;
@@ -170,14 +193,21 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
       }, setGenerated),
       load("presentations", async () => {
         const result = await readCreationRecords(fetchJson, { kind: "presentation", limit: 50, signal: controller.signal });
-        return result.items.filter(item => item.status === "succeeded").map(item => ({
+        return result.items.filter(item => item.kind === "presentation" && item.status === "succeeded").map(item => ({
           origin: "record" as const, id: item.id, kind: "presentation" as const, filename: item.title || "未命名演示文稿",
           created_at: item.updated_at, conversation_id: item.conversation_id
         }));
-      }, setPresentations)
-    ]).then(([images, files, generated, presentations]) => {
-      if (embedded || controller.signal.aborted || !images || !files || !generated || !presentations) return;
-      memory?.set("works.snapshot", { created: Date.now(), images, files, generated, presentations } satisfies WorkSnapshot);
+      }, setPresentations),
+      load("videos", async () => {
+        const result = await readCreationRecords(fetchJson, { kind: "video", limit: 50, signal: controller.signal });
+        return result.items.filter(item => item.kind === "video" && item.status === "succeeded").map(item => ({
+          origin: "video" as const, id: item.id, kind: "video" as const, filename: item.title || "未命名视频",
+          created_at: item.updated_at, poster_asset_id: item.thumbnail_asset_id, video_asset_id: item.video_asset_id, prompt: item.title
+        }));
+      }, setVideos)
+    ]).then(([images, files, generated, presentations, videos]) => {
+      if (embedded || controller.signal.aborted || !images || !files || !generated || !presentations || !videos) return;
+      memory?.set("works.snapshot", { created: Date.now(), images, files, generated, presentations, videos } satisfies WorkSnapshot);
     });
     return () => controller.abort();
   }, [active, ready, api, finalApi, fetchJson, retry, memory, embedded, linkedWork]);
@@ -190,8 +220,9 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
       ...files.map(file => ({ ...file, origin: "archived" as const })),
       ...generated.filter(work => !archivedAssets.has(work.id)),
       ...presentations,
+      ...videos,
     ];
-  }, [images, files, generated, presentations]);
+  }, [images, files, generated, presentations, videos]);
   const linked = linkedWork && items.find(work => work.origin === "archived" && `${work.kind === "image" ? "image_work" : "final_work"}:${work.id}` === linkedWork);
   const opened = selected ?? (linked || null);
   function closeWork() {
@@ -242,7 +273,8 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
           <button type="button" className="studio-gallery-open" onClick={() => openWork(work)} aria-label={`打开 ${work.filename}`}>
             <span className={`studio-card-cover${work.kind === "image" ? "" : " final-work-cover"}`}>
               {work.kind === "image" ? <StudioThumb id={work.id} load={work.origin === "generated" ? api.thumbnail : api.workThumbnail} width={asset?.width} height={asset?.height}/>
-                : <><Presentation size={34} aria-hidden="true"/><span>{work.origin === "record" ? filters[work.kind] : "PPTX"}</span></>}
+                : work.kind === "video" ? work.poster_asset_id ? <StudioThumb id={work.poster_asset_id} load={videoApi.poster} showPlaceholderText={false}/> : <><Film size={34} aria-hidden="true"/><span>视频</span></>
+                  : <><Presentation size={34} aria-hidden="true"/><span>{work.origin === "record" ? filters[work.kind] : "PPTX"}</span></>}
             </span>
             {work.kind !== "image" && <span className="studio-card-body studio-gallery-title"><strong>{work.filename}</strong></span>}
           </button>
@@ -253,6 +285,7 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
     </div>
     {active && opened && (opened.origin === "generated" ? <WorkDetail key={`generated:${opened.id}`} work={opened} load={api.assetFile} close={closeWork}/>
       : opened.origin === "archived" && opened.kind === "image" ? <WorkDetail key={opened.id} work={opened} load={api.workFile} close={closeWork}/>
-      : opened.origin === "archived" ? <FileDetail key={`${opened.kind}:${opened.id}`} api={finalApi} work={opened} close={closeWork}/> : null)}
+      : opened.origin === "archived" ? <FileDetail key={`${opened.kind}:${opened.id}`} api={finalApi} work={opened} close={closeWork}/>
+      : opened.origin === "video" ? <VideoDetail key={`video:${opened.id}`} api={videoApi} work={opened} close={closeWork}/> : null)}
   </section>;
 }

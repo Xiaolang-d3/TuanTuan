@@ -11,6 +11,7 @@ from pathlib import Path
 from ..db import DB_SCHEMA_VERSION, connect
 from ..workspace import resolve_db_path, resolve_document_dir
 from .schema import CURRENT_SCHEMA, MODEL_CATALOG_SCHEMA
+from .video_schema import VIDEO_SCHEMA
 
 
 _upgrade_lock = threading.RLock()
@@ -84,6 +85,8 @@ def initialize_workspace(db_path: str | Path | None = None) -> None:
                 _backup(path, f"before-schema-v{DB_SCHEMA_VERSION}-catalog-repair")
                 with connect(path) as conn:
                     conn.executescript(MODEL_CATALOG_SCHEMA)
+            with connect(path) as conn:
+                conn.executescript(VIDEO_SCHEMA)
             from ..extensions.seed import seed_builtin_extensions
             if "extension_catalog" in tables:
                 seed_builtin_extensions(path)
@@ -104,6 +107,7 @@ def initialize_workspace(db_path: str | Path | None = None) -> None:
                 upgrade_to_v22(path)
         with connect(path) as conn:
             conn.executescript(CURRENT_SCHEMA)
+            conn.executescript(VIDEO_SCHEMA)
             job_columns = {row[1] for row in conn.execute("PRAGMA table_info(background_jobs)")}
             if "execution_json" not in job_columns:
                 conn.execute("ALTER TABLE background_jobs ADD COLUMN execution_json TEXT NOT NULL DEFAULT '{}'")

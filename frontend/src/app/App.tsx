@@ -741,6 +741,7 @@ export function App({
   function openCreationRecord(record: Pick<CreationRecord, "kind" | "id" | "conversation_id">) {
     const intent = ++recordNavigation.current;
     if (record.kind === "image") navigateRoute({ section: "images", taskId: record.id });
+    else if (record.kind === "video") navigateRoute({ section: "video" });
     else if (record.conversation_id !== null) {
       const conversationId = record.conversation_id;
       const origin = window.location.hash;
@@ -760,6 +761,7 @@ export function App({
   function openTaskSource(source: TaskSource) {
     setTaskCenter(null);
     if (source.kind === "image") openCreationRecord({ kind: "image", id: source.id, conversation_id: null });
+    else if (source.kind === "video") navigateRoute({ section: "video" });
     else {
       const conversationId = Number(source.id);
       if (Number.isSafeInteger(conversationId) && conversationId > 0) openCreationRecord({ kind: "chat", id: source.id, conversation_id: conversationId });
@@ -990,7 +992,12 @@ export function App({
             />
           </Suspense>
         </div> : null}
-        {appRoute.section === "video" ? <Suspense fallback={<PageLoading label="正在加载页面…" />}><VideoPage
+        {appRoute.section === "video" ? <Suspense fallback={<PageLoading label="正在加载视频工作台…" />}><VideoPage
+          apiBase={apiBase}
+          accessToken={accessToken}
+          fetchJson={fetchJson}
+          ready={databaseReady}
+          active={appRoute.section === "video"}
           onOpenChat={() => navigateRoute({ section: "chat", conversationId: currentConversationId ?? undefined })}
           onOpenLibrary={() => navigateRoute({ section: "files" })}
           onOpenSettings={() => navigateRoute({ section: "settings", page: "model" })}

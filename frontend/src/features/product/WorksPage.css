@@ -44,6 +44,8 @@
 @media (max-width: 700px) {
   .studio-grid.studio-image-gallery { --gallery-gap: 4px; columns: 2; }
 }
+.studio-original video { display: block; width: 100%; max-height: 62dvh; background: #000; }
+@media (max-width: 700px) { .studio-original video { max-height: 42dvh; } }
 .final-work-cover span, .final-work-detail p { font-size: 13px; color: var(--color-text-muted); }
 .final-work-detail { justify-items: start; }
 .final-work-detail h3, .final-work-detail p { margin: 0; }

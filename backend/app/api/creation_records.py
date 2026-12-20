@@ -8,7 +8,7 @@ from ..chat.studio_generate import current_task_id
 from ..db import connect
 
 router = APIRouter()
-CreationKind = Literal["chat", "image", "presentation"]
+CreationKind = Literal["chat", "image", "presentation", "video"]
 
 
 class CreationRecord(BaseModel):
@@ -19,6 +19,7 @@ class CreationRecord(BaseModel):
     conversation_id: int | None
     status: str | None
     thumbnail_asset_id: str | None
+    video_asset_id: str | None
 
 
 class CreationPage(BaseModel):
@@ -34,7 +35,7 @@ _SOURCES = {
         SELECT 'chat' AS kind, CAST(c.id AS TEXT) AS id, c.title AS title,
                MAX(strftime('{_UTC}', c.updated_at),
                    COALESCE(MAX(strftime('{_UTC}', m.created_at)), '')) AS updated_at,
-               c.id AS conversation_id, c.status AS status, NULL AS thumbnail_asset_id
+               c.id AS conversation_id, c.status AS status, NULL AS thumbnail_asset_id, NULL AS video_asset_id
         FROM conversations c
         JOIN chat_messages m ON m.conversation_id = c.id AND m.role IN ('user', 'assistant')
         WHERE NOT EXISTS (
@@ -57,15 +58,24 @@ _SOURCES = {
                     ) THEN 'running'
                     WHEN t.status = 'running' AND t.id IS NOT ? THEN 'uncertain'
                     ELSE t.status END AS status,
-               (SELECT a.id FROM chat_image_assets a WHERE a.operation_id = t.id ORDER BY a.rowid LIMIT 1) AS thumbnail_asset_id
+               (SELECT a.id FROM chat_image_assets a WHERE a.operation_id = t.id ORDER BY a.rowid LIMIT 1) AS thumbnail_asset_id, NULL AS video_asset_id
         FROM image_studio_tasks t
         WHERE t.status <> 'done' OR EXISTS (SELECT 1 FROM chat_image_assets a WHERE a.operation_id = t.id)
+    """,
+    "video": f"""
+        SELECT 'video' AS kind, j.id,
+               COALESCE(NULLIF(substr(trim(s.prompt), 1, 120), ''), '视频创作') AS title,
+               strftime('{_UTC}', j.updated_at) AS updated_at, NULL AS conversation_id,
+               CASE j.status WHEN 'ready' THEN 'succeeded' ELSE j.status END AS status,
+               (SELECT id FROM video_assets WHERE shot_id=s.id AND kind='poster' LIMIT 1) AS thumbnail_asset_id,
+               (SELECT id FROM video_assets WHERE shot_id=s.id AND kind='video' LIMIT 1) AS video_asset_id
+        FROM video_generation_jobs j JOIN video_shots s ON s.id=j.shot_id
     """,
     "presentation": f"""
         SELECT 'presentation' AS kind, j.id,
                COALESCE(NULLIF(substr(trim(json_extract(j.request_json, '$.topic')), 1, 120), ''), '演示文稿') AS title,
                strftime('{_UTC}', j.updated_at) AS updated_at,
-               json_extract(j.request_json, '$.conversation_id') AS conversation_id, j.status, NULL AS thumbnail_asset_id
+               json_extract(j.request_json, '$.conversation_id') AS conversation_id, j.status, NULL AS thumbnail_asset_id, NULL AS video_asset_id
         FROM background_jobs j
         WHERE j.kind IN ('ppt.generate', 'ppt.quick_generate')
     """,
