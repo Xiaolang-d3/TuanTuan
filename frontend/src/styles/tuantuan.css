@@ -938,3 +938,75 @@ button.composer-context-status {
 @media (max-width: 820px) {
   .app-shell .sidebar.context-navigation .mobile-nav-item { min-height: 44px; }
 }
+
+/* Mobile chat uses the navigation as a top safe area, including while the keyboard is open. */
+@media (max-width: 820px) {
+  :root {
+    --mobile-nav-height: 62px;
+    --chat-visible-height: 100dvh;
+    scroll-padding-top: var(--mobile-nav-height);
+    scroll-padding-bottom: 0;
+  }
+  :root[data-keyboard-open] {
+    --mobile-nav-height: 0px;
+    --chat-visible-height: var(--keyboard-viewport, 100dvh);
+  }
+  .app-shell {
+    height: auto;
+    min-height: 100dvh;
+    padding-bottom: 0;
+  }
+  .sidebar,
+  .sidebar.collapsed {
+    position: fixed;
+    inset: 0 0 auto;
+    height: var(--mobile-nav-height);
+    min-height: var(--mobile-nav-height);
+    padding: env(safe-area-inset-top) 12px 0;
+    border-top: 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--color-border);
+    box-shadow: 0 3px 12px rgb(0 0 0 / 4%);
+  }
+  .content,
+  .sidebar.collapsed + .content {
+    margin-top: 62px;
+    min-height: calc(var(--chat-visible-height, 100dvh) - 62px);
+  }
+  .content.chat-content,
+  .sidebar.collapsed + .content.chat-content {
+    height: calc(var(--chat-visible-height, 100dvh) - 62px);
+    max-height: calc(var(--chat-visible-height, 100dvh) - 62px);
+    min-height: 0;
+  }
+  :root[data-keyboard-open] .content,
+  :root[data-keyboard-open] .sidebar.collapsed + .content {
+    margin-top: 0;
+    min-height: var(--chat-visible-height, 100dvh);
+  }
+  :root[data-keyboard-open] .content.chat-content,
+  :root[data-keyboard-open] .sidebar.collapsed + .content.chat-content {
+    height: var(--chat-visible-height, 100dvh);
+    max-height: var(--chat-visible-height, 100dvh);
+  }
+  .app-shell.chat-focused .chat-dock {
+    top: var(--mobile-nav-height);
+    bottom: 0;
+  }
+}
+
+@media (max-width: 600px) {
+  :root { --mobile-nav-height: 58px; }
+  .sidebar,
+  .sidebar.collapsed { padding-inline: 6px; }
+  .content,
+  .sidebar.collapsed + .content {
+    margin-top: 58px;
+    min-height: calc(var(--chat-visible-height, 100dvh) - 58px);
+  }
+  .content.chat-content,
+  .sidebar.collapsed + .content.chat-content {
+    height: calc(var(--chat-visible-height, 100dvh) - 58px);
+    max-height: calc(var(--chat-visible-height, 100dvh) - 58px);
+  }
+}
