@@ -65,18 +65,20 @@ describe("responsive application shell styles", () => {
     expect(mobileStyles).not.toMatch(/^\s*\.app-topbar\s*\{[^}]*display:\s*none/m);
   });
 
-  it("sizes page and chat content from the fixed mobile navigation only", () => {
+  it("reserves a top navigation safe area and uses the visual viewport for chat", () => {
     const tabletStyles = mediaBlocks(tuantuanStyles, "(max-width: 820px)").join("\n");
     const phoneStyles = mediaBlocks(tuantuanStyles, "(max-width: 600px)").join("\n");
 
-    expect(tabletStyles).toContain("--mobile-nav-height: calc(62px + env(safe-area-inset-bottom))");
-    expect(phoneStyles).toContain("--mobile-nav-height: calc(58px + env(safe-area-inset-bottom))");
-    expect(tabletStyles).toContain("padding-bottom: var(--mobile-nav-height)");
-    expect(tabletStyles).toContain(":root[data-keyboard-open] { --mobile-nav-height: 0px; }");
-    for (const styles of [tabletStyles, phoneStyles]) {
-      expect(styles).toContain("height: calc(100dvh - var(--mobile-nav-height))");
-      expect(styles).not.toMatch(/margin-top: (58|62)px/);
-    }
+    expect(tabletStyles).toContain("--mobile-nav-height: 62px");
+    expect(phoneStyles).toContain("--mobile-nav-height: 58px");
+    expect(tabletStyles).toContain("scroll-padding-top: var(--mobile-nav-height)");
+    expect(tabletStyles).toContain("inset: 0 0 auto");
+    expect(tabletStyles).toContain("margin-top: 62px");
+    expect(phoneStyles).toContain("margin-top: 58px");
+    expect(tabletStyles).toContain("calc(var(--chat-visible-height, 100dvh) - 62px)");
+    expect(phoneStyles).toContain("calc(var(--chat-visible-height, 100dvh) - 58px)");
+    expect(tabletStyles).toContain(":root[data-keyboard-open]");
+    expect(tabletStyles).toContain("--chat-visible-height: var(--keyboard-viewport, 100dvh)");
   });
 
   it("uses shared desktop spacing for settings and drops it with the mobile top bar", () => {
