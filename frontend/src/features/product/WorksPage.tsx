@@ -591,6 +591,7 @@ export function WorksPage({
 
   const groups = useMemo(() => groupByTimeline(items), [items]);
   const hasActiveFilters = starredOnly || query.trim().length > 0;
+  const isEmptyView = !items.length && !hasActiveFilters && !trashMode;
   const linkedMissing = Boolean(linkedWork && linkedResolved?.key === linkedWork && linkedResolved.item === null);
   const dockVisible = selectMode && !trashMode;
 
@@ -605,7 +606,7 @@ export function WorksPage({
       </header>
 
       <div ref={scroll} className={`studio-scroll${dockVisible ? " has-batch-dock" : ""}`} aria-busy={loading}>
-        <div className="works-filter-bar">
+        <div className={`works-filter-bar${isEmptyView ? " is-empty" : ""}`}>
           <div className="works-filter-left">
             <div className="final-work-filters" role="group" aria-label="作品类型">
               {(Object.keys(filters) as WorkKind[]).map(value => (
@@ -616,7 +617,7 @@ export function WorksPage({
                   onClick={() => switchFilter(value)}
                 >
                   <span>{filters[value]}</span>
-                  <span className="works-tab-count">{counts[value]}</span>
+                  {counts[value] > 0 && <span className="works-tab-count">{counts[value]}</span>}
                 </ActionButton>
               ))}
             </div>
@@ -632,7 +633,7 @@ export function WorksPage({
             </button>
           </div>
 
-          <div className="works-filter-right">
+          {!isEmptyView && <div className="works-filter-right">
             <button
               type="button"
               className="works-chip-toggle"
@@ -717,7 +718,7 @@ export function WorksPage({
             >
               <RefreshCw size={15} aria-hidden="true" />
             </button>
-          </div>
+          </div>}
         </div>
 
         {trashMode && (
