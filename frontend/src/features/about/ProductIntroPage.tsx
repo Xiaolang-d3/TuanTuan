@@ -14,7 +14,7 @@ export function ProductIntroPage({ returnHash, signedIn = false }: { returnHash:
 
   useEffect(() => {
     const previousTitle = document.title;
-    document.title = "产品介绍｜团团";
+    document.title = "产品介绍｜TuanTuan";
     return () => { document.title = previousTitle; };
   }, []);
 

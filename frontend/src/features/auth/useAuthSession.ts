@@ -36,7 +36,7 @@ function scheduleAt(targetMs: number, callback: () => void): () => void {
 }
 
 /** 管理页面的会话验证、固定到期时间和退出状态。 */
-export function useAuthSession(apiBase: string, checkCookie: boolean) {
+export function useAuthSession(apiBase: string, checkCookie: boolean, pauseRefresh = false) {
   const [token, setToken] = useState(readStoredToken);
   const [verified, setVerified] = useState<VerifiedSession | null>(null);
   const [checkedCookieApiBase, setCheckedCookieApiBase] = useState<string | null>(null);
@@ -47,6 +47,8 @@ export function useAuthSession(apiBase: string, checkCookie: boolean) {
   const [logoutError, setLogoutError] = useState("");
   const logoutPending = useRef(false);
   const tokenRef = useRef(token);
+  const pauseRefreshRef = useRef(pauseRefresh);
+  pauseRefreshRef.current = pauseRefresh;
   const persistentSessionRef = useRef<string | null>(null);
   const persistentFlagRef = useRef(false);
   const lastRefreshAttemptRef = useRef(0);
@@ -105,6 +107,11 @@ export function useAuthSession(apiBase: string, checkCookie: boolean) {
         }
         return;
       }
+      if (reason instanceof ApiError && reason.status === 403) {
+        if (probeCookie) setCheckedCookieApiBase(apiBase);
+        reset(reason.message || "该账号已被停用，请联系管理员");
+        return;
+      }
       setRestoreError("登录服务暂时不可用，请重新连接。正在自动重试…");
       timer = window.setTimeout(() => setRestoreNonce((value) => value + 1), Math.min(30_000, 1500 * 2 ** Math.min(restoreNonce, 5)));
     });
@@ -116,9 +123,9 @@ export function useAuthSession(apiBase: string, checkCookie: boolean) {
 
   useEffect(() => {
     const onExpired = (event: Event) => {
-      const expired = (event as CustomEvent<{ token?: string }>).detail?.token;
-      if (expired && expired === tokenRef.current && !logoutPending.current) {
-        reset("登录状态已失效，请重新登录");
+      const detail = (event as CustomEvent<{ token?: string; message?: string }>).detail;
+      if (detail?.token && detail.token === tokenRef.current && !logoutPending.current) {
+        reset(detail.message || "登录状态已失效，请重新登录");
       }
     };
     const onStorage = (event: StorageEvent) => {
@@ -186,7 +193,7 @@ export function useAuthSession(apiBase: string, checkCookie: boolean) {
     if (typeof BroadcastChannel === "undefined") return;
     const channel = new BroadcastChannel(AUTH_SYNC_CHANNEL);
     channel.onmessage = (event: MessageEvent<{ type?: string; apiBase?: string; payload?: unknown }>) => {
-      if (event.data?.type !== "session-refreshed" || event.data.apiBase !== apiBase || !event.data.payload) return;
+      if (pauseRefreshRef.current || event.data?.type !== "session-refreshed" || event.data.apiBase !== apiBase || !event.data.payload) return;
       try {
         persistentFlagRef.current = true;
         acceptSession(validateSession(event.data.payload, true));
@@ -198,7 +205,7 @@ export function useAuthSession(apiBase: string, checkCookie: boolean) {
   }, [apiBase, acceptSession]);
 
   useEffect(() => {
-    if (!authenticated || expiresAt == null || !token) return;
+    if (pauseRefresh || !authenticated || expiresAt == null || !token) return;
     if (!isCookieSessionReference(token) || persistentSessionRef.current !== token) return;
     const sevenDaysMs = 7 * 86_400_000;
     const minIntervalMs = 10 * 60_000;
@@ -212,6 +219,7 @@ export function useAuthSession(apiBase: string, checkCookie: boolean) {
         .then((payload) => {
           if (tokenRef.current !== token) return;
           const next = validateSession(payload, true);
+          if (next.token === token) return;
           persistentFlagRef.current = true;
           persistentSessionRef.current = next.token;
           acceptSession(next);
@@ -229,7 +237,7 @@ export function useAuthSession(apiBase: string, checkCookie: boolean) {
       cancelRefreshTimer();
       window.removeEventListener("focus", tryRefresh);
     };
-  }, [apiBase, authenticated, expiresAt, token, acceptSession]);
+  }, [apiBase, authenticated, expiresAt, pauseRefresh, token, acceptSession]);
 
   const updateSession: UpdateSession = (nextToken, user, nextExpiry) => {
     if (!authenticated || tokenRef.current !== authenticated.token) return;
@@ -251,8 +259,11 @@ export function useAuthSession(apiBase: string, checkCookie: boolean) {
       if (tokenRef.current === outgoing) reset();
     } catch (reason) {
       if (tokenRef.current !== outgoing) return;
-      if (reason instanceof ApiError && reason.status === 401) reset();
-      else setLogoutError("退出未完成，请重新连接后重试。");
+      if (reason instanceof ApiError && (reason.status === 401 || reason.status === 403)) {
+        reset(reason.status === 403 ? reason.message : "");
+        return;
+      }
+      setLogoutError("退出未完成，请重新连接后重试。");
     } finally { logoutPending.current = false; setLogoutBusy(false); }
   }
 

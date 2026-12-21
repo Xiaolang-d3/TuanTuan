@@ -7,6 +7,7 @@ pointing ``connect()`` and current document/attachment storage at
 
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 import threading
@@ -369,8 +370,12 @@ def migrate_legacy_workspaces() -> None:
     user_ids = list_user_ids()
     if not user_ids:
         return
+    logger = logging.getLogger(__name__)
     for user_id in user_ids:
-        ensure_workspace(user_id)
+        try:
+            ensure_workspace(user_id)
+        except (sqlite3.DatabaseError, ValueError) as exc:
+            logger.warning("工作区 %s 初始化失败，已跳过等待恢复: %s", user_id, exc)
 
 
 def bind_workspace(target: Callable[..., Any], *args: Any, **kwargs: Any) -> Callable[[], None]:

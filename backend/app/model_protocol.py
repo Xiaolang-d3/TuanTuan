@@ -7,6 +7,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 ModelProtocol = Literal["auto", "openai", "responses", "images", "anthropic", "gemini", "ollama"]
 ResolvedModelProtocol = Literal["openai", "responses", "images", "anthropic", "gemini", "ollama"]
+VideoWireProtocol = Literal["openai_videos", "gemini_veo"]
 
 PROTOCOL_LABELS: dict[ResolvedModelProtocol, str] = {
     "openai": "OpenAI 兼容 Chat Completions",
@@ -117,6 +118,36 @@ def supports_image_edit(model_name: str, configured: str | None = "auto", base_u
     # Keep compatibility with custom Images gateways, but never advertise a
     # known generation-only model as an editor.
     return name != "dall-e-3" and resolve_model_protocol(model_name, configured, base_url) == "images"
+
+
+def video_wire_protocol(
+    model_name: str,
+    configured: str | None = "auto",
+    base_url: str = "",
+) -> VideoWireProtocol | None:
+    """Select the async video generation wire protocol for a model connection."""
+    protocol = normalize_model_protocol(configured)
+    if protocol in {"anthropic", "ollama", "images"}:
+        return None
+    if protocol == "gemini":
+        return "gemini_veo"
+    normalized_url = base_url.strip().lower()
+    if protocol == "auto":
+        if any(marker in normalized_url for marker in ("anthropic.com", "ollama", ":11434")):
+            return None
+        if "generativelanguage.googleapis.com" in normalized_url:
+            return "gemini_veo"
+        if not normalized_url and re.search(r"(?:^|[-_./])veo(?:$|[-_.\d])", model_name.strip().lower()):
+            return "gemini_veo"
+        return "openai_videos"
+    if protocol in {"openai", "responses"}:
+        return "openai_videos"
+    return None
+
+
+def is_video_generation_model(model_name: str, configured: str | None = "auto", base_url: str = "") -> bool:
+    """Whether this connection can invoke an async video generation provider."""
+    return video_wire_protocol(model_name, configured, base_url) is not None
 
 
 def base_url_for_protocol(

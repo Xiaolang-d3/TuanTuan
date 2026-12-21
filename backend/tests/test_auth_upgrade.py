@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, client_ip, db, email_otp, platform_ops, qq_auth, workspace
+from app import auth, captcha, client_ip, db, email_otp, platform_ops, qq_auth, workspace
 from app.config import get_settings
 from app.main import app
 
@@ -21,9 +21,20 @@ WEB_PROBE = {"X-Tuantuan-Session": "cookie"}
 def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "tuantuan.db")
     db.init_db()
+    captcha.reset_captcha_store()
     get_settings.cache_clear()
     yield
+    captcha.reset_captcha_store()
     get_settings.cache_clear()
+
+
+def _request_email_login_otp(client: TestClient, email: str) -> None:
+    challenge = client.get("/auth/captcha").raise_for_status().json()
+    code = captcha._CHALLENGES[challenge["captcha_id"]][0]
+    client.post(
+        "/auth/email-otp/login/request",
+        json={"email": email, "captcha_id": challenge["captcha_id"], "captcha_code": code},
+    ).raise_for_status()
 
 
 @pytest.fixture
@@ -206,7 +217,7 @@ def test_invite_only_registration_for_password_and_otp(otp) -> None:
     assert client.get("/admin/invite-codes", headers=admin_headers).json()["items"][0]["used_count"] == 0
 
     # OTP 注册缺邀请码不销毁验证码，补填正确邀请码后成功建号
-    client.post("/auth/email-otp/login/request", json={"email": "otpuser@example.com"}).raise_for_status()
+    _request_email_login_otp(client, "otpuser@example.com")
     otp_code = otp.mail[-1][2]
     no_inv = client.post("/auth/email-otp/login/verify", json={"email": "otpuser@example.com", "code": otp_code})
     assert no_inv.status_code == 422
@@ -291,7 +302,7 @@ def test_account_type_conversions_and_qq_unbind(otp, monkeypatch) -> None:
     client.post("/auth/bootstrap", json={"email": "admin@example.com", "password": PASSWORD}).raise_for_status()
 
     # 1. 纯 OTP 注册账号补设密码
-    client.post("/auth/email-otp/login/request", json={"email": "otpfirst@example.com"}).raise_for_status()
+    _request_email_login_otp(client, "otpfirst@example.com")
     otp_session = client.post("/auth/email-otp/login/verify", json={"email": "otpfirst@example.com", "code": otp.mail[-1][2]}).raise_for_status().json()
     assert otp_session["user"]["password_enabled"] is False
     otp_headers = {"Authorization": f"Bearer {otp_session['access_token']}"}
@@ -473,12 +484,12 @@ def test_otp_account_reauth_and_hosted_bind_email_anti_enum(otp, monkeypatch) ->
     client.post("/auth/bootstrap", json={"email": "taken@example.com", "password": PASSWORD}).raise_for_status()
 
     # 首次 OTP 登录返回 account_created=True，再次登录不再返回
-    client.post("/auth/email-otp/login/request", json={"email": "first@example.com"}).raise_for_status()
+    _request_email_login_otp(client, "first@example.com")
     first = client.post("/auth/email-otp/login/verify", json={"email": "first@example.com", "code": otp.mail[-1][2]}).raise_for_status().json()
     assert first.get("account_created") is True
 
     clock[0] += 61
-    client.post("/auth/email-otp/login/request", json={"email": "first@example.com"}).raise_for_status()
+    _request_email_login_otp(client, "first@example.com")
     second = client.post("/auth/email-otp/login/verify", json={"email": "first@example.com", "code": otp.mail[-1][2]}).raise_for_status().json()
     assert "account_created" not in second
     headers = {"Authorization": f"Bearer {second['access_token']}"}
@@ -502,7 +513,7 @@ def test_otp_account_reauth_and_hosted_bind_email_anti_enum(otp, monkeypatch) ->
     # hosted 模式下换绑到已被占用邮箱返回 200 且不泄露、不发邮件
     monkeypatch.setenv("TUANTUAN_DEPLOYMENT_MODE", "hosted")
     get_settings.cache_clear()
-    client.post("/auth/email-otp/login/request", json={"email": "mover@example.com"}).raise_for_status()
+    _request_email_login_otp(client, "mover@example.com")
     mover = client.post("/auth/email-otp/login/verify", json={"email": "mover@example.com", "code": otp.mail[-1][2]}).raise_for_status().json()
     mail_count_before = len(otp.mail)
     anti_enum = client.post(
@@ -538,3 +549,70 @@ def test_turnstile_csp_cleanup_and_session_id_length(monkeypatch) -> None:
     with db.connect(workspace.auth_db_path()) as conn:
         assert conn.execute("SELECT COUNT(*) FROM auth_password_reset_tokens").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM auth_register_attempts").fetchone()[0] == 0
+
+
+def test_theme_init_script_is_public_and_not_blocked_by_login_middleware() -> None:
+    from app import main as app_main
+
+    assert "/theme-init.js" in app_main._PUBLIC_FRONTEND_FILES
+    client = TestClient(app)
+    response = client.get("/theme-init.js")
+    assert response.status_code != 401
+
+
+def test_disabled_user_request_returns_403_with_disabled_header_and_clears_cookie() -> None:
+    browser = TestClient(app, base_url="https://testserver")
+    admin = browser.post("/auth/bootstrap", json={"email": "admin@example.com", "password": PASSWORD}).raise_for_status().json()
+    admin_headers = {"Authorization": f"Bearer {admin['access_token']}"}
+    user_browser = TestClient(app, base_url="https://testserver")
+    member = user_browser.post(
+        "/auth/register",
+        headers=WEB_PROBE,
+        json={"email": "member@example.com", "password": PASSWORD},
+    ).raise_for_status().json()
+    browser.patch(
+        f"/admin/users/{member['user']['id']}/status",
+        headers=admin_headers,
+        json={"status": "disabled"},
+    ).raise_for_status()
+
+    resp = user_browser.get("/auth/me", headers={"X-Tuantuan-Session": member["session_id"]})
+    assert resp.status_code == 403
+    assert resp.headers.get("x-tuantuan-account-disabled") == "1"
+    assert any("Max-Age=0" in cookie for cookie in resp.headers.get_list("set-cookie"))
+
+
+def test_refresh_web_session_does_not_rotate_once_at_max_expiry(monkeypatch) -> None:
+    clock = [1_800_000_000]
+    monkeypatch.setattr(auth.time, "time", lambda: clock[0])
+    browser = TestClient(app, base_url="https://testserver")
+    browser.post("/auth/bootstrap", json={"email": "owner@example.com", "password": PASSWORD}).raise_for_status()
+
+    login = browser.post(
+        "/auth/login",
+        json={"email": "owner@example.com", "password": PASSWORD, "remember_me": True},
+        headers=WEB_PROBE,
+    ).raise_for_status().json()
+
+    # 第 10 天续期至第 24 天，第 20 天续期至第 30 天上限
+    clock[0] = 1_800_000_000 + 10 * 86_400
+    first_refresh = browser.post(
+        "/auth/session/refresh",
+        headers={"X-Tuantuan-Session": login["session_id"]},
+    ).raise_for_status().json()
+    clock[0] = 1_800_000_000 + 20 * 86_400
+    capped = browser.post(
+        "/auth/session/refresh",
+        headers={"X-Tuantuan-Session": first_refresh["session_id"]},
+    ).raise_for_status().json()
+    assert capped["expires_at"] == 1_800_000_000 + 30 * 86_400
+
+    # 第 24 天再次刷新时已达 max_expires_at，不应继续轮换 Token 或重新签发 Cookie
+    clock[0] = 1_800_000_000 + 24 * 86_400
+    unchanged = browser.post(
+        "/auth/session/refresh",
+        headers={"X-Tuantuan-Session": capped["session_id"]},
+    )
+    assert unchanged.status_code == 200
+    assert unchanged.json()["session_id"] == capped["session_id"]
+    assert unchanged.headers.get_list("set-cookie") == []

@@ -388,15 +388,19 @@ def _verified(monkeypatch, code=""):
     monkeypatch.setattr(image_skill, "verify_image_delivery", lambda *args, **kwargs: (result, code))
 
 
-def test_async_task_is_submitted_once_and_delivered_with_a_verified_receipt(delivery, monkeypatch):
+@pytest.mark.parametrize("mode", ["generate", "edit"])
+def test_async_task_is_submitted_once_and_delivered_with_a_verified_receipt(delivery, monkeypatch, mode):
     request, review, events, emit = delivery
     submit = AsyncMock()
     monkeypatch.setattr(image_skill, "submit", submit)
     _verified(monkeypatch)
     _states(monkeypatch, [_task("running"), _task("running"), _task("done", [{"id": "asset-1"}])])
+    request["mode"] = mode
     result = asyncio.run(run_image_skill("run-1", 1, request, emit))
     submit.assert_awaited_once()
-    review.assert_awaited_once()
+    review.assert_not_awaited()
+    assert result.content == ("图片已生成。" if mode == "generate" else "图片已修改。")
+    assert all(name != "image_review" for name, _, _ in events)
     assert result.status == "done" and result.assets == [{"id": "asset-1"}]
     assert {"type": "image", "asset_id": "asset-1"} in result.output_blocks
     generated = next(event for event in result.events if event.tool_name == "image_generation")
@@ -496,12 +500,20 @@ def test_classifier_conflicting_with_text_or_deferral_does_not_block_a_text_answ
     _classifier(),
     ModelResponse(content="不是 JSON"),
     ModelResponse(content='{"kind":"conversation","image_request":"draw"}'),
-    ModelProviderError("model_error", "分类失败"),
 ])
-def test_text_requests_legacy_invalid_and_failed_classifiers_still_get_a_text_answer(service, classifier):
+def test_text_requests_with_legacy_or_invalid_classification_still_get_a_text_answer(service, classifier):
     model = ScriptedModel([classifier, ModelResponse(content="可以这样描述。")])
     result = asyncio.run(runtime_for(model).run("海报提示词应该怎么写好看一点"))
     assert result.status == "done" and result.content == "可以这样描述。"
+
+
+def test_text_request_stops_on_classifier_provider_error(service):
+    error = ModelProviderError("model_error", "分类失败")
+    model = ScriptedModel([error, ModelResponse(content="不应调用")])
+    with pytest.raises(ModelProviderError) as failure:
+        asyncio.run(runtime_for(model).run("海报提示词应该怎么写好看一点"))
+    assert failure.value is error
+    assert len(model.requests) == 1
 
 
 def test_selected_skill_end_to_end_delivers_a_verified_image_and_repeats_the_description(tmp_path, monkeypatch):
@@ -528,7 +540,8 @@ def test_selected_skill_end_to_end_delivers_a_verified_image_and_repeats_the_des
                   "model_base_url": "https://model.invalid/v1"}
     monkeypatch.setattr(studio_generate, "bind_image_selection", lambda *args, **kwargs: connection)
     monkeypatch.setattr(image_review, "_review_connection", lambda _: connection)
-    monkeypatch.setattr(image_review, "request_image_skill_model", AsyncMock(return_value=ModelResponse(content="invalid")))
+    vision = AsyncMock(return_value=ModelResponse(content="invalid"))
+    monkeypatch.setattr(image_review, "request_image_skill_model", vision)
 
     def post(client, run_id, text):
         return client.post("/ag-ui", json={
@@ -543,13 +556,82 @@ def test_selected_skill_end_to_end_delivers_a_verified_image_and_repeats_the_des
         assert second.status_code == 200 and "成品已就绪" in second.text
         # 同一次运行的重放不会再次提交付费任务。
         assert post(client, "verbless-1", ORIGINAL).status_code == 200
+        assert generate.await_count == 2
+        prompts = [call.args[0].messages[0].content for call in generate.await_args_list]
+        assert all("冷灰无缝背景" in prompt for prompt in prompts)
+        with db.connect() as conn:
+            assistants = conn.execute("SELECT id FROM chat_messages WHERE role='assistant' ORDER BY id").fetchall()
+            asset_rows = conn.execute("SELECT id,message_id FROM chat_image_assets ORDER BY rowid").fetchall()
+        assert len(assistants) == len(asset_rows) == 2
+        for assistant, asset in zip(assistants, asset_rows):
+            result, code = verify_image_delivery(conversation, [asset["id"]], message_id=assistant["id"])
+            assert code == "" and result.status == "satisfied"
+        vision.assert_not_awaited()
+        checked = post(client, "check-last", "检查上一张图有没有错别字")
+        assert checked.status_code == 200 and "视觉检查未能完成" in checked.text
+        assert "图片已生成" not in checked.text
+    vision.assert_awaited_once()
     assert generate.await_count == 2
-    prompts = [call.args[0].messages[0].content for call in generate.await_args_list]
-    assert all("冷灰无缝背景" in prompt for prompt in prompts)
-    with db.connect() as conn:
-        assistants = conn.execute("SELECT id FROM chat_messages WHERE role='assistant' ORDER BY id").fetchall()
-        asset_rows = conn.execute("SELECT id,message_id FROM chat_image_assets ORDER BY rowid").fetchall()
-    assert len(assistants) == len(asset_rows) == 2
-    for assistant, asset in zip(assistants, asset_rows):
-        result, code = verify_image_delivery(conversation, [asset["id"]], message_id=assistant["id"])
-        assert code == "" and result.status == "satisfied"
+
+
+@pytest.mark.parametrize("prompt", ["画一张夏日海报", "画一张海报，标题为「检查画面文字」", "生成一张海报，不用检查"])
+def test_review_is_opt_in(prompt):
+    request, notice = prepare_image_skill(1, prompt, [])
+    assert not notice and not request["review_requested"]
+    assert prompt in request["prompt"]
+
+
+def test_requested_review_keeps_edit_source_and_respects_deferral(monkeypatch):
+    source = {"kind": "generated", "id": "last"}
+    monkeypatch.setattr(image_skill, "chat_edit_source", lambda *_: (source, ""))
+    request, notice = prepare_image_skill(1, "把背景换成蓝色并检查主体", [])
+    assert not notice and request["mode"] == "edit" and request["review_requested"]
+    assert request["source"] == source and "检查" not in request["prompt"]
+    request, notice = prepare_image_skill(1, "画一张海报，检查文字，先不要生成", [])
+    assert request is None and notice
+
+
+def test_repeat_does_not_repeat_review():
+    original = "画一张夏日海报，生成后检查文字"
+    request, notice = prepare_image_skill(1, original, [])
+    assert not notice and request["review_requested"] and "检查" not in request["prompt"]
+    repeated = image_assets.IMAGE_REPEAT_PREFIX + original + image_assets.IMAGE_REPEAT_SUFFIX
+    request, notice = prepare_image_skill(1, repeated, [])
+    assert not notice and not request["review_requested"] and "检查" not in request["prompt"]
+
+
+def test_review_only_never_submits_a_generation(delivery, monkeypatch):
+    _, review, events, emit = delivery
+    submit = AsyncMock()
+    monkeypatch.setattr(image_skill, "submit", submit)
+    monkeypatch.setattr(image_skill, "chat_edit_source", lambda *_: ({"kind": "generated", "id": "latest"}, ""))
+    text = "请检查上一张图有没有错别字"
+    request, notice = prepare_image_skill(1, text, [])
+    assert not notice and request["mode"] == "review"
+    result = asyncio.run(run_image_skill("review-only", 1, request, emit))
+    submit.assert_not_awaited()
+    review.assert_awaited_once_with(1, [{"id": "latest"}], requirements=text, source=None)
+    assert "图片检查已完成" in result.content and not result.assets
+    assert all(name == "image_review" for name, _, _ in events)
+    monkeypatch.setattr(image_skill, "chat_edit_source", lambda *_: (None, ""))
+    request, notice = prepare_image_skill(1, text, [])
+    assert request is None and notice
+
+
+def test_mid_prompt_review_clause_keeps_trailing_style_and_aspect():
+    request, notice = prepare_image_skill(1, "请生成海报，顺便检查一下构图，要求 3:4 赛博朋克风格", [])
+    assert not notice and request and request["mode"] == "generate"
+    assert "3:4" in request["prompt"]
+    assert "赛博朋克风格" in request["prompt"]
+    assert "检查" not in request["prompt"]
+
+    repeated = (
+        image_assets.IMAGE_REPEAT_PREFIX
+        + "画一张海报，顺便核对文字，竖版 9:16 电影感"
+        + image_assets.IMAGE_REPEAT_SUFFIX
+    )
+    repeat_req, repeat_notice = prepare_image_skill(1, repeated, [])
+    assert not repeat_notice and repeat_req and repeat_req["mode"] == "generate"
+    assert "9:16" in repeat_req["prompt"]
+    assert "电影感" in repeat_req["prompt"]
+    assert "核对" not in repeat_req["prompt"]

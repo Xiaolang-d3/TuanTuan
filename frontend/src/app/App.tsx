@@ -2,13 +2,13 @@ import type { VersionLink } from "../features/chat/AnswerVersions";
 import type { ChatMessage as VersionMessage } from "../features/chat/types";
 import { readStorageItem, writeStorageItem } from "../storage";
 import { useAgentPreferences } from "./useAgentPreferences";
+import { useKeyboardHints } from "../hooks/useKeyboardHints";
 import { useConversationModels } from "./useConversationModels";
 import { ModelSettingsRoute } from "./ModelSettingsRoute";
 import { useTheme } from "../features/appearance/ThemeProvider";
 import { useWeixinBot } from '../features/chat/useWeixinBot';
 import { useWeixinStatus } from '../features/chat/useWeixinStatus';
 import { ExtensionPreviewProvider } from "../features/extensions/ExtensionPreviewContext";
-import { SkillPicker } from "../features/extensions/SkillPicker";
 import { LocalCitationProvider } from "../features/chat/LocalCitation";
 import { PageMemory, usePageMemory, usePageScroll } from "./pageMemory";
 import { PageLoading } from "../components/PageLoading";
@@ -18,6 +18,7 @@ import { useChatRun } from "../features/chat/useChatRun";
 import { useAssistantActivity } from "../features/chat/assistantStream";
 import { useConversationWebSearch } from "../features/chat/useConversationWebSearch";
 import { createImageStudioApi } from "../features/product/imageStudioApi";
+import { clearStudioBlobCache } from "../features/product/studioBlobCache";
 import { useLibrary } from "../features/library/useLibrary";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createApiClient, fetchWithTimeout } from "../api/client";
@@ -28,12 +29,11 @@ import type { AuthUser, UpdateSession } from "../features/auth/session";
 import { AssistantSurface } from "../components/AssistantSurface";
 import { AIWorkspaceModules } from "../features/chat/AIWorkspaceModules";
 import { AppSidebar, type ProductNavKey } from "../components/AppSidebar";
-import { useFirstRun } from "../features/onboarding/useFirstRun";
 import { AppIdentityMenu } from "../components/AppIdentityMenu";
 import { AppTopBar } from "../components/AppTopBar";
 import { ActionButton } from "../components/ui/ActionButton";
 import { Dialog, DialogContent, DialogClose } from "../components/ui/Dialog";
-import type { AttachmentConfig, ChatAttachment } from "../features/chat/types";
+import type { AttachmentConfig, ChatAttachment, ContextPreview, WebSearchOptions } from "../features/chat/types";
 import type { ArtifactManifest } from "../features/chat/result-types";
 import { StoredCreationEntry } from "../features/home/CreationEntry";
 import { ComposerModelPicker } from "../features/chat/ComposerModelPicker";
@@ -42,6 +42,7 @@ import type { TaskCenterView, TaskSource } from "../features/product/TaskCenter"
 import { CommandContext } from "../features/product/commandContext";
 import type { SearchHit } from "../features/product/GlobalSearch";
 import type { CreationRecord } from "../features/product/creationRecordsApi";
+import type { ImageCreationDraft } from "../features/product/ImageWorkspacePage";
 import { createProjectsApi, type Project, type ProjectItem } from "../features/product/projectsApi";
 import { pageMeta, topbarSectionForPage } from "../constants";
 import { createPagePrefetcher } from "../page-prefetch";
@@ -145,10 +146,6 @@ const GlobalSearch = lazy(() => import("../features/product/GlobalSearch").then(
   default: module.GlobalSearch
 })));
 
-const FirstRunGuide = lazy(() => import("../features/onboarding/FirstRunGuide").then((module) => ({
-  default: module.FirstRunGuide
-})));
-
 const ConversationDialog = lazy(() => import("../components/ConversationDialog").then((module) => ({
   default: module.ConversationDialog
 })));
@@ -190,7 +187,6 @@ export function App({
   updateSession: UpdateSession;
 }) {
   const userEmail = user.email;
-  const firstRun = useFirstRun(userEmail);
   const fetchJson = useMemo(() => createApiClient(apiBase, accessToken), [apiBase, accessToken]);
   const imageStudioApi = useMemo(() => createImageStudioApi(apiBase, accessToken, fetchJson), [apiBase, accessToken, fetchJson]);
   const documentReviewService = useMemo(() => createDocumentReviewService(apiBase, accessToken), [apiBase, accessToken]);
@@ -223,7 +219,7 @@ export function App({
     invalidateConversationReads, conversations, setConversations, currentConversation, currentConversationId, currentConversationIdRef,
     selectConversation, loadInitialConversations, openAgentRunConversation, ensurePresentationConversation, conversationBusy, setConversationBusy,
     conversationDialog, setConversationDialog, refreshConversations, searchConversations, createNewConversation, archiveConversation,
-    renameConversation, removeConversation, composerDrafts, persistComposerDrafts, pinnedConversationIds, togglePinnedConversation,
+    renameConversation, removeConversation, composerDrafts, draftConversationIds, persistComposerDrafts, pinnedConversationIds, togglePinnedConversation,
     conversationFolders, conversationFolderAssignments, createConversationFolder, renameConversationFolder, removeConversationFolder, assignConversationFolder
   } = workspaceConversations;
   const {
@@ -242,8 +238,13 @@ export function App({
   usePageScroll(pageMemory, appRoute.section === "settings" ? "settings." + appRoute.page : activeView, pageContent);
   useEffect(() => {
     // 创作入口可能产生新作品，下次进入列表要重新获取。
-    if (["images", "chat", "dashboard"].includes(activeView)) pageMemory.delete("works.snapshot");
+    if (["images", "chat", "dashboard"].includes(activeView)) {
+      pageMemory.delete("works.snapshot");
+      pageMemory.delete("works.snapshot.v2");
+    }
   }, [activeView, pageMemory]);
+  const [worksImageDraft, setWorksImageDraft] = useState<ImageCreationDraft | undefined>(undefined);
+  const [initialImageEdit, setInitialImageEdit] = useState(false);
   const [projectCatalog, setProjectCatalog] = useState<{ scope: string; items: Project[] }>();
   const projects = projectCatalog?.scope === creationScope ? projectCatalog.items : undefined;
   const [taskCenter, setTaskCenter] = useState<{ scope: string; view: TaskCenterView; focusId?: string } | null>(null);
@@ -258,7 +259,30 @@ export function App({
   const conversationWebSearch = useConversationWebSearch(apiBase, user, currentConversationId);
   const webSearchAvailable = capabilities?.web_research?.enabled === true;
   const webSearchEnabled = webSearchAvailable && conversationWebSearch.enabled;
-  const { contextOptions, onContextChange, chatMessages, setChatMessages, chatBusy, setChatBusy, modelUnavailable, setModelUnavailable, sendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, chatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, stopChatGeneration, deleteChatTurn, cancelCurrentTask } = useChatRun({ apiBase, accessToken, fetchJson, selectedSkillId, currentConversationId, currentConversationIdRef, webSearchEnabled, modelProfileId: currentConversation?.model_profile_id ?? null, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged: refreshLibrary });
+  const { contextOptions, contextPreferences, retryCompact, onContextChange, chatMessages, setChatMessages, olderMessageCount = 0, loadOlderMessages, loadAllOlderMessages, loadMessagesAround, prefetchConversation, invalidateMessageCache, chatBusy, conversationRunStatuses, modelUnavailable, setModelUnavailable, sendError, retryChatDraft, setRetryChatDraft, chatAgentRef, taskCancelBusy, chatAttachmentBusy, refreshChat, uploadChatAttachment, loadChatAttachment, removeChatAttachment, sendChatMessage, retryChatMessage, retryAttachment, stopChatGeneration, deleteChatTurn, cancelCurrentTask } = useChatRun({ contextScope: JSON.stringify([apiBase, user.id, userEmail]), apiBase, accessToken, fetchJson, selectedSkillId, currentConversationId, currentConversationIdRef, webSearchEnabled, webSearchOptions: conversationWebSearch.options, modelProfileId: currentConversation?.model_profile_id ?? null, setErrorMessage, setNoticeMessage, refreshConversations, onLibraryChanged: refreshLibrary });
+  const pendingAroundRef = useRef<{ conversationId: number; messageId: number } | null>(null);
+  const [revealTarget, setRevealTarget] = useState<{ conversationId: number; messageId: number } | null>(null);
+  const handleRevealedMessage = useCallback(() => setRevealTarget(null), []);
+  function handleSelectConversation(conversationId: number, targetMessageId?: number | null) {
+    if (conversationId === currentConversationId) {
+      if (targetMessageId) {
+        setVisibleMessageCount(Number.MAX_SAFE_INTEGER);
+        setRevealTarget({ conversationId, messageId: targetMessageId });
+        if (!chatMessages.some((item) => item.id === targetMessageId)) {
+          void loadMessagesAround(conversationId, targetMessageId, () => currentConversationIdRef.current === conversationId);
+        }
+      }
+      return;
+    }
+    if (targetMessageId) {
+      pendingAroundRef.current = { conversationId, messageId: targetMessageId };
+      setRevealTarget({ conversationId, messageId: targetMessageId });
+    } else {
+      pendingAroundRef.current = null;
+      setRevealTarget(null);
+    }
+    selectConversation(conversationId);
+  }
   const [attachmentConfig, setAttachmentConfig] = useState<AttachmentConfig | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -278,18 +302,28 @@ export function App({
     } catch { return []; }
   });
   const branching = useRef(false);
-  const branchSend = useRef<{ id: number; content: string } | null>(null);
+  const branchSend = useRef<{ id: number; content: string; webSearchOptions?: WebSearchOptions } | null>(null);
   async function branch(before?: number, draft?: string, regenerate = false) {
     if (!currentConversationId || chatBusy || branching.current) return;
     const original = chatMessages.find(message => message.id === before);
+    const sourceWebSearch = conversationWebSearch.options;
+    const hasCustomWebSearch = sourceWebSearch.enabled
+      || (sourceWebSearch.strategy !== undefined && sourceWebSearch.strategy !== "auto")
+      || sourceWebSearch.topic !== "auto"
+      || sourceWebSearch.source_preference !== "none"
+      || Boolean(sourceWebSearch.time_range)
+      || Boolean(sourceWebSearch.include_domains?.length)
+      || Boolean(sourceWebSearch.provider);
     branching.current = true;
     try {
-      const target = await fetchJson<Conversation>("/conversations/" + currentConversationId + "/fork", {
+      const restoreAttachments = regenerate && Boolean(original?.payload?.attachments?.length);
+      const { draft_attachments: attachments, ...target } = await fetchJson<Conversation & { draft_attachments?: ChatAttachment[] }>("/conversations/" + currentConversationId + "/fork", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kernel: currentConversation?.kernel ?? "tuantuan", before_message_id: before })
+        body: JSON.stringify({ kernel: currentConversation?.kernel ?? "tuantuan", before_message_id: before, restore_attachments: restoreAttachments })
       });
       setConversations(items => [target, ...items]);
       if (currentConversationIdRef.current !== currentConversationId) return;
+      if (hasCustomWebSearch) conversationWebSearch.setOptions(sourceWebSearch, target.id);
       if (regenerate && original) {
         const previous = versions.find(group => group.some(v => v.conversation === currentConversationId &&
           (v.question === before || v.question === null && original === chatMessages[0])));
@@ -297,14 +331,15 @@ export function App({
         const next = [...versions.filter(items => items !== previous), [...group, { conversation: target.id, question: null }]];
         setVersions(next);
         writeStorageItem(versionsKey, JSON.stringify(next));
-        if (!original.payload?.attachments?.length) branchSend.current = { id: target.id, content: draft ?? original.content };
-        if (original.payload?.attachments?.length) {
+        if (!restoreAttachments) branchSend.current = { id: target.id, content: draft ?? original.content, webSearchOptions: sourceWebSearch };
+        if (restoreAttachments) {
           composerDrafts.set(target.id, draft ?? original.content);
-          setNoticeMessage("已保留原回答，请在新分支重新添加附件后发送。");
+          if (attachments?.length) setLibraryAttachments({ conversationId: target.id, attachments });
+          setNoticeMessage(attachments?.length ? "已保留原对话，可在新分支编辑问题和附件后发送。" : "未能恢复附件，请重新添加后发送。");
         }
       }
       if (!regenerate && draft && before) composerDrafts.set(target.id, draft);
-      if (!regenerate && draft && !before) branchSend.current = { id: target.id, content: draft };
+      if (!regenerate && draft && !before) branchSend.current = { id: target.id, content: draft, webSearchOptions: sourceWebSearch };
       selectConversation(target.id);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "创建分支失败，原对话已保留");
@@ -334,11 +369,13 @@ export function App({
   } = agentPreferences;
   const homeCreation = useHomeCreation({
     fetchJson, userEmail, creationScope, databaseReady, chatBusy, clearChatMessages: () => setChatMessages([]),
-    webSearchAvailable, selectNewConversationWebSearch: (id, enabled) => conversationWebSearch.setEnabled(enabled, id),
+    webSearchAvailable, selectNewConversationWebSearch: (id, enabled, options) => options
+      ? conversationWebSearch.setOptions(options, id) : conversationWebSearch.setEnabled(enabled, id),
     selectNewConversationSkill: (id, skillId) => setChatSkillSelection({ id: skillId, scope: skillSelectionScopeFor(id) }),
     setErrorMessage, setNoticeMessage, navigateRoute, currentConversationId, conversationBusy, setConversationBusy,
     invalidateConversationReads, setConversations, selectConversation
   });
+  const selectHomeSkill = (skillId: string | null) => homeCreation.updateForm(form => ({ ...form, skillId }));
   const autoSendDraftRef = useRef(homeCreation.autoSendDraft);
   autoSendDraftRef.current = homeCreation.autoSendDraft;
   const conversationModels = useConversationModels({
@@ -409,7 +446,7 @@ export function App({
   }, [apiBase, accessToken, user.has_avatar, avatarEpoch]);
 
   useEffect(() => {
-    if (activeView === "dashboard") return;
+    if (activeView === "dashboard" || appRoute.section === "works") return;
     function focusComposer(event: KeyboardEvent) {
       if (event.defaultPrevented || document.querySelector('[role="dialog"]')) return;
       const target = event.target as HTMLElement | null;
@@ -470,9 +507,10 @@ export function App({
     const saved = new Set(chatMessages.map(message => message.id));
     return [...chatMessages, ...imageEdits.messages.filter(message => !saved.has(message.id))];
   }, [chatMessages, imageEdits.messages]);
-  const hiddenMessageCount = Math.max(0, displayedChatMessages.length - visibleMessageCount);
-  const visibleChatMessages = useMemo(() => hiddenMessageCount ? displayedChatMessages.slice(hiddenMessageCount) : displayedChatMessages,
-    [displayedChatMessages, hiddenMessageCount]);
+  const localHiddenCount = Math.max(0, displayedChatMessages.length - visibleMessageCount);
+  const hiddenMessageCount = localHiddenCount + olderMessageCount;
+  const visibleChatMessages = useMemo(() => localHiddenCount ? displayedChatMessages.slice(localHiddenCount) : displayedChatMessages,
+    [displayedChatMessages, localHiddenCount]);
   const latestAssistant = useMemo(() => {
     for (let i = chatMessages.length - 1; i >= 0; i--) {
       const message = chatMessages[i];
@@ -496,15 +534,18 @@ export function App({
       handleNextStep();
       return;
     }
-    void sendChatMessage("检查刚才的失败原因，告诉我最简单的恢复步骤");
+    void sendChatMessage("继续处理");
   }
 
   useEffect(() => {
     async function initializeDatabase() {
       const database = await fetchJson<{
-        status: "uninitialized" | "requires_rebuild" | "ready";
+        status: "uninitialized" | "requires_rebuild" | "requires_upgrade" | "ready";
         reason?: string;
       }>("/system/database-status");
+      if (database.status === "requires_upgrade") {
+        throw new Error(database.reason || "数据库来自更新版本，请升级应用后打开。");
+      }
       if (database.status === "requires_rebuild") {
         const confirmed = window.confirm(
           "当前数据库格式无法自动升级。\n\n继续前会自动生成带时间戳的完整备份；备份可用于恢复原数据库。是否现在备份并重建？"
@@ -567,17 +608,20 @@ export function App({
 
   useEffect(() => {
     if (!currentConversationId) return;
-    chatAgentRef.current?.abortRun();
-    chatAgentRef.current = null;
-    setChatBusy(false);
     setRetryChatDraft(null);
-    setVisibleMessageCount(Number(pageMemory.get("chat.count." + currentConversationId) ?? 12));
-    setChatMessages([]);
     const conversationId = currentConversationId;
+    const aroundTarget = pendingAroundRef.current?.conversationId === conversationId ? pendingAroundRef.current : null;
+    if (aroundTarget) pendingAroundRef.current = null;
+    setVisibleMessageCount(aroundTarget ? Number.MAX_SAFE_INTEGER : Number(pageMemory.get("chat.count." + currentConversationId) ?? 12));
+    setChatMessages([]);
     if (branchSend.current?.id === conversationId) {
       const request = branchSend.current;
       branchSend.current = null;
-      void sendChatMessage(request.content, [], [], webSearchEnabled, undefined, undefined, conversationId, undefined, undefined, undefined, undefined, []);
+      const branchWebOptions = request.webSearchOptions ?? conversationWebSearch.options;
+      void sendChatMessage(
+        request.content, [], [], branchWebOptions.enabled, undefined, undefined, conversationId,
+        undefined, undefined, undefined, undefined, [], branchWebOptions
+      );
       return;
     }
     const claimAutoSend = (sent: boolean) => {
@@ -590,16 +634,20 @@ export function App({
     if (autoSendDraftRef.current?.conversationId === conversationId) {
       const draft = claimAutoSend(true);
       if (draft) {
-        void sendChatMessage(draft.content, [], [], draft.webSearch, undefined, undefined, conversationId);
+        void sendChatMessage(draft.content, [], [], draft.webSearch, undefined, undefined, conversationId,
+          undefined, undefined, undefined, undefined, undefined, draft.webSearchOptions);
         return;
       }
     }
     Promise.all([
-      refreshChat(conversationId, () => currentConversationIdRef.current === conversationId),
+      aroundTarget
+        ? loadMessagesAround(conversationId, aroundTarget.messageId, () => currentConversationIdRef.current === conversationId)
+        : refreshChat(conversationId, () => currentConversationIdRef.current === conversationId),
     ]).then(() => {
       // 工作台直接发送的消息要等历史加载完成后再发，否则会被这次刷新覆盖。
       const draft = claimAutoSend(true);
-      if (draft) void sendChatMessage(draft.content, [], [], draft.webSearch, undefined, undefined, conversationId);
+      if (draft) void sendChatMessage(draft.content, [], [], draft.webSearch, undefined, undefined, conversationId,
+          undefined, undefined, undefined, undefined, undefined, draft.webSearchOptions);
     }).catch((error: unknown) => {
       claimAutoSend(false);
       setErrorMessage(error instanceof Error ? error.message : "切换对话失败");
@@ -623,7 +671,10 @@ export function App({
   const weixinChannel = useWeixinStatus(fetchJson, databaseReady);
   const weixinBot = useWeixinBot({ fetchJson, enabled: databaseReady, channel: weixinChannel,
     activeConversationId: appRoute.section === 'chat' ? currentConversationId : null,
-    chatBusy, onMessages: setChatMessages });
+    chatBusy, onMessages: (messages) => {
+      if (currentConversationIdRef.current) invalidateMessageCache(currentConversationIdRef.current);
+      setChatMessages(messages);
+    } });
   const weixinActive = !!weixinBot?.conversation_id && appRoute.section === 'chat' && currentConversationId === weixinBot.conversation_id;
 
   async function openWeixinConversation() {
@@ -665,7 +716,7 @@ export function App({
   const topbarSection = topbarTitle ? topbarSectionForPage(appRoute.section, topbarTitle) : undefined;
 
   useEffect(() => {
-    document.title = `${documentPageTitle}｜团团`;
+    document.title = `${documentPageTitle}｜TuanTuan`;
   }, [documentPageTitle]);
 
   const openTasks = databaseReady ? () => setTaskCenter({ scope: creationScope, view: "tasks" }) : undefined;
@@ -696,12 +747,17 @@ export function App({
     if (searchScope !== creationScope || !pageMemory.has("recent.chat") || conversations.length) return;
     void routeDataCache.load("conversations", loadInitialConversations).catch(() => setNoticeMessage("暂时无法读取最近对话"));
   }, [searchScope, creationScope, pageMemory, routeDataCache, conversations.length, setNoticeMessage]);
-  const workspaceActions = databaseReady ? (
-    <div className="workspace-actions" role="group" aria-label="工作区工具">
-      <ActionButton variant="ghost" size="sm" aria-label="全局搜索" title="命令中心 · Ctrl / ⌘ K" icon={<Search aria-hidden="true" size={17} />} onClick={openSearch}>搜索</ActionButton>
-      <ActionButton variant="ghost" size="sm" aria-label="任务中心" title="任务中心" icon={<ListTodo aria-hidden="true" size={17} />} onClick={openTasks}>任务</ActionButton>
-    </div>
-  ) : null;
+  const keyboardHints = useKeyboardHints();
+  function renderWorkspaceActions(onSearch = openSearch) {
+    if (!databaseReady) return null;
+    return (
+      <div className="workspace-actions" role="group" aria-label="工作区工具">
+        <ActionButton variant="ghost" size="sm" aria-label="全局搜索" title={keyboardHints ? "全局搜索 · Ctrl / ⌘ K" : "全局搜索"} icon={<Search aria-hidden="true" size={17} />} onClick={onSearch}>搜索</ActionButton>
+        <ActionButton variant="ghost" size="sm" aria-label="任务中心" title="任务中心" icon={<ListTodo aria-hidden="true" size={17} />} onClick={openTasks}>任务</ActionButton>
+      </div>
+    );
+  }
+  const workspaceActions = renderWorkspaceActions();
 
   const settingsPage = appRoute.section === "settings" ? appRoute.page : undefined;
   const identityMenu = useMemo(() => (
@@ -713,7 +769,7 @@ export function App({
       settingsPage={settingsPage}
       onOpenFiles={() => navigateRouteRef.current({ section: "files" })}
       onOpenAccount={() => navigateRouteRef.current({ section: "settings", page: "account" })}
-      onLogout={() => { clearMemory(); onLogout(); }}
+      onLogout={() => { clearMemory(); clearStudioBlobCache(); onLogout(); }}
       onPrefetchPage={prefetchPage}
     />
   ), [user.qq_only, userEmail, user.display_name, avatarUrl, activeView, settingsPage, onLogout, prefetchPage, pageMemory]);
@@ -853,7 +909,7 @@ export function App({
         onOpenWeixin={handleOpenWeixin}
       />
 
-      <section ref={pageContent} data-direction={direction} data-page={activeView} className={`content${activeView === "chat" ? " chat-content is-chat-focus" : ""}${activeView === "dashboard" ? " home-content" : ""}${activeView === "files" ? " resources-host" : ""}${appRoute.section === "images" || appRoute.section === "works" ? " image-studio-host" : ""}${appRoute.section === "works" ? " works-page-host" : ""}${topbarTitle ? "" : " is-titleless"}`}>
+      <section ref={pageContent} data-direction={direction} data-page={activeView} className={`content${activeView === "chat" ? " chat-content is-chat-focus" : ""}${activeView === "dashboard" ? " home-content" : ""}${activeView === "files" ? " resources-host" : ""}${appRoute.section === "images" || appRoute.section === "works" || appRoute.section === "video" ? " image-studio-host" : ""}${appRoute.section === "works" ? " works-page-host" : ""}${topbarTitle ? "" : " is-titleless"}`}>
         {announcement?.enabled && !announcementDismissed && (announcement.title || announcement.body) ? (
           <div className={`feedback-banner announcement-banner announcement-${announcement.level}`} role="status">
             <span className="announcement-badge">{announcement.level === "danger" ? "紧急" : announcement.level === "warning" ? "提醒" : "公告"}</span>
@@ -880,22 +936,20 @@ export function App({
               fetchJson={fetchJson}
               accountName={user.display_name?.trim() || (user.qq_only ? "QQ 用户" : userEmail.split("@")[0])}
               accountKey={userEmail}
-              creationEntry={workspace => <StoredCreationEntry
-                workspace={workspace}
+              creationEntry={<StoredCreationEntry
                 accountKey={userEmail}
                 draftStore={homeCreation.draftStore}
                 files={homeCreation.homeFiles}
                 onFiles={homeCreation.setHomeFiles}
                 onOpen={homeCreation.openCreationWorkspace}
+                imageOptions={imageStudioApi.options}
+                selectedSkillId={homeCreation.preferences.skillId}
+                onSelectSkill={selectHomeSkill}
                 webSearchEnabled={homeCreation.preferences.webSearch}
                 webSearchAvailable={webSearchAvailable}
-                onWebSearchChange={enabled => homeCreation.updateForm(form => ({ ...form, webSearch: enabled }))}
-                skillPicker={<SkillPicker
-                  side="bottom"
-                  disabled={!databaseReady || conversationBusy || chatBusy}
-                  selectedSkillId={homeCreation.preferences.skillId}
-                  onSelectSkill={skillId => homeCreation.updateForm(form => ({ ...form, skillId }))}
-                />}
+                onWebSearchChange={enabled => homeCreation.updateForm(form => ({ ...form, webSearch: enabled,
+                  webSearchOptions: form.webSearchOptions && { ...form.webSearchOptions, enabled } }))}
+                webSearchStrategy={homeCreation.preferences.webSearchOptions?.strategy}
                 modelPicker={<ComposerModelPicker
                   configured={capabilities?.configured !== false}
                   currentModelName={conversationModels.currentModelName}
@@ -917,12 +971,13 @@ export function App({
                 />}
                 modelIssue={conversationModels.modelProfileUnavailable ? "所选模型不可用，请切换模型后发送。"
                   : conversationModels.modelSelectionFeedback?.kind === "error" ? conversationModels.modelSelectionFeedback.text : undefined}
+                chatModelBlocked={conversationModels.modelProfileUnavailable}
                 onOpenVideo={() => navigateRoute({ section: "video" })}
                 onOpenSkills={() => navigateRoute({ section: "skills" })}
                 onOpenWorks={() => navigateRoute({ section: "works" })}
                 onOpenLibrary={() => navigateRoute({ section: "files" })}
                 voiceInput={voiceInput}
-                ready={databaseReady && !conversationModels.modelProfileUnavailable}
+                ready={databaseReady && (homeCreation.preferences.skillId === "imagegen" || !conversationModels.modelProfileUnavailable)}
                 busy={conversationBusy || chatBusy || conversationModels.modelSelectionBusy}
               />}
               onAnalyze={homeCreation.analyzeHomeItem}
@@ -973,7 +1028,10 @@ export function App({
               ready={databaseReady}
               active={appRoute.section === "images"}
               initialTaskId={appRoute.section === "images" ? appRoute.taskId : undefined}
-              onCloseInitialTask={() => navigateRoute({ section: "images" }, true)}
+              initialTaskEdit={appRoute.section === "images" && initialImageEdit}
+              onCloseInitialTask={() => { setInitialImageEdit(false); navigateRoute({ section: "images" }, true); }}
+              creationDraft={worksImageDraft}
+              onCreationDraftConsumed={id => setWorksImageDraft(current => (current?.id === id ? undefined : current))}
               accountKey={userEmail}
               onOpenWorks={() => navigateRoute({ section: "works" })}
               refreshConversations={refreshConversations}
@@ -984,9 +1042,16 @@ export function App({
           </Suspense>
         </div> : null}
         {appRoute.section === "video" ? <Suspense fallback={<PageLoading label="正在加载页面…" />}><VideoPage
+          apiBase={apiBase}
+          accessToken={accessToken}
+          fetchJson={fetchJson}
+          ready={databaseReady}
+          active={appRoute.section === "video"}
+          accountKey={userEmail}
           onOpenChat={() => navigateRoute({ section: "chat", conversationId: currentConversationId ?? undefined })}
           onOpenLibrary={() => navigateRoute({ section: "files" })}
           onOpenSettings={() => navigateRoute({ section: "settings", page: "model" })}
+          onOpenWorks={() => navigateRoute({ section: "works" })}
         /></Suspense> : null}
         {appRoute.section === "works" ? <Suspense fallback={<PageLoading label="正在加载作品…" layout="gallery" />}><WorksPage
           apiBase={apiBase}
@@ -994,10 +1059,31 @@ export function App({
           fetchJson={fetchJson}
           ready={databaseReady}
           active={appRoute.section === "works"}
+          userScope={userEmail}
           linkedWork={appRoute.work}
           onCloseLinkedWork={() => navigateRoute({ section: "works" }, true)}
-          onOpenImages={() => navigateRoute({ section: "images" })}
+          onOpenImages={() => { setInitialImageEdit(false); navigateRoute({ section: "images" }); }}
           onOpenRecord={openCreationRecord}
+          onReusePrompt={prompt => {
+            setInitialImageEdit(false);
+            setWorksImageDraft({ id: `works-${Date.now()}`, content: prompt });
+            navigateRoute({ section: "images" });
+          }}
+          onEditTask={(taskId, editInitially) => {
+            setInitialImageEdit(editInitially);
+            navigateRoute({ section: "images", taskId });
+          }}
+          onOpenConversation={openImageConversation}
+          onStartChatWithWork={(work, file) => {
+            const prompt = work.kind === "presentation"
+              ? `请结合附带的演示文稿《${work.title}》，协助我进一步完善、提炼要点或撰写演讲稿：`
+              : `请结合附带的图片作品《${work.title}》${work.summary ? `（描述：${work.summary}）` : ""}协助我：`;
+            const notice = file ? "已附带作品文件开启新对话" : "已带入作品开启新对话";
+            void homeCreation.openNewChatDraft(prompt, notice, undefined, file ? [file] : undefined).catch(caught => {
+              setErrorMessage(caught instanceof Error ? caught.message : "新建对话失败");
+            });
+          }}
+          onProjectsChanged={() => { setProjectsRevision(revision => revision + 1); void refreshConversations(); }}
           workspaceActions={workspaceActions}
         /></Suspense> : null}
         {appRoute.section === "files" ? (
@@ -1040,6 +1126,13 @@ export function App({
             >
               {appRoute.page === "overview" ? (
                 <SettingsOverview
+                  webSearchSettings={{
+                    enabled: homeCreation.preferences.webSearch,
+                    options: homeCreation.preferences.webSearchOptions,
+                    capabilities: capabilities?.web_research,
+                    onChange: options => homeCreation.updateForm(form => ({ ...form, webSearch: options.enabled, webSearchOptions: options })),
+                    conversation: currentConversationId ? { options: conversationWebSearch.options, onChange: conversationWebSearch.setOptions } : undefined,
+                  }}
                   accountEmail={user.qq_only ? "QQ 登录" : user.email}
                   accountName={user.display_name}
                   modelName={savedAgentSettings.model_name}
@@ -1066,7 +1159,7 @@ export function App({
               ) : null}
               {appRoute.page === "memory" ? <MemorySettingsPage fetchJson={fetchJson} /> : null}
               {appRoute.page === "model" ? (
-                <ModelSettingsRoute preferences={agentPreferences} fetchJson={fetchJson} userEmail={userEmail} purpose={appRoute.purpose} errorMessage={errorMessage} />
+                <ModelSettingsRoute preferences={agentPreferences} fetchJson={fetchJson} userEmail={userEmail} purpose={appRoute.purpose} errorMessage={errorMessage} onStartChat={() => void createNewConversation()} />
               ) : null}
               {appRoute.page === "agent" ? <>
                 {modelSettingsReady ? <AgentKernelSettings
@@ -1095,22 +1188,6 @@ export function App({
 
       </section>
 
-      {firstRun.shouldShow && activeView === "dashboard" ? (
-        <Suspense fallback={null}>
-          <FirstRunGuide
-            onDismiss={firstRun.complete}
-            onOpenModelSettings={() => {
-              firstRun.complete();
-              navigateRoute({ section: "settings", page: "model" });
-            }}
-            onOpenLibrary={() => {
-              firstRun.complete();
-              navigateRoute({ section: "files" });
-            }}
-          />
-        </Suspense>
-      ) : null}
-
       <AssistantSurface page={activeView === "chat"} open={assistantOpen} busy={chatBusy} onClose={() => setAssistantOpen(false)} onExpand={() => { setAssistantOpen(false); navigateRoute({ section: "chat", conversationId: currentConversationId ?? undefined }); }}>
 
         <AIWorkspaceModules active={activeView === "chat"}>
@@ -1118,13 +1195,28 @@ export function App({
         <Suspense fallback={<PageLoading label="正在加载对话…" />}>
           <ChatWorkspace
             readingScope={creationScope}
+            onListDraftAttachments={(id, signal) => fetchJson<ChatAttachment[]>(`/conversations/${id}/attachments`, { signal, cache: "no-store" })}
             contextOptions={contextOptions}
+            contextPreferences={contextPreferences}
+            onRetryCompact={retryCompact}
             onContextChange={onContextChange}
+            onPreviewContext={({ once: _once, ...options }, content, attachments, vision, signal) => fetchJson<ContextPreview>("/chat/context/preview", {
+              signal, method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ conversation_id: currentConversationId, context_options: options, content,
+                model_profile_id: currentConversation?.model_profile_id ?? null, attachment_ids: attachments, vision_attachment_ids: vision })
+            })}
+            onStartFromSummary={async draft => Boolean(await createNewConversation({ onlyIfUnchanged: true,
+              beforeActivate: id => composerDrafts.set(id, draft)
+            }))}
             onLoadMemory={() => fetchJson<import("../types").MemoryOverview>("/memory")}
+            onEditMemory={async (id, summary) => { await fetchJson(`/memory/items/${id}`, {
+              method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ summary })
+            }); }}
+            onDeleteMemory={async id => { await fetchJson(`/memory/items/${id}`, { method: "DELETE" }); }}
             visible={activeView === "chat" || assistantOpen}
             documentReviewService={documentReviewService}
             density={activeView === "chat" ? "page" : "dock"}
-            workspaceActions={activeView === "chat" ? workspaceActions : null}
+            renderWorkspaceActions={activeView === "chat" ? renderWorkspaceActions : undefined}
             focused={activeView === "chat"}
             creationComposer={homeCreation.creationComposer}
             conversationTitle={currentConversation?.title}
@@ -1158,14 +1250,17 @@ export function App({
             webSearchEnabled={webSearchEnabled}
             webSearchAvailable={webSearchAvailable}
             onWebSearchChange={conversationWebSearch.setEnabled}
+            webSearchOptions={conversationWebSearch.options}
             libraryAttachments={libraryAttachments}
             onLibraryAttachmentsConsumed={() => setLibraryAttachments(null)}
             composerDraft={homeCreation.conversationDraft}
             draftFiles={homeCreation.conversationDraftFiles}
             onDraftFilesChange={homeCreation.setConversationDraftFiles}
             composerDrafts={composerDrafts}
+            draftConversationIds={draftConversationIds}
             onComposerDraftConsumed={homeCreation.consumeConversationDraft}
             conversations={conversations}
+            conversationRunStatuses={conversationRunStatuses}
             projects={projects}
             onOpenProjects={openProjects}
             conversationBusy={conversationBusy}
@@ -1177,10 +1272,19 @@ export function App({
             chatInputRef={chatInputRef}
             sessionContext={chatSessionContext}
             onLoadMore={() => {
-              if (currentConversationId) pageMemory.set("chat.count." + currentConversationId, visibleMessageCount + 12);
-              setVisibleMessageCount(visibleMessageCount + 12);
+              const nextCount = visibleMessageCount + 12;
+              if (currentConversationId) pageMemory.set("chat.count." + currentConversationId, nextCount);
+              setVisibleMessageCount(nextCount);
+              if (localHiddenCount <= 12 && olderMessageCount > 0) void loadOlderMessages?.();
             }}
-            onSelectConversation={selectConversation}
+            onLoadAllHistory={hiddenMessageCount > 0 ? async () => {
+              setVisibleMessageCount(Number.MAX_SAFE_INTEGER);
+              if (olderMessageCount > 0) await loadAllOlderMessages?.();
+            } : undefined}
+            onSelectConversation={handleSelectConversation}
+            onPrefetchConversation={prefetchConversation}
+            revealMessageId={revealTarget?.conversationId === currentConversationId ? revealTarget.messageId : null}
+            onRevealedMessage={handleRevealedMessage}
             onCreateConversation={() => void createNewConversation()}
             onEnsurePresentationConversation={ensurePresentationConversation}
             onRenameConversation={(conversation) => setConversationDialog({ kind: "rename", conversation })}
@@ -1207,13 +1311,14 @@ export function App({
             onAttachmentInvalid={setErrorMessage}
             onSuggestedAction={handleSuggestedAction}
             onCancelTask={() => void cancelCurrentTask()}
-            onSend={sendChatMessage}
+            onSend={(content, attachments, vision, enabled, topic, preference, options) => sendChatMessage(
+              content, attachments, vision, enabled, topic, preference, undefined, undefined, undefined, undefined, undefined, undefined, options)}
             onRetry={retryChatMessage}
             onStop={stopChatGeneration}
             onEdit={(id, text) => branch(id, text, true)}
             onRegenerate={id => branch(id, undefined, true)}
             revisions={currentConversationId ? {
-              current: currentConversationId, groups: versions, messages: chatMessages, branch, select: selectConversation,
+              current: currentConversationId, groups: versions, messages: chatMessages, branch, retryAttachment, select: selectConversation,
               load: id => fetchJson<VersionMessage[]>("/chat/messages?conversation_id=" + id),
               save: async text => {
                 try { await createPastedSource(text.slice(0, 30), text, "redacted"); }
@@ -1227,7 +1332,16 @@ export function App({
             }}
             otherConversations={conversations.filter(item => item.id !== currentConversationId && item.status === "active")}
             onDeleteTurn={deleteChatTurn}
-            onExportConversation={() => downloadConversationMarkdown(currentConversation?.title || "对话", chatMessages)}
+            onExportConversation={() => {
+              const title = currentConversation?.title || "对话";
+              if (!olderMessageCount || !currentConversationId) {
+                downloadConversationMarkdown(title, chatMessages);
+                return;
+              }
+              void fetchJson<typeof chatMessages>(`/chat/messages?conversation_id=${currentConversationId}`)
+                .then((allMessages) => downloadConversationMarkdown(title, allMessages))
+                .catch(() => downloadConversationMarkdown(title, chatMessages));
+            }}
             onSearchConversations={searchConversations}
             pinnedConversationIds={pinnedConversationIds}
             onTogglePinConversation={togglePinnedConversation}

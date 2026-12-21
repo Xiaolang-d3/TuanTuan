@@ -5,9 +5,12 @@ import type { createApiClient } from "../../api/client";
 import type { AgentRunResult, ChatMessage } from "./types";
 import { useChatRun } from "./useChatRun";
 
-const client = vi.hoisted(() => ({ runAgent: vi.fn(), abortRun: vi.fn() }));
+const client = vi.hoisted(() => ({ runAgent: vi.fn(), abortRun: vi.fn(), init: vi.fn() }));
 vi.mock("@ag-ui/client", () => ({
   HttpAgent: class {
+    constructor(config?: unknown) {
+      client.init(config);
+    }
     runAgent = client.runAgent;
     abortRun = client.abortRun;
   }
@@ -42,8 +45,18 @@ const userMessage: ChatMessage = { id: 11, role: "user", content: "测试问题"
 const assistantMessage: ChatMessage = { id: 12, role: "assistant", content: "测试回答", created_at: "2026-10-10T00:00:01Z" };
 const snapshot = { tuantuan: { status: "done", userMessage, assistantMessage } };
 
-beforeEach(() => { client.runAgent.mockReset(); client.abortRun.mockReset(); });
+beforeEach(() => { client.runAgent.mockReset(); client.abortRun.mockReset(); client.init.mockReset(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it("仅发送本轮用户消息给 /ag-ui，不重复上传完整历史", async () => {
+  const { result } = setup();
+  act(() => result.current.setChatMessages([userMessage, assistantMessage]));
+  client.runAgent.mockImplementationOnce(async () => emit("onStateSnapshotEvent", { event: { snapshot } }));
+  await act(() => result.current.sendChatMessage("新问题"));
+  const initConfig = client.init.mock.calls[0][0] as { initialMessages: Array<{ role: string; content: string }> };
+  expect(initConfig.initialMessages).toHaveLength(1);
+  expect(initConfig.initialMessages[0]).toMatchObject({ role: "user", content: "新问题" });
+});
 
 it.each([undefined, null, "selected-id"])("distinguishes inherited, cleared and selected skill in the request: %s", async (selection) => {
   const { result } = setup(selection);
@@ -68,6 +81,28 @@ it("ignores a conversation refresh that becomes stale while its messages load", 
   expect(result.current.retryChatDraft).toBeNull();
 });
 
+it("用原附件重试只追加回答，保留消息顺序并阻止双击重复提交", async () => {
+  const { result, finish } = setup("another-skill");
+  const question: ChatMessage = { ...userMessage, payload: { attachments: [
+    { id: "doc", kind: "document", parse_status: "parsed", original_filename: "简历.pdf", source_revision: "v1" },
+    { id: "pic", kind: "image", parse_status: "parsed", original_filename: "截图.png", vision_status: "consented" }
+  ] } };
+  act(() => result.current.setChatMessages([question, assistantMessage]));
+  let pending!: Promise<void[]>;
+  act(() => { pending = Promise.all([1, 2].map(() => result.current.retryAttachment(question, 12))); });
+  await waitFor(() => expect(client.runAgent).toHaveBeenCalledTimes(1));
+  expect(client.runAgent.mock.calls[0][0].forwardedProps).toMatchObject({
+    retryAssistantMessageId: 12, attachmentIds: ["doc", "pic"], visionAttachmentIds: ["pic"], skillId: null, webSearch: false
+  });
+  expect(result.current.chatMessages.map(item => item.role)).toEqual(["user", "assistant", "assistant"]);
+  await act(async () => {
+    emit("onStateSnapshotEvent", { event: { snapshot: { tuantuan: { status: "done", userMessage: question, assistantMessage: { ...assistantMessage, id: 13 } } } } });
+    finish();
+    await pending;
+  });
+  expect(result.current.chatMessages.map(item => item.id)).toEqual([11, 12, 13]);
+});
+
 describe("attachment original loading", () => {
   it("authenticates original-file reads, forwards cancellation and loads historical Word text", async () => {
     const { result, fetchJson } = setup();
@@ -89,6 +124,146 @@ describe("attachment original loading", () => {
     await expect(result.current.loadChatAttachment({ id: "missing", kind: "document", original_filename: "notes.txt", parse_status: "parsed" })).rejects.toThrow("附件原文件不存在");
     expect(fetchJson).not.toHaveBeenCalled();
     expect(result.current.chatMessages).toEqual([]);
+  });
+});
+
+describe("断线恢复", () => {
+  it("发送与乐观消息保留联网范围，关闭时不继承强制检索", async () => {
+    const { result, finish } = setup();
+    const options = { version: 1, enabled: true, topic: "news", source_preference: "none", strategy: "required", time_range: "day", include_domains: ["example.org"] } as const;
+    const send = (enabled: boolean) => result.current.sendChatMessage("查询", [], [], enabled, undefined, undefined, 1, undefined, undefined, undefined, undefined, [], { ...options, include_domains: [...options.include_domains] });
+    let pending!: Promise<unknown>;
+    act(() => { pending = send(true); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+    expect(client.runAgent.mock.calls[0][0].forwardedProps).toMatchObject({ webSearch: true, webSearchStrategy: "required", webSearchTimeRange: "day", webSearchIncludeDomains: ["example.org"] });
+    expect(result.current.chatMessages[0].payload?.web_search_options).toEqual(options);
+    await act(async () => { emit("onStateSnapshotEvent", { event: { snapshot } }); finish(); await pending; });
+    client.runAgent.mockImplementationOnce(async () => emit("onStateSnapshotEvent", { event: { snapshot } }));
+    await act(() => send(false));
+    expect(client.runAgent.mock.calls[1][0].forwardedProps.webSearch).toBe(false);
+    expect(client.runAgent.mock.calls[1][0].forwardedProps).not.toHaveProperty("webSearchStrategy");
+  });
+
+  function disconnect() {
+    emit("onCustomEvent", { event: { name: "tuantuan.user_message", value: userMessage } });
+    emit("onTextMessageContentEvent", { event: { delta: "尚未刷新的正文" } });
+    throw new TypeError("Failed to fetch");
+  }
+
+  it("断流先读原任务，重复前台和联网事件只同步一次，已完成时替换临时正文", async () => {
+    const { result, fetchJson } = setup();
+    client.runAgent.mockImplementationOnce(disconnect);
+    fetchJson.mockRejectedValueOnce(new TypeError("offline"));
+    await act(() => result.current.sendChatMessage(userMessage.content));
+    expect(result.current.chatMessages.at(-1)?.content).toBe("尚未刷新的正文");
+    expect(result.current.sendError).toContain("网络");
+    const run_id = client.runAgent.mock.calls[0][0].runId;
+    fetchJson.mockImplementation(async (path: string) => path.startsWith("/chat/") ? [userMessage, assistantMessage]
+      : { run: { run_id, user_message_id: 11, status: "completed", can_resume: false } });
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(fetchJson.mock.calls.map(([path]) => path)).toEqual(["/agent/runs/current?conversation_id=1", "/agent/runs/current?conversation_id=1", "/chat/messages?conversation_id=1&paged=1&limit=40"]);
+    expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]);
+    expect(result.current.retryChatDraft).toBeNull();
+    expect(result.current.sendError).toBeNull();
+    expect(client.runAgent).toHaveBeenCalledOnce();
+  });
+
+  it("继续执行和切回运行中会话时只保留原问题", async () => {
+    const { result, fetchJson, finish } = setup();
+    const run = { run_id: "resume", user_message_id: 11, status: "interrupted", can_resume: true };
+    fetchJson.mockImplementation(async (path: string) => path.startsWith("/chat/") ? [userMessage] : { run });
+    await act(() => result.current.refreshChat());
+    const sending = result.current.retryChatMessage(result.current.retryChatDraft!);
+    await waitFor(() => expect(result.current.chatMessages.at(-1)?.role).toBe("assistant"));
+    expect(result.current.chatMessages.filter(m => m.role === "user")).toEqual([userMessage]);
+    await act(() => result.current.refreshChat());
+    expect(result.current.chatMessages.filter(m => m.role === "user")).toEqual([userMessage]);
+    await act(async () => {
+      emit("onStateSnapshotEvent", { event: { snapshot } });
+      finish();
+      await sending;
+    });
+    expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]);
+  });
+
+  it("刷新后追踪运行中任务，服务端中断后才允许手动续写一次", async () => {
+    const { result, fetchJson } = setup();
+    const run = { run_id: "original", user_message_id: 11, status: "running", can_resume: false, partial_content: "第一段" };
+    fetchJson.mockImplementation(async (path: string) => path.startsWith("/chat/") ? [userMessage] : { run });
+    await act(() => result.current.refreshChat());
+    expect(result.current.chatMessages.at(-1)?.content).toBe("第一段");
+    expect(client.runAgent).not.toHaveBeenCalled();
+    run.status = "interrupted";
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(result.current.retryChatDraft).toMatchObject({ reason: "interrupted", partialContent: "第一段" });
+    expect(client.runAgent).not.toHaveBeenCalled();
+    const draft = result.current.retryChatDraft!;
+    client.runAgent.mockImplementationOnce(async () => emit("onStateSnapshotEvent", { event: { snapshot } }));
+    await act(async () => { await Promise.all([result.current.retryChatMessage(draft), result.current.retryChatMessage(draft)]); });
+    expect(client.runAgent).toHaveBeenCalledOnce();
+    expect(client.init.mock.calls.at(-1)![0].initialMessages[0].content).toContain("第一段");
+    expect(client.runAgent.mock.calls[0][0].runId).not.toBe("original");
+    expect(client.runAgent.mock.calls[0][0].forwardedProps.webSearch).toBe(false);
+  });
+
+  it("未收到确认即断网时先核对任务，服务端已完成就不重发", async () => {
+    const { result, fetchJson } = setup();
+    client.runAgent.mockImplementationOnce(async ({ runId }: { runId: string }) => {
+      fetchJson.mockResolvedValueOnce({ run: { run_id: runId, status: "completed", user_message_id: 11 } }).mockResolvedValueOnce([userMessage, assistantMessage]);
+      throw new TypeError("Failed to fetch");
+    });
+    await act(() => result.current.sendChatMessage(userMessage.content));
+    expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]);
+    expect(result.current.retryChatDraft).toBeNull();
+    expect(client.runAgent).toHaveBeenCalledOnce();
+  });
+
+  it("未确认的网络失败不能接管其他任务，保留同一标识供手动重试", async () => {
+    const { result, fetchJson } = setup();
+    fetchJson.mockResolvedValue({ run: { run_id: "foreign", status: "running" } });
+    client.runAgent.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await act(() => result.current.sendChatMessage(userMessage.content));
+    expect(fetchJson).toHaveBeenCalledExactlyOnceWith("/agent/runs/current?conversation_id=1");
+    expect(result.current.sendError).toContain("网络");
+    expect(result.current.retryChatDraft?.syncOnly).not.toBe(true);
+    expect(result.current.retryChatDraft?.runId).toBe(client.runAgent.mock.calls[0][0].runId);
+  });
+
+  it("切回前台时挂起的流已完成，忽略迟到事件", async () => {
+    const { result, fetchJson, finish } = setup();
+    let pending!: Promise<unknown>;
+    act(() => { pending = result.current.sendChatMessage(userMessage.content); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+    const run_id = client.runAgent.mock.calls[0][0].runId;
+    fetchJson.mockImplementation(async (path: string) => path.startsWith("/chat/") ? [userMessage, assistantMessage] : { run: { run_id, status: "completed", user_message_id: 11 } });
+    await act(async () => {
+      emit("onCustomEvent", { event: { name: "tuantuan.user_message", value: userMessage } });
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]);
+    expect(fetchJson).toHaveBeenCalledTimes(2);
+    await act(async () => { emit("onTextMessageContentEvent", { event: { delta: "迟到" } }); finish(); await pending; });
+    expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]);
+    expect(result.current.retryChatDraft).toBeNull();
+  });
+
+  it("主动停止后即使流丢失也保留正文，不自动恢复", async () => {
+    const { result, fetchJson, finish } = setup();
+    let pending!: Promise<unknown>;
+    act(() => { pending = result.current.sendChatMessage(userMessage.content); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+    act(() => { emit("onTextMessageContentEvent", { event: { delta: "停止前" } }); });
+    fetchJson.mockResolvedValue({ cancelled: true });
+    await act(() => result.current.stopChatGeneration());
+    await act(async () => { finish(); await pending; window.dispatchEvent(new Event("online")); });
+    expect(result.current.chatMessages.at(-1)?.content).toBe("停止前");
+    expect(result.current.retryChatDraft).toBeNull();
+    expect(result.current.sendError).toContain("已停止");
+    expect(fetchJson).toHaveBeenCalledOnce();
   });
 });
 
@@ -144,8 +319,10 @@ describe("useChatRun stream reconciliation", () => {
   });
   it("keeps all search options and the run ID after a failed stream, including a server-bound provider", async () => {
     const { result, fetchJson } = setup();
-    client.runAgent.mockImplementationOnce(async () => {
-      emit("onCustomEvent", { event: { name: "tuantuan.user_message", value: { ...userMessage, payload: { web_search_options: { version: 1, enabled: true, topic: "finance", source_preference: "technical", provider: "tavily" } } } } });
+    const saved: ChatMessage = { ...userMessage, payload: { attachments: [{ id: "doc-1", kind: "document", original_filename: "a.pdf", parse_status: "parsed" }], web_search_options: { version: 1, enabled: true, topic: "finance", source_preference: "technical", provider: "tavily", strategy: "required", time_range: "month", include_domains: ["example.org"] } } };
+    client.runAgent.mockImplementationOnce(async ({ runId }) => {
+      fetchJson.mockResolvedValueOnce({ run: { run_id: runId, user_message_id: 11, status: "interrupted", can_resume: true } }).mockResolvedValueOnce([saved]);
+      emit("onCustomEvent", { event: { name: "tuantuan.user_message", value: saved } });
       throw new Error("连接中断");
     });
     await act(() => result.current.sendChatMessage(userMessage.content, ["doc-1"], [], true, "finance", "technical"));
@@ -154,10 +331,11 @@ describe("useChatRun stream reconciliation", () => {
     expect(original.forwardedProps).not.toHaveProperty("webSearchMode");
     const draft = result.current.retryChatDraft!;
     expect(draft).toMatchObject({ attachmentIds: ["doc-1"], webSearch: true, webSearchTopic: "finance", webSearchSourcePreference: "technical", webSearchProvider: "tavily", runId: original.runId });
-    fetchJson.mockResolvedValue({ web_research: { enabled: true, provider: "tavily", supported_topics: ["auto", "general", "news", "finance"], supports_technical_preference: true } });
+    expect(fetchJson.mock.calls).toEqual([["/agent/runs/current?conversation_id=1"], ["/chat/messages?conversation_id=1&paged=1&limit=40"]]);
+    fetchJson.mockClear();
     client.runAgent.mockImplementationOnce(async () => emit("onStateSnapshotEvent", { event: { snapshot } }));
     await act(() => result.current.retryChatMessage(draft));
-    expect(client.runAgent.mock.calls[1][0]).toMatchObject({ runId: original.runId, forwardedProps: { webSearch: true, webSearchTopic: "finance", webSearchSourcePreference: "technical", webSearchProvider: "tavily" } });
+    expect(client.runAgent.mock.calls[1][0]).toMatchObject({ runId: original.runId, forwardedProps: { webSearch: true, webSearchTopic: "finance", webSearchSourcePreference: "technical", webSearchProvider: "tavily", webSearchStrategy: "required", webSearchTimeRange: "month", webSearchIncludeDomains: ["example.org"] } });
     expect(fetchJson).not.toHaveBeenCalled(); // Same-run replay may return stored results without using the current service.
   });
 
@@ -562,6 +740,32 @@ describe("useChatRun rAF delta batching", () => {
     await act(async () => { emit("onStateSnapshotEvent", { event: { snapshot } }); finish(); });
   });
 
+  it("首字不等待上一帧思考，网络空档后的大段文字仍分帧展示", async () => {
+    const request = vi.fn<(callback: FrameRequestCallback) => number>().mockReturnValue(1);
+    vi.stubGlobal("requestAnimationFrame", request);
+    const { result, finish } = setup();
+    act(() => { void result.current.sendChatMessage("测试"); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+    act(() => {
+      emit("onReasoningMessageContentEvent", { event: { messageId: "reasoning:think", delta: "分析" }, reasoningMessageBuffer: "" });
+      request.mock.calls[0][0](16);
+      emit("onTextMessageContentEvent", { event: { delta: "答" } });
+      request.mock.calls[1][0](24);
+    });
+    expect(result.current.chatMessages[1].content).toBe("答");
+    const delta = "测试文本".repeat(150);
+    act(() => {
+      emit("onTextMessageContentEvent", { event: { delta } });
+      request.mock.calls[2][0](524);
+    });
+    const first = result.current.chatMessages[1].content;
+    expect(first.length).toBeGreaterThan(1);
+    expect(first.length).toBeLessThan(delta.length);
+    act(() => request.mock.calls[3][0](650));
+    expect(result.current.chatMessages[1].content).toBe("答" + delta);
+    await act(async () => { emit("onStateSnapshotEvent", { event: { snapshot } }); finish(); });
+  });
+
   it("publishes the full burst on the first frame with reduced motion", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true }));
     const request = vi.fn<(callback: FrameRequestCallback) => number>().mockReturnValue(1);
@@ -577,18 +781,92 @@ describe("useChatRun rAF delta batching", () => {
     await act(async () => { emit("onStateSnapshotEvent", { event: { snapshot } }); finish(); });
   });
 
-  it("drops pending updates and blocks late events after leaving and returning", async () => {
-    const { result, currentConversationIdRef, rerender, finish } = setup();
-    act(() => { void result.current.sendChatMessage("测试"); });
-    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
-    act(() => emit("onTextMessageContentEvent", { event: { delta: "旧正文" } }));
+  it("keeps a background run alive across conversation switches, allows concurrent sends, and tracks unread completion", async () => {
+    const runs: Array<{ subscriber: AgentSubscriber; finish: () => void }> = [];
+    const { result, currentConversationIdRef, rerender } = setup();
+    client.runAgent.mockImplementation((_input: unknown, subscriber: AgentSubscriber) => new Promise<void>((resolve) => {
+      runs.push({ subscriber, finish: resolve });
+    }));
+    let pending1!: Promise<void | false>;
+    act(() => { pending1 = result.current.sendChatMessage("会话1问题"); });
+    await waitFor(() => expect(runs).toHaveLength(1));
+    act(() => {
+      runs[0].subscriber.onTextMessageContentEvent?.({ event: { messageId: "a1", delta: "后台正文" } } as never);
+    });
+    expect(result.current.conversationRunStatuses[1]).toBe("running");
+
     currentConversationIdRef.current = 2;
     rerender();
     act(() => result.current.setChatMessages([]));
+    expect(result.current.chatBusy).toBe(false);
+    expect(result.current.conversationRunStatuses[1]).toBe("running");
+    expect(client.abortRun).not.toHaveBeenCalled();
+
+    const user2: ChatMessage = { id: 21, role: "user", content: "会话2问题", created_at: "2026-10-10T00:01:00Z" };
+    const assistant2: ChatMessage = { id: 22, role: "assistant", content: "会话2回答", created_at: "2026-10-10T00:01:01Z" };
+    let pending2!: Promise<void | false>;
+    act(() => { pending2 = result.current.sendChatMessage(user2.content); });
+    await waitFor(() => expect(runs).toHaveLength(2));
+    expect(result.current.conversationRunStatuses).toEqual({ 1: "running", 2: "running" });
+
+    await act(async () => {
+      runs[1].subscriber.onStateSnapshotEvent?.({ event: { snapshot: { tuantuan: { status: "done", userMessage: user2, assistantMessage: assistant2 } } } } as never);
+      runs[1].finish();
+      await pending2;
+    });
+    expect(result.current.chatMessages).toEqual([user2, assistant2]);
+    expect(result.current.conversationRunStatuses).toEqual({ 1: "running" });
+
+    await act(async () => {
+      runs[0].subscriber.onStateSnapshotEvent?.({ event: { snapshot } } as never);
+      runs[0].finish();
+      await pending1;
+    });
+    expect(result.current.chatMessages).toEqual([user2, assistant2]);
+    expect(result.current.conversationRunStatuses).toEqual({ 1: "unread" });
+
     currentConversationIdRef.current = 1;
     rerender();
-    await act(async () => { emit("onStateSnapshotEvent", { event: { snapshot } }); finish(); });
-    expect(result.current.chatMessages).toEqual([]);
+    expect(result.current.conversationRunStatuses).toEqual({});
+  });
+
+  it("merges a live background stream into history when returning to a running conversation", async () => {
+    let finish1!: () => void;
+    let subscriber1!: AgentSubscriber;
+    client.runAgent.mockImplementationOnce((_input: unknown, subscriber: AgentSubscriber) => new Promise<void>((resolve) => {
+      subscriber1 = subscriber;
+      finish1 = resolve;
+    }));
+    const { result, currentConversationIdRef, fetchJson, rerender } = setup();
+    let pending!: Promise<void | false>;
+    act(() => { pending = result.current.sendChatMessage(userMessage.content); });
+    await waitFor(() => expect(client.runAgent).toHaveBeenCalledOnce());
+    act(() => {
+      subscriber1.onCustomEvent?.({ event: { name: "tuantuan.user_message", value: userMessage } } as never);
+      subscriber1.onTextMessageContentEvent?.({ event: { messageId: "a1", delta: "进行中内容" } } as never);
+    });
+
+    currentConversationIdRef.current = 2;
+    rerender();
+    act(() => result.current.setChatMessages([]));
+
+    fetchJson.mockImplementation((path: string) => Promise.resolve(
+      path.startsWith("/chat/messages") ? [userMessage] : { run: null }
+    ));
+    currentConversationIdRef.current = 1;
+    rerender();
+    await act(() => result.current.refreshChat(1));
+    expect(result.current.chatBusy).toBe(true);
+    expect(result.current.chatMessages.map((item) => ({ role: item.role, content: item.content }))).toEqual([
+      { role: "user", content: userMessage.content },
+      { role: "assistant", content: "进行中内容" }
+    ]);
+
+    await act(async () => {
+      subscriber1.onStateSnapshotEvent?.({ event: { snapshot } } as never);
+      finish1();
+      await pending;
+    });
   });
 
   it("coalesces multiple text and reasoning deltas into a single rAF update", async () => {
@@ -749,4 +1027,310 @@ it("下一轮请求携带当前会话的上下文选择", async () => {
   client.runAgent.mockImplementationOnce(async () => emit("onStateSnapshotEvent", { event: { snapshot } }));
   await act(() => result.current.sendChatMessage("继续"));
   expect(client.runAgent.mock.calls[0][0].forwardedProps.contextOptions).toEqual(options);
+});
+
+it("loads paged chat history with cursor pagination and resets on conversation switch", async () => {
+  const olderMsg: ChatMessage = { id: 9, role: "user", content: "更早的问题", created_at: "2026-10-09T00:00:00Z" };
+  const olderReply: ChatMessage = { id: 10, role: "assistant", content: "更早的回答", created_at: "2026-10-09T00:00:01Z" };
+  const { result, fetchJson, currentConversationIdRef, rerender } = setup();
+
+  fetchJson.mockImplementation(async (path: string) => {
+    if (path === "/agent/runs/current?conversation_id=1") return { run: null };
+    if (path === "/chat/messages?conversation_id=1&paged=1&limit=40") {
+      return { messages: [userMessage, assistantMessage], has_more: true, next_before_id: 11, remaining_count: 2 };
+    }
+    if (path === "/chat/messages?conversation_id=1&paged=1&limit=40&before_id=11") {
+      return { messages: [olderMsg, userMessage, olderReply], has_more: false, next_before_id: null, remaining_count: 0 };
+    }
+    return { run: null };
+  });
+
+  await act(() => result.current.refreshChat(1));
+  expect(result.current.olderMessageCount).toBe(2);
+  expect(result.current.chatMessages.map((item) => item.id)).toEqual([11, 12]);
+
+  await act(() => result.current.loadOlderMessages());
+  expect(result.current.olderMessageCount).toBe(0);
+  expect(result.current.chatMessages.map((item) => item.id)).toEqual([9, 10, 11, 12]);
+
+  currentConversationIdRef.current = 2;
+  rerender();
+  expect(result.current.olderMessageCount).toBe(0);
+});
+
+it("sends auto_parse=true on attachment upload and skips /parse when already parsed", async () => {
+  const { result, fetchJson } = setup();
+  const parsedDoc = { id: "doc-auto", kind: "document" as const, original_filename: "notes.txt", parse_status: "parsed" as const };
+  fetchJson.mockResolvedValueOnce(parsedDoc);
+  const onParsing = vi.fn();
+
+  const file = new File(["正文"], "notes.txt", { type: "text/plain" });
+  const uploaded = await act(() => result.current.uploadChatAttachment(file, undefined, onParsing));
+  expect(uploaded).toEqual(parsedDoc);
+  expect(fetchJson).toHaveBeenCalledTimes(1);
+  const [url, init] = fetchJson.mock.calls[0] as [string, RequestInit];
+  expect(url).toBe("/attachments");
+  expect((init.body as FormData).get("auto_parse")).toBe("true");
+  expect((init.body as FormData).get("parse_mode")).toBe("fast");
+  expect(onParsing).not.toHaveBeenCalled();
+
+  const pendingDoc = { id: "doc-legacy", kind: "document" as const, original_filename: "legacy.txt", parse_status: "pending" as const };
+  const parsedLegacy = { ...pendingDoc, parse_status: "parsed" as const };
+  fetchJson.mockResolvedValueOnce(pendingDoc).mockResolvedValueOnce(parsedLegacy);
+  const uploadedLegacy = await act(() => result.current.uploadChatAttachment(file, undefined, onParsing));
+  expect(uploadedLegacy).toEqual(parsedLegacy);
+  expect(onParsing).toHaveBeenCalledOnce();
+  expect(fetchJson).toHaveBeenCalledWith("/attachments/doc-legacy/parse", expect.objectContaining({ method: "POST" }));
+});
+
+it("reconnects to /agent/runs/{runId}/events when refreshChat finds a running task", async () => {
+  const { result, fetchJson } = setup();
+  const encoder = new TextEncoder();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const sseBody = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      controller = ctrl;
+    },
+  });
+  const fetchMock = vi.fn().mockResolvedValue(new Response(sseBody, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  }));
+  vi.stubGlobal("fetch", fetchMock);
+
+  fetchJson.mockImplementation(async (path: string) => {
+    if (path.startsWith("/agent/runs/current")) {
+      return { run: { run_id: "live-run-1", user_message_id: 11, status: "running", can_resume: false, partial_content: "" } };
+    }
+    return { messages: [userMessage], has_more: false, next_before_id: null, remaining_count: 0 };
+  });
+
+  await act(() => result.current.refreshChat(1));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+    "/test-api/agent/runs/live-run-1/events?after_seq=0",
+    expect.objectContaining({ method: "GET" }),
+  ));
+  await waitFor(() => expect(result.current.chatBusy).toBe(true));
+
+  await act(async () => {
+    controller.enqueue(encoder.encode(`id: 2\ndata: ${JSON.stringify({ type: "TEXT_MESSAGE_CONTENT", messageId: "a", delta: "重连增量" })}\n\n`));
+    controller.enqueue(encoder.encode(`id: 3\ndata: ${JSON.stringify({ type: "STATE_SNAPSHOT", snapshot })}\n\n`));
+    controller.close();
+  });
+
+  await waitFor(() => expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]));
+  expect(result.current.chatBusy).toBe(false);
+  expect(result.current.sendError).toBeNull();
+});
+
+it("loads all remaining history on loadAllOlderMessages and resets olderMessageCount", async () => {
+  const olderMsg: ChatMessage = { id: 9, role: "user", content: "更早的问题", created_at: "2026-10-09T00:00:00Z" };
+  const olderReply: ChatMessage = { id: 10, role: "assistant", content: "更早的回答", created_at: "2026-10-09T00:00:01Z" };
+  const { result, fetchJson } = setup();
+
+  fetchJson.mockImplementation(async (path: string) => {
+    if (path === "/agent/runs/current?conversation_id=1") return { run: null };
+    if (path === "/chat/messages?conversation_id=1&paged=1&limit=40") {
+      return { messages: [userMessage, assistantMessage], has_more: true, next_before_id: 11, remaining_count: 2 };
+    }
+    if (path === "/chat/messages?conversation_id=1") {
+      return [olderMsg, olderReply, userMessage, assistantMessage];
+    }
+    return { run: null };
+  });
+
+  await act(() => result.current.refreshChat(1));
+  expect(result.current.olderMessageCount).toBe(2);
+
+  await act(() => result.current.loadAllOlderMessages());
+  expect(result.current.olderMessageCount).toBe(0);
+  expect(result.current.chatMessages.map((item) => item.id)).toEqual([9, 10, 11, 12]);
+});
+
+it("renders cached messages immediately while revalidating in background and supports around_id jump", async () => {
+  const { result, fetchJson } = setup();
+  let resolveSecond!: (value: unknown) => void;
+
+  fetchJson.mockImplementation(async (path: string) => {
+    if (path === "/agent/runs/current?conversation_id=1") return { run: null };
+    if (path === "/chat/messages?conversation_id=1&paged=1&limit=40") {
+      if (fetchJson.mock.calls.filter(([p]) => p === "/chat/messages?conversation_id=1&paged=1&limit=40").length === 1) {
+        return { messages: [userMessage, assistantMessage], has_more: false, next_before_id: null, remaining_count: 0 };
+      }
+      return new Promise((resolve) => {
+        resolveSecond = resolve;
+      });
+    }
+    if (path === "/chat/messages?conversation_id=1&paged=1&limit=40&around_id=5") {
+      const targetMsg: ChatMessage = { id: 5, role: "user", content: "历史命中消息", created_at: "2026-10-01T00:00:00Z" };
+      return { messages: [targetMsg, userMessage, assistantMessage], has_more: true, next_before_id: 5, remaining_count: 4 };
+    }
+    return { run: null };
+  });
+
+  await act(() => result.current.refreshChat(1));
+  expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]);
+
+  // Clear local state as App does on switch, then refreshChat(1) applies cached messages synchronously before fetch settles.
+  act(() => result.current.setChatMessages([]));
+  let pendingRefresh!: Promise<unknown>;
+  act(() => {
+    pendingRefresh = result.current.refreshChat(1);
+  });
+  expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]);
+
+  const updatedReply: ChatMessage = { ...assistantMessage, content: "后台校验后的更新内容" };
+  await act(async () => {
+    resolveSecond({ messages: [userMessage, updatedReply], has_more: false, next_before_id: null, remaining_count: 0 });
+    await pendingRefresh;
+  });
+  expect(result.current.chatMessages).toEqual([userMessage, updatedReply]);
+
+  await act(() => result.current.loadMessagesAround(1, 5));
+  expect(result.current.olderMessageCount).toBe(4);
+  expect(result.current.chatMessages[0].id).toBe(5);
+});
+
+it("reconnects via /agent/runs/{runId}/events after mid-stream disconnect without wiping seeded text", async () => {
+  const { result, fetchJson } = setup();
+  const encoder = new TextEncoder();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const sseBody = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      controller = ctrl;
+    },
+  });
+  const fetchMock = vi.fn().mockResolvedValue(new Response(sseBody, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  }));
+  vi.stubGlobal("fetch", fetchMock);
+
+  client.runAgent.mockImplementationOnce(async () => {
+    emit("onCustomEvent", { event: { name: "tuantuan.user_message", value: userMessage } });
+    emit("onTextMessageContentEvent", { event: { delta: "已生成前段" } });
+    throw new TypeError("Failed to fetch");
+  });
+  fetchJson.mockImplementation(async (path: string) => {
+    if (path.startsWith("/agent/runs/current")) {
+      const runId = client.runAgent.mock.calls[0][0].runId;
+      return { run: { run_id: runId, user_message_id: 11, status: "running", can_resume: false, partial_content: "" } };
+    }
+    return { messages: [userMessage], has_more: false, next_before_id: null, remaining_count: 0 };
+  });
+
+  await act(() => result.current.sendChatMessage(userMessage.content));
+  const runId = client.runAgent.mock.calls[0][0].runId;
+
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+    `/test-api/agent/runs/${runId}/events?after_seq=0`,
+    expect.objectContaining({ method: "GET" }),
+  ));
+  await waitFor(() => expect(result.current.chatBusy).toBe(true));
+
+  await act(async () => {
+    controller.enqueue(encoder.encode(`id: 3\ndata: ${JSON.stringify({ type: "TEXT_MESSAGE_START", messageId: `${runId}:assistant:0`, role: "assistant" })}\n\n`));
+    controller.enqueue(encoder.encode(`id: 4\ndata: ${JSON.stringify({ type: "TEXT_MESSAGE_CONTENT", messageId: `${runId}:assistant:0`, delta: "续接后段" })}\n\n`));
+  });
+  await waitFor(() => expect(result.current.chatMessages.at(-1)?.content).toBe("续接后段"));
+
+  await act(async () => {
+    controller.enqueue(encoder.encode(`id: 5\ndata: ${JSON.stringify({ type: "STATE_SNAPSHOT", snapshot })}\n\n`));
+    controller.close();
+  });
+  await waitFor(() => expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]));
+  expect(result.current.chatBusy).toBe(false);
+});
+
+it("preserves seeded partial text across after_seq > 0 resume even if TEXT_MESSAGE_START arrives", async () => {
+  const { result, fetchJson } = setup();
+  const encoder = new TextEncoder();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const sseBody = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      controller = ctrl;
+    },
+  });
+  const fetchMock = vi.fn().mockResolvedValue(new Response(sseBody, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  }));
+  const initFetch = client.init.getMockImplementation();
+  client.runAgent.mockImplementationOnce(async ({ runId }: { runId: string }) => {
+    const fetchFn = (client.init.mock.calls[0][0] as { fetch: typeof fetch }).fetch;
+    const seqBody = new ReadableStream<Uint8Array>({
+      start(ctrl) {
+        ctrl.enqueue(encoder.encode("id: 2\ndata: {}\n\n"));
+        ctrl.close();
+      },
+    });
+    fetchMock.mockResolvedValueOnce(new Response(seqBody, { status: 200 }));
+    const res = await fetchFn("/test-api/ag-ui", {});
+    const reader = res.body!.getReader();
+    while (!(await reader.read()).done) { /* drain */ }
+    fetchMock.mockResolvedValueOnce(new Response(sseBody, { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+    emit("onCustomEvent", { event: { name: "tuantuan.user_message", value: userMessage } });
+    emit("onTextMessageContentEvent", { event: { delta: "已生成前段" } });
+    void runId;
+    throw new TypeError("Failed to fetch");
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  fetchJson.mockImplementation(async (path: string) => {
+    if (path.startsWith("/agent/runs/current")) {
+      const runId = client.runAgent.mock.calls[0][0].runId;
+      return { run: { run_id: runId, user_message_id: 11, status: "running", can_resume: false, partial_content: "" } };
+    }
+    return { messages: [userMessage], has_more: false, next_before_id: null, remaining_count: 0 };
+  });
+
+  await act(() => result.current.sendChatMessage(userMessage.content));
+  const runId = client.runAgent.mock.calls[0][0].runId;
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+    `/test-api/agent/runs/${runId}/events?after_seq=2`,
+    expect.objectContaining({ method: "GET" }),
+  ));
+  await waitFor(() => expect(result.current.chatMessages.at(-1)?.content).toBe("已生成前段"));
+
+  await act(async () => {
+    controller.enqueue(encoder.encode(`id: 3\ndata: ${JSON.stringify({ type: "TEXT_MESSAGE_START", messageId: `${runId}:assistant:0`, role: "assistant" })}\n\n`));
+    controller.enqueue(encoder.encode(`id: 4\ndata: ${JSON.stringify({ type: "TEXT_MESSAGE_CONTENT", messageId: `${runId}:assistant:0`, delta: "+续接后段" })}\n\n`));
+  });
+  await waitFor(() => expect(result.current.chatMessages.at(-1)?.content).toBe("已生成前段+续接后段"));
+
+  await act(async () => {
+    controller.enqueue(encoder.encode(`id: 5\ndata: ${JSON.stringify({ type: "STATE_SNAPSHOT", snapshot })}\n\n`));
+    controller.close();
+  });
+  await waitFor(() => expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]));
+  if (initFetch) client.init.mockImplementation(initFetch);
+});
+
+it("replays from after_seq=0 when attaching without seeded partial content", async () => {
+  const { result, fetchJson } = setup();
+  const encoder = new TextEncoder();
+  const sseBody = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(encoder.encode(`id: 2\ndata: ${JSON.stringify({ type: "TEXT_MESSAGE_CONTENT", messageId: "a", delta: "完整重放" })}\n\n`));
+      ctrl.enqueue(encoder.encode(`id: 3\ndata: ${JSON.stringify({ type: "STATE_SNAPSHOT", snapshot })}\n\n`));
+      ctrl.close();
+    },
+  });
+  const fetchMock = vi.fn().mockResolvedValue(new Response(sseBody, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  }));
+  vi.stubGlobal("fetch", fetchMock);
+  fetchJson.mockImplementation(async (path: string) => {
+    if (path.startsWith("/agent/runs/current")) {
+      return { run: { run_id: "bg-run-1", user_message_id: 11, status: "running", can_resume: false, partial_content: "" } };
+    }
+    return { messages: [userMessage], has_more: false, next_before_id: null, remaining_count: 0 };
+  });
+
+  await act(() => result.current.refreshChat(1));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+    "/test-api/agent/runs/bg-run-1/events?after_seq=0",
+    expect.objectContaining({ method: "GET" }),
+  ));
+  await waitFor(() => expect(result.current.chatMessages).toEqual([userMessage, assistantMessage]));
 });

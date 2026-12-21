@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useImageMode, type ImageModeProps } from "../extensions/SkillPicker";
+import type { WebSearchOptions } from "../chat/types";
 import type { HomeDraftStore } from "../../app/homeDraftStore";
 import { flushSync } from "react-dom";
-import { Bot, GalleryThumbnails, Library, Presentation, Video } from "lucide-react";
+import { Bot, GalleryThumbnails, Library, Plug, Presentation, Video } from "lucide-react";
 import { useVoiceAnswer } from "../../hooks/useVoiceAnswer";
 import { chatAttachmentKind, MAX_CHAT_ATTACHMENTS } from "../chat/attachment-formats";
 import { VoiceDraftEditor } from "../chat/voiceDraft";
@@ -10,6 +12,7 @@ import mascot from "./tuantuan-wave.svg";
 import { CreationInspiration } from "./CreationInspiration";
 import { draftFileKey, HomeDraftAttachments } from "./HomeDraftAttachments";
 import { MAX_COMPOSER_TEXT_LENGTH, PromptComposer } from "../../components/PromptComposer";
+import type { SlashCommand } from "../../components/chat-workspace/ComposerSlashMenu";
 
 export type CreationMode = "chat" | "images";
 export type CreationDrafts = Record<CreationMode, string>;
@@ -19,21 +22,21 @@ export const MAX_CREATION_DRAFT_LENGTH = MAX_COMPOSER_TEXT_LENGTH;
 const PLACEHOLDER = "说说你想做什么，或描述想要的画面…";
 const PPT_SHORTCUT_PROMPT = "帮我制作一份演示文稿（PPT），主题是：";
 
-type CreationEntryProps = {
-  workspace?: ReactNode;
+type CreationEntryProps = ImageModeProps & {
   accountKey?: string;
   draft: string;
   files: File[];
   onFiles: (files: File[]) => void;
   onDraft: (text: string) => void;
   onDraftCommit?: () => void;
-  onOpen: (text: string) => void;
+  onOpen: (text: string, skillId?: string | null) => void;
   webSearchEnabled: boolean;
+  webSearchStrategy?: WebSearchOptions["strategy"];
   webSearchAvailable: boolean;
   onWebSearchChange: (enabled: boolean) => void;
-  skillPicker?: ReactNode;
   modelPicker?: ReactNode;
   modelIssue?: string;
+  chatModelBlocked?: boolean;
   onOpenVideo: () => void;
   onOpenSkills: () => void;
   onOpenWorks?: () => void;
@@ -53,15 +56,19 @@ export function StoredCreationEntry({ draftStore, ...props }: Omit<CreationEntry
 }
 
 export function CreationEntry({
-  workspace, accountKey, draft, files, onFiles, onDraft, onDraftCommit, onOpen, onOpenVideo, onOpenSkills, onOpenWorks, onOpenLibrary, voiceInput, ready, busy,
-  webSearchEnabled, webSearchAvailable, onWebSearchChange,
-  skillPicker, modelPicker, modelIssue,
+  accountKey, draft, files, onFiles, onDraft, onDraftCommit, onOpen, onOpenVideo, onOpenSkills, onOpenWorks, onOpenLibrary, voiceInput, ready, busy,
+  webSearchEnabled, webSearchAvailable, webSearchStrategy, onWebSearchChange,
+  modelPicker, modelIssue, chatModelBlocked = false, selectedSkillId, onSelectSkill, imageOptions,
 }: CreationEntryProps) {
+  const imageMode = useImageMode({ selectedSkillId, imageOptions });
   const draftInput = useRef<HTMLTextAreaElement>(null);
   const voiceIconRef = useRef<HTMLSpanElement>(null);
   const [fileIssue, setFileIssue] = useState("");
   const [draftIssue, setDraftIssue] = useState("");
-  const [pendingTemplate, setPendingTemplate] = useState<{ title: string; prompt: string } | null>(null);
+  const [pending, setPendingTemplate] = useState<{
+    title: string; prompt: string; image: boolean; accountKey?: string; onUsed?: () => void;
+  } | null>(null);
+  const pendingTemplate = pending?.accountKey === accountKey ? pending : null;
   const voiceDraft = useRef(new VoiceDraftEditor());
 
   const updateVoiceLevel = useCallback((level: number) => {
@@ -118,7 +125,7 @@ export function CreationEntry({
 
   async function openWorkspace() {
     const input = draftInput.current;
-    if (!input || controlsDisabled) return;
+    if (!input || controlsDisabled || imageMode.blocked) return;
     if (!input.value.trim() && files.length === 0) {
       setDraftIssue("请先输入内容");
       return;
@@ -157,40 +164,68 @@ export function CreationEntry({
 
   const getCurrentDraft = useCallback(() => draftInput.current?.value ?? "", []);
   const hasDraft = /\S/.test(draft);
-  const useInspiration = useCallback((prompt: string, title = "创作模板") => {
-    const draft = getCurrentDraft();
-    if (finishingVoice) return;
-    if (draft.trim() && draft.trim() !== prompt.trim()) {
-      setPendingTemplate({ title, prompt });
-      return;
-    }
+  // 模板需要替换已有草稿时，在用户确认后才切换技能。
+  const applyTemplate = useCallback((prompt: string, image: boolean, onUsed?: () => void) => {
     setPendingTemplate(null);
     cancelListening();
     onDraft(prompt);
+    if (image || selectedSkillId === "imagegen") onSelectSkill?.(image ? "imagegen" : null);
+    onUsed?.();
     focusEnd(prompt);
-  }, [finishingVoice, getCurrentDraft, cancelListening, onDraft, focusEnd]);
-  const quickSend = useCallback((prompt: string) => {
+  }, [cancelListening, onDraft, selectedSkillId, onSelectSkill, focusEnd]);
+  const useInspiration = useCallback((prompt: string, title = "创作模板", onUsed?: () => void, image = false) => {
+    const draft = getCurrentDraft();
+    if (finishingVoice) return;
+    if (draft.trim() && draft.trim() !== prompt.trim()) {
+      setPendingTemplate({ title, prompt, accountKey, onUsed, image });
+      return;
+    }
+    applyTemplate(prompt, image, onUsed);
+  }, [accountKey, finishingVoice, getCurrentDraft, applyTemplate]);
+  const quickSend = useCallback((prompt: string, image: boolean) => {
     if (controlsDisabled) return;
+    if (image && imageMode.blocked) return;
+    if (!image && chatModelBlocked) return;
     cancelListening();
     setPendingTemplate(null);
+    if (image || selectedSkillId === "imagegen") return onOpen(prompt, image ? "imagegen" : null);
     onOpen(prompt);
-  }, [controlsDisabled, cancelListening, onOpen]);
+  }, [controlsDisabled, imageMode.blocked, chatModelBlocked, cancelListening, onOpen, selectedSkillId]);
+  const isQuickSendDisabled = useCallback(
+    (image: boolean) => controlsDisabled || (image ? imageMode.blocked : chatModelBlocked),
+    [controlsDisabled, imageMode.blocked, chatModelBlocked],
+  );
   const removeFile = useCallback((file: File) => {
     setFileIssue("");
     onFiles(files.filter(item => item !== file));
   }, [files, onFiles]);
   const filesHeader = useMemo(() => <HomeDraftAttachments files={files} disabled={controlsDisabled} onRemove={removeFile} />, [files, controlsDisabled, removeFile]);
-  const inspiration = useMemo(() => <CreationInspiration accountKey={accountKey} hasDraft={hasDraft} getCurrentDraft={getCurrentDraft} onChoose={useInspiration} onQuickSend={quickSend} quickSendDisabled={controlsDisabled} />, [accountKey, hasDraft, getCurrentDraft, useInspiration, quickSend, controlsDisabled]);
+  const inspiration = useMemo(() => <CreationInspiration key={accountKey} accountKey={accountKey} hasDraft={hasDraft} getCurrentDraft={getCurrentDraft} onChoose={useInspiration} onQuickSend={quickSend} quickSendDisabled={controlsDisabled} isQuickSendDisabled={isQuickSendDisabled} />, [accountKey, hasDraft, getCurrentDraft, useInspiration, quickSend, controlsDisabled, isQuickSendDisabled]);
   const webSearch = useMemo(() => ({
     enabled: webSearchEnabled, available: webSearchAvailable, disabled: controlsDisabled,
     title: webSearchAvailable ? "允许新对话按需联网搜索" : "联网搜索服务未启用",
+    strategy: webSearchStrategy,
     onChange: onWebSearchChange,
-  }), [webSearchEnabled, webSearchAvailable, controlsDisabled, onWebSearchChange]);
+  }), [webSearchEnabled, webSearchAvailable, webSearchStrategy, controlsDisabled, onWebSearchChange]);
   const voiceControls = useMemo(() => ({
     listening: voice.listening, disabled: controlsDisabled, title: voiceLabel,
     iconRef: voiceIconRef, onToggle: toggleVoice,
   }), [voice.listening, controlsDisabled, voiceLabel, toggleVoice]);
-  const submit = useMemo(() => ({ mode: "send" as const, disabled: controlsDisabled, label: action, title: action }), [controlsDisabled, action]);
+  const submit = useMemo(() => ({ mode: "send" as const, disabled: controlsDisabled || imageMode.blocked, label: action, title: action }), [controlsDisabled, imageMode.blocked, action]);
+  const homeSlashCommands = useMemo<SlashCommand[]>(() => [
+    {
+      id: "tool:extensions",
+      group: "tool",
+      command: "/外部连接",
+      label: "外部连接",
+      aliases: ["extensions", "mcp", "plugins", "plugin", "waibulianjie", "lianjie", "chajian", "技能管理", "管理技能", "插件", "连接"],
+      description: "管理技能、插件与 MCP 外部连接",
+      icon: Plug,
+      onExecute: () => {
+        window.location.hash = "#/settings/extensions";
+      },
+    },
+  ], []);
 
   return (
     <section className="creation-entry" aria-label="工作台">
@@ -216,15 +251,18 @@ export function CreationEntry({
         dropDisabled={controlsDisabled}
         attachmentDisabled={controlsDisabled}
         fileInputAriaLabel="选择对话附件"
-        header={filesHeader}
-        headerInside
+        inputHeader={filesHeader}
         webSearch={webSearch}
-        extraTools={skillPicker}
-        modelPicker={modelPicker}
+        selectedSkillId={selectedSkillId}
+        onSelectSkill={onSelectSkill}
+        skillDisabled={controlsDisabled}
+        extraSlashCommands={homeSlashCommands}
+        modelPicker={!imageMode.active && modelPicker}
         voice={voiceControls}
         submit={submit}
       >
-        {modelIssue && <p role="alert">{modelIssue}</p>}
+        {imageMode.issue}
+        {!imageMode.active && modelIssue && <p role="alert">{modelIssue}</p>}
         {draftIssue && <p role="alert">{draftIssue}</p>}
         {fileIssue && <p role="alert">{fileIssue}</p>}
         {voice.error && <p role="alert">{voice.error}</p>}
@@ -238,10 +276,7 @@ export function CreationEntry({
                 className="is-primary"
                 onClick={() => {
                   const next = pendingTemplate.prompt;
-                  setPendingTemplate(null);
-                  cancelListening();
-                  onDraft(next);
-                  focusEnd(next);
+                  applyTemplate(next, pendingTemplate.image, pendingTemplate.onUsed);
                 }}
               >
                 替换草稿
@@ -250,10 +285,7 @@ export function CreationEntry({
                 type="button"
                 onClick={() => {
                   const next = `${draft.trimEnd()}\n\n${pendingTemplate.prompt}`;
-                  setPendingTemplate(null);
-                  cancelListening();
-                  onDraft(next);
-                  focusEnd(next);
+                  applyTemplate(next, pendingTemplate.image, pendingTemplate.onUsed);
                 }}
               >
                 追加到末尾
@@ -272,7 +304,6 @@ export function CreationEntry({
           {onOpenLibrary && <button type="button" onClick={onOpenLibrary}><Library size={15} aria-hidden="true" />资料库</button>}
         </div>
       </div>
-      {workspace}
       {inspiration}
     </section>
   );

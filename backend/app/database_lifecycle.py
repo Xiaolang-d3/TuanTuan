@@ -53,23 +53,39 @@ def database_status(db_path: str | Path | None = None) -> dict[str, Any]:
         if "conn" in locals():
             conn.close()
     current = max(versions, default=0)
+    if current > db_module.DB_SCHEMA_VERSION:
+        return {
+            "status": "requires_upgrade",
+            "schema_version": current,
+            "required_schema_version": db_module.DB_SCHEMA_VERSION,
+            "database_path": str(path),
+            "reason": "数据库来自更新版本，请升级应用后打开",
+        }
     return {
-        "status": "ready" if current >= db_module.DB_SCHEMA_VERSION else "requires_rebuild",
+        "status": "ready" if current == db_module.DB_SCHEMA_VERSION else "requires_rebuild",
         "schema_version": current or None,
         "required_schema_version": db_module.DB_SCHEMA_VERSION,
         "database_path": str(path),
-        "reason": "" if current >= db_module.DB_SCHEMA_VERSION else "检测到团团当前版本之前的本地数据库",
+        "reason": "" if current == db_module.DB_SCHEMA_VERSION else "检测到团团当前版本之前的本地数据库",
     }
 
 
 def initialize_or_report(db_path: str | Path | None = None) -> dict[str, Any]:
     if db_path is not None:
         status = database_status(db_path)
-        if status["status"] == "uninitialized":
-            db_module.init_db(db_path)
-            return database_status(db_path)
-        if status["status"] == "requires_rebuild" and status["schema_version"] is not None:
-            db_module.init_db(db_path)
+        if status["status"] == "uninitialized" or (
+            status["status"] == "requires_rebuild" and status["schema_version"] is not None
+        ):
+            try:
+                db_module.init_db(db_path)
+            except (sqlite3.DatabaseError, ValueError) as exc:
+                return {
+                    "status": "requires_rebuild",
+                    "schema_version": status["schema_version"],
+                    "required_schema_version": db_module.DB_SCHEMA_VERSION,
+                    "database_path": status["database_path"],
+                    "reason": f"数据库初始化失败：{exc}",
+                }
             return database_status(db_path)
         return status
 
@@ -83,10 +99,8 @@ def initialize_or_report(db_path: str | Path | None = None) -> dict[str, Any]:
         initialize_or_report(platform_path)
     roots = existing_workspace_roots()
     if roots:
-        last = None
-        for root in roots:
-            last = initialize_or_report(workspace_db_path(root))
-        return last or database_status(workspace_db_path(roots[0]))
+        states = [initialize_or_report(workspace_db_path(root)) for root in roots]
+        return next((item for item in states if item["status"] != "ready"), states[-1])
     if db_module.DB_PATH.exists() and db_module.DB_PATH.resolve() != auth_db_path().resolve():
         return initialize_or_report(db_module.DB_PATH)
     return {
@@ -111,11 +125,18 @@ def rebuild_database_v2(
         backup_path = path.with_name(f"{path.stem}.pre-v2-{stamp}{path.suffix}")
         source = sqlite3.connect(path)
         backup = sqlite3.connect(backup_path)
+        fallback_copy = False
         try:
             source.backup(backup)
+        except sqlite3.DatabaseError:
+            fallback_copy = True
         finally:
             backup.close()
             source.close()
+        if fallback_copy:
+            # 损坏文件无法通过 sqlite3.backup 读取，降级按字节备份以保留原始现场。
+            backup_path.unlink(missing_ok=True)
+            shutil.copy2(path, backup_path)
         backup_path.chmod(0o600)
     for candidate in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
         candidate.unlink(missing_ok=True)

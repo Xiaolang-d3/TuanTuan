@@ -36,6 +36,7 @@ class SearchSourceDedupTest(unittest.IsolatedAsyncioTestCase):
         self.assertCountEqual(reads, urls[1:4])
         self.assertEqual([item["url"] for item in result.data["sources"]], urls)
         self.assertEqual(result.data["source_count"], 5)
+        self.assertEqual(result.message, "检索完成，找到 5 条公开来源")
         self.assertEqual(result.data["evidence_count"], 5)
         self.assertEqual(result.data["sources"][0]["content"], "完整的商品介绍")
 

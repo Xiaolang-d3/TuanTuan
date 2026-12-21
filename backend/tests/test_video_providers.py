@@ -1,0 +1,279 @@
+"""Unit tests for OpenAI Videos and Gemini Veo async providers and wire routing."""
+from __future__ import annotations
+
+import base64
+import json
+
+import httpx
+import pytest
+
+from app.model_protocol import is_video_generation_model, video_wire_protocol
+from app.models.video_options import resolve_video_options, validate_video_override
+from app.models.video_providers import (
+    GeminiVeoProvider,
+    OpenAIVideosProvider,
+    VideoFrameInput,
+    VideoGenerationParams,
+    VideoRequestError,
+    build_video_provider,
+)
+
+def test_video_options_depend_on_service_and_explicit_fields():
+    official = resolve_video_options('sora-2', {}, None, 'https://api.openai.com/v1')
+    assert official['durations'] == [4, 8, 12] and official['resolutions'] == ['720p']
+    assert resolve_video_options('vendor/wan2.1-i2v', {}, None)['modes'] == ['image_to_video']
+    assert resolve_video_options('other', {}, None)['source'] == 'default'
+    options = resolve_video_options('MiniMax-H3', {'video': {'sizeFormat': 'size'}}, {'video_options': {'durations': [6]}})
+    assert options['durations'] == [6] and options['sizeFormat'] == 'size' and options['resolutions'] == ['768p']
+    assert options['source'] == 'manual'
+    for invalid in [{'sizeFormat': 'pixels', 'resolutions': ['768p']}, {'modes': []}, {'durations': [True]},
+                    {'sizeFormat': 'auto', 'resolutions': ['720p', '1080p']}, {'supportsAudio': 'false'}]:
+        with pytest.raises(ValueError):
+            validate_video_override(invalid)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('anyio_backend', ['asyncio'])
+@pytest.mark.parametrize('fmt', ['auto', 'size', 'resolution'])
+async def test_vendor_resolution_never_substitutes_pixels(fmt):
+    requests = []
+
+    async def handler(request):
+        requests.append((await request.aread()).decode())
+        return httpx.Response(200, json={'id': 'job'})
+
+    async with OpenAIVideosProvider(api_key='test', model='MiniMax-H3', base_url='https://video.example.test',
+                                    transport=httpx.MockTransport(handler)) as provider:
+        await provider.create_video(VideoGenerationParams(mode='text_to_video', prompt='云', resolution='768p', size_format=fmt))
+    body, = requests
+    assert '1280x720' not in body and '1792x1024' not in body
+    assert ('name="size"' in body) == (fmt == 'size')
+    assert ('name="resolution"' in body) == (fmt == 'resolution')
+    assert ('768P' in body) == (fmt != 'auto')
+
+
+_FAKE_MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+
+
+@pytest.mark.parametrize("model,configured,base_url,expected", [
+    ("sora-2", "auto", "https://api.openai.com/v1", "openai_videos"),
+    ("kling-v2", "auto", "https://relay.example.test/v1", "openai_videos"),
+    ("veo-3.0-generate-001", "auto", "", "gemini_veo"),
+    ("veo-3.0-generate-001", "auto", "https://generativelanguage.googleapis.com/v1beta", "gemini_veo"),
+    ("veo-3.0-generate-001", "gemini", "https://proxy.example.test", "gemini_veo"),
+    ("sora-2", "anthropic", "https://api.anthropic.com", None),
+    ("sora-2", "ollama", "http://127.0.0.1:11434", None),
+    ("sora-2", "images", "https://api.openai.com/v1", None),
+])
+def test_video_wire_protocol_selection(model, configured, base_url, expected):
+    assert video_wire_protocol(model, configured, base_url) == expected
+    assert is_video_generation_model(model, configured, base_url) is (expected is not None)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_openai_videos_lifecycle_with_cross_origin_download_isolation():
+    seen: list[tuple[str, str, dict[str, str], bytes]] = []
+    poll_count = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal poll_count
+        seen.append((request.method, str(request.url), dict(request.headers), request.content))
+        if request.method == "POST" and str(request.url) == "https://video.example.test/v1/videos":
+            body_text = request.content.decode("latin1")
+            assert 'name="model"' in body_text and "sora-2" in body_text
+            assert 'name="seconds"' in body_text and "8" in body_text
+            assert 'name="size"' in body_text and "1792x1024" in body_text
+            assert 'name="input_reference"' in body_text
+            assert "Avoid: watermark" in body_text
+            return httpx.Response(200, json={"id": "vid_job_1", "status": "queued"})
+        if request.method == "GET" and str(request.url) == "https://video.example.test/v1/videos/vid_job_1":
+            poll_count += 1
+            if poll_count == 1:
+                return httpx.Response(200, json={"id": "vid_job_1", "status": "in_progress", "progress": 45})
+            return httpx.Response(
+                200,
+                json={"id": "vid_job_1", "status": "completed", "url": "https://cdn.other.test/clips/out.mp4"},
+            )
+        if request.method == "GET" and str(request.url) == "https://cdn.other.test/clips/out.mp4":
+            assert "authorization" not in {k.lower() for k in request.headers}
+            return httpx.Response(200, content=_FAKE_MP4, headers={"Content-Type": "video/mp4"})
+        if request.method == "DELETE" and str(request.url) == "https://video.example.test/v1/videos/vid_job_1":
+            return httpx.Response(204)
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    async with OpenAIVideosProvider(
+        api_key="sk-secret-video",
+        model="sora-2",
+        base_url="https://video.example.test",
+        transport=transport,
+    ) as provider:
+        created = await provider.create_video(
+            VideoGenerationParams(
+                mode="image_to_video",
+                prompt="海边日落慢推镜头",
+                negative_prompt="watermark",
+                aspect_ratio="16:9",
+                duration_sec=8,
+                resolution="1080p",
+                first_frame=VideoFrameInput(data=b"\x89PNG\r\n\x1a\n", mime_type="image/png"),
+            )
+        )
+        assert created.job_id == "vid_job_1"
+        assert created.status == "queued"
+
+        step1 = await provider.poll_video("vid_job_1")
+        assert step1.status == "running" and step1.progress == 45
+
+        step2 = await provider.poll_video("vid_job_1")
+        assert step2.status == "done" and step2.download_url == "https://cdn.other.test/clips/out.mp4"
+
+        content, mime = await provider.download_video("vid_job_1", step2.download_url)
+        assert content == _FAKE_MP4 and mime == "video/mp4"
+
+        await provider.cancel_video("vid_job_1")
+    assert any(method == "DELETE" for method, _, _, _ in seen)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_openai_videos_same_origin_content_fallback_and_redirect_strips_auth():
+    captured_auth: list[tuple[str, bool]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        has_auth = "authorization" in {k.lower() for k in request.headers}
+        captured_auth.append((str(request.url), has_auth))
+        if str(request.url) == "https://video.example.test/v1/videos/vid_2/content":
+            return httpx.Response(302, headers={"Location": "https://storage.cdn.example/v.mp4"})
+        if str(request.url) == "https://storage.cdn.example/v.mp4":
+            return httpx.Response(200, content=_FAKE_MP4, headers={"Content-Type": "video/mp4"})
+        return httpx.Response(404)
+
+    async with OpenAIVideosProvider(
+        api_key="sk-secret-video",
+        model="sora-2",
+        base_url="https://video.example.test/v1",
+        transport=httpx.MockTransport(handler),
+    ) as provider:
+        data, mime = await provider.download_video("vid_2")
+        assert data == _FAKE_MP4 and mime == "video/mp4"
+
+    assert captured_auth == [
+        ("https://video.example.test/v1/videos/vid_2/content", True),
+        ("https://storage.cdn.example/v.mp4", False),
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_openai_videos_separates_definite_rejection_from_uncertain_5xx():
+    def reject_400(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": "invalid prompt sk-leak-test"}})
+
+    def fail_503(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"error": {"message": "upstream busy"}})
+
+    async with OpenAIVideosProvider(
+        api_key="sk-leak-test",
+        model="sora-2",
+        base_url="https://video.example.test/v1",
+        transport=httpx.MockTransport(reject_400),
+    ) as p400:
+        with pytest.raises(VideoRequestError) as exc_info:
+            await p400.create_video(VideoGenerationParams(mode="text_to_video", prompt="hello"))
+        assert exc_info.value.definitely_rejected is True
+        assert "sk-leak-test" not in str(exc_info.value)
+
+    async with OpenAIVideosProvider(
+        api_key="sk-leak-test",
+        model="sora-2",
+        base_url="https://video.example.test/v1",
+        transport=httpx.MockTransport(fail_503),
+    ) as p503:
+        with pytest.raises(VideoRequestError) as exc_info:
+            await p503.create_video(VideoGenerationParams(mode="text_to_video", prompt="hello"))
+        assert exc_info.value.definitely_rejected is False
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_gemini_veo_lifecycle_frames_base64_and_uri():
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, str(request.url)))
+        assert request.headers.get("x-goog-api-key") == "gm-secret-key"
+        if request.method == "POST" and str(request.url).endswith("/models/veo-3.0-generate-001:predictLongRunning"):
+            body = json.loads(request.content)
+            instance = body["instances"][0]
+            assert instance["prompt"] == "森林清晨"
+            assert instance["image"]["mimeType"] == "image/png"
+            assert instance["lastFrame"]["mimeType"] == "image/jpeg"
+            assert body["parameters"] == {
+                "aspectRatio": "9:16",
+                "durationSeconds": 8,
+                "resolution": "1080p",
+                "negativePrompt": "blur",
+                "generateAudio": True,
+                "seed": 42,
+            }
+            return httpx.Response(200, json={"name": "models/veo-3.0-generate-001/operations/op-9"})
+        if request.method == "GET" and str(request.url).endswith("/models/veo-3.0-generate-001/operations/op-9"):
+            if sum(1 for m, _ in calls if m == "GET") == 1:
+                return httpx.Response(200, json={"done": False, "metadata": {"progressPercent": 60}})
+            return httpx.Response(
+                200,
+                json={
+                    "done": True,
+                    "response": {
+                        "generateVideoResponse": {
+                            "generatedSamples": [
+                                {
+                                    "video": {
+                                        "bytesBase64Encoded": base64.b64encode(_FAKE_MP4).decode(),
+                                        "mimeType": "video/mp4",
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                },
+            )
+        if request.method == "POST" and str(request.url).endswith(":cancel"):
+            return httpx.Response(200, json={})
+        return httpx.Response(404)
+
+    connection = {
+        "model_name": "veo-3.0-generate-001",
+        "model_protocol": "auto",
+        "model_base_url": "",
+        "api_key": "gm-secret-key",
+    }
+    provider = build_video_provider(connection, transport=httpx.MockTransport(handler))
+    assert isinstance(provider, GeminiVeoProvider)
+    async with provider:
+        created = await provider.create_video(
+            VideoGenerationParams(
+                mode="image_to_video",
+                prompt="森林清晨",
+                negative_prompt="blur",
+                aspect_ratio="9:16",
+                duration_sec=8,
+                resolution="1080p",
+                with_audio=True,
+                seed="42",
+                first_frame=VideoFrameInput(data=b"pngbytes", mime_type="image/png"),
+                last_frame=VideoFrameInput(data=b"jpgbytes", mime_type="image/jpeg"),
+            )
+        )
+        assert created.job_id == "models/veo-3.0-generate-001/operations/op-9"
+
+        poll1 = await provider.poll_video(created.job_id)
+        assert poll1.status == "running" and poll1.progress == 60
+
+        poll2 = await provider.poll_video(created.job_id)
+        assert poll2.status == "done" and poll2.inline_bytes == _FAKE_MP4 and poll2.mime_type == "video/mp4"
+
+        await provider.cancel_video(created.job_id)
+    assert any(url.endswith(":cancel") for _, url in calls)

@@ -71,16 +71,20 @@ def test_reports_the_phase_while_the_provider_is_still_working(phase):
     asyncio.run(scenario())
 
 
-def test_failed_classification_ends_the_phase_before_using_existing_route_fallback():
+def test_failed_classification_ends_the_phase_without_another_model_call():
     async def scenario():
         captured = []
         async def capture(event):
             if event.type == "agent_event" and event.event.tool_call_id == "model-stage-classify":
                 captured.append(event.event)
         model = ScriptedModel([ModelProviderError("service_unavailable", "分类暂不可用"), ModelResponse(content="直接回答")])
-        result = await runtime_for(model).run("解释一下事件循环", event_callback=capture)
-        assert result.status == "done"
+        with pytest.raises(ModelProviderError, match="分类暂不可用") as failure:
+            await runtime_for(model).run("解释一下事件循环", event_callback=capture)
+        assert failure.value.code == "service_unavailable"
+        assert len(model.requests) == 1
         assert [event.status for event in captured] == ["running", "failed"]
+        assert captured[-1].data["stage"] == "classify"
+        assert captured[-1].data["code"] == failure.value.code
     asyncio.run(scenario())
 
 

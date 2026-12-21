@@ -90,11 +90,11 @@ def test_image_skill_publishes_checked_asset_in_original_run(tmp_path, monkeypat
     monkeypatch.setattr(image_review, 'request_image_skill_model', check)
     outcome = {'pass': '画面文字已检查', 'needs_revision': '视觉检查发现需要修改', 'unverified': '视觉检查未能完成'}[verdict]
     with create_authenticated_client(app) as client:
-        response = _run(client, conversation, 'image-skill-demo', '画一张夏日海报')
+        response = _run(client, conversation, 'image-skill-demo', '画一张夏日海报，生成后检查画面文字')
         assert response.status_code == 200, response.text
         assert '成品已就绪' in response.text and '正在检查主体' in response.text
         assert outcome in response.text and 'RUN_FINISHED' in response.text
-        replay = _run(client, conversation, 'image-skill-demo', '画一张夏日海报')
+        replay = _run(client, conversation, 'image-skill-demo', '画一张夏日海报，生成后检查画面文字')
         assert replay.status_code == 200 and outcome in replay.text
     generate.assert_awaited_once()
     check.assert_awaited_once()
@@ -128,7 +128,7 @@ def recovery_case(tmp_path, monkeypatch):
 
 async def _stream_image(conversation, run_id):
     return await execution.stream_chat_response(
-        ChatMessageIn(conversation_id=conversation, content='画一张夏日海报', skill_id='imagegen'),
+        ChatMessageIn(conversation_id=conversation, content='画一张夏日海报，生成后检查画面文字', skill_id='imagegen'),
         ag_ui_input=RunAgentInput(thread_id=str(conversation), run_id=run_id, state={}, messages=[], tools=[], context=[],
                                   forwarded_props={}),
     )
@@ -236,9 +236,10 @@ def test_image_skill_distinguishes_disconnect_and_explicit_stop(recovery_case, e
 
         async def send(message):
             body = message.get('body', b'')
-            if not body.startswith(b'data: '):
+            data_line = next((line for line in body.splitlines() if line.startswith(b'data: ')), None)
+            if data_line is None:
                 return
-            event = json.loads(body[6:])
+            event = json.loads(data_line[6:])
             if event.get('name') != 'tuantuan.agent_event' or event['value']['tool_name'] != 'image_review':
                 return
             await asyncio.wait_for(checking.wait(), timeout=2)
@@ -247,13 +248,21 @@ def test_image_skill_distinguishes_disconnect_and_explicit_stop(recovery_case, e
                 return
             disconnect.set()
 
-        await asyncio.wait_for(stream({'type': 'http', 'asgi': {'spec_version': '2.3'}}, receive, send), timeout=5)
-        with db.connect() as conn:
-            image_id = conn.execute('SELECT id FROM chat_image_assets').fetchone()[0]
-        assert store.get_run(run_id)['status'] == ('cancelled' if explicit_stop else 'interrupted')
-        replay = await _stream_image(conversation, run_id)
-        body = ''.join([part async for part in replay.body_iterator])
-        assert ('已停止等待或检查图片' if explicit_stop else image_id) in body
+        try:
+            await asyncio.wait_for(stream({'type': 'http', 'asgi': {'spec_version': '2.3'}}, receive, send), timeout=5)
+            if not explicit_stop:
+                worker = execution._active_chat_runs.get(execution._chat_run_key(conversation))
+                assert worker is not None and not worker.done()
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+            with db.connect() as conn:
+                image_id = conn.execute('SELECT id FROM chat_image_assets').fetchone()[0]
+            assert store.get_run(run_id)['status'] == ('cancelled' if explicit_stop else 'interrupted')
+            replay = await _stream_image(conversation, run_id)
+            body = ''.join([part async for part in replay.body_iterator])
+            assert ('已停止等待或检查图片' if explicit_stop else image_id) in body
+        finally:
+            execution._active_run_hubs.clear()
 
     asyncio.run(run())
     generate.assert_awaited_once()

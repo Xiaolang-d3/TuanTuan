@@ -7,7 +7,7 @@ test.use({ baseURL: "http://127.0.0.1:4184" });
 
 // 用户报告的原始失败描述：没有生图动词，也没有任何固定画面词表能覆盖的对象。
 const DESCRIPTION = "冷灰无缝背景上的3D奇幻道具静物：左侧微开的橡木宝箱，清晰木纹、铁包角与成排金属铆钉；右侧一盏发光的旧黄铜提灯，玻璃罩内暖黄光；前景散落宝石、铜币、丝带结和玻璃珠。柔光从左前方打下，突出木纹与铆钉高光，阴影柔软，博物馆陈列风格，写实PBR，浅景深。";
-const REVIEW_TEXT = "图片已生成，主体、构图和画面文字已检查。";
+const DELIVERY_TEXT = "图片已生成。";
 
 type Catalog = { connections: { id: string; name: string }[]; profiles: { id: string; model_name: string }[]; purpose_version: number };
 
@@ -49,11 +49,13 @@ async function send(page: Page, text: string) {
 }
 
 async function selectImageSkill(page: Page) {
-  const trigger = page.getByRole("button", { name: "技能", exact: true });
-  if (await trigger.getAttribute("title") === "当前技能：生图与改图") return;
-  await trigger.click();
-  await page.getByRole("dialog", { name: "可用技能" }).getByRole("button", { name: "生图与改图", exact: true }).click();
-  await expect(trigger).toHaveAttribute("title", "当前技能：生图与改图");
+  const active = page.getByRole("status", { name: "当前技能：生图与改图" });
+  if (await active.count() > 0) return;
+  const input = page.getByRole("textbox", { name: "输入消息", exact: true });
+  await input.fill("/");
+  const menu = page.getByRole("listbox", { name: "快捷指令" });
+  await menu.getByRole("option", { name: /生图与改图/ }).click();
+  await expect(active).toBeVisible();
 }
 
 test("a bare scene description is generated once the image skill is selected", async ({ page }) => {
@@ -68,7 +70,7 @@ test("a bare scene description is generated once the image skill is selected", a
   await expect(figure.locator("img")).toHaveJSProperty("naturalWidth", 48);
   await expect(log.getByText("请明确要生成的新图", { exact: false })).toHaveCount(0);
   await page.reload();
-  await expect(log.getByText(REVIEW_TEXT, { exact: true })).toBeVisible();
+  await expect(log.getByText(DELIVERY_TEXT, { exact: true })).toBeVisible();
   await expect(figure.locator("img")).toHaveJSProperty("naturalWidth", 48);
 });
 
@@ -91,5 +93,5 @@ test("plain chat asks for authorization without spending, then the skill reuses 
   await expect(figures.first().locator("img")).toHaveJSProperty("naturalWidth", 48);
   await page.reload();
   await expect(figures).toHaveCount(1);
-  await expect(log.getByText(REVIEW_TEXT, { exact: true })).toBeVisible();
+  await expect(log.getByText(DELIVERY_TEXT, { exact: true })).toBeVisible();
 });

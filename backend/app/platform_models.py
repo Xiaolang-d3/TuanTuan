@@ -14,7 +14,7 @@ from .workspace import data_dir, ensure_workspace_db, mark_workspace_initialized
 
 PREFIX = "platform:"
 _PUBLIC_CONNECTION_FIELDS = ("name", "enabled", "revision", "protocol", "model_protocol", "detected_protocol", "protocol_label", "auth_kind")
-_PUBLIC_PROFILE_FIELDS = ("name", "model_name", "enabled", "revision", "context_limit", "reasoning_effort", "output_types", "output_types_source", "supported_purposes")
+_PUBLIC_PROFILE_FIELDS = ("name", "model_name", "enabled", "revision", "context_limit", "reasoning_effort", "output_types", "output_types_source", "supported_purposes", "video_options")
 _PUBLIC_CAPABILITIES = ("chat", "vision", "tools", "streaming", "image_generation", "video_generation")
 
 

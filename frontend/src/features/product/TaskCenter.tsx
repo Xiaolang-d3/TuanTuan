@@ -51,7 +51,8 @@ function TaskWatch({ task, fetchJson, onOpenSource, onOpenConfirmation }: {
         feedback.update(id, {
           title: task.title + " · " + (item ? statuses[item.status] : "已不在近期任务中"),
           type: done ? "success" : "error", timeout: 10000,
-          actionProps: item?.status === "awaiting_confirmation" ? action("处理确认", () => onOpenConfirmation(task.id))
+          actionProps: item?.status === "awaiting_confirmation"
+            ? action("处理确认", () => (source ? onOpenSource(source) : onOpenConfirmation(task.id)))
             : source ? action(done ? "查看结果" : "查看来源", () => onOpenSource(source)) : undefined
         });
       }, () => {
@@ -139,7 +140,14 @@ export function TaskCenter({ view, focusKey, fetchJson, onClose, onChange, onOpe
               {item.status === "outcome_unknown" && <p>先查看来源核实结果，团团不会自动重新提交。</p>}
             </div>
             {item.status === "awaiting_confirmation" ? (
-              <ActionButton size="sm" variant="primary" aria-label={`处理确认：${item.title}`} onClick={() => onOpenConfirmation(item.id)}>处理确认</ActionButton>
+              <ActionButton
+                size="sm"
+                variant="primary"
+                aria-label={`处理确认：${item.title}`}
+                onClick={() => (source ? onOpenSource(source) : onOpenConfirmation(item.id))}
+              >
+                处理确认
+              </ActionButton>
             ) : source && <ActionButton size="sm" aria-label={`查看来源：${item.title}`} onClick={() => onOpenSource(source)}>查看来源</ActionButton>}
           </li>;
         })}</ul> : <p>{view === "tasks" ? "还没有任务。" : "当前没有任务状态通知。"}</p>}

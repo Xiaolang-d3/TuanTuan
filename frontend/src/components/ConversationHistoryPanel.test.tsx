@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Conversation } from "../types";
 import {
   ConversationHistoryPanel,
   formatConversationTime,
@@ -215,7 +216,7 @@ describe("ConversationHistoryPanel", () => {
 
     it("makes the content behind it inert, moves focus in and closes with Escape", () => {
       const props = renderOverlay(true);
-      expect(screen.getByRole("dialog", { name: "对话记录" })).not.toHaveAttribute("aria-modal");
+      expect(screen.getByRole("dialog", { name: "对话记录" })).toHaveAttribute("aria-modal", "true");
       expect(screen.getByRole("button", { name: "背景按钮" })).toHaveAttribute("inert");
       expect(screen.getByRole("button", { name: "关闭对话记录" })).toHaveFocus();
       fireEvent.keyDown(screen.getByRole("searchbox", { name: "搜索对话标题、摘要或正文" }), { key: "Escape" });
@@ -274,5 +275,94 @@ describe("ConversationHistoryPanel", () => {
     view.rerender(<ConversationHistoryPanel {...props} open={false} conversations={[conversation, { ...conversation, id: 2, title: "新会话" }]} />);
     expect(screen.queryByTitle("新会话")).not.toBeInTheDocument();
     expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("shows running and unread status indicators for background conversations", () => {
+    const { view, ...props } = renderPanel(true);
+    view.rerender(
+      <ConversationHistoryPanel
+        {...props}
+        conversations={[
+          { ...conversation, task_status: "active" },
+          { ...conversation, id: 2, title: "后台完成", task_status: "active" },
+          { ...conversation, id: 3, title: "正常空闲", task_status: "active" },
+        ]}
+        runStatuses={{ 1: "running", 2: "unread" }}
+      />
+    );
+    expect(screen.getByTitle("项目表达练习").closest("[data-run-status='running']")).toBeTruthy();
+    expect(screen.getByText("生成中…")).toBeInTheDocument();
+    expect(screen.getByTitle("后台完成").closest("[data-run-status='unread']")).toBeTruthy();
+    expect(screen.getByText("有新回复")).toBeInTheDocument();
+    expect(screen.getByTitle("正常空闲").closest("[data-run-status]")).toBeNull();
+  });
+
+  it("renders search snippets, forwards match message id, debounces hover prefetch, and marks non-active drafts", () => {
+    vi.useFakeTimers();
+    try {
+      const onPrefetch = vi.fn();
+      const { view, ...props } = renderPanel(true);
+      const hit: Conversation = {
+        ...conversation,
+        id: 5,
+        title: "作品规划",
+        match_message_id: 88,
+        match_snippet: "这里有作品页面设计参考与布局",
+      };
+      const drafted: Conversation = {
+        ...conversation,
+        id: 6,
+        title: "待完善提问",
+      };
+      view.rerender(
+        <ConversationHistoryPanel
+          {...props}
+          conversations={[conversation, hit, drafted]}
+          draftConversationIds={new Set([1, 6])}
+          onPrefetch={onPrefetch}
+          onSearch={async () => [hit]}
+        />
+      );
+
+      // Current active conversation (1) stays timestamped; non-active conversation (6) shows draft badge.
+      expect(screen.getByTitle("待完善提问").closest("[data-has-draft='true']")).toBeTruthy();
+      expect(screen.getByText("草稿")).toBeInTheDocument();
+      expect(screen.getByTitle("项目表达练习").closest("[data-has-draft]")).toBeNull();
+
+      const draftedBtn = screen.getByTitle("待完善提问");
+      fireEvent.mouseEnter(draftedBtn);
+      vi.advanceTimersByTime(119);
+      expect(onPrefetch).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(onPrefetch).toHaveBeenCalledWith(6);
+
+      fireEvent.change(screen.getByRole("searchbox", { name: "搜索对话标题、摘要或正文" }), { target: { value: "作品页面" } });
+      vi.advanceTimersByTime(220);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clicks search hit with match_message_id and highlights matched snippet", async () => {
+    const hit: Conversation = {
+      ...conversation,
+      id: 5,
+      title: "作品规划",
+      match_message_id: 88,
+      match_snippet: "这里有作品页面设计参考与布局",
+    };
+    const { view, ...props } = renderPanel(true);
+    view.rerender(
+      <ConversationHistoryPanel
+        {...props}
+        conversations={[conversation, hit]}
+        onSearch={async () => [hit]}
+      />
+    );
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索对话标题、摘要或正文" }), { target: { value: "作品页面" } });
+    const mark = await screen.findByText("作品页面", { selector: "mark" });
+    expect(mark).toBeInTheDocument();
+    fireEvent.click(screen.getByTitle("作品规划"));
+    expect(props.onSelect).toHaveBeenCalledWith(5, 88);
   });
 });

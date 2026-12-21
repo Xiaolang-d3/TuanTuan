@@ -35,33 +35,6 @@
   color: var(--color-brand-strong);
   background: var(--color-brand-soft);
 }
-.chat-context-popup {
-  width: min(320px, 92vw);
-  max-height: 65dvh;
-  overflow: auto;
-  overflow-wrap: anywhere;
-  padding: 18px;
-  background: var(--color-surface);
-  color: var(--color-text);
-  font-size: 13px;
-  line-height: 1.6;
-  border: 1px solid var(--color-border);
-  border-radius: 16px;
-  box-shadow: var(--shadow-md);
-}
-.chat-context-popup strong { display: flex; justify-content: space-between; }
-.chat-context-popup progress {
-  display: block;
-  width: 100%;
-  height: 8px;
-  margin-top: 10px;
-  accent-color: var(--color-brand);
-}
-.chat-context-popup summary { cursor: pointer; font-weight: 550; }
-.chat-context-popup details { border-top: 1px solid var(--color-border); padding-top: 10px; }
-
-.chat-context-popup p { color: var(--color-text-secondary); margin-block: 10px; }
-.chat-context-popup [role="status"] { color: var(--color-brand-strong); }
 .chat-reading-backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 28%); z-index: 89; }
 .chat-reader {
   position: fixed;

@@ -58,8 +58,12 @@ for (const theme of ['light', 'dark']) {
     const mobile = page.locator('.sidebar-identity-slot .weixin-bot-entry');
     await expect(page.locator('aside.sidebar')).toHaveCSS('width', '390px');
     await expect(mobile).toBeVisible();
-    const buttons = await page.locator('.nav-mobile > button').all();
-    for (const button of buttons) expect((await button.boundingBox())!.width).toBeGreaterThanOrEqual(32);
+    const buttons = await page.locator('.nav-mobile').getByRole('link').all();
+    expect(buttons).toHaveLength(5);
+    for (const button of buttons) {
+      await expect(button).toBeInViewport({ ratio: 1 });
+      expect((await button.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+    }
     for (let index = 1; index < buttons.length; index++) {
       const previous = await buttons[index - 1].boundingBox();
       const current = await buttons[index].boundingBox();

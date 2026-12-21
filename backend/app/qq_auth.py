@@ -11,8 +11,9 @@ import httpx
 from fastapi import HTTPException
 
 from .auth import (
-    QQ_ACCOUNT_SUFFIX, _OTP_ONLY_PASSWORD_PREFIX, _check_register_rate_limit, _connect_auth, _is_registration_open,
-    _issue_token, _token_hash, _verify_turnstile, consume_invite_code_in_tx, current_user, get_account,
+    QQ_ACCOUNT_SUFFIX, _OTP_ONLY_PASSWORD_PREFIX, _check_register_rate_limit, _connect_auth,
+    _ensure_workspace_on_login, _is_registration_open, _issue_token, _token_hash, _verify_turnstile,
+    consume_invite_code_in_tx, current_user, get_account,
 )
 from .config import Settings
 from .workspace import ensure_workspace
@@ -178,6 +179,9 @@ def finish_flow(
 
                 if not _is_registration_open():
                     raise HTTPException(status_code=403, detail="暂未开放注册")
+                # 只有密码初始化或注册能在空库中创建首个管理员，禁止 QQ 抢占首账号。
+                if conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None:
+                    raise HTTPException(status_code=403, detail="请先完成管理员账号初始化，再使用 QQ 注册")
                 if platform_ops.is_registration_invite_only():
                     consume_invite_code_in_tx(conn, invite_code)
                 email = f"qq-{secrets.token_hex(16)}{QQ_ACCOUNT_SUFFIX}"
@@ -196,7 +200,7 @@ def finish_flow(
         return {"user": get_account(user_id)}
     with _connect_auth() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        ensure_workspace(user_id)
+        _ensure_workspace_on_login(user_id, ensure_fn=ensure_workspace)
     return {
         "access_token": _issue_token(
             user_row, ttl_seconds=ttl_seconds, client=client, user_agent=user_agent,

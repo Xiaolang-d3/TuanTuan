@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager, suppress
 import asyncio
 import logging
 import os
+import sqlite3
 from pathlib import Path
 from typing import Any
 from fastapi import FastAPI, HTTPException, Request
@@ -15,8 +16,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from .config import get_settings
 from .auth import current_user
-from .web_session import request_authorization
-from .workspace import ensure_workspace, use_workspace
+from .web_session import clear_web_session, request_authorization
+from .workspace import ensure_workspace, use_workspace, workspace_root_for
 from .version import APP_VERSION
 from .api import router as api_router
 from .api.system import startup
@@ -54,9 +55,12 @@ async def lifespan(_: FastAPI):
     from .chat.studio_generate import recover_chat_proposals
     image_recoveries = []
     for user_id in list_user_ids():
-        with use_workspace(user_id, ensure_workspace(user_id)):
-            enqueue_pending_backfills(ExtensionContext.current(), job_service)
-            image_recoveries.append(asyncio.create_task(recover_chat_proposals()))
+        try:
+            with use_workspace(user_id, ensure_workspace(user_id)):
+                enqueue_pending_backfills(ExtensionContext.current(), job_service)
+                image_recoveries.append(asyncio.create_task(recover_chat_proposals()))
+        except (sqlite3.DatabaseError, ValueError) as exc:
+            logging.getLogger(__name__).warning("工作区 %s 后台任务恢复已跳过: %s", user_id, exc)
     job_manager = JobWorkerManager(job_service)
     job_manager.start()
     from .api.presentations import maintain_confirmation_servers
@@ -93,10 +97,12 @@ async def lifespan(_: FastAPI):
         with suppress(asyncio.CancelledError, TimeoutError):
             await asyncio.wait_for(embedder_warmup, timeout=1.0)
         from .chat.studio_generate import shutdown_generations
+        from .video_studio.service import shutdown_video_generations
         for recovery in image_recoveries:
             recovery.cancel()
         await asyncio.gather(*image_recoveries, return_exceptions=True)
         await shutdown_generations()
+        await shutdown_video_generations()
         confirmation_sessions.close_all()
         await confirmation_servers.close_all()
         await close_dsh_runtime()
@@ -116,6 +122,7 @@ _OPEN_AUTH_PATHS = {
     "/health",
     "/system/announcement",
     "/auth/config",
+    "/auth/captcha",
     "/auth/bootstrap",
     "/auth/login",
     "/auth/email-otp/login/request",
@@ -132,11 +139,20 @@ _OPEN_AUTH_PATHS = {
 
 _DOC_PATHS = {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
 
+_WORKSPACE_RECOVERY_PATHS = {
+    "/system/database-status",
+    "/system/database-rebuild",
+    "/auth/me",
+    "/auth/logout",
+    "/auth/refresh",
+}
+
 _REQUIRE_LOGIN_WHITELIST = _OPEN_AUTH_PATHS | (_DOC_PATHS if _settings.api_docs_enabled else set())
 
 _PUBLIC_FRONTEND_FILES = {
     "/favicon.ico",
     "/vite.svg",
+    "/theme-init.js",
     "/tuantuan-legacy-mark-v2.png",
     "/tuantuan-logo.png",
     "/tuantuan-favicon.png",
@@ -181,6 +197,7 @@ _CONTENT_SECURITY_POLICY = (
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
     "font-src 'self' data: https://fonts.gstatic.com; "
     "img-src 'self' data: blob: https:; "
+    "media-src 'self' blob:; "
     "connect-src 'self'; "
     "worker-src 'self' blob:; "
     "frame-src 'self'; "
@@ -290,15 +307,25 @@ async def require_login(request: Request, call_next: Any) -> Any:
             response.headers["X-Content-Type-Options"] = "nosniff"
             return response
     try:
-        user = current_user(request_authorization(request))
+        authorization = request_authorization(request)
     except HTTPException as exc:
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail},
                             headers={**(exc.headers or {}), "Cache-Control": "no-store"})
+    try:
+        user = current_user(authorization)
+    except HTTPException as exc:
+        response = JSONResponse(status_code=exc.status_code, content={"detail": exc.detail},
+                                headers={**(exc.headers or {}), "Cache-Control": "no-store"})
+        if exc.status_code == 403 and "Authorization" not in request.headers:
+            clear_web_session(request, response)
+        return response
     request.state.user = user
-    root = ensure_workspace(int(user["id"]))
-    with use_workspace(int(user["id"]), root):
+    user_id = int(user["id"])
+    # 恢复路径跳过 ensure_workspace，保证库损坏或高版本时仍可查状态、登出或执行重建。
+    root = workspace_root_for(user_id) if path in _WORKSPACE_RECOVERY_PATHS else ensure_workspace(user_id)
+    with use_workspace(user_id, root):
         response = await call_next(request)
-        if path in ("/works/final", "/projects") or path.startswith(("/auth/", "/image-studio/", "/works/final/", "/projects/")):
+        if path in ("/works/final", "/projects") or path.startswith(("/auth/", "/image-studio/", "/video-studio/", "/works/final/", "/projects/")):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -308,7 +335,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Retry-After", "X-Tuantuan-Session-Persistent"],
+    expose_headers=["Retry-After", "X-Tuantuan-Session-Persistent", "X-Tuantuan-Account-Disabled"],
 )
 
 def _effective_security_headers() -> dict[str, str]:

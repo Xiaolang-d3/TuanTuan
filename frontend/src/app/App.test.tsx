@@ -13,6 +13,9 @@ const state = vi.hoisted(() => ({
   chatWorkspaceVisible: [] as Array<boolean | undefined>,
   chatImageProposals: [] as Array<ChatImageProposalServices | undefined>,
   chatSessionContexts: [] as Array<ChatSessionContext | undefined>,
+  chatOnRegenerate: undefined as ((userMessageId: number) => Promise<void>) | undefined,
+  chatOnWebSearchChange: undefined as ((enabled: boolean) => void) | undefined,
+  chatWebSearchOptions: undefined as unknown,
   documentDialogMounts: 0,
   homeActiveProps: [] as Array<boolean | undefined>,
   homeCreationOnOpen: undefined as ((content: string) => void) | undefined,
@@ -99,11 +102,17 @@ vi.mock("../components/ChatWorkspace", () => ({
   ChatWorkspace: ({
     visible,
     imageProposals,
-    sessionContext
+    sessionContext,
+    onRegenerate,
+    onWebSearchChange,
+    webSearchOptions
   }: {
     visible?: boolean;
     imageProposals?: ChatImageProposalServices;
     sessionContext?: ChatSessionContext;
+    onRegenerate?: (userMessageId: number) => Promise<void>;
+    onWebSearchChange?: (enabled: boolean) => void;
+    webSearchOptions?: unknown;
   }) => {
     const [mountedOnce] = useState(() => {
       state.chatWorkspaceMounts += 1;
@@ -112,6 +121,9 @@ vi.mock("../components/ChatWorkspace", () => ({
     state.chatWorkspaceVisible.push(visible);
     state.chatImageProposals.push(imageProposals);
     state.chatSessionContexts.push(sessionContext);
+    state.chatOnRegenerate = onRegenerate;
+    state.chatOnWebSearchChange = onWebSearchChange;
+    state.chatWebSearchOptions = webSearchOptions;
     return (
       <div data-testid="mock-chat-workspace" data-mounted={String(mountedOnce)} data-visible={String(visible)}>
         <input aria-label="工作区草稿状态" defaultValue="" />
@@ -120,9 +132,9 @@ vi.mock("../components/ChatWorkspace", () => ({
   }
 }));
 vi.mock("../features/home/HomePage", () => ({
-  HomePage: ({ active, creationEntry }: { active?: boolean; creationEntry?: (workspace: null) => { props: { onOpen: (content: string) => void } } }) => {
+  HomePage: ({ active, creationEntry }: { active?: boolean; creationEntry?: { props: { onOpen: (content: string) => void } } }) => {
     state.homeActiveProps.push(active);
-    state.homeCreationOnOpen = creationEntry?.(null).props.onOpen;
+    state.homeCreationOnOpen = creationEntry?.props.onOpen;
     return (
       <section data-testid="mock-home-page" data-active={String(active)}>
         <h2>测试首页</h2>
@@ -154,6 +166,9 @@ beforeEach(() => {
   state.chatWorkspaceVisible = [];
   state.chatImageProposals = [];
   state.chatSessionContexts = [];
+  state.chatOnRegenerate = undefined;
+  state.chatOnWebSearchChange = undefined;
+  state.chatWebSearchOptions = undefined;
   state.documentDialogMounts = 0;
   state.homeActiveProps = [];
   state.homeCreationOnOpen = undefined;
@@ -251,7 +266,8 @@ describe("App performance gates", () => {
     });
 
     await waitFor(() => {
-      expect(chat.sendChatMessage).toHaveBeenCalledWith("直接发送首页问题", [], [], expect.any(Boolean), undefined, undefined, 99);
+      expect(chat.sendChatMessage).toHaveBeenCalledWith("直接发送首页问题", [], [], false, undefined, undefined, 99,
+        undefined, undefined, undefined, undefined, undefined, undefined);
     });
     expect(chat.refreshChat).not.toHaveBeenCalled();
   });
@@ -279,5 +295,67 @@ describe("App performance gates", () => {
     fireEvent.keyDown(document.body, { key: "/" });
     expect(screen.queryByTestId("mock-chat-workspace")).not.toBeInTheDocument();
     expect(screen.getByTestId("mock-home-page")).toHaveAttribute("data-active", "true");
+  });
+
+  it("surfaces requires_upgrade error without prompting to rebuild the database", async () => {
+    const defaultImpl = api.fetchJson.getMockImplementation();
+    api.fetchJson.mockImplementation(async (path, options) => {
+      if (path === "/system/database-status") {
+        return { status: "requires_upgrade", reason: "数据库来自更新版本，请升级应用后打开" };
+      }
+      return defaultImpl!(path, options);
+    });
+    const confirmSpy = vi.spyOn(window, "confirm");
+
+    renderApp();
+    expect(await screen.findByText("数据库来自更新版本，请升级应用后打开")).toBeInTheDocument();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(api.fetchJson).not.toHaveBeenCalledWith("/system/database-rebuild", expect.anything());
+  });
+
+  it("copies conversation webSearchOptions when branching/regenerating a message", async () => {
+    const original: Conversation = {
+      id: 1, title: "原会话", status: "active", summary: "", message_count: 1, task_status: "completed",
+      updated_at: "2026-10-08T00:00:00Z"
+    };
+    const branched: Conversation = {
+      id: 2, title: "原会话", status: "active", summary: "", message_count: 1, task_status: "completed",
+      updated_at: "2026-10-08T00:00:01Z"
+    };
+    conversations.conversations = [original];
+    conversations.currentConversationId = 1;
+    conversations.setCurrentConversationId.mockImplementation((next: number | null | ((current: number | null) => number | null)) => {
+      conversations.currentConversationId = typeof next === "function" ? next(conversations.currentConversationId) : next;
+    });
+    chat.chatMessages = [{ id: 10, role: "user", content: "联网查询问题", created_at: "2026-10-08T00:00:00Z" }];
+    const defaultImpl = api.fetchJson.getMockImplementation();
+    api.fetchJson.mockImplementation(async (path, options) => {
+      if (path === "/conversations/1/fork" && options?.method === "POST") return branched;
+      if (path === "/conversations") return [branched, original];
+      return defaultImpl!(path, options);
+    });
+
+    renderApp();
+    fireEvent.click(screen.getAllByRole("link", { name: "对话" })[0]);
+    await screen.findByTestId("mock-chat-workspace");
+    act(() => { state.chatOnWebSearchChange?.(true); });
+    expect(state.chatWebSearchOptions).toMatchObject({ enabled: true });
+
+    await act(async () => { await state.chatOnRegenerate?.(10); });
+
+    await waitFor(() => {
+      expect(chat.sendChatMessage).toHaveBeenCalledWith(
+        "联网查询问题", [], [], true, undefined, undefined, 2,
+        undefined, undefined, undefined, undefined, [],
+        expect.objectContaining({ enabled: true })
+      );
+    });
+  });
+
+  it("does not show the first-run onboarding guide on a fresh dashboard visit", async () => {
+    window.localStorage.clear();
+    renderApp();
+    expect(await screen.findByTestId("mock-home-page")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "先接上模型，再让它开始干活" })).not.toBeInTheDocument();
   });
 });

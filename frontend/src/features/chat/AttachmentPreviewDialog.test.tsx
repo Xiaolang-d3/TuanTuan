@@ -152,8 +152,8 @@ describe("attachment preview", () => {
     loadImage(image, 1000, 2000);
     const dialog = screen.getByRole("dialog");
     const scale = screen.getByRole("button", { name: "查看原始尺寸" });
-    expect(scale).toHaveTextContent("30%");
-    expect(image).toHaveStyle({ width: "300px" });
+    expect(scale).toHaveTextContent("34%");
+    expect(image).toHaveStyle({ width: "336px" });
     for (let index = 0; index < 20; index++) fireEvent.keyDown(dialog, { key: "+" });
     expect(scale).toHaveTextContent("400%");
     expect(screen.getByRole("button", { name: "放大图片" })).toBeDisabled();
@@ -161,7 +161,7 @@ describe("attachment preview", () => {
     expect(scale).toHaveTextContent("10%");
     expect(screen.getByRole("button", { name: "缩小图片" })).toBeDisabled();
     fireEvent.keyDown(dialog, { key: "0" });
-    expect(scale).toHaveTextContent("30%");
+    expect(scale).toHaveTextContent("34%");
   });
 
   it("refits on resize while preserving an explicitly chosen original size", async () => {
@@ -199,7 +199,8 @@ it("switches between images in one preview without losing the original focus tar
   view.rerender(<AttachmentPreviewDialog attachment={second} gallery={[first, second]} onNavigate={navigate} loadOriginal={load} onClose={vi.fn()} />);
   loadImage(await screen.findByRole("img", { name: "second.png" }));
   expect(screen.getByRole("button", { name: "查看原始尺寸" })).toHaveTextContent("50%");
-  expect(screen.getByText("2 / 2")).toBeInTheDocument();
+  expect(screen.getByRole("navigation", { name: "切换图片" })).toHaveTextContent("2 / 2");
+  expect(screen.getByTitle("second.png")).toBeVisible();
   expect(screen.getByRole("button", { name: "下一张图片" })).toBeDisabled();
   view.unmount(); expect(trigger).toHaveFocus(); trigger.remove();
 });
@@ -209,11 +210,30 @@ it("opens generated images directly with tools and no file heading or edit-entry
   render(<AttachmentPreviewDialog attachment={attachment("generated.png", { kind: "image", origin: "generated", width: 1024, height: 768 })} loadOriginal={async () => ({ file: file("image", "image/png") })} onEditGeneratedImage={vi.fn()} onNavigate={vi.fn()} onClose={vi.fn()} />);
   await screen.findByRole("img", { name: "正在编辑的图片" });
   expect(screen.getByText("1024 × 768")).toBeVisible();
+  expect(screen.getByRole("button", { name: "下载原文件" }).closest("header")).toContainElement(screen.getByTitle("generated.png"));
   expect(screen.getByRole("toolbar", { name: "图片设计工具" })).toBeInTheDocument();
   expect(screen.queryByRole("heading")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "继续编辑" })).not.toBeInTheDocument();
   expect(screen.queryByLabelText("修改要求")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "关闭附件预览" })).toBeInTheDocument();
+});
+
+it("keeps the drawing layer aligned while switching between zoom, pan and marking", async () => {
+  render(<AttachmentPreviewDialog attachment={attachment("editor.png", { kind: "image", origin: "generated" })} loadOriginal={async () => ({ file: file("image", "image/png") })} onEditGeneratedImage={vi.fn()} onClose={vi.fn()} />);
+  const image = await screen.findByRole("img", { name: "正在编辑的图片" });
+  loadImage(image);
+  const overlay = screen.getByLabelText("涂抹选区或点击添加位置评论");
+  fireEvent.click(screen.getByRole("button", { name: "标注" }));
+  fireEvent.click(screen.getByRole("button", { name: "放大图片" }));
+  expect(overlay.parentElement).toHaveStyle({ width: "1500px" });
+  fireEvent.click(screen.getByRole("button", { name: "拖动画布" }));
+  expect(overlay).toHaveStyle({ pointerEvents: "none" });
+  fireEvent.click(screen.getByRole("button", { name: "标注" }));
+  expect(overlay).toHaveStyle({ pointerEvents: "auto" });
+  fireEvent.keyDown(screen.getByLabelText("修改要求"), { key: "0" });
+  expect(overlay.parentElement).toHaveStyle({ width: "1500px" });
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "0" });
+  expect(overlay.parentElement).toHaveStyle({ width: "1000px" });
 });
 
 it("shows decoded dimensions for a generated image without saved dimensions", async () => {

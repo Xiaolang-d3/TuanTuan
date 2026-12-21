@@ -68,6 +68,52 @@ CREATE TABLE IF NOT EXISTS image_studio_works (
     asset_json TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now'))
 );
+CREATE TABLE IF NOT EXISTS video_studio_tasks (
+    id TEXT PRIMARY KEY,
+    request_hash TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK(mode IN ('text_to_video','image_to_video')),
+    prompt TEXT NOT NULL,
+    negative_prompt TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL CHECK(status IN ('queued','running','done','failed','uncertain','cancelled')),
+    progress INTEGER NOT NULL DEFAULT 0,
+    elapsed_sec INTEGER NOT NULL DEFAULT 0,
+    duration_sec INTEGER NOT NULL DEFAULT 5,
+    aspect_ratio TEXT NOT NULL DEFAULT '16:9',
+    resolution TEXT NOT NULL DEFAULT '720p',
+    with_audio INTEGER NOT NULL DEFAULT 0,
+    motion_level TEXT,
+    seed TEXT NOT NULL DEFAULT '',
+    profile_id TEXT NOT NULL,
+    model_name TEXT NOT NULL DEFAULT '',
+    service_name TEXT NOT NULL DEFAULT '',
+    first_frame_json TEXT,
+    last_frame_json TEXT,
+    parent_task_id TEXT,
+    upstream_protocol TEXT NOT NULL DEFAULT '',
+    upstream_job_id TEXT NOT NULL DEFAULT '',
+    video_path TEXT NOT NULL DEFAULT '',
+    video_mime TEXT NOT NULL DEFAULT 'video/mp4',
+    video_sha256 TEXT NOT NULL DEFAULT '',
+    video_size_bytes INTEGER NOT NULL DEFAULT 0,
+    thumbnail_path TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_video_studio_tasks_created ON video_studio_tasks(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_video_studio_tasks_status ON video_studio_tasks(status);
+CREATE TABLE IF NOT EXISTS video_studio_deleted_requests (id TEXT PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS video_studio_task_deleted AFTER DELETE ON video_studio_tasks
+BEGIN
+    INSERT OR IGNORE INTO video_studio_deleted_requests(id) VALUES (OLD.id);
+END;
+CREATE TABLE IF NOT EXISTS video_studio_works (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL UNIQUE,
+    source_id INTEGER NOT NULL UNIQUE REFERENCES library_sources(id) ON DELETE CASCADE,
+    metadata_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now'))
+);
 CREATE TABLE IF NOT EXISTS conversations (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 title TEXT NOT NULL DEFAULT '新对话',
@@ -512,11 +558,50 @@ CREATE TABLE IF NOT EXISTS final_works (
     UNIQUE(kind, source_id, source_version)
 );
 
+CREATE TABLE IF NOT EXISTS work_item_states (
+    work_key TEXT PRIMARY KEY NOT NULL,
+    custom_title TEXT,
+    starred INTEGER NOT NULL DEFAULT 0 CHECK (starred IN (0, 1)),
+    cover_key TEXT,
+    trashed_at TEXT,
+    purged_at TEXT,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_work_item_states_trashed ON work_item_states(trashed_at);
+CREATE INDEX IF NOT EXISTS idx_work_item_states_starred ON work_item_states(starred);
+
 CREATE TABLE IF NOT EXISTS memory_conversation_state (
     conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
     last_extracted_message_id INTEGER NOT NULL,
     last_extraction_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE VIRTUAL TABLE IF NOT EXISTS chat_messages_fts USING fts5(
+    content,
+    content='chat_messages',
+    content_rowid='id',
+    tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS chat_messages_fts_ai AFTER INSERT ON chat_messages BEGIN
+    INSERT INTO chat_messages_fts(rowid, content) VALUES (new.id, new.content);
+END;
+CREATE TRIGGER IF NOT EXISTS chat_messages_fts_ad AFTER DELETE ON chat_messages BEGIN
+    INSERT INTO chat_messages_fts(chat_messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
+END;
+CREATE TRIGGER IF NOT EXISTS chat_messages_fts_au AFTER UPDATE OF content ON chat_messages BEGIN
+    INSERT INTO chat_messages_fts(chat_messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
+    INSERT INTO chat_messages_fts(rowid, content) VALUES (new.id, new.content);
+END;
+
+CREATE TABLE IF NOT EXISTS agent_run_events (
+    run_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    event_name TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (run_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_run_events_created ON agent_run_events(created_at);
 
 """ + LIBRARY_CORE_SCHEMA + EXTENSION_SCHEMA + JOB_SCHEMA + PRESENTATION_SCHEMA + MODEL_CATALOG_SCHEMA + VERSION_SCHEMA + AUTHORED_DOCUMENT_SCHEMA
 

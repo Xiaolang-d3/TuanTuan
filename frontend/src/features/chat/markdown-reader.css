@@ -45,7 +45,7 @@
 @media (pointer: coarse) { .message-markdown .chat-code-block button { min-height: 44px; } }
 :is(.chat-result-body,.chat-attachment-markdown,.fl-text-page,.document-review-result) .chat-table-scroll { max-width: 100%; overflow: auto; }
 .message-markdown .chat-markdown-image { display: inline-block; max-width: 100%; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
-.message-markdown .chat-markdown-image img { display: block; max-width: 100%; max-height: 320px; object-fit: contain; border-radius: 10px; }
+.message-markdown .chat-markdown-image img { display: block; max-width: 100%; max-height: min(320px, 70vw); object-fit: contain; border-radius: 10px; }
 
 .message-markdown a.md-citation:focus-visible,
 .md-citation-popover-actions :focus-visible {
@@ -104,9 +104,12 @@
   inset: 0;
   z-index: 95;
   display: grid;
+  grid-template-columns: minmax(0, 1120px);
   grid-template-rows: auto minmax(0, 1fr);
-  background: rgba(12, 14, 18, .86);
-  backdrop-filter: blur(4px);
+  justify-content: center;
+  padding: max(24px, (100dvh - 840px) / 2) 24px;
+  background: rgb(14 17 24 / 52%);
+  backdrop-filter: blur(12px);
 }
 .md-image-lightbox-bar {
   display: flex;
@@ -114,15 +117,23 @@
   justify-content: space-between;
   gap: 12px;
   padding: 12px 18px;
-  color: #f8fafc;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border-radius: 22px 22px 0 0;
+  border-bottom: 1px solid var(--color-border);
 }
 .md-image-lightbox-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
 .md-image-lightbox-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; }
 .md-image-lightbox-actions button,
-.md-image-lightbox-actions a { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; padding: 0 10px; border: 1px solid rgba(255, 255, 255, .2); border-radius: 8px; color: #f8fafc; background: rgba(255, 255, 255, .1); font: inherit; font-size: 12px; text-decoration: none; cursor: pointer; }
+.md-image-lightbox-actions a { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; padding: 0 10px; border: 0; border-radius: 20px; color: var(--color-text); background: var(--color-surface-subtle); font: inherit; font-size: 12px; text-decoration: none; cursor: pointer; }
 .md-image-lightbox-actions button:hover,
-.md-image-lightbox-actions a:hover { background: rgba(255, 255, 255, .2); }
+.md-image-lightbox-actions a:hover { background: var(--color-border); }
+.md-image-lightbox-actions a { background: var(--color-brand); color: var(--color-on-brand); }
+.md-image-lightbox-actions a:hover { background: var(--color-brand-strong); }
 .md-image-lightbox-stage {
+  border-radius: 0 0 22px 22px;
+  background: var(--color-surface-subtle);
+  container-type: size;
   display: grid;
   place-items: center;
   min-width: 0;
@@ -131,8 +142,8 @@
   padding: 16px 24px 28px;
 }
 .md-image-lightbox-stage img {
-  max-width: 92vw;
-  max-height: 82dvh;
+  max-width: 100cqw;
+  max-height: 100cqh;
   object-fit: contain;
   border-radius: 10px;
   cursor: zoom-in;
@@ -150,6 +161,8 @@
 }
 
 @media (max-width: 540px) {
+  .md-image-lightbox { padding: 0; }
+  .md-image-lightbox-stage, .md-image-lightbox-bar { border-radius: 0; }
   .md-image-lightbox-bar { padding: 8px; gap: 4px; }
   .md-image-lightbox-actions { gap: 4px; }
   .md-image-lightbox-actions :is(a, button) { min-height: 40px; padding: 0 8px; }

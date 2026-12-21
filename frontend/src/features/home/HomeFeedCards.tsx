@@ -17,7 +17,12 @@ export function validWebUrl(url: string) {
 
 export function formatPublished(value: string | null, now = new Date()) {
   if (!value) return "时间未提供";
-  const parsed = new Date(value);
+  const trimmed = value.trim();
+  // SQLite CURRENT_TIMESTAMP 返回无时区标记的 UTC 字符串，需补足 Z 后再解析。
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(trimmed)
+    ? `${trimmed.replace(" ", "T")}Z`
+    : trimmed;
+  const parsed = new Date(normalized);
   if (!Number.isFinite(parsed.getTime())) return "时间未提供";
   const diff = now.getTime() - parsed.getTime();
   if (diff >= 0 && diff < 60_000) return "刚刚";

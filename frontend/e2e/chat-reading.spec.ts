@@ -42,6 +42,29 @@ for (const width of [1280, 390]) {
     return { responses, agent, time };
   }
 
+  test("首条短消息等待回复时占满阅读列 " + width, async ({ page, baseURL }) => {
+    const { responses } = await prepare(page, baseURL);
+    responses["/chat/messages"] = [];
+    // 保持请求待处理，测量首条回复出现前的布局。
+    await page.route(baseURL + "/ag-ui", () => {});
+    await page.goto("/#/chat/1");
+    const input = page.getByLabel("输入消息", { exact: true });
+    await input.fill("规划行程");
+    await input.press("Enter");
+    await expect(page.locator(".message.user")).toBeVisible();
+    await expect(page.locator(".message.assistant")).toBeVisible();
+    const thread = page.locator(".chat-thread");
+    const available = await thread.evaluate(node => {
+      const style = getComputedStyle(node);
+      return node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    });
+    const column = await thread.locator(".chat-thread-content").evaluate(node => node.clientWidth);
+    expect(column).toBeCloseTo(Math.min(available, 800), 0);
+    const user = (await thread.locator(".message.user").boundingBox())!;
+    const assistant = (await thread.locator(".message.assistant").boundingBox())!;
+    expect(user.x + user.width - assistant.x).toBeCloseTo(column, 0);
+  });
+
   test("长对话按需排版、刷新定位和查找 " + width, async ({ page, baseURL }) => {
     const { responses, time } = await prepare(page, baseURL);
     responses["/chat/messages"] = Array.from({ length: 60 }, (_, index) => ({
@@ -88,8 +111,15 @@ for (const width of [1280, 390]) {
     await page.goto("/#/chat/1");
     const input = page.getByLabel("输入消息", { exact: true });
     await input.fill("保留这个草稿");
-    await page.keyboard.press("Control+k");
-    const keyword = page.getByRole("textbox", { name: "关键词" });
+    const search = page.getByRole("button", { name: "全局搜索", exact: true });
+    await expect(search).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "快捷命令", exact: true })).toHaveCount(0);
+    await search.click();
+    const dialog = page.getByRole("dialog", { name: "全局搜索" });
+    await expect(dialog.getByRole("region", { name: "当前对话" })).toBeVisible();
+    await expect(dialog.getByRole("region", { name: "快捷操作" })).toBeVisible();
+    const keyword = dialog.getByRole("textbox", { name: "关键词" });
+    await expect(keyword).toBeFocused();
     await keyword.fill("打开对话笔记");
     await keyword.press("Enter");
     const note = page.locator("aside.desk textarea");
@@ -178,7 +208,7 @@ for (const width of [1280, 390]) {
     await expect(page.getByText("无关记忆")).toHaveCount(0);
     await page.getByText("暂停此条").click();
     await expect(page.getByText("恢复使用")).toBeVisible();
-    await page.getByText("管理上下文").click();
+    await page.getByRole("tab", { name: "管理", exact: true }).click();
     await page.getByRole("button", { name: "固定", exact: true }).first().click();
     await expect(page.getByRole("button", { name: "已固定" })).toBeVisible();
     await page.getByLabel("压缩历史", { exact: true }).check();
@@ -281,11 +311,12 @@ for (const width of [1280, 390]) {
     await expect(page.getByRole("button", { name: "重命名对话：阅读测试" })).toBeVisible();
     const header = page.getByLabel("对话操作栏");
     expect(await header.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    const skill = page.getByRole("group", { name: "技能与外部工具" }).getByRole("button", { name: "技能", exact: true });
-    await expect(skill).toBeInViewport();
-    const skillBox = (await skill.boundingBox())!;
-    const formBox = (await form.boundingBox())!;
-    expect(skillBox.y).toBeGreaterThanOrEqual(formBox.y + formBox.height - 1);
+    await expect(page.getByRole("group", { name: "技能与外部工具" })).toHaveCount(0);
+    await input.fill("/");
+    const slashMenu = page.getByRole("listbox", { name: "快捷指令" });
+    await expect(slashMenu.getByRole("option", { name: /行程助手/ })).toBeVisible();
+    await expect(slashMenu.getByRole("option", { name: /未启用技能/ })).toHaveCount(0);
+    await input.fill("");
     await input.press("ArrowUp");
     await expect(input).toHaveValue("补充预算");
     expect(await glow()).toEqual(["creation-border-glow", "6s"]);
@@ -585,7 +616,9 @@ for (const width of [1280, 390]) {
     await expect(desk.getByLabel("关闭标签 对话笔记")).toHaveCount(0);
     await desk.getByLabel("固定标签 对话笔记").click();
     await desk.getByLabel("关闭标签 对话笔记").click();
-    await desk.getByLabel("工作台命令").click();
+    const search = page.getByRole("button", { name: "全局搜索", exact: true });
+    await expect(search).toHaveCount(1);
+    await search.click();
     await dialog.getByText(/恢复关闭的标签/).click();
     await expect(desk.getByRole("textbox", { name: "工作台正文" })).toHaveValue("已保存的笔记");
     await desk.getByLabel("返回对话").click();

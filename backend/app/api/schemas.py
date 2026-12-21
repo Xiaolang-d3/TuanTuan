@@ -19,6 +19,13 @@ class EmailOtpAddressIn(BaseModel):
     email: str = Field(min_length=1, max_length=320)
 
 
+class EmailOtpLoginRequestIn(EmailOtpAddressIn):
+    """请求登录邮箱验证码时提交的邮箱与图形验证码。"""
+
+    captcha_id: str | None = Field(default=None, max_length=128)
+    captcha_code: str | None = Field(default=None, max_length=32)
+
+
 class EmailOtpCodeIn(BaseModel):
     """确认启用或登录时提交的六位验证码。"""
 
@@ -95,12 +102,14 @@ class EmailBindConfirmIn(EmailOtpAddressIn, EmailOtpCodeIn):
 class ConversationIn(BaseModel):
     title: str = Field(default="新对话", max_length=80)
     kernel: Literal["tuantuan", "dsh"] | None = None
+    model_profile_id: str | None = Field(default=None, min_length=1, max_length=120)
 
 
 class ConversationForkIn(BaseModel):
     """可指定从哪条历史提问之前分出新对话。"""
 
     before_message_id: int | None = Field(default=None, gt=0)
+    restore_attachments: bool = False
     kernel: Literal["tuantuan", "dsh"]
 
 
@@ -168,6 +177,7 @@ class LibraryKnowledgeIn(BaseModel):
     source_id: int | None = Field(default=None, ge=1)
     excerpt: str = Field(default="", max_length=5_000)
     locator: str = Field(default="", max_length=500)
+    restore_existing: bool = False
 
 
 class LibraryKnowledgeUpdateIn(BaseModel):

@@ -224,6 +224,20 @@ li:only-child .chat-outline-item.is-turn::before { display: none; }
 .chat-outline-rail { gap: 0; }
 .chat-outline-tick { box-sizing: content-box; border-block: 5px solid transparent; background-clip: content-box; }
 .turn-line, .turn-filters { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.turn-query {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface-subtle);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 13px;
+}
+.turn-query:focus-visible { outline: 2px solid var(--color-brand); }
+.chat-history-sheet .turn-query { min-height: 44px; font-size: 16px; margin-block: 8px; }
 .turn-filters select { margin-right: auto; background: var(--color-surface); border: 0; color: var(--color-text-secondary); font: inherit; font-size: 12px; padding: 6px; }
 .turn-filters button, .turn-star { display: grid; place-items: center; flex: none; color: var(--color-text-secondary); background: none; border: 0; width: 28px; height: 30px; border-radius: 8px; cursor: pointer; }
 .turn-star[aria-pressed="true"] { color: #d89119; }

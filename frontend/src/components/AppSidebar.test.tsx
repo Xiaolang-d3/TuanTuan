@@ -30,6 +30,7 @@ describe("AppSidebar", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     delete document.documentElement.dataset.theme;
     document.documentElement.style.colorScheme = "";
   });
@@ -51,8 +52,34 @@ describe("AppSidebar", () => {
     expect(reset).toHaveAttribute("title", "当前浅色，点击切换到深色");
   });
 
+  it.each([390, 844, 1024])("tracks the keyboard viewport at %ipx, ignores pinch zoom and restores the shell", width => {
+    const viewport = Object.assign(new EventTarget(), { height: 800, scale: 1, offsetTop: 0 });
+    vi.stubGlobal("innerWidth", width);
+    vi.stubGlobal("innerHeight", 800);
+    vi.stubGlobal("visualViewport", viewport);
+    renderSidebar();
+    const root = document.documentElement;
+    expect(root).not.toHaveAttribute("data-keyboard-open");
+    viewport.height = 430;
+    viewport.dispatchEvent(new Event("resize"));
+    expect(root).toHaveAttribute("data-keyboard-open");
+    expect(root.style.getPropertyValue("--keyboard-viewport")).toBe("430px");
+    viewport.offsetTop = 24;
+    viewport.dispatchEvent(new Event("scroll"));
+    expect(root.style.getPropertyValue("--keyboard-top")).toBe("24px");
+    viewport.scale = 2;
+    viewport.dispatchEvent(new Event("resize"));
+    expect(root).not.toHaveAttribute("data-keyboard-open");
+    viewport.scale = 1;
+    viewport.dispatchEvent(new Event("resize"));
+    cleanup();
+    expect(root.style.getPropertyValue("--keyboard-viewport")).toBe("");
+    expect(root).not.toHaveAttribute("data-keyboard-open");
+  });
+
   it("returns to home from the brand mark", () => {
     const props = renderSidebar();
+    expect(screen.getByRole("img", { name: "TuanTuan" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "返回首页" }));
     expect(props.onGoHome).toHaveBeenCalledOnce();
   });
@@ -207,5 +234,55 @@ describe("AppSidebar", () => {
     expect(screen.queryByRole("button", { name: "机会中心" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "分析" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "项目解析" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the collapsed sidebar folded on hover or focus, shows item tooltips, and expands only via the toggle button", () => {
+    const originalMatchMedia = window.matchMedia;
+    vi.useFakeTimers();
+    try {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: vi.fn(() => ({ matches: true } as MediaQueryList))
+      });
+      const props = renderSidebar(undefined, true, "dashboard");
+      const aside = document.querySelector("aside.sidebar")!;
+      const desktopNav = within(screen.getByRole("navigation", { name: "主导航" }));
+      const toggle = screen.getByRole("button", { name: "展开侧边栏" });
+
+      expect(aside).toHaveClass("collapsed");
+      expect(aside).not.toHaveAttribute("data-floating");
+
+      fireEvent.mouseEnter(screen.getByRole("navigation", { name: "主导航" }));
+      fireEvent.mouseEnter(desktopNav.getByRole("link", { name: "对话" }));
+      vi.advanceTimersByTime(500);
+
+      expect(aside).toHaveClass("collapsed");
+      expect(aside).not.toHaveAttribute("data-floating");
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      for (const label of ["工作台", "对话", "我的作品", "技能中心", "设置"]) {
+        expect(desktopNav.getByRole("link", { name: label })).toHaveAttribute("title", label);
+      }
+
+      const worksLink = desktopNav.getByRole("link", { name: "我的作品" });
+      fireEvent.focus(worksLink);
+      expect(aside).toHaveClass("collapsed");
+      expect(aside).not.toHaveAttribute("data-floating");
+
+      fireEvent.click(worksLink);
+      expect(props.onSelectNav).toHaveBeenCalledWith("works");
+      expect(props.onToggle).not.toHaveBeenCalled();
+      expect(aside).toHaveClass("collapsed");
+
+      fireEvent.click(toggle);
+      expect(props.onToggle).toHaveBeenCalledOnce();
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia
+      });
+      vi.useRealTimers();
+    }
   });
 });

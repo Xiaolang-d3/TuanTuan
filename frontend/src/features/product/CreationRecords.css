@@ -103,3 +103,13 @@
 .creation-records-copy > span, .creation-records-heading p, .creation-records-state { color: var(--color-text-muted); font-size: 13px; }
 .creation-records-state, .creation-records-state p { margin: 0; }
 .creation-records > .ui-button { justify-self: start; }
+
+@media (max-width: 820px), (pointer: coarse) {
+  .creation-records-popover .ui-button,
+  .creation-records-search :is(input, button) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .creation-records-search { padding-inline-end: 0; font-size: 16px; }
+  .creation-records-search input::-webkit-search-cancel-button { display: none; }
+}

@@ -11,6 +11,7 @@ it("刷新只恢复当前账号的浏览记录，清除后仍保留草稿", () =
   memory.set("recent.chat", [3]);
   memory.set("live.desk.3", memory);
   memory.set("works.snapshot", { title: "旧快照" });
+  memory.set("works.snapshot.v2", { created: 1, response: { items: [] } });
   window.dispatchEvent(new Event("pagehide"));
   first.unmount();
   const next = renderHook(scope => usePageMemory(scope), { initialProps: "B" });

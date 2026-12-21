@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -11,7 +12,7 @@ import tempfile
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 from fastapi import HTTPException, status
@@ -22,6 +23,14 @@ from .db import connect
 from . import email_otp
 from .workspace import auth_db_path, data_dir, ensure_workspace, init_auth_db
 from .password_policy import LEGACY_PASSWORD_MAX_LENGTH, normalize_password, password_error
+
+
+def _ensure_workspace_on_login(user_id: int, ensure_fn: Callable[[int], Any] = ensure_workspace) -> None:
+    """登录阶段尽力准备用户工作区，工作区数据库异常时记录警告但不阻断登录恢复。"""
+    try:
+        ensure_fn(user_id)
+    except (sqlite3.DatabaseError, ValueError) as exc:
+        logging.getLogger(__name__).warning("用户 %s 登录后工作区初始化失败，待恢复: %s", user_id, exc)
 
 
 def _throttle_key(email: str, client: str | None) -> str:
@@ -433,7 +442,7 @@ def authenticate(
     if row["status"] != "active":
         raise HTTPException(status_code=403, detail="该账号已被停用，请联系管理员")
     _clear_login_failures(normalized, client)
-    ensure_workspace(int(row["id"]))
+    _ensure_workspace_on_login(int(row["id"]))
     return _issue_token(
         dict(row), ttl_seconds=ttl_seconds, client=client, user_agent=user_agent,
         persistent=persistent, max_expires_at=max_expires_at,
@@ -482,7 +491,7 @@ def authenticate_email_code_with_meta(
         raise HTTPException(401, "验证码无效或已过期，请检查后重试")
     if user["status"] != "active":
         raise HTTPException(status_code=403, detail="该账号已被停用，请联系管理员")
-    ensure_workspace(user["id"])
+    _ensure_workspace_on_login(int(user["id"]))
     token = _issue_token(
         dict(user), ttl_seconds=ttl_seconds, client=client, user_agent=user_agent,
         persistent=persistent, max_expires_at=max_expires_at,
@@ -687,7 +696,11 @@ def current_user(authorization: str | None) -> dict[str, Any]:
     except (ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
         raise HTTPException(status_code=401, detail="登录状态已失效，请重新登录", headers={"WWW-Authenticate": "Bearer"}) from None
     if user["status"] != "active":
-        raise HTTPException(status_code=403, detail="该账号已被停用，请联系管理员")
+        raise HTTPException(
+            status_code=403,
+            detail="该账号已被停用，请联系管理员",
+            headers={"X-Tuantuan-Account-Disabled": "1"},
+        )
     return {"id": user["id"], "email": user["email"], "role": user["role"]}
 
 
@@ -804,6 +817,8 @@ def refresh_web_session(
         if now >= max_exp:
             return None
         next_exp = min(now + settings.web_session_remember_ttl_seconds, max_exp)
+        if next_exp <= int(session["expires_at"]):
+            return None
         user_row = conn.execute(
             "SELECT id, email, password_hash FROM users WHERE id = ?", (user["id"],),
         ).fetchone()
@@ -818,6 +833,10 @@ def refresh_web_session(
         new_token = _insert_session_in_tx(
             conn, dict(user_row), now=now, expires_at=next_exp,
             client=client, user_agent=user_agent, persistent=True, max_expires_at=max_exp,
+        )
+        conn.execute(
+            "UPDATE auth_qq_flows SET session_hash = ? WHERE session_hash = ? AND expires_at > ?",
+            (_token_hash(new_token), old_hash, now),
         )
     return new_token, get_account(int(user["id"]))
 

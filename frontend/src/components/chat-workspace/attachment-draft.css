@@ -1,0 +1,20 @@
+.attachment-draft-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 12px;
+  font-size: 13px;
+}
+.attachment-draft-recovery button {
+  color: inherit;
+  background: none;
+  border: 0;
+  text-decoration: underline;
+  cursor: pointer;
+  min-height: 36px;
+}
+@media (pointer: coarse) {
+  .attachment-draft-recovery button { min-height: 44px; }
+}

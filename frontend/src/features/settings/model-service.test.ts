@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ModelCatalog } from "../../types";
 import { currentModelService } from "./model-service";

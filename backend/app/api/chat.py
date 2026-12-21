@@ -2,19 +2,20 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
-from typing import Any
+from typing import Annotated, Any
 from uuid import uuid4
 from ag_ui.core import RunAgentInput
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Query, Request
 from fastapi.responses import StreamingResponse, FileResponse, Response
 from pydantic import ValidationError
 from .dependencies import require_conversation
-from ..chat.contracts import ChatMessageIn, RestoreChatMessagesIn
+from ..chat.contracts import ChatMessageIn, ContextPreview, ContextPreviewIn, RestoreChatMessagesIn
 from ..chat.conversations import end_active_task, reset_conversation_kernel_state
 from ..db import connect, json_dump, row_to_dict, rows_to_dicts
 from ..agent.snapshots import clear_run_snapshot
 from ..chat.service import (
     default_conversation_id as _default_conversation_id,
+    preview_context,
     refresh_conversation_summary as _refresh_conversation_summary,
 )
 from fastapi import APIRouter
@@ -85,16 +86,87 @@ def chat_message_save(message_id: int, payload: SaveArtifactIn) -> dict[str, Any
         raise HTTPException(status_code=503, detail="本地文件保存失败，请检查磁盘空间后重试") from exc
 
 
+@router.post("/chat/context/preview")
+def chat_context_preview(payload: ContextPreviewIn) -> ContextPreview:
+    """比较指定对话启用压缩前后的历史，找不到对话时返回 404。"""
+    require_conversation(payload.conversation_id)
+    return preview_context(payload)
+
+
 @router.get("/chat/messages")
-def list_chat_messages(conversation_id: int | None = None) -> list[dict[str, Any]]:
+def list_chat_messages(
+    conversation_id: int | None = None,
+    limit: Annotated[int | None, Query(ge=1, le=200)] = None,
+    before_id: Annotated[int | None, Query(ge=1)] = None,
+    around_id: Annotated[int | None, Query(ge=1)] = None,
+    paged: bool = False,
+) -> list[dict[str, Any]] | dict[str, Any]:
     resolved_id = conversation_id or _default_conversation_id()
     require_conversation(resolved_id)
+    if not paged and limit is None and before_id is None and around_id is None:
+        with connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY id ASC",
+                (resolved_id,),
+            ).fetchall()
+        return with_generation_prompts(rows_to_dicts(rows), resolved_id)
+
+    page_limit = limit or 40
     with connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY id ASC",
-            (resolved_id,),
-        ).fetchall()
-    return with_generation_prompts(rows_to_dicts(rows), resolved_id)
+        if around_id is not None and conn.execute(
+            "SELECT 1 FROM chat_messages WHERE conversation_id = ? AND id = ?",
+            (resolved_id, around_id),
+        ).fetchone() is not None:
+            older = conn.execute(
+                "SELECT id FROM chat_messages WHERE conversation_id = ? AND id < ? ORDER BY id DESC LIMIT 10",
+                (resolved_id, around_id),
+            ).fetchall()
+            start_id = int(older[-1]["id"]) if older else around_id
+            page_rows = conn.execute(
+                "SELECT * FROM chat_messages WHERE conversation_id = ? AND id >= ? ORDER BY id ASC",
+                (resolved_id, start_id),
+            ).fetchall()
+            remaining_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ? AND id < ?",
+                    (resolved_id, start_id),
+                ).fetchone()[0]
+            )
+            has_more = remaining_count > 0
+            next_before_id = start_id if has_more else None
+        else:
+            if before_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM chat_messages WHERE conversation_id = ? AND id < ? ORDER BY id DESC LIMIT ?",
+                    (resolved_id, before_id, page_limit + 1),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?",
+                    (resolved_id, page_limit + 1),
+                ).fetchall()
+            has_more = len(rows) > page_limit
+            page_rows = list(reversed(rows[:page_limit]))
+            next_before_id = int(page_rows[0]["id"]) if (has_more and page_rows) else None
+            remaining_count = (
+                int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ? AND id < ?",
+                        (resolved_id, next_before_id),
+                    ).fetchone()[0]
+                )
+                if paged and has_more and next_before_id is not None
+                else 0
+            )
+    messages = with_generation_prompts(rows_to_dicts(page_rows), resolved_id)
+    if not paged:
+        return messages
+    return {
+        "messages": messages,
+        "has_more": has_more,
+        "next_before_id": next_before_id,
+        "remaining_count": remaining_count,
+    }
 
 
 @router.delete("/chat/messages/{message_id}/tail")
@@ -335,6 +407,9 @@ def _ag_ui_web_search_fields(payload: RunAgentInput) -> dict[str, Any]:
         "webSearch": "web_search",
         "webSearchMode": "web_search_mode",
         "webSearchTopic": "web_search_topic",
+        "webSearchStrategy": "web_search_strategy",
+        "webSearchTimeRange": "web_search_time_range",
+        "webSearchIncludeDomains": "web_search_include_domains",
         "webSearchSourcePreference": "web_search_source_preference",
         "webSearchProvider": "web_search_provider",
     }
@@ -371,6 +446,7 @@ async def run_ag_ui(payload: dict[str, Any], request: Request) -> StreamingRespo
             content=content,
             conversation_id=conversation_id,
             attachment_ids=_ag_ui_attachment_ids(ag_ui_input),
+            retry_assistant_message_id=forwarded.get("retryAssistantMessageId") if isinstance(forwarded, dict) else None,
             vision_attachment_ids=_ag_ui_vision_attachment_ids(ag_ui_input),
             context_options=forwarded.get("contextOptions") if isinstance(forwarded, dict) else None,
             **_ag_ui_web_search_fields(ag_ui_input),
@@ -404,6 +480,20 @@ def current_durable_agent_run(conversation_id: int | None = None) -> dict[str, A
 @router.post("/agent/runs/{run_id}/cancel")
 def cancel_durable_agent_run(run_id: str) -> dict[str, Any]:
     return execution.cancel_durable_agent_run(run_id)
+
+
+@router.get("/agent/runs/{run_id}/events")
+async def stream_agent_run_events(run_id: str, request: Request, after_seq: int = 0) -> StreamingResponse:
+    resolved_after_seq = max(0, after_seq)
+    if resolved_after_seq == 0:
+        last_event_id = (request.headers.get("last-event-id") or "").strip()
+        if last_event_id.isdigit():
+            resolved_after_seq = int(last_event_id)
+    return execution.stream_run_events(
+        run_id,
+        after_seq=resolved_after_seq,
+        accept=request.headers.get("accept"),
+    )
 
 
 @router.post("/chat-assets/{asset_id}/edits")

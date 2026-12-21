@@ -189,8 +189,10 @@ def test_answer_context_tracks_input_without_persisting_memory_text():
         result = asyncio.run(runtime.run("你好", history=[
             AgentMessage(role="user", content="早安"), AgentMessage(role="assistant", content="早上好"),
         ]))
+    system_chars = sum(len(item.content) for item in model.requests[-1].messages if item.role == "system" and not item.memory_ids)
     assert result.answer_context.model_dump() == {
         "input_tokens": 123, "context_limit": None, "history_count": 2, "memory_ids": [42],
+        "breakdown": {"history": 5, "question": 2, "memory": len(memory.content), "system": system_chars},
     }
     assert "memory_ids" not in memory.model_dump()
     assert memory.content not in result.model_dump_json()
@@ -202,6 +204,9 @@ def test_pause_memory_does_not_start_retrieval():
         result = asyncio.run(runtime_for(model).run("你好", pause_memory=True))
     retrieve.assert_not_called()
     assert result.answer_context.memory_ids == []
+    assert result.answer_context.input_tokens is None
+    assert "memory" not in result.answer_context.breakdown
+    assert result.answer_context.breakdown["question"] == 2
 
 
 class CurrentRoutePolicyTest(unittest.TestCase):

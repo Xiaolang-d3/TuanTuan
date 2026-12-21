@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/github/license/Xiaolang-d3/TuanTuan?color=blue)](LICENSE)
 ![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
-[![Community Standards](https://github.com/Xiaolang-d3/TuanTuan/community)](https://github.com/Xiaolang-d3/TuanTuan/community)
+[![Community Standards](https://img.shields.io/badge/Community-Standards-2ea44f?logo=github)](https://github.com/Xiaolang-d3/TuanTuan/community)
 
 <p>
   <a href="#为什么做团团">产品定位</a> ·

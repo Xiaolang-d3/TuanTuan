@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { collectExpandableIds, isMermaidMindmap, parseMermaidMindmap } from "./mindmap-source";
 

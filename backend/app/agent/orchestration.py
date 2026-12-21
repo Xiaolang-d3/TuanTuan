@@ -205,7 +205,7 @@ def classifier_prompt(content: str) -> str:
     lanes = "\n".join(f"- {kind}: {label}" for kind, label in ROUTE_LABELS.items())
     today = datetime.now(timezone.utc).date().isoformat()
     return f"""分析用户当前要完成的任务及所需的信息来源。当前 UTC 日期：{today}。
-只返回 JSON：{{"kind":"车道名","goal":"结合上下文还原的当前完整目标","sources":["private_library","public_web"],"needs_planning":false,"search_query":"","web_verify_mode":"strict","expects_draft":false,"image_request":"none"}}
+只返回 JSON：{{"kind":"车道名","goal":"结合上下文还原的当前完整目标","sources":["private_library","public_web"],"needs_planning":false,"search_query":"","success_criteria":[],"web_verify_mode":"strict","expects_draft":false,"image_request":"none"}}
 允许的车道：
 {lanes}
 规则：kind 描述任务类型，sources 独立描述必要的信息来源，可以为空数组。
@@ -221,6 +221,7 @@ library_search 仅用于检索私人资料。不要因为历史中出现简历�
 image_request 描述用户当前是否要求实际生成或修改图片，须结合最近请求理解“再来一张”“按上面的描述出图”等指代：要求实际出图为 generate，沿用此前描述重新出图为 regenerate，要求修改已有图片为 edit；讨论、提问、只要提示词或文字、要求先不执行、对图片做文字分析均为 none。
 研究、多维度深挖、财报/行情交叉核证与多来源复杂讨论需要 needs_planning=true；单个事实查询、一般问答、简单改写，以及只需单次检索即可综合回答的开放产品推荐、选型对比和旅游/生活攻略为 needs_planning=false。
 当 needs_planning=false 且只需单步公开搜索（public_web）或知识库检索（private_library）时，在 search_query 中填写可直接检索的简洁查询词；需要多步规划、存在歧义或无需检索时留空。
+公开事实查询即使只需一次搜索，也要在 success_criteria 分列用户明确要求的可独立核实项（至多 6 项），用可公开的简短关键词，尽量与 search_query 中的分词一致。时间和参与方式应分列，示例站点不等于限定站点，勿擅加要求。其他任务留空。
 当使用 public_web 时，给出 web_verify_mode：开放式推荐、选型对比、攻略、经验汇总、通用教程设为 "light"；明确要求核实查证、具体日期/价格数据/政策法规/财报/人物事件核对或 needs_planning=true 设为 "strict"。不需要 public_web 时留空或设为 "strict"。
 用户要求实际起草、修改、提炼成简历条目、文案、文章等成果时，expects_draft=true；仅询问写法、提供材料的方式、一般知识或调研时为 false。已有写作目标后补充材料仍为 true，除非用户明确改了目标。
 用户消息：
@@ -234,6 +235,7 @@ class TaskUnderstanding(BaseModel):
     sources: list[Literal["private_library", "public_web"]] | None = Field(default=None, max_length=2)
     needs_planning: bool = Field(default=False, strict=True)
     search_query: str = Field(default="", max_length=500)
+    success_criteria: list[str] = Field(default_factory=list, max_length=6)
     web_verify_mode: Literal["light", "strict"] | None = None
     expects_draft: bool | None = Field(default=None, strict=True)
     # 缺省表示旧分类器未输出该字段。
@@ -257,7 +259,7 @@ _OPEN_RECOMMENDATION_CUE = re.compile(
     r"预算|哪款|哪个好|选购|性价比|怎么选|买什么|值得买|避坑|推荐(?:一下|几款|几个|购买|入手|基础款|入门款|型号|品牌)"
 )
 _STRICT_EVIDENCE_CUE = re.compile(
-    r"财报|营收|利润|政策|法规|条例|国家标准|行业标准|公告|统计|增长率|日期|截止|签署|签收|真假"
+    r"财报|营收|利润|政策|法规|条例|国家标准|行业标准|公告|统计|增长率|日期|具体时间|截止|签署|签收|真假"
     r"|(?:今天|今日|当前|实时|最新|现在|查准|准确)[^，。！？；\n]{0,14}(?:到手价|售价|票价|价格|报价|库存|是否有货)"
     r"|\b(?:earnings report|financial statement|effective date|current price|live price)\b",
     re.IGNORECASE,
@@ -460,6 +462,7 @@ def planner_prompt(
 规则：先明确范围、信息来源与交付物；按依赖顺序排列，depends_on 只能引用在前面的步骤 ID；不必使用所有工具；不得添加未列出的工具；不要输出思维过程。用户此次的明确要求优先于记忆中的默认偏好。
 公开研究应区分事实数据与社区个体讨论，核对来源；涉及用户要求的时效性时核对时间；私人资料仅在用户要求时使用。
 交付物和完成条件不得超出用户原始目标。普通推荐先筛选少量相关候选，不自行要求覆盖所有分类、逐项核实更新时间或星标数量；缺失的次要信息可标注未核实。
+公开事实查询按用户要求分列 success_criteria（最多 6 项），每项用简短的公开关键词。多个条件可共用一次检索；需要不同来源且能独立查证时分别给出互不依赖的检索词。优先查官方原文，保留对象、地区、时间及用户筛选条件，勿混用不同届次或站点。
 每次补查应对应一个会影响结论的具体证据缺口；已有证据足以回答时立即汇总，不为增加来源数量持续搜索。
 为每个必要的公开搜索或知识库检索步骤提供 search_query，填写可直接检索且彼此不同的查询词；若存在关键歧义须先向用户澄清，或仅在额外条件成立时才需要该步骤，则省略 search_query，由后续核对或工具执行阶段决定。
 检索无结果或不相关时应调整查询或使用其他已授权来源，不能把工具调用成功当作目标已完成。"""

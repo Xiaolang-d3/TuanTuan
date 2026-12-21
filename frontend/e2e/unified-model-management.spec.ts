@@ -65,9 +65,12 @@ test("manages services and cross-service model defaults through the real setting
     if (url.hostname === "fonts.googleapis.com") return route.fulfill({ status: 200, contentType: "text/css", body: "" });
     if (path === "/channels/weixin/events") return route.fulfill({ status: 200, contentType: "text/event-stream", body: ": mocked local events\n\n" });
     const send = (json: unknown) => route.fulfill({ json });
+    if (path === "/theme-init.js" && request.method() === "GET") return route.fulfill({ contentType: "application/javascript", body: "" });
+    if (path === "/system/announcement" && request.method() === "GET") return send({ enabled: false, title: "", body: "", level: "info" });
     if (path === "/agent/settings") return send(savedSettings());
     if (path === "/agent/chatgpt-subscription") return send({ show_entry: false, available: false, configured: false, plan_enabled: false, status: "unavailable", accounts: [] });
     if (path === "/agent/model-monitor") return send(monitor());
+    if (path === "/agent/model-profiles/primary-chat/test-chat") return send({ reply: "OK" });
     if (path === "/agent/models/capabilities") return send({ model_name: savedSettings().model_name, provider: "openai", provider_label: "OpenAI", protocol: "openai", protocol_label: "OpenAI", vision: capFlag, streaming: capFlag, tools: capFlag, probed: false, probe_error: null });
     if (path === "/agent/model-connections") {
       if (emptyStart) return send({ ...catalog, connections: [], profiles: [], purpose_defaults: { chat: null, image: null } });
@@ -161,8 +164,18 @@ test("manages services and cross-service model defaults through the real setting
     await page.screenshot({ path: resolve(output, "product-desktop-overview.png"), fullPage: true, animations: "disabled" });
     await page.getByRole("button", { name: "模型列表", exact: true }).click();
     const disabledModel = model("deepseek-chat");
-    await expect(modelList.getByRole("listitem")).toHaveText(["gpt-4.1", "deepseek-chat"]);
-    await expect(modelList.getByRole("button")).toHaveCount(0);
+    await expect(modelList.locator("li strong")).toHaveText(["gpt-4.1", "deepseek-chat"]);
+    await expect(modelList.getByRole("button", { name: "编辑能力 gpt-4.1 · 文本服务" })).toBeEnabled();
+    await expect(modelList.getByRole("button", { name: "启用 deepseek-chat · 文本服务" })).toBeEnabled();
+    const check = modelList.getByRole("button", { name: "测试能力 gpt-4.1 · 文本服务" });
+    await check.press("Enter");
+    const verification = page.getByRole("dialog", { name: "测试能力" });
+    await expect(verification.getByText(/可能产生费用/)).toBeVisible();
+    await verification.getByRole("button", { name: "开始测试" }).click();
+    await expect(verification.getByText("文本 · 已验证")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(modelList.getByText("文本 · 已验证")).toBeVisible();
+    await expect(check).toBeFocused();
     await disabledModel.click();
     await expect(modelList.getByRole("group")).toHaveCount(0);
     const writesBeforeViewing = requests.filter(item => item.startsWith("PATCH")).length;
@@ -309,7 +322,7 @@ test("manages services and cross-service model defaults through the real setting
     await expect(page.getByRole("button", { name: "添加服务", exact: true })).toBeInViewport();
     await page.screenshot({ path: resolve(output, "product-narrow-models.png"), fullPage: true, animations: "disabled" });
     await disabledModel.tap();
-    await expect(modelList.getByRole("button")).toHaveCount(0);
+    await expect(modelList.getByRole("button", { name: "编辑能力 gpt-4.1 · 文本服务" })).toBeVisible();
     await expect(modelList.getByRole("group")).toHaveCount(0);
     await expect(management).toHaveCount(0);
     await page.getByRole("button", { name: "基础配置", exact: true }).click();
@@ -360,7 +373,7 @@ test("manages services and cross-service model defaults through the real setting
     await page.getByRole("textbox", { name: "搜索模型" }).fill(longModel);
     const matchingModel = model(longModel);
     await expect(matchingModel).toBeVisible();
-    await expect(modelList.getByRole("listitem")).toHaveText(longModel);
+    await expect(modelList.locator("li strong")).toHaveText(longModel);
     await matchingModel.tap();
     await expect(modelList.getByRole("group")).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -369,6 +382,28 @@ test("manages services and cross-service model defaults through the real setting
     await expect(page.getByRole("region", { name: "选择图片生成模型" })).toContainText("没有可用的图片模型");
     await page.getByRole("button", { name: "连接模型服务", exact: true }).click();
     await expect(page.getByRole("form", { name: "添加服务" })).toBeVisible();
+    catalog.profiles.push({ id: "h3", model_name: "MiniMax-H3", connection_id: "primary", enabled: true, revision: 1,
+      supported_purposes: ["video"], output_types: ["video"], video_options: {
+        modes: ["text_to_video"], resolutions: ["768p"], durations: [6], aspectRatios: ["16:9"], sizeFormat: "auto",
+        supportsAudio: false, supportsEndFrame: false, supportsMotionLevel: false, source: "builtin",
+      } });
+    await page.reload();
+    await page.getByRole("button", { name: "模型列表", exact: true }).tap();
+    await modelList.getByRole("button", { name: /测试能力 MiniMax-H3/ }).press("Enter");
+    await expect(verification).toContainText("6 秒的 768p 视频");
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "高级设置", exact: true }).tap();
+    await manageModel("MiniMax-H3 · 文本服务");
+    await parameters.tap();
+    const video = page.getByRole("region", { name: "视频参数", exact: true });
+    await video.getByRole("button", { name: "编辑视频参数" }).tap();
+    await video.getByLabel("尺寸传参方式").selectOption("pixels");
+    await expect(video.getByRole("alert")).toContainText("像素尺寸仅支持");
+    await expect(video.getByRole("button", { name: "保存视频参数" })).toBeDisabled();
+    await video.getByLabel("尺寸传参方式").selectOption("size");
+    await expect(video.getByRole("button", { name: "保存视频参数" })).toBeEnabled();
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await video.getByRole("button", { name: "取消视频参数修改" }).tap();
     await Promise.all(responseChecks);
     expect(unexpected).toEqual([]); expect(errors).toEqual([]); expect(escaped).toEqual([]);
     expect(requests.some(path => /\/reveal-key|\/probe|\/check|\/chat\/send|\/images\/generations/.test(path))).toBe(false);

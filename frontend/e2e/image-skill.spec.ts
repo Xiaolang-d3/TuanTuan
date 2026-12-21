@@ -37,12 +37,12 @@ test("built-in image skill generates, references and edits with review and disco
   await seedFirstRunDone(page, email);
   await page.route(/^https?:\/\//, route => new URL(route.request().url()).origin === baseURL ? route.fallback() : route.abort());
   await page.goto("/#/chat");
-  const skillTrigger = page.getByRole("button", { name: "技能", exact: true });
-  const skill = page.getByRole("dialog", { name: "可用技能" }).getByRole("button", { name: "生图与改图", exact: true });
+  const activeSkill = page.getByRole("status", { name: "当前技能：生图与改图" });
+  const inputBox = page.getByRole("textbox", { name: "输入消息", exact: true });
   const log = page.getByRole("log");
   const figures = log.getByRole("figure", { name: "模型生成图片", exact: true });
   const reviewText = "图片已生成，主体、构图和画面文字已检查。";
-  const prompts = ["画一张夏日海报", "参考这张图，做一张海报", "把背景换成蓝色"];
+  const prompts = ["画一张夏日海报，并检查画面", "参考这张图，做一张海报，并检查构图", "把背景换成蓝色，并检查主体"];
   const assets: { id: string; width: number; taskId: string; messageId: number }[] = [];
 
   for (const [index, prompt] of prompts.entries()) {
@@ -62,13 +62,12 @@ test("built-in image skill generates, references and edits with review and disco
       await expect(page.getByRole("button", { name: "移除 reference.png", exact: true })).toBeVisible();
     }
 
-    if (await skillTrigger.getAttribute("title") !== "当前技能：生图与改图") {
-      await skillTrigger.click();
-      await expect(skill).toHaveAttribute("aria-pressed", "false");
-      await skill.click();
+    if (await activeSkill.count() === 0) {
+      await inputBox.fill("/");
+      await page.getByRole("listbox", { name: "快捷指令" }).getByRole("option", { name: /生图与改图/ }).click();
     }
-    await expect(skillTrigger).toHaveAttribute("title", "当前技能：生图与改图");
-    await page.getByRole("textbox", { name: "输入消息", exact: true }).fill(prompt);
+    await expect(activeSkill).toBeVisible();
+    await inputBox.fill(prompt);
     const streaming = page.waitForResponse(response => new URL(response.url()).pathname === "/ag-ui" && response.request().method() === "POST");
     await page.getByRole("button", { name: "发送", exact: true }).click();
     const stream = await streaming;
@@ -136,7 +135,7 @@ test("built-in image skill generates, references and edits with review and disco
 
   await skillTrigger.click();
   await skill.click();
-  const interruptedPrompt = "画一张夏日海报，标题为「断线恢复」";
+  const interruptedPrompt = "画一张夏日海报，标题为「断线恢复」，并检查文字";
   await page.getByRole("textbox", { name: "输入消息", exact: true }).fill(interruptedPrompt);
   const imageRun = page.waitForResponse(response => new URL(response.url()).pathname === "/ag-ui");
   await page.getByRole("button", { name: "发送", exact: true }).click();

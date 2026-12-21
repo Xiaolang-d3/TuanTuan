@@ -1,0 +1,1027 @@
+"""Video studio background task lifecycle, polling recovery, storage and archiving."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import threading
+from pathlib import Path
+from sqlite3 import Row
+from time import monotonic
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from ..agent.model_catalog import get_profile_connection
+from ..agent.model_purposes import resolve_purpose_connection
+from ..chat.artifacts import ArtifactConflict, write_archive_snapshot
+from ..db import connect, json_dump
+from ..library.sources import _safe_filename, get_source_file
+from ..models.video_options import VideoResolution
+from ..models.video_providers import (
+    VideoFrameInput,
+    VideoGenerationParams,
+    VideoRequestError,
+    build_video_provider,
+)
+from ..observability.model_context import model_call_scope
+from ..redaction import redact_secrets
+from ..workspace import resolve_db_path, resolve_document_dir
+from .media import decode_frame_data_url, extract_video_thumbnail, make_frame_preview_data_url, sniff_video_mime
+
+log = logging.getLogger(__name__)
+
+MAX_ACTIVE_TASKS = 2
+POLL_INTERVAL_SECONDS = 3.0
+MAX_POLL_SECONDS = 900.0
+_MAX_TRANSIENT_POLL_ERRORS = 3
+
+_TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
+_LOCAL_ENDPOINT_RE = re.compile(r"^https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:/|$)", re.IGNORECASE)
+_UNCERTAIN_MESSAGE = "暂未确认上游生成结果，可稍后点击「查询任务状态」核对，不会自动重复提交。"
+
+_active: dict[tuple[Path, str], asyncio.Task[None]] = {}
+_lock = threading.RLock()
+
+
+class VideoStudioConflict(ValueError):
+    def __init__(self, message: str, code: str = "video_studio_conflict") -> None:
+        super().__init__(message)
+        self.code = code
+
+    def detail(self) -> dict[str, str]:
+        return {"code": self.code, "message": str(self)}
+
+
+class VideoStudioBusy(VideoStudioConflict):
+    def __init__(self, message: str) -> None:
+        super().__init__(message, code="video_studio_busy")
+
+
+class VideoTaskNotFound(ValueError):
+    pass
+
+
+class VideoFramePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: str = Field(default="参考帧", min_length=1, max_length=200)
+    data_url: str = Field(min_length=1)
+    width: int = Field(ge=1, le=16384)
+    height: int = Field(ge=1, le=16384)
+
+
+class VideoGenerateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
+    mode: Literal["text_to_video", "image_to_video"]
+    prompt: str = Field(min_length=1, max_length=8000)
+    negative_prompt: str = Field(default="", max_length=2000)
+    profile_id: str = Field(min_length=1, max_length=120)
+    aspect_ratio: Literal["16:9", "9:16", "1:1"] = "16:9"
+    duration_sec: int = Field(default=5, ge=2, le=30)
+    resolution: VideoResolution = "720p"
+    with_audio: bool = False
+    motion_level: Literal["gentle", "normal", "dynamic"] | None = None
+    seed: str = Field(default="", max_length=64)
+    parent_task_id: str | None = Field(default=None, min_length=1, max_length=120)
+    confirm_data_boundary: bool | None = None
+    first_frame: VideoFramePayload | None = None
+    last_frame: VideoFramePayload | None = None
+
+    @field_validator("prompt")
+    @classmethod
+    def _nonblank_prompt(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("请填写视频画面描述")
+        return stripped
+
+
+def _is_local_endpoint(url: str) -> bool:
+    return bool(_LOCAL_ENDPOINT_RE.match(url.strip()))
+
+
+def _video_root(db_path: Path | None = None) -> Path:
+    root = resolve_document_dir(db_path) / "video-studio"
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return root
+
+
+def _confined(root: Path, path: Path) -> Path:
+    resolved_root = root.resolve()
+    resolved_target = path.resolve()
+    if not resolved_target.is_relative_to(resolved_root):
+        raise ValueError("非法的视频存储路径")
+    return resolved_target
+
+
+def _task_dir(task_id: str, db_path: Path | None = None, *, create: bool = False) -> Path:
+    if not _TASK_ID_RE.fullmatch(task_id) or ".." in task_id:
+        raise ValueError("视频任务编号格式无效")
+    root = _video_root(db_path)
+    target = _confined(root, root / task_id)
+    if create:
+        target.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return target
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    tmp.write_bytes(data)
+    tmp.chmod(0o600)
+    tmp.replace(path)
+
+
+def _format_timestamp(value: str) -> str:
+    return value.replace(" ", "T") + "Z" if "T" not in value else value
+
+
+def _task_to_dict(row: Row | dict[str, Any], *, is_live: bool = True) -> dict[str, Any]:
+    data = dict(row)
+    first_frame = json.loads(data["first_frame_json"]) if data.get("first_frame_json") else None
+    last_frame = json.loads(data["last_frame_json"]) if data.get("last_frame_json") else None
+    status = data["status"]
+    error = data.get("error") or ""
+    if status in {"queued", "running"} and not is_live and not data.get("upstream_job_id"):
+        status = "uncertain"
+        if not error:
+            error = _UNCERTAIN_MESSAGE
+    item: dict[str, Any] = {
+        "id": data["id"],
+        "mode": data["mode"],
+        "prompt": data["prompt"],
+        "status": status,
+        "progress": int(data["progress"] or 0),
+        "elapsedSec": int(data["elapsed_sec"] or 0),
+        "createdAt": _format_timestamp(str(data["created_at"])),
+        "durationSec": int(data["duration_sec"]),
+        "aspectRatio": data["aspect_ratio"],
+        "resolution": data["resolution"],
+        "withAudio": bool(data["with_audio"]),
+        "modelId": data["profile_id"],
+        "modelName": data["model_name"],
+        "serviceName": data["service_name"] or "模型连接",
+        "archived": bool(data.get("work_id") and not data.get("work_trashed")),
+    }
+    if data.get("negative_prompt"):
+        item["negativePrompt"] = data["negative_prompt"]
+    if data.get("motion_level"):
+        item["motionLevel"] = data["motion_level"]
+    if data.get("seed"):
+        item["seed"] = data["seed"]
+    if first_frame:
+        item["firstFrame"] = first_frame
+    if last_frame:
+        item["lastFrame"] = last_frame
+    if data.get("parent_task_id"):
+        item["parentTaskId"] = data["parent_task_id"]
+    if error:
+        item["error"] = error
+    return item
+
+
+_TASK_SELECT = """
+SELECT t.*,
+       w.id AS work_id,
+       json_extract(s.metadata_json, '$.organization.trashed_at') AS work_trashed
+FROM video_studio_tasks t
+LEFT JOIN video_studio_works w ON w.task_id = t.id
+LEFT JOIN library_sources s ON s.id = w.source_id
+"""
+
+
+def _read_task_row(conn, task_id: str) -> Row | None:
+    return conn.execute(_TASK_SELECT + " WHERE t.id = ?", (task_id,)).fetchone()
+
+
+def _is_task_live(workspace: Path, task_id: str) -> bool:
+    with _lock:
+        task = _active.get((workspace, task_id))
+        return bool(task and not task.done())
+
+
+def _active_count_for_workspace(workspace: Path) -> int:
+    with _lock:
+        stale = [key for key, task in _active.items() if key[0] == workspace and task.done()]
+        for key in stale:
+            del _active[key]
+        return sum(1 for key in _active if key[0] == workspace)
+
+
+def _retire_task(workspace: Path, task_id: str, finished: asyncio.Task[None]) -> None:
+    with _lock:
+        current = _active.get((workspace, task_id))
+        if current is finished:
+            del _active[(workspace, task_id)]
+    if not finished.cancelled() and finished.exception() is not None:
+        log.error("视频生成后台任务异常结束 (%s): %s", task_id, finished.exception())
+
+
+def _request_digest(
+    request: VideoGenerateIn,
+    first_sha: str | None,
+    last_sha: str | None,
+) -> str:
+    payload = [
+        request.mode,
+        request.prompt,
+        request.negative_prompt.strip(),
+        request.profile_id,
+        request.aspect_ratio,
+        request.duration_sec,
+        request.resolution,
+        request.with_audio,
+        request.motion_level,
+        request.seed.strip(),
+        request.parent_task_id,
+        first_sha,
+        last_sha,
+    ]
+    return hashlib.sha256(json_dump(payload).encode("utf-8")).hexdigest()
+
+
+def _load_saved_frames(task_dir: Path) -> tuple[VideoFrameInput | None, VideoFrameInput | None]:
+    def read_one(prefix: str) -> VideoFrameInput | None:
+        for ext, mime in ((".png", "image/png"), (".jpg", "image/jpeg"), (".webp", "image/webp")):
+            candidate = task_dir / f"{prefix}{ext}"
+            if candidate.is_file():
+                return VideoFrameInput(data=candidate.read_bytes(), mime_type=mime)
+        return None
+
+    return read_one("first_frame"), read_one("last_frame")
+
+
+def _mark_terminal_error(
+    task_id: str,
+    *,
+    status: Literal["failed", "uncertain"],
+    error: str,
+    elapsed_sec: int,
+    db_path: Path,
+) -> None:
+    cleaned = redact_secrets(error).strip()[:500]
+    with connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """UPDATE video_studio_tasks
+               SET status = ?, error = ?, elapsed_sec = MAX(elapsed_sec, ?),
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND status IN ('queued', 'running')""",
+            (status, cleaned, elapsed_sec, task_id),
+        )
+
+
+async def _finalize_video(
+    task_id: str,
+    provider,
+    job_id: str,
+    download_url: str | None,
+    inline_bytes: bytes | None,
+    declared_mime: str | None,
+    aspect_ratio: str,
+    fallback_frame: bytes | None,
+    elapsed_sec: int,
+    db_path: Path,
+) -> None:
+    if inline_bytes is not None:
+        video_bytes = inline_bytes
+        raw_mime = declared_mime or "video/mp4"
+    else:
+        video_bytes, raw_mime = await provider.download_video(job_id, download_url)
+
+    mime_type, ext = sniff_video_mime(video_bytes, raw_mime)
+    task_dir = _task_dir(task_id, db_path, create=True)
+    video_file_path = task_dir / f"video{ext}"
+    await asyncio.to_thread(_write_atomic, video_file_path, video_bytes)
+    thumb_bytes = await asyncio.to_thread(
+        extract_video_thumbnail,
+        video_file_path,
+        fallback_frame=fallback_frame,
+        aspect_ratio=aspect_ratio,
+    )
+    thumb_file_path = task_dir / "thumbnail.webp"
+    await asyncio.to_thread(_write_atomic, thumb_file_path, thumb_bytes)
+
+    doc_root = resolve_document_dir(db_path).resolve()
+    rel_video = video_file_path.resolve().relative_to(doc_root).as_posix()
+    rel_thumb = thumb_file_path.resolve().relative_to(doc_root).as_posix()
+    digest = hashlib.sha256(video_bytes).hexdigest()
+
+    with connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT status FROM video_studio_tasks WHERE id = ?", (task_id,)).fetchone()
+        if row is None or row["status"] == "cancelled":
+            return
+        conn.execute(
+            """UPDATE video_studio_tasks
+               SET status = 'done',
+                   progress = 100,
+                   elapsed_sec = MAX(elapsed_sec, ?),
+                   video_path = ?,
+                   video_mime = ?,
+                   video_sha256 = ?,
+                   video_size_bytes = ?,
+                   thumbnail_path = ?,
+                   error = '',
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE id = ?""",
+            (elapsed_sec, rel_video, mime_type, digest, len(video_bytes), rel_thumb, task_id),
+        )
+
+
+async def _poll_until_settled(
+    task_id: str,
+    provider,
+    job_id: str,
+    aspect_ratio: str,
+    fallback_frame: bytes | None,
+    db_path: Path,
+    started_monotonic: float,
+    initial_elapsed: int = 0,
+) -> None:
+    transient_failures = 0
+    while True:
+        elapsed = initial_elapsed + max(0, int(monotonic() - started_monotonic))
+        if elapsed > MAX_POLL_SECONDS:
+            _mark_terminal_error(
+                task_id,
+                status="uncertain",
+                error="上游生成耗时超出自动轮询窗口，请点击「查询任务状态」核对最新结果。",
+                elapsed_sec=elapsed,
+                db_path=db_path,
+            )
+            return
+
+        await asyncio.sleep(POLL_INTERVAL_SECONDS)
+        elapsed = initial_elapsed + max(0, int(monotonic() - started_monotonic))
+        try:
+            polled = await provider.poll_video(job_id)
+            transient_failures = 0
+        except VideoRequestError as exc:
+            if exc.definitely_rejected:
+                _mark_terminal_error(task_id, status="failed", error=str(exc), elapsed_sec=elapsed, db_path=db_path)
+                return
+            transient_failures += 1
+            if transient_failures >= _MAX_TRANSIENT_POLL_ERRORS:
+                _mark_terminal_error(task_id, status="uncertain", error=_UNCERTAIN_MESSAGE, elapsed_sec=elapsed, db_path=db_path)
+                return
+            continue
+
+        if polled.status in {"queued", "running"}:
+            with connect(db_path) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    """UPDATE video_studio_tasks
+                       SET status = ?, progress = MAX(progress, ?), elapsed_sec = MAX(elapsed_sec, ?),
+                           updated_at = CURRENT_TIMESTAMP
+                       WHERE id = ? AND status IN ('queued', 'running')""",
+                    (polled.status, polled.progress, elapsed, task_id),
+                )
+            continue
+
+        if polled.status == "failed":
+            _mark_terminal_error(
+                task_id,
+                status="failed",
+                error=polled.error or "视频生成失败",
+                elapsed_sec=elapsed,
+                db_path=db_path,
+            )
+            return
+
+        if polled.status == "cancelled":
+            with connect(db_path) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    """UPDATE video_studio_tasks
+                       SET status = 'cancelled', elapsed_sec = MAX(elapsed_sec, ?), updated_at = CURRENT_TIMESTAMP
+                       WHERE id = ? AND status IN ('queued', 'running', 'uncertain')""",
+                    (elapsed, task_id),
+                )
+            return
+
+        await _finalize_video(
+            task_id,
+            provider,
+            job_id,
+            polled.download_url,
+            polled.inline_bytes,
+            polled.mime_type,
+            aspect_ratio,
+            fallback_frame,
+            elapsed,
+            db_path,
+        )
+        return
+
+
+async def _run_video_task(
+    task_id: str,
+    connection: dict[str, Any],
+    params: VideoGenerationParams,
+    db_path: Path,
+) -> None:
+    started = monotonic()
+    job_id = ""
+    try:
+        async with build_video_provider(connection) as provider:
+            with model_call_scope(connection, task_id, selection_reason=connection.get("selection_reason", "")):
+                created = await provider.create_video(params)
+            job_id = created.job_id
+            with connect(db_path) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                current = conn.execute("SELECT status FROM video_studio_tasks WHERE id = ?", (task_id,)).fetchone()
+                if current is None or current["status"] == "cancelled":
+                    if job_id:
+                        await provider.cancel_video(job_id)
+                    return
+                conn.execute(
+                    """UPDATE video_studio_tasks
+                       SET status = ?, progress = ?, upstream_protocol = ?, upstream_job_id = ?,
+                           updated_at = CURRENT_TIMESTAMP
+                       WHERE id = ? AND status IN ('queued', 'running')""",
+                    (created.status, created.progress, provider.protocol, job_id, task_id),
+                )
+            fallback_frame = params.first_frame.data if params.first_frame else None
+            await _poll_until_settled(
+                task_id,
+                provider,
+                job_id,
+                params.aspect_ratio,
+                fallback_frame,
+                db_path,
+                started,
+            )
+    except asyncio.CancelledError:
+        elapsed = max(0, int(monotonic() - started))
+        with connect(db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT status, upstream_job_id FROM video_studio_tasks WHERE id = ?", (task_id,)).fetchone()
+            if row is not None and row["status"] in {"queued", "running"}:
+                has_upstream = bool(job_id or row["upstream_job_id"])
+                conn.execute(
+                    """UPDATE video_studio_tasks
+                       SET status = ?, error = ?, elapsed_sec = MAX(elapsed_sec, ?), updated_at = CURRENT_TIMESTAMP
+                       WHERE id = ?""",
+                    (
+                        "uncertain" if has_upstream else "failed",
+                        _UNCERTAIN_MESSAGE if has_upstream else "任务在提交上游前已停止。",
+                        elapsed,
+                        task_id,
+                    ),
+                )
+        raise
+    except VideoRequestError as exc:
+        elapsed = max(0, int(monotonic() - started))
+        _mark_terminal_error(
+            task_id,
+            status="failed" if exc.definitely_rejected else "uncertain",
+            error=str(exc) if exc.definitely_rejected else _UNCERTAIN_MESSAGE,
+            elapsed_sec=elapsed,
+            db_path=db_path,
+        )
+    except Exception:
+        elapsed = max(0, int(monotonic() - started))
+        log.exception("视频任务执行发生未预期异常 (%s)", task_id)
+        _mark_terminal_error(
+            task_id,
+            status="uncertain" if job_id else "failed",
+            error=_UNCERTAIN_MESSAGE if job_id else "视频服务内部处理异常，尚未提交到上游服务。",
+            elapsed_sec=elapsed,
+            db_path=db_path,
+        )
+
+
+async def _resume_polling_task(
+    task_id: str,
+    connection: dict[str, Any],
+    job_id: str,
+    aspect_ratio: str,
+    fallback_frame: bytes | None,
+    initial_elapsed: int,
+    db_path: Path,
+) -> None:
+    started = monotonic()
+    try:
+        async with build_video_provider(connection) as provider:
+            await _poll_until_settled(
+                task_id,
+                provider,
+                job_id,
+                aspect_ratio,
+                fallback_frame,
+                db_path,
+                started,
+                initial_elapsed=initial_elapsed,
+            )
+    except asyncio.CancelledError:
+        elapsed = initial_elapsed + max(0, int(monotonic() - started))
+        with connect(db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT status FROM video_studio_tasks WHERE id = ?", (task_id,)).fetchone()
+            if row is not None and row["status"] in {"queued", "running"}:
+                conn.execute(
+                    """UPDATE video_studio_tasks
+                       SET status = 'uncertain', error = ?, elapsed_sec = MAX(elapsed_sec, ?), updated_at = CURRENT_TIMESTAMP
+                       WHERE id = ?""",
+                    (_UNCERTAIN_MESSAGE, elapsed, task_id),
+                )
+        raise
+    except VideoRequestError as exc:
+        elapsed = initial_elapsed + max(0, int(monotonic() - started))
+        _mark_terminal_error(
+            task_id,
+            status="failed" if exc.definitely_rejected else "uncertain",
+            error=str(exc) if exc.definitely_rejected else _UNCERTAIN_MESSAGE,
+            elapsed_sec=elapsed,
+            db_path=db_path,
+        )
+    except Exception:
+        elapsed = initial_elapsed + max(0, int(monotonic() - started))
+        _mark_terminal_error(
+            task_id,
+            status="uncertain",
+            error=_UNCERTAIN_MESSAGE,
+            elapsed_sec=elapsed,
+            db_path=db_path,
+        )
+
+
+def _lookup_service_name(connection: dict[str, Any], db_path: Path) -> str:
+    connection_id = str(connection.get("connection_id") or "")
+    if not connection_id:
+        return "模型连接"
+    if connection_id.startswith("platform:"):
+        return "平台视频服务"
+    with connect(db_path) as conn:
+        row = conn.execute("SELECT name FROM model_connections WHERE id = ?", (connection_id,)).fetchone()
+    return str(row["name"]) if row and row["name"] else "模型连接"
+
+
+def _store_frame(
+    task_dir: Path,
+    prefix: str,
+    frame: VideoFramePayload,
+    raw: bytes,
+    mime_type: str,
+    width: int,
+    height: int,
+) -> dict[str, Any]:
+    ext = ".png" if mime_type == "image/png" else ".webp" if mime_type == "image/webp" else ".jpg"
+    _write_atomic(task_dir / f"{prefix}{ext}", raw)
+    return {
+        "id": f"{prefix}-{task_dir.name}",
+        "label": frame.label,
+        "url": make_frame_preview_data_url(raw),
+        "width": width,
+        "height": height,
+        "source": "captured" if "截帧" in frame.label or "续拍" in frame.label else "upload",
+    }
+
+
+def _existing_task_or_conflict(conn, task_id: str, digest: str) -> Row | None:
+    if conn.execute("SELECT 1 FROM video_studio_deleted_requests WHERE id = ?", (task_id,)).fetchone():
+        raise VideoStudioConflict("该视频任务已删除，不会重新提交")
+    existing = _read_task_row(conn, task_id)
+    if existing is None:
+        return None
+    if existing["request_hash"] != digest:
+        raise VideoStudioConflict("此请求编号已用于其他视频创作参数")
+    return existing
+
+
+async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
+    """Validate, persist receipt and dispatch one non-retriable async video generation task."""
+    if request.mode == "image_to_video" and request.first_frame is None:
+        raise ValueError("图生视频请先选择首帧图片")
+
+    first_decoded: tuple[bytes, str, int, int] | None = None
+    last_decoded: tuple[bytes, str, int, int] | None = None
+    if request.mode == "image_to_video" and request.first_frame is not None:
+        first_decoded = decode_frame_data_url(request.first_frame.data_url)
+    if request.mode == "image_to_video" and request.last_frame is not None:
+        last_decoded = decode_frame_data_url(request.last_frame.data_url)
+
+    first_sha = hashlib.sha256(first_decoded[0]).hexdigest() if first_decoded else None
+    last_sha = hashlib.sha256(last_decoded[0]).hexdigest() if last_decoded else None
+    digest = _request_digest(request, first_sha, last_sha)
+    task_id = request.request_id
+    db_path = resolve_db_path()
+
+    with connect(db_path) as conn:
+        existing = _existing_task_or_conflict(conn, task_id, digest)
+        if existing is not None:
+            return _task_to_dict(existing)
+
+    connection = resolve_purpose_connection("video", profile_id=request.profile_id)
+    # 已受理任务按原编号查询；仅新任务按当前模型配置校验，避免历史参数再次提交。
+    options = connection['video_options']
+    for label, value, key in (
+        ('分辨率', request.resolution, 'resolutions'), ('时长', request.duration_sec, 'durations'),
+        ('画面比例', request.aspect_ratio, 'aspectRatios'), ('生成模式', request.mode, 'modes'),
+    ):
+        if value not in options[key]:
+            allowed = '、'.join(str(item) for item in options[key])
+            raise ValueError(f'当前模型不支持此{label}，可选值为 {allowed}，请重新选择或调整模型设置')
+    if request.with_audio and not options['supportsAudio']:
+        raise ValueError('当前模型不支持生成音频')
+    if request.motion_level and not options['supportsMotionLevel']:
+        raise ValueError('当前模型不支持运动强度')
+    if request.last_frame and (request.mode != 'image_to_video' or not options['supportsEndFrame']):
+        raise ValueError('当前模式或模型不支持尾帧')
+    if request.first_frame and request.mode != 'image_to_video':
+        raise ValueError('请切换到图生视频后使用首帧')
+    configured_base = str(connection.get("connection_configured_base_url") or "").strip()
+    if request.mode == "image_to_video" and request.first_frame is not None:
+        if configured_base and not _is_local_endpoint(configured_base) and not request.confirm_data_boundary:
+            raise VideoStudioConflict(
+                "发送首/尾帧参考图到外部模型服务前，请先确认数据边界提示",
+                code="video_data_boundary_confirmation_required",
+            )
+
+    service_name = _lookup_service_name(connection, db_path)
+    task_dir = _task_dir(task_id, db_path, create=True)
+    first_meta = (
+        _store_frame(task_dir, "first_frame", request.first_frame, *first_decoded)
+        if request.first_frame and first_decoded
+        else None
+    )
+    last_meta = (
+        _store_frame(task_dir, "last_frame", request.last_frame, *last_decoded)
+        if request.last_frame and last_decoded
+        else None
+    )
+
+    params = VideoGenerationParams(
+        mode=request.mode,
+        prompt=request.prompt,
+        negative_prompt=request.negative_prompt.strip(),
+        aspect_ratio=request.aspect_ratio,
+        duration_sec=request.duration_sec,
+        resolution=request.resolution,
+        size_format=options['sizeFormat'],
+        with_audio=request.with_audio,
+        motion_level=request.motion_level,
+        seed=request.seed.strip(),
+        first_frame=VideoFrameInput(data=first_decoded[0], mime_type=first_decoded[1]) if first_decoded else None,
+        last_frame=VideoFrameInput(data=last_decoded[0], mime_type=last_decoded[1]) if last_decoded else None,
+    )
+
+    with _lock:
+        if _active_count_for_workspace(db_path) >= MAX_ACTIVE_TASKS:
+            raise VideoStudioBusy(f"最多同时进行 {MAX_ACTIVE_TASKS} 个视频任务，请等待当前任务完成后再试")
+        with connect(db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = _existing_task_or_conflict(conn, task_id, digest)
+            if existing is not None:
+                return _task_to_dict(existing)
+            conn.execute(
+                """INSERT INTO video_studio_tasks(
+                       id, request_hash, mode, prompt, negative_prompt, status, progress, elapsed_sec,
+                       duration_sec, aspect_ratio, resolution, with_audio, motion_level, seed,
+                       profile_id, model_name, service_name, first_frame_json, last_frame_json, parent_task_id
+                   ) VALUES (?, ?, ?, ?, ?, 'queued', 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    task_id,
+                    digest,
+                    request.mode,
+                    request.prompt,
+                    request.negative_prompt.strip(),
+                    request.duration_sec,
+                    request.aspect_ratio,
+                    request.resolution,
+                    int(request.with_audio),
+                    request.motion_level,
+                    request.seed.strip(),
+                    connection["profile_id"],
+                    connection["model_name"],
+                    service_name,
+                    json_dump(first_meta) if first_meta else None,
+                    json_dump(last_meta) if last_meta else None,
+                    request.parent_task_id if request.mode == "image_to_video" else None,
+                ),
+            )
+            created_row = _read_task_row(conn, task_id)
+        bg = asyncio.create_task(_run_video_task(task_id, connection, params, db_path), name=f"video-studio-{task_id}")
+        _active[(db_path, task_id)] = bg
+        bg.add_done_callback(lambda finished: _retire_task(db_path, task_id, finished))
+
+    return _task_to_dict(created_row)
+
+
+def list_history(
+    *,
+    limit: int = 24,
+    offset: int = 0,
+    q: str = "",
+    mode: str | None = None,
+    status: str | None = None,
+) -> dict[str, Any]:
+    clauses: list[str] = []
+    args: list[Any] = []
+    if q.strip():
+        clauses.append("(instr(lower(t.prompt), lower(?)) > 0 OR instr(lower(t.model_name), lower(?)) > 0)")
+        term = q.strip()
+        args.extend([term, term])
+    if mode:
+        clauses.append("t.mode = ?")
+        args.append(mode)
+    if status:
+        clauses.append("t.status = ?")
+        args.append(status)
+
+    where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    sql = _TASK_SELECT + where_sql + " ORDER BY t.created_at DESC, t.id DESC LIMIT ? OFFSET ?"
+    db_path = resolve_db_path()
+    with connect(db_path) as conn:
+        rows = conn.execute(sql, (*args, limit + 1, offset)).fetchall()
+    items = [_task_to_dict(row, is_live=_is_task_live(db_path, row["id"])) for row in rows[:limit]]
+    return {"items": items, "has_more": len(rows) > limit}
+
+
+async def get_task_with_refresh(task_id: str) -> dict[str, Any] | None:
+    """Return latest task state; probe upstream read-only status for orphaned/uncertain tasks."""
+    db_path = resolve_db_path()
+    with connect(db_path) as conn:
+        row = _read_task_row(conn, task_id)
+    if row is None:
+        return None
+    is_live = _is_task_live(db_path, task_id)
+    if is_live or row["status"] not in {"queued", "running", "uncertain"} or not row["upstream_job_id"]:
+        return _task_to_dict(row, is_live=is_live)
+
+    try:
+        connection = get_profile_connection(row["profile_id"])
+    except Exception:
+        return _task_to_dict(row)
+
+    try:
+        async with build_video_provider(connection) as provider:
+            polled = await provider.poll_video(row["upstream_job_id"])
+            if polled.status == "done":
+                task_dir = _task_dir(task_id, db_path, create=False)
+                first_frame, _ = _load_saved_frames(task_dir) if task_dir.is_dir() else (None, None)
+                await _finalize_video(
+                    task_id,
+                    provider,
+                    row["upstream_job_id"],
+                    polled.download_url,
+                    polled.inline_bytes,
+                    polled.mime_type,
+                    row["aspect_ratio"],
+                    first_frame.data if first_frame else None,
+                    int(row["elapsed_sec"] or 0),
+                    db_path,
+                )
+            elif polled.status == "failed":
+                _mark_terminal_error(
+                    task_id,
+                    status="failed",
+                    error=polled.error or "视频生成失败",
+                    elapsed_sec=int(row["elapsed_sec"] or 0),
+                    db_path=db_path,
+                )
+            elif polled.status == "cancelled":
+                with connect(db_path) as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    conn.execute(
+                        "UPDATE video_studio_tasks SET status='cancelled', error='', updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                        (task_id,),
+                    )
+            else:
+                with connect(db_path) as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    conn.execute(
+                        """UPDATE video_studio_tasks
+                           SET status=?, progress=MAX(progress, ?), error='', updated_at=CURRENT_TIMESTAMP
+                           WHERE id=?""",
+                        (polled.status, polled.progress, task_id),
+                    )
+                task_dir = _task_dir(task_id, db_path, create=False)
+                first_frame, _ = _load_saved_frames(task_dir) if task_dir.is_dir() else (None, None)
+                with _lock:
+                    if (db_path, task_id) not in _active and _active_count_for_workspace(db_path) < MAX_ACTIVE_TASKS:
+                        bg = asyncio.create_task(
+                            _resume_polling_task(
+                                task_id,
+                                connection,
+                                row["upstream_job_id"],
+                                row["aspect_ratio"],
+                                first_frame.data if first_frame else None,
+                                int(row["elapsed_sec"] or 0),
+                                db_path,
+                            ),
+                            name=f"video-studio-resume-{task_id}",
+                        )
+                        _active[(db_path, task_id)] = bg
+                        bg.add_done_callback(lambda finished: _retire_task(db_path, task_id, finished))
+    except VideoRequestError as exc:
+        if exc.definitely_rejected:
+            _mark_terminal_error(
+                task_id,
+                status="failed",
+                error=str(exc),
+                elapsed_sec=int(row["elapsed_sec"] or 0),
+                db_path=db_path,
+            )
+
+    with connect(db_path) as conn:
+        updated = _read_task_row(conn, task_id)
+    return _task_to_dict(updated, is_live=_is_task_live(db_path, task_id)) if updated is not None else None
+
+
+async def cancel_task(task_id: str) -> dict[str, Any]:
+    db_path = resolve_db_path()
+    with connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = _read_task_row(conn, task_id)
+        if row is None:
+            raise VideoTaskNotFound("视频任务不存在")
+        if row["status"] in {"done", "failed"}:
+            raise VideoStudioConflict("当前任务已结束，无法取消")
+        upstream_job_id = row["upstream_job_id"]
+        profile_id = row["profile_id"]
+        if row["status"] != "cancelled":
+            conn.execute(
+                "UPDATE video_studio_tasks SET status='cancelled', error='', updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (task_id,),
+            )
+
+    with _lock:
+        bg = _active.pop((db_path, task_id), None)
+    if bg is not None and not bg.done():
+        bg.cancel()
+        try:
+            await asyncio.wait({bg}, timeout=2.0)
+        except Exception:
+            pass
+
+    if upstream_job_id:
+        try:
+            connection = get_profile_connection(profile_id)
+            async with build_video_provider(connection) as provider:
+                await provider.cancel_video(upstream_job_id)
+        except Exception:
+            pass
+
+    with connect(db_path) as conn:
+        updated = _read_task_row(conn, task_id)
+    return _task_to_dict(updated)
+
+
+def delete_task(task_id: str) -> None:
+    db_path = resolve_db_path()
+    with _lock:
+        bg = _active.pop((db_path, task_id), None)
+    if bg is not None and not bg.done():
+        bg.cancel()
+    with connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        deleted = conn.execute("DELETE FROM video_studio_tasks WHERE id = ?", (task_id,))
+        if not deleted.rowcount:
+            raise VideoTaskNotFound("视频任务不存在")
+    target = _task_dir(task_id, db_path, create=False)
+    if target.is_dir():
+        shutil.rmtree(target, ignore_errors=True)
+
+
+def video_file(task_id: str) -> tuple[Path, str, str]:
+    db_path = resolve_db_path()
+    doc_root = resolve_document_dir(db_path)
+    with connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT status, video_path, video_mime FROM video_studio_tasks WHERE id = ?",
+            (task_id,),
+        ).fetchone()
+    if row is None or row["status"] != "done" or not row["video_path"]:
+        raise VideoTaskNotFound("视频文件不可用")
+    path = _confined(doc_root, doc_root / row["video_path"])
+    if not path.is_file():
+        raise VideoTaskNotFound("视频文件不存在")
+    return path, path.name if path.name != f"video{path.suffix}" else f"{task_id}{path.suffix}", row["video_mime"]
+
+
+def thumbnail_file(task_id: str) -> tuple[Path, str]:
+    db_path = resolve_db_path()
+    doc_root = resolve_document_dir(db_path)
+    with connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT thumbnail_path, aspect_ratio FROM video_studio_tasks WHERE id = ?",
+            (task_id,),
+        ).fetchone()
+    if row is None or not row["thumbnail_path"]:
+        raise VideoTaskNotFound("视频缩略图不可用")
+    path = _confined(doc_root, doc_root / row["thumbnail_path"])
+    if not path.is_file():
+        raise VideoTaskNotFound("视频缩略图不存在")
+    return path, "image/webp"
+
+
+_WORKS_SQL = """
+SELECT w.id, w.task_id, w.source_id, w.metadata_json,
+       strftime('%Y-%m-%dT%H:%M:%fZ', w.created_at) AS created_at,
+       json_extract(s.metadata_json, '$.organization.trashed_at') AS trashed
+FROM video_studio_works w
+JOIN library_sources s ON s.id = w.source_id
+"""
+
+
+def archive_video_work(task_id: str) -> dict[str, Any]:
+    """Create an independent library archive snapshot for one completed video task."""
+    db_path = resolve_db_path()
+    doc_root = resolve_document_dir(db_path)
+    with connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        previous = conn.execute(_WORKS_SQL + " WHERE w.task_id = ?", (task_id,)).fetchone()
+        if previous:
+            if previous["trashed"]:
+                raise ArtifactConflict("该视频作品已移入文件库回收站，请先恢复")
+            return {"id": previous["id"]}
+        task = conn.execute("SELECT * FROM video_studio_tasks WHERE id = ?", (task_id,)).fetchone()
+        if task is None or task["status"] != "done" or not task["video_path"]:
+            raise VideoTaskNotFound("仅支持归档已完成的视频作品")
+        video_path = _confined(doc_root, doc_root / task["video_path"])
+        data = video_path.read_bytes()
+        if task["video_sha256"] and hashlib.sha256(data).hexdigest() != task["video_sha256"]:
+            raise ArtifactConflict("视频原文件已变化，未能归档")
+
+        ext = video_path.suffix or ".mp4"
+        safe_title = re.sub(r"\s+", " ", task["prompt"]).strip()[:48] or f"video-{task_id[:8]}"
+        filename = _safe_filename(f"{safe_title}{ext}")
+        from uuid import uuid4
+
+        work_id = uuid4().hex
+        archive_meta = {
+            "size_bytes": len(data),
+            "file_status": "ready",
+            "text_parse_status": "not_required",
+            "organization": {"folder_id": None},
+            "video_studio": {"id": work_id, "task_id": task_id},
+            "generated_video": {
+                "model_name": task["model_name"],
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "aspect_ratio": task["aspect_ratio"],
+                "resolution": task["resolution"],
+                "duration_sec": int(task["duration_sec"]),
+                "with_audio": bool(task["with_audio"]),
+            },
+        }
+        source_id, directory = write_archive_snapshot(
+            conn,
+            filename=filename,
+            mime_type=task["video_mime"] or "video/mp4",
+            source_uri=f"video-studio:{work_id}",
+            text="",
+            data=data,
+            metadata=archive_meta,
+            enabled=False,
+        )
+        try:
+            conn.execute(
+                "INSERT INTO video_studio_works(id, task_id, source_id, metadata_json) VALUES (?, ?, ?, ?)",
+                (work_id, task_id, source_id, json_dump(archive_meta["generated_video"])),
+            )
+            conn.commit()
+        except Exception:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+    return {"id": work_id}
+
+
+def list_video_works() -> dict[str, Any]:
+    with connect() as conn:
+        rows = conn.execute(_WORKS_SQL + " WHERE trashed IS NULL ORDER BY w.created_at DESC, w.id DESC").fetchall()
+    return {
+        "items": [
+            {
+                "id": row["id"],
+                "task_id": row["task_id"],
+                "metadata": json.loads(row["metadata_json"]),
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
+    }
+
+
+def work_file(work_id: str) -> tuple[Path, str, str]:
+    with connect() as conn:
+        row = conn.execute(_WORKS_SQL + " WHERE w.id = ? AND trashed IS NULL", (work_id,)).fetchone()
+    if row is None:
+        raise VideoTaskNotFound("视频作品不存在")
+    return get_source_file(row["source_id"])
+
+
+async def shutdown_video_generations() -> None:
+    loop = asyncio.get_running_loop()
+    with _lock:
+        tasks = [task for task in _active.values() if task.get_loop() is loop and not task.done()]
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)

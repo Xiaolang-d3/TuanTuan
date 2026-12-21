@@ -28,12 +28,13 @@ jobs:
       actions: read
       contents: write
     env:
-      GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
       - name: Ignore superseded CI runs
         id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           latest=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
@@ -69,6 +70,8 @@ jobs:
         if: steps.current.outputs.ready == 'true'
         run: python scripts/deployment.py bundle --source . --output /tmp/tuantuan-release --revision "$DEPLOY_SHA"
       - name: Publish an immutable deployment candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
         if: steps.current.outputs.ready == 'true'
         run: |
           set -euo pipefail

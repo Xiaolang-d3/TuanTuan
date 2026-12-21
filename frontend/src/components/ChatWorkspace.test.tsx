@@ -1,7 +1,8 @@
-import { createRef, type ComponentProps } from "react";
+import { StrictMode, createRef, type ComponentProps } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatWorkspace } from "./ChatWorkspace";
+import { createAssistantStream } from "../features/chat/assistantStream";
 import type { AgentRunResult, ChatMessage, ChatRetryDraft, ChatAttachment, ChatComposerDraft, ChatWorkspaceProps } from "../features/chat/types";
 import type { DocumentReviewService } from "../features/chat/document-review-service";
 import { ExtensionPreviewProvider } from "../features/extensions/ExtensionPreviewContext";
@@ -197,6 +198,7 @@ function fencedMermaid(source: string): string {
 
 function renderChat(messages: ChatMessage[] = [message], extras: {
   creationComposer?: boolean;
+  revisions?: ChatWorkspaceProps["revisions"];
   documentReviewService?: DocumentReviewService;
   voiceInput?: ChatWorkspaceProps["voiceInput"];
   onLoadResults?: ChatWorkspaceProps["onLoadResults"];
@@ -226,11 +228,14 @@ function renderChat(messages: ChatMessage[] = [message], extras: {
   onPersistComposerDrafts?: () => void;
   onDeleteTurn?: ChatWorkspaceProps["onDeleteTurn"];
   onExportConversation?: () => void;
+  revealMessageId?: number | null;
+  onRevealedMessage?: () => void;
   quickPpt?: boolean;
   conversations?: ChatWorkspaceProps["conversations"];
 } = {}) {
   const props = {
     creationComposer: extras.creationComposer,
+    revisions: extras.revisions,
     documentReviewService: extras.documentReviewService,
     imageProposals: extras.imageProposals,
     voiceInput: extras.voiceInput,
@@ -289,7 +294,9 @@ function renderChat(messages: ChatMessage[] = [message], extras: {
     composerDrafts: extras.composerDrafts,
     onPersistComposerDrafts: extras.onPersistComposerDrafts,
     onDeleteTurn: extras.onDeleteTurn,
-    onExportConversation: extras.onExportConversation
+    onExportConversation: extras.onExportConversation,
+    revealMessageId: extras.revealMessageId,
+    onRevealedMessage: extras.onRevealedMessage,
   };
   const view = render(extras.quickPpt ? <ExtensionPreviewProvider apiBase="/api" accessToken="ppt-test-session"><ChatWorkspace {...props} selectedSkillId="ppt-master" /></ExtensionPreviewProvider> : <ChatWorkspace {...props} />);
   return { ...props, view };
@@ -511,13 +518,20 @@ describe("ChatWorkspace", () => {
     } finally { fetchPpt.mockRestore(); }
   });
 
-  it("starts explicit whole-document review of a history attachment without sending a chat message", async () => {
+  it("keeps whole-document review out of the thread and starts it from the selected preview", async () => {
     const target = { source_kind: "attachment" as const, attachment_id: "document-one", source_revision: "a".repeat(64) };
     const service = { list: vi.fn().mockResolvedValue({ jobs: [] }), prepareAttachment: vi.fn().mockResolvedValue(target),
       create: vi.fn().mockResolvedValue({ id: "review", kind: "document.review", status: "queued", revision: 1, request: { target, conversation_id: 1 }, checkpoint: {}, cancel_requested: false }) } as unknown as DocumentReviewService;
-    const p = renderChat([{ ...message, payload: { attachments: [{ id: "document-one", kind: "document", original_filename: "资料.txt", parse_status: "parsed" }] } }], { documentReviewService: service });
-    fireEvent.click(await screen.findByText("全文审阅"));
-    fireEvent.click(screen.getByRole("button", { name: "开始全文审阅" }));
+    const p = renderChat([{ ...message, payload: { attachments: [{ id: "document-one", kind: "document", original_filename: "资料.txt", parse_status: "parsed" }] } }], {
+      documentReviewService: service,
+      onLoadAttachment: vi.fn().mockResolvedValue({ file: new Blob(["说明"]) }),
+    });
+    expect(screen.queryByText("全文审阅")).not.toBeInTheDocument();
+    expect(service.list).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "预览 资料.txt" }));
+    const preview = screen.getByRole("dialog", { name: "资料.txt 预览" });
+    fireEvent.click(within(preview).getByText("全文审阅"));
+    fireEvent.click(within(preview).getByRole("button", { name: "开始全文审阅" }));
     await waitFor(() => expect(service.create).toHaveBeenCalledWith(expect.objectContaining({ target, conversation_id: 1 })));
     expect(p.onSend).not.toHaveBeenCalled();
   });
@@ -544,10 +558,7 @@ describe("ChatWorkspace", () => {
 
   it("blocks image submission when no vision model is available", async () => {
     const image: ChatAttachment = { id: "image-one", kind: "image", original_filename: "截图.png", parse_status: "parsed" };
-    const props = renderChat([], {
-      libraryAttachments: { conversationId: 1, attachments: [image] },
-      visionInputUnavailable: true,
-    });
+    const props = renderChat([], { libraryAttachments: { conversationId: 1, attachments: [image] }, visionInputUnavailable: true });
     const input = screen.getByRole("textbox", { name: "输入消息" });
     fireEvent.change(input, { target: { value: "分析这张图" } });
     const send = screen.getByRole("button", { name: "发送" });
@@ -557,20 +568,74 @@ describe("ChatWorkspace", () => {
     expect(props.onSend).not.toHaveBeenCalled();
   });
 
-  it.each([{ state: "empty", messages: [] }, { state: "history", messages: [message] }])("keeps extension tools below the editor without submitting or clearing its draft ($state)", ({ messages }) => {
-    const props = renderChat(messages);
-    const input = screen.getByRole("textbox", { name: "输入消息" });
-    fireEvent.change(input, { target: { value: "整理这周的资料" } });
-    const tools = screen.getByRole("group", { name: "技能与外部工具" });
-    expect(input.closest("form")).not.toContainElement(tools);
-    expect(within(tools).getByRole("link", { name: "外部连接" })).toHaveAttribute("href", "#/settings/extensions");
-    const skill = within(tools).getByRole("button", { name: "技能" });
-    fireEvent.click(skill);
-    const picker = screen.getByRole("dialog", { name: "可用技能" });
-    fireEvent.keyDown(picker, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "可用技能" })).not.toBeInTheDocument();
-    expect(input).toHaveValue("整理这周的资料");
-    expect(props.onSend).not.toHaveBeenCalled();
+  it.each([{ state: "empty", messages: [] }, { state: "history", messages: [message] }])("moves skills and tools from the footer into '/' slash commands without clearing unrelated drafts ($state)", async ({ messages }) => {
+    const onSelectSkill = vi.fn();
+    const originalHash = window.location.hash;
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      if (String(url).includes("/presentations")) return Response.json({ jobs: [], next_cursor: null });
+      return Response.json({
+        extensions: [
+          { id: "weekly", kind: "skill", name: "周报助手", description: "整理每周进展", source: "user", enabled: true, permissions: [], user_invocable: true },
+          { id: "disabled", kind: "skill", name: "已禁用技能", description: "不应显示", source: "user", enabled: false, permissions: [], user_invocable: true },
+        ],
+        connections: [],
+        execution: { available: true, reason: "" },
+      });
+    });
+    try {
+      const { view, ...base } = renderChat(messages);
+      view.rerender(
+        <ExtensionPreviewProvider apiBase="/api" accessToken="test-session">
+          <ChatWorkspace {...base} selectedSkillId={null} onSelectSkill={onSelectSkill} />
+        </ExtensionPreviewProvider>
+      );
+
+      expect(screen.queryByRole("group", { name: "技能与外部工具" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "技能" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "外部连接" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "对话内查找" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "键盘快捷键" })).not.toBeInTheDocument();
+
+      const input = screen.getByRole("textbox", { name: "输入消息" });
+      fireEvent.change(input, { target: { value: "/" } });
+      const menu = screen.getByRole("listbox", { name: "快捷指令" });
+      await waitFor(() => expect(within(menu).getByRole("option", { name: /周报助手/ })).toBeInTheDocument());
+      expect(within(menu).queryByRole("option", { name: /已禁用技能/ })).not.toBeInTheDocument();
+      expect(within(menu).getByRole("option", { name: /外部连接/ })).toBeInTheDocument();
+      expect(within(menu).getByRole("option", { name: /快捷键/ })).toBeInTheDocument();
+      if (messages.length) {
+        expect(within(menu).getByRole("option", { name: /查找/ })).toBeInTheDocument();
+      } else {
+        expect(within(menu).queryByRole("option", { name: /查找/ })).not.toBeInTheDocument();
+      }
+
+      fireEvent.click(within(menu).getByRole("option", { name: /周报助手/ }));
+      expect(onSelectSkill).toHaveBeenCalledWith("weekly");
+      expect(input).toHaveValue("");
+      expect(base.onSend).not.toHaveBeenCalled();
+
+      view.rerender(
+        <ExtensionPreviewProvider apiBase="/api" accessToken="test-session">
+          <ChatWorkspace {...base} selectedSkillId="weekly" onSelectSkill={onSelectSkill} />
+        </ExtensionPreviewProvider>
+      );
+      await waitFor(() => expect(screen.getByRole("status", { name: "当前技能：周报助手" })).toBeInTheDocument());
+      fireEvent.click(screen.getByRole("button", { name: "取消技能 周报助手" }));
+      expect(onSelectSkill).toHaveBeenLastCalledWith(null);
+
+      if (messages.length) {
+        fireEvent.change(input, { target: { value: "/查找" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        expect(screen.getByRole("searchbox", { name: "在当前对话中查找" })).toBeInTheDocument();
+      }
+
+      fireEvent.change(input, { target: { value: "/外部连接" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(window.location.hash).toBe("#/settings/extensions");
+    } finally {
+      window.location.hash = originalHash;
+      fetchMock.mockRestore();
+    }
   });
 
   it("shows dismissible model selection feedback without moving the transcript", () => {
@@ -675,6 +740,44 @@ describe("ChatWorkspace", () => {
     expect(screen.getAllByRole("button", { name: "预览 生成图片.png" })).toHaveLength(1);
     const output = p.view.container.querySelector(".message-image-output")!;
     expect([...output.children].map(child => child.tagName)).toEqual(["DIV", "FIGURE", "DIV"]);
+  });
+
+  it("阅读详情按文件区分完整、片段和未提供正文，展示原名并允许打开原件", () => {
+    const attachments = ["简历.pdf", "岗位说明.docx", "扫描件.pdf"].map((original_filename, index) => ({
+      id: String(index), original_filename, kind: "document" as const, parse_status: "parsed" as const, source_revision: "v1"
+    }));
+    const answer: ChatMessage = { ...assistantMessage("已对照岗位要求"), payload: { agent: {
+      provider: "test", platform: "local", rounds: 1, status: "done", events: [], attachment_readings: [
+        { attachment_id: "0", source_revision: "v1", status: "full", excerpt_count: 2, page_count: 2 },
+        { attachment_id: "1", source_revision: "v1", status: "partial", excerpt_count: 3, incomplete: true },
+        { attachment_id: "2", source_revision: "v1", status: "unavailable", excerpt_count: 0 }
+      ]
+    } } };
+    renderChat([{ ...message, payload: { attachments } }, answer], { onLoadAttachment: vi.fn().mockResolvedValue({ file: new Blob() }) });
+    const summary = screen.getByText("附件阅读范围 · 3 份");
+    expect(summary.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(summary);
+    expect(screen.getByText("已提供完整正文 · 2 页")).toBeVisible();
+    expect(screen.getByText("已提供 3 个片段 · 解析不完整")).toBeVisible();
+    expect(screen.getByText("未提供正文")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "打开原件 岗位说明.docx" }));
+    expect(screen.getByRole("dialog", { name: "岗位说明.docx 预览" })).toBeVisible();
+  });
+
+  it("最新的附件规划失败可在原会话重试", () => {
+    const retryAttachment = vi.fn();
+    const question: ChatMessage = { ...message, payload: { attachments: [
+      { id: "a", kind: "document", parse_status: "parsed", original_filename: "简历.pdf", source_revision: "v1" }
+    ] } };
+    const failed: ChatMessage = { ...assistantMessage("分析超时"), payload: { agent: {
+      provider: "test", platform: "local", rounds: 0, status: "failed", error: { code: "request_timeout", message: "超时", retryable: true },
+      events: [{ round: 0, tool_call_id: "agent-plan", tool_name: "agent_planner", status: "failed", message: "超时" }]
+    } } };
+    const messages = [question, failed];
+    const props = renderChat(messages, { revisions: { current: 1, groups: [], messages, retryAttachment, select: vi.fn(), load: vi.fn(), branch: vi.fn(), save: vi.fn() } });
+    fireEvent.click(screen.getByRole("button", { name: "用原附件重试" }));
+    expect(retryAttachment).toHaveBeenCalledWith(question, failed.id);
+    expect(props.onRegenerate).not.toHaveBeenCalled();
   });
 
   it("replaces the image-slot animation with the image preview in the same result container", async () => {
@@ -959,13 +1062,15 @@ describe("ChatWorkspace", () => {
     p.view.unmount();
   });
 
-  it("opens newly added text attachments locally without sending or removing them", async () => {
+  it("previews a pending document locally and keeps the same file identity after sending", async () => {
     const p = renderChat([]);
-    p.onUploadAttachment.mockResolvedValue({ id: "local-doc", kind: "document", original_filename: "资料.txt", parse_status: "parsed" });
+    const attachment = { id: "local-doc", kind: "document", original_filename: "资料.txt", parse_status: "parsed" } as const;
+    p.onUploadAttachment.mockResolvedValue(attachment);
     const file = Object.assign(new File(["待发送的原文"], "资料.txt", { type: "text/plain" }), { arrayBuffer: async () => new TextEncoder().encode("待发送的原文").buffer });
     const picker = p.view.container.querySelector<HTMLInputElement>("input[type=file]")!;
     fireEvent.change(picker, { target: { files: [file] } });
     const preview = await screen.findByRole("button", { name: "预览 资料.txt" });
+    expect(preview).toHaveTextContent(/^TXT\s*资料\.txt$/);
     preview.focus();
     fireEvent.click(preview);
     expect(await screen.findByText("待发送的原文")).toBeInTheDocument();
@@ -974,6 +1079,51 @@ describe("ChatWorkspace", () => {
     expect(preview).toHaveFocus();
     expect(screen.getByRole("button", { name: "移除 资料.txt" })).toBeInTheDocument();
     expect(p.onRemoveAttachment).not.toHaveBeenCalled();
+
+    const content = "请查看资料";
+    fireEvent.change(screen.getByRole("textbox", { name: "输入消息" }), { target: { value: content } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(p.onSend).toHaveBeenCalledWith(content, [attachment.id], [], false));
+    await waitFor(() => expect(screen.queryByRole("group", { name: "待发送附件" })).not.toBeInTheDocument());
+    p.view.rerender(<ChatWorkspace {...p} messages={[{ ...message, content, payload: { attachments: [attachment] } }]} />);
+    const sent = await screen.findByRole("group", { name: "消息附件" });
+    expect(within(sent).getByRole("button", { name: "预览 资料.txt" })).toHaveTextContent(/^TXT\s*资料\.txt$/);
+    expect(within(sent).queryByRole("button", { name: "移除 资料.txt" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the draft on removal failure and prevents sending until a retry finishes", async () => {
+    const p = renderChat([]);
+    p.onUploadAttachment.mockResolvedValue({ id: "remove-doc", kind: "document", original_filename: "待移除.txt", parse_status: "parsed" });
+    const picker = p.view.container.querySelector<HTMLInputElement>("input[type=file]")!;
+    fireEvent.change(picker, { target: { files: [new File(["正文"], "待移除.txt", { type: "text/plain" })] } });
+    const remove = await screen.findByRole("button", { name: "移除 待移除.txt" });
+    const input = screen.getByRole("textbox", { name: "输入消息" });
+    const send = screen.getByRole("button", { name: "发送" });
+    fireEvent.change(input, { target: { value: "尚未发送的草稿" } });
+
+    let finishRemoval!: () => void;
+    p.onRemoveAttachment.mockRejectedValueOnce(new Error("暂时无法移除"))
+      .mockImplementationOnce(() => new Promise<void>(resolve => { finishRemoval = resolve; }));
+    remove.focus();
+    fireEvent.click(remove);
+    await waitFor(() => expect(p.onAttachmentInvalid).toHaveBeenCalledWith("暂时无法移除"));
+    expect(remove).toBeInTheDocument();
+    expect(remove).toHaveFocus();
+    expect(input).toHaveValue("尚未发送的草稿");
+    expect(send).toBeEnabled();
+
+    fireEvent.click(remove);
+    expect(remove).toHaveAttribute("aria-busy", "true");
+    expect(send).toBeDisabled();
+    fireEvent.click(remove);
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    expect(p.onRemoveAttachment).toHaveBeenCalledTimes(2);
+    expect(p.onSend).not.toHaveBeenCalled();
+    await act(async () => finishRemoval());
+    expect(remove).not.toBeInTheDocument();
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("尚未发送的草稿");
+    expect(send).toBeEnabled();
   });
 
   it("opens sent attachments through the authenticated loader and closes on conversation change", async () => {
@@ -986,6 +1136,15 @@ describe("ChatWorkspace", () => {
     expect(load.mock.calls[0][0].id).toBe("history-doc");
     p.view.rerender(<ChatWorkspace {...p} onLoadAttachment={load} currentConversationId={2} />);
     expect(screen.queryByRole("dialog", { name: "历史.txt 预览" })).not.toBeInTheDocument();
+  });
+
+  it("对话只显示联网开关，不提供设置入口", () => {
+    const props = renderChat([message]);
+    props.view.rerender(<ChatWorkspace {...props} webSearchEnabled webSearchOptions={{
+      version: 1, enabled: true, topic: "auto", source_preference: "none", strategy: "required",
+    }} />);
+    expect(screen.queryByLabelText("联网设置")).toBeNull();
+    expect(screen.getByLabelText("联网搜索")).toHaveTextContent("强制联网");
   });
 
   it("shows the session search toggle off and sends its explicit value on each new turn", async () => {
@@ -1075,24 +1234,22 @@ describe("ChatWorkspace", () => {
     expect(screen.getAllByText("服务不可用")).toHaveLength(1);
   });
 
-  it("shows keyboard hints while editing without losing the draft when focus moves through the tools", () => {
+  it("preserves the draft without rendering a visible keyboard hint bar when focus moves through the tools", () => {
     const props = renderChat();
     const input = screen.getByRole("textbox", { name: "输入消息" });
-    const hint = props.view.container.querySelector(".composer-input-hint")!;
-    expect(hint).toHaveAttribute("aria-hidden", "true");
+    expect(props.view.container.querySelector(".composer-input-hint")).toBeNull();
     expect(input).toHaveAccessibleDescription(/Enter 发送 · Shift \+ Enter 换行/);
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "保留正在编辑的内容" } });
-    expect(hint).toHaveAttribute("aria-hidden", "false");
+    expect(props.view.container.querySelector(".composer-input-hint")).toBeNull();
     const attachment = screen.getByRole("button", { name: "添加资料" });
     expect(within(screen.getByRole("group", { name: "输入选项" })).getByRole("button", { name: "添加资料" })).toBe(attachment);
     expect(attachment.textContent).toBe("");
     expect(attachment).toHaveAttribute("title", "添加资料");
     fireEvent.blur(input, { relatedTarget: attachment });
     fireEvent.focus(attachment);
-    expect(hint).toHaveAttribute("aria-hidden", "false");
+    expect(props.view.container.querySelector(".composer-input-hint")).toBeNull();
     fireEvent.blur(attachment, { relatedTarget: document.body });
-    expect(hint).toHaveAttribute("aria-hidden", "true");
     expect(input).toHaveValue("保留正在编辑的内容");
   });
 
@@ -1101,7 +1258,7 @@ describe("ChatWorkspace", () => {
     const input = screen.getByRole("textbox", { name: "输入消息" });
     fireEvent.change(input, { target: { value: "字".repeat(180_001) } });
     expect(screen.getByText("180,001 / 200,000 字")).toHaveAttribute("role", "status");
-    expect(props.view.container.querySelector(".composer-input-hint")).toHaveAttribute("aria-hidden", "false");
+    expect(props.view.container.querySelector(".composer-input-hint")).toBeInTheDocument();
     expect(input).toHaveAttribute("maxlength", "200000");
   });
 
@@ -1467,15 +1624,15 @@ describe("ChatWorkspace", () => {
     expect(input).toHaveAttribute("maxlength", "200000");
     // Height measurement is coalesced into the next animation frame; text still updates immediately.
     await waitFor(() => {
-      expect(Number.parseFloat((input as HTMLTextAreaElement).style.height)).toBeLessThanOrEqual(240);
-      expect(Number.parseFloat((input as HTMLTextAreaElement).style.height)).toBeGreaterThan(200);
+      expect(Number.parseFloat((input as HTMLTextAreaElement).style.height)).toBeLessThanOrEqual(200);
+      expect(Number.parseFloat((input as HTMLTextAreaElement).style.height)).toBeGreaterThanOrEqual(180);
       expect((input as HTMLTextAreaElement).style.overflowY).toBe("auto");
     });
     Object.defineProperty(input, "scrollHeight", { configurable: true, value: 70 });
     fireEvent.change(input, { target: { value: "缩短的输入" } });
     expect(input).toHaveValue("缩短的输入");
     await waitFor(() => expect(input).toHaveStyle({ height: "70px", overflowY: "hidden" }));
-    expect(screen.getByText("Enter 发送 · Shift + Enter 换行")).toBeInTheDocument();
+    expect(input).toHaveAccessibleDescription(/Enter 发送 · Shift \+ Enter 换行/);
   });
 
   it("waits for attachment processing and does not submit an IME confirmation or Shift+Enter", () => {
@@ -1537,6 +1694,36 @@ describe("ChatWorkspace", () => {
     expect(p.onSend).not.toHaveBeenCalled();
   });
 
+  it("opens an attached question directly as a branch draft instead of submitting text alone", async () => {
+    const original = { ...message, payload: { attachments: [{ id: "old", kind: "document", original_filename: "原件.txt", parse_status: "parsed" } as const] } };
+    const p = renderChat([original]);
+    const branch = vi.fn();
+    p.view.rerender(<ChatWorkspace {...p} messages={[original]} revisions={{
+      current: 1, messages: [original], groups: [], load: vi.fn(), select: vi.fn(), save: vi.fn(), branch,
+    }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑消息" }));
+    expect(branch).toHaveBeenCalledWith(original.id, original.content, true);
+    expect(p.onSend).not.toHaveBeenCalled();
+  });
+
+  it("removes and appends branch files while preserving image consent on send", async () => {
+    const p = renderChat([], { libraryAttachments: { conversationId: 1, attachments: [
+      { id: "copy", kind: "document", original_filename: "副本.txt", parse_status: "parsed" },
+      { id: "photo", kind: "image", original_filename: "配图.png", parse_status: "parsed", vision_status: "consented" },
+    ] } });
+    p.view.rerender(<ChatWorkspace {...p} libraryAttachments={null} />);
+    const remove = await screen.findByRole("button", { name: "移除 副本.txt" });
+    fireEvent.click(remove);
+    await waitFor(() => expect(remove).not.toBeInTheDocument());
+    expect(p.onRemoveAttachment).toHaveBeenCalledWith("copy");
+    p.onUploadAttachment.mockResolvedValue({ id: "new", kind: "document", original_filename: "新增.txt", parse_status: "parsed" });
+    fireEvent.change(p.view.container.querySelector("input[type=file]")!, { target: { files: [new File(["正文"], "新增.txt", { type: "text/plain" })] } });
+    await screen.findByRole("button", { name: "移除 新增.txt" });
+    fireEvent.change(screen.getByRole("textbox", { name: "输入消息" }), { target: { value: "新问题" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(p.onSend).toHaveBeenCalledWith("新问题", ["photo", "new"], ["photo"], false));
+  });
+
   it("consumes library attachments once without clearing the composer or requeueing on conversation switches", async () => {
     const consumed = vi.fn();
     const p = renderChat([], {
@@ -1574,6 +1761,24 @@ describe("ChatWorkspace", () => {
     expect(screen.queryByRole("heading", { level: 1 })).not.toBeInTheDocument();
     expect(screen.queryByText("准备中")).not.toBeInTheDocument();
     expect(screen.queryByText("团团 · 面试准备")).not.toBeInTheDocument();
+  });
+
+  it("续写指令在消息和历史中只显示继续写", () => {
+    const instruction = "请从以下回答的断点继续写，只补充后续内容，不重复已有文字或已完成的操作。\n\n第一段";
+    renderChat([message, assistantMessage("第一段"), { ...message, id: 13, content: instruction }, assistantMessage("第二段", 14)]);
+    expect(screen.getByText("继续写", { selector: ".message.user p" })).toBeVisible();
+    expect(screen.queryByText(/请从以下回答/)).not.toBeInTheDocument();
+    expect(screen.getByText("第一段")).toBeVisible();
+  });
+
+  it("服务端中断且已有部分正文时显示手动续写", () => {
+    const retryDraft = { content: "原问题", attachmentIds: [], visionAttachmentIds: [], runId: "partial", reason: "interrupted" as const, partialContent: "已完成的第一段" };
+    const props = renderChat([{ ...message, content: retryDraft.content }, assistantMessage(retryDraft.partialContent, -11)], { retryDraft });
+    expect(screen.getByLabelText("任务恢复提示")).toHaveTextContent("已保留部分回答，是否继续？");
+    expect(screen.queryByText("查看保留的内容")).not.toBeInTheDocument();
+    expect(props.onSend).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "继续写" }));
+    expect(props.onRetry).toHaveBeenCalledWith(retryDraft);
   });
 
   it("continues an interrupted durable run through the retry callback", () => {
@@ -1776,16 +1981,16 @@ describe("ChatWorkspace", () => {
     const props = renderChat([]);
     const input = screen.getByRole("textbox", { name: "输入消息" });
     fireEvent.change(input, { target: { value: "/" } });
-    const menu = screen.getByRole("listbox", { name: "可视化格式快捷指令" });
-    expect(within(menu).getAllByRole("option")).toHaveLength(5);
+    const menu = screen.getByRole("listbox", { name: "快捷指令" });
+    expect(within(menu).getAllByRole("option")).toHaveLength(7);
 
-    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.change(input, { target: { value: "/数据" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(input).toHaveValue("请整理数据并用图表可视化：");
     expect(props.onSend).not.toHaveBeenCalled();
   });
 
-  it("keeps the opening hint visible and separates supporting tools from model and send actions", () => {
+  it("separates supporting tools from model and send actions without a visible hint bar", () => {
     const props = renderChat([]);
     const tools = screen.getByRole("group", { name: "输入选项" });
     expect(within(tools).getByRole("button", { name: "添加资料" })).toHaveTextContent(/^$/);
@@ -1794,7 +1999,7 @@ describe("ChatWorkspace", () => {
     const actions = props.view.container.querySelector(".creation-entry-actions") as HTMLElement;
     expect(within(actions).getByRole("button", { name: /切换模型/ })).toBeInTheDocument();
     expect(within(actions).getByRole("button", { name: "发送" })).toBeDisabled();
-    expect(props.view.container.querySelector(".composer-input-hint")).toHaveAttribute("aria-hidden", "false");
+    expect(props.view.container.querySelector(".composer-input-hint")).toBeNull();
   });
 
   it("hides starter prompts once the conversation has messages", () => {
@@ -1867,6 +2072,114 @@ describe("ChatWorkspace", () => {
     expect(onOpenLibrary).not.toHaveBeenCalled();
     expect(onSend).not.toHaveBeenCalled();
     expect(screen.getByLabelText("输入消息")).toHaveValue("");
+  });
+
+  it.each(["ask_user", "search_public_web", "create_presentation", "dsh_approval", "dsh_clarification"])("keeps an answered clarification as a single question and user reply (%s)", (tool) => {
+    const question = assistantMessage("你想看哪张地图？");
+    question.payload = { agent: {
+      provider: "test", platform: "local", rounds: 1, status: "waiting_user",
+      events: [{ round: 1, tool_call_id: "ask-1", tool_name: tool,
+        status: tool === "dsh_clarification" ? "waiting_user" : "waiting_approval", message: question.content,
+        data: { clarification: { question: question.content, options: [{ label: "霓虹町" }] } } }]
+    } };
+    renderChat([message, question, { ...message, id: 13, content: "霓虹町" }]);
+
+    expect(screen.queryByLabelText("需要你确认后继续")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("当前任务提醒")).not.toBeInTheDocument();
+    expect(screen.queryByText("等待确认")).not.toBeInTheDocument();
+    expect(screen.queryByText("受阻")).not.toBeInTheDocument();
+    expect(screen.getByText(question.content)).toBeVisible();
+    expect(screen.getByText("霓虹町", { selector: ".message.user *" })).toBeVisible();
+  });
+
+  it.each([[2, 12], [1, 14]])("isolates identical approvals by conversation %i and message %i", (conversationId, id) => {
+    const question = "是否允许执行？";
+    const agent: AgentRunResult = {
+      provider: "test", platform: "local", rounds: 1, status: "waiting_user",
+      events: [{ round: 1, tool_call_id: "approve", tool_name: "update_note", status: "waiting_approval",
+        message: question, data: { clarification: { question, options: [{ label: "允许" }] } } }]
+    };
+    const pending = { ...assistantMessage(question), payload: { agent } };
+    const { view, ...props } = renderChat([message, pending]);
+    const choice = () => screen.getByRole("radio", { name: "允许" });
+    fireEvent.click(choice());
+    view.rerender(<ChatWorkspace {...props} messages={[message, { ...pending }]} />);
+    expect(choice()).toBeChecked();
+    view.rerender(<ChatWorkspace {...props} currentConversationId={conversationId}
+      conversations={[{ ...conversation, id: conversationId }]} messages={[message, { ...pending, id }]} />);
+    expect(choice()).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "继续" })).toBeDisabled();
+  });
+
+  it.each(["允许执行这个操作", "不要执行这个操作"])("retains the full approval question and reply: %s", (reply) => {
+    const summary = "“更新笔记”需要确认后才能执行";
+    const question = "“更新笔记”会修改本地数据并需要你确认：\n标题=季度计划\n是否允许执行？";
+    const agent: AgentRunResult = {
+      provider: "test", platform: "local", rounds: 1, status: "waiting_user",
+      events: [{ round: 1, tool_call_id: "approve", tool_name: "update_note", status: "waiting_approval",
+        message: summary, data: { clarification: { question, options: [{ label: reply }] } } }]
+    };
+    renderChat([message, { ...assistantMessage(summary), payload: { agent } }, { ...message, id: 13, content: reply }]);
+    const log = screen.getByRole("log");
+    expect(log).toHaveTextContent(question.replace(/\n/g, " "));
+    expect(log).not.toHaveTextContent(summary);
+    expect(within(log).getByText(reply)).toBeVisible();
+  });
+
+  it.each(["waiting_user", "cancelled"] as const)("部分回答末尾的追问仅在等待时显示一次 %s", status => {
+    const question = "选哪个区域？";
+    const agent: AgentRunResult = {
+      provider: "test", platform: "local", rounds: 1, status,
+      events: [{ round: 1, tool_call_id: "ask", tool_name: "ask_user", status: "waiting_approval",
+        message: question, data: { clarification: { question, options: [{ label: "东区" }] } } }]
+    };
+    renderChat([message, { ...assistantMessage(`已汇总。\n\n${question}`), payload: { agent } }]);
+    expect(screen.getByText("已汇总。")).toBeVisible();
+    expect(screen.queryAllByText(question)).toHaveLength(status === "waiting_user" ? 1 : 0);
+    if (status === "cancelled") expect(screen.getByText("已停止")).toBeVisible();
+  });
+
+  it("keeps the partial answer and moves its clarification into history after replying", async () => {
+    const question = "还需要按地区细分吗？";
+    const agent: AgentRunResult = {
+      provider: "test", platform: "dsh", rounds: 1, status: "waiting_user",
+      events: [{ round: 1, tool_call_id: "ask", tool_name: "dsh_clarification", status: "waiting_user",
+        message: question, data: { clarification: { question, options: [{ label: "需要" }] } } }]
+    };
+    const partial = { ...assistantMessage("已汇总总额。"), payload: { agent } };
+    const chat = renderChat([message, partial], { latestAgent: agent });
+    expect(screen.getByText(partial.content)).toBeVisible();
+    expect(within(screen.getByLabelText("需要你确认后继续")).getByText(question)).toBeVisible();
+    chat.view.rerender(<ChatWorkspace {...chat} messages={[message, partial, { ...message, id: 13, content: "需要" }]} />);
+    expect(screen.queryByLabelText("需要你确认后继续")).not.toBeInTheDocument();
+    expect(screen.getByText(partial.content)).toBeVisible();
+    expect(await within(screen.getByRole("log")).findByText(question)).toBeVisible();
+  });
+
+  it.each(["waiting_user", "cancelled", "failed"] as const)("shows only the current approval state (%s)", (status) => {
+    const prompt = "联网搜索需要确认：即将发送查询";
+    const question = "是否允许发送这条查询？";
+    const agent: AgentRunResult = {
+      provider: "test", platform: "local", rounds: 1, status,
+      error: status === "failed" ? { code: "timeout", message: "搜索超时", retryable: true } : null,
+      events: [{ round: 1, tool_call_id: "search-1", tool_name: "search_public_web",
+        status: "waiting_approval", message: prompt, data: { clarification: { question, options: [{ label: "允许" }] } } }]
+    };
+    renderChat([message, { ...assistantMessage(status === "failed" ? "搜索未完成" : prompt), payload: { agent } }]);
+    if (status === "failed") {
+      expect(screen.getByText("搜索超时")).toBeVisible();
+      expect(screen.getByRole("button", { name: "重试回答" })).toBeEnabled();
+      return;
+    }
+    expect(screen.queryByText(prompt)).not.toBeInTheDocument();
+    expect(screen.queryByText("等待确认")).not.toBeInTheDocument();
+    if (status === "cancelled") {
+      expect(screen.getByText("已停止")).toBeVisible();
+      expect(screen.queryByText(question)).not.toBeInTheDocument();
+      return;
+    }
+    expect(screen.getByText(question)).toBeVisible();
+    expect(screen.queryByLabelText("思考与执行过程")).not.toBeInTheDocument();
   });
 
   it("shows clarification choices in the composer and sends the selected option", async () => {
@@ -1968,7 +2281,8 @@ describe("ChatWorkspace", () => {
     expect(screen.queryByRole("button", { name: /继续处理/ })).not.toBeInTheDocument();
     expect(screen.queryByText("已暂停，等待你的操作")).not.toBeInTheDocument();
     expect(document.querySelector(".message-run-result")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("输出结果")).toHaveTextContent("你指的是哪家公司？");
+    expect(screen.queryByLabelText("输出结果")).not.toBeInTheDocument();
+    expect(screen.getByText("你指的是哪家公司？")).toBeVisible();
 
     const proceed = within(clarifier).getByRole("button", { name: "继续" });
     expect(proceed).toBeDisabled();
@@ -2059,8 +2373,9 @@ describe("ChatWorkspace", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     const body = screen.getByRole("region", { name: "思考与执行过程" });
     expect(body).not.toHaveTextContent("已识别为公司公开信息研究，需要先规划并限制可用工具");
-    expect(body).toHaveTextContent("已规划 1 个步骤");
-    expect(body).not.toHaveTextContent("已规划 1 个步骤：核验腾讯科技公开信息");
+    expect(body).not.toHaveTextContent("已规划 1 个步骤");
+    const steps = within(body).getByRole("list", { name: "任务步骤" });
+    expect(within(steps).getByRole("listitem")).toHaveTextContent("核验腾讯科技公开信息进行中");
     expect(body).toHaveTextContent("核验腾讯科技公开信息");
     expect(body).toHaveTextContent("腾讯科技");
     expect(body.closest(".chat-composer")).toBeNull();
@@ -2242,19 +2557,35 @@ describe("ChatWorkspace", () => {
     expect(props.view.container.querySelector(".chat-composer .run-process")).not.toBeInTheDocument();
   });
 
+  it("等待时忽略空白，首段正文出现后原位更新状态并保留已显示段落", () => {
+    const stream = createAssistantStream(-1, message.created_at);
+    renderChat([message, stream.message], { chatBusy: true });
+    act(() => stream.text.publish(" \n"));
+    const status = screen.getByRole("status");
+    const turn = status.closest(".message.assistant");
+    expect(turn).toHaveAttribute("data-response-phase", "waiting");
+    expect(screen.queryByRole("region", { name: "输出结果" })).not.toBeInTheDocument();
+    act(() => stream.text.publish("第一段"));
+    expect(screen.getByRole("status")).toBe(status);
+    expect(status).toHaveTextContent("正在回答");
+    expect(turn).toHaveAttribute("data-response-phase", "answering");
+    const paragraph = screen.getByText("第一段");
+    act(() => stream.text.publish("第一段\n\n第二段"));
+    expect(screen.getByText("第一段")).toBe(paragraph);
+  });
+
   it("does not append a second placeholder after the terminal assistant arrives while busy clears", () => {
     const agent: AgentRunResult = {
       provider: "test", platform: "local", rounds: 1, status: "done", duration_ms: 3_000,
       events: [{ round: 1, tool_call_id: "thought-1", tool_name: "agent_thinking", status: "done", message: "已核对来源并整理结论。" }]
     };
     const props = renderChat([message, { ...assistantMessage("最终回答"), payload: { agent } }], { chatBusy: true });
-    expect(screen.getAllByRole("region", { name: "思考与执行过程" })).toHaveLength(1);
+    expect(screen.queryByRole("region", { name: "思考与执行过程" })).not.toBeInTheDocument();
     expect(props.view.container.querySelectorAll(".message.assistant")).toHaveLength(1);
-    expect(screen.getByText("· 用时 3 秒")).toBeVisible();
+    expect(screen.queryByText("· 用时 3 秒")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "展开思考与执行过程" })).not.toBeInTheDocument();
     expect(screen.queryByText("等待模型响应…")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("status")).toHaveLength(1);
-    expect(screen.getByRole("status")).toHaveTextContent("已完成");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(screen.getByText("最终回答")).toBeVisible();
     expect(props.view.container.querySelector(".run-process .spinning")).not.toBeInTheDocument();
   });
@@ -2582,6 +2913,7 @@ describe("ChatWorkspace", () => {
     expect(within(screen.getByLabelText("对话操作栏")).getAllByRole("button")).toHaveLength(3);
     expect(screen.queryByRole("button", { name: "来源详情" })).not.toBeInTheDocument();
     const sourceDetails = screen.getByRole("button", { name: "查看全部 1 个来源" });
+    expect(sourceDetails).toHaveTextContent("参考来源 · 1 个网页");
     sourceDetails.focus();
     fireEvent.click(sourceDetails);
     const panel = screen.getByRole("complementary", { name: "来源详情" });
@@ -2793,7 +3125,8 @@ it("supports global shortcuts, thread search bar, and shortcut cheatsheet modal"
   expect(chatInput).toHaveFocus();
   chatInput.blur();
 
-  fireEvent.click(screen.getByRole("button", { name: "键盘快捷键" }));
+  fireEvent.change(chatInput, { target: { value: "/快捷键" } });
+  fireEvent.keyDown(chatInput, { key: "Enter" });
   expect(screen.getByRole("dialog", { name: "键盘快捷键" })).toBeVisible();
   fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.queryByRole("dialog", { name: "键盘快捷键" })).not.toBeInTheDocument();
@@ -2801,6 +3134,16 @@ it("supports global shortcuts, thread search bar, and shortcut cheatsheet modal"
   view.rerender(<ChatWorkspace {...props} chatBusy />);
   fireEvent.keyDown(window, { key: "Escape" });
   expect(props.onStop).toHaveBeenCalledTimes(1);
+});
+
+it("未附建议时从回答标题生成可编辑追问，忽略示例代码中的标题", async () => {
+  const chat = renderChat([message, assistantMessage("## 缓存淘汰策略\n比较 LRU 和 LFU 在资源受限场景下的表现。\n```python\n# 不应提取\nprint(1)\n```")]);
+  const panel = screen.getByRole("region", { name: "接下来可以" });
+  expect(panel).not.toHaveTextContent("不应提取");
+  const suggestion = within(panel).getByRole("button", { name: /缓存淘汰策略.*测试/ });
+  fireEvent.click(suggestion);
+  await waitFor(() => expect(screen.getByLabelText("输入消息")).toHaveValue(suggestion.getAttribute("aria-label")));
+  expect(chat.onSend).not.toHaveBeenCalled();
 });
 
 const followUpAnswer = "产品方案\n\n~~~choices\n" + JSON.stringify({
@@ -2858,23 +3201,37 @@ it("切换会话后清除上一条回答的阅读视图和追问", async () => {
   expect(await screen.findByText("其他回答")).toBeVisible();
 });
 
+it("已有上下文偏好时，清空草稿后圆环仍显示上次实测", async () => {
+  const agent: AgentRunResult = { status: "done", events: [], rounds: 1, provider: "test", platform: "test",
+    answer_context: { input_tokens: 900, context_limit: 1000, history_count: 2, memory_ids: [] } };
+  const chat = renderChat([message, { ...assistantMessage("回答"), payload: { agent } }]);
+  chat.view.rerender(<ChatWorkspace {...chat}
+    contextOptions={{ compact: true, pause_memory: false, excluded_turns: [], excluded_attachments: [] }}
+    onPreviewContext={async () => ({ estimated_tokens: 230, context_limit: 1000, before_chars: 0, after_chars: 0, changes: [], summary: "" })} />);
+  const input = screen.getByLabelText("输入消息");
+  const ring = screen.getByLabelText("查看回答上下文");
+  fireEvent.change(input, { target: { value: "继续" } });
+  await waitFor(() => expect(ring).toHaveAccessibleDescription("下轮预估 23%"));
+  fireEvent.change(input, { target: { value: "" } });
+  expect(ring).toHaveAccessibleDescription("已用 90%");
+});
+
 it("未上报用量时不推算占比，也不展示不完整的建议", async () => {
   const agent: AgentRunResult = { status: "done", events: [], rounds: 1, provider: "test", platform: "test" };
   renderChat([message, { ...assistantMessage('正文\n\n~~~choices\n{"title":"接下来可以","items":[\n~~~'), payload: { agent } }]);
   expect(screen.queryByText("暂时无法显示快捷选项")).toBeNull();
   fireEvent.click(screen.getByLabelText("查看回答上下文"));
   const panel = await screen.findByRole("dialog", { name: "回答上下文" });
-  expect(panel).toHaveTextContent("未知 / 上限未知");
+  expect(panel).toHaveTextContent("未记录输入用量");
+  expect(screen.queryByRole("progressbar", { name: "上下文占用" })).toBeNull();
   expect(panel).not.toHaveTextContent("%");
 });
 
-it("可切换与隐藏建议，快捷键仅发送一次", () => {
+it("可切换建议，快捷键仅发送一次", () => {
   const chat = renderChat([message, assistantMessage(followUpAnswer)]);
   expect(document.querySelector(".chat-composer")).toHaveAttribute("data-glow", "idle");
+  expect(screen.queryByRole("button", { name: "隐藏追问建议" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByLabelText("换一组建议"));
-  fireEvent.click(screen.getByLabelText("隐藏追问建议"));
-  expect(screen.queryByLabelText("换一组建议")).toBeNull();
-  fireEvent.click(screen.getByText("显示追问建议"));
   const button = screen.getByRole("button", { name: "分析可行性与风险：估算开发成本" });
   fireEvent.keyDown(button, { key: "Enter", ctrlKey: true });
   fireEvent.keyDown(button, { key: "Enter", ctrlKey: true, repeat: true });
@@ -2907,6 +3264,19 @@ it("仅成功结束后发送排队文字，保留另写的草稿", async () => {
   expect(chat.onSend).toHaveBeenCalledTimes(1);
 });
 
+it("排队联网消息保存入队时的时间和站点限制", async () => {
+  const chat = renderChat([message], { chatBusy: true });
+  const options = { version: 1 as const, enabled: true, topic: "auto" as const, source_preference: "none" as const,
+    strategy: "required" as const, time_range: "day" as const, include_domains: ["example.org"] };
+  chat.view.rerender(<ChatWorkspace {...chat} webSearchEnabled webSearchOptions={options} />);
+  chat.onSend.mockResolvedValue(undefined);
+  fireEvent.change(screen.getByLabelText("输入消息"), { target: { value: "查询" } });
+  fireEvent.click(screen.getByLabelText("加入发送队列"));
+  const agent: AgentRunResult = { status: "done", events: [], rounds: 1, provider: "test", platform: "test" };
+  chat.view.rerender(<ChatWorkspace {...chat} chatBusy={false} messages={[message, { ...assistantMessage("完成"), payload: { agent } }]} />);
+  await waitFor(() => expect(chat.onSend).toHaveBeenCalledWith("查询", [], [], true, undefined, undefined, options));
+});
+
 it("取消排队可以撤销，生成失败不会自动发送", () => {
   const chat = renderChat([message], { chatBusy: true });
   fireEvent.change(screen.getByLabelText("输入消息"), { target: { value: "补充数据" } });
@@ -2918,13 +3288,101 @@ it("取消排队可以撤销，生成失败不会自动发送", () => {
   expect(chat.onSend).not.toHaveBeenCalled();
 });
 
-it("切换对话不会将待发文字带入新会话", () => {
+it("切换对话不会将待发文字带入新会话，切回原对话后保留其队列并支持立即发送", async () => {
   const chat = renderChat([message], { chatBusy: true });
+  chat.onSend.mockResolvedValue(undefined);
+  chat.onStop.mockResolvedValue(undefined);
   fireEvent.change(screen.getByLabelText("输入消息"), { target: { value: "原会话排队问题" } });
   fireEvent.click(screen.getByLabelText("加入发送队列"));
+
   const agent: AgentRunResult = { status: "done", events: [], rounds: 1, provider: "test", platform: "test" };
   chat.view.rerender(<ChatWorkspace {...chat} currentConversationId={71} chatBusy={false}
     messages={[message, { ...assistantMessage("另一个会话"), payload: { agent } }]} />);
   expect(chat.onSend).not.toHaveBeenCalled();
   expect(screen.queryByLabelText("待发消息")).toBeNull();
+
+  chat.view.rerender(<ChatWorkspace {...chat} currentConversationId={1} chatBusy
+    messages={[message]} />);
+  expect(screen.getByLabelText("待发消息")).toHaveTextContent("原会话排队问题");
+
+  fireEvent.click(within(screen.getByLabelText("待发消息")).getByText("立即发送"));
+  expect(chat.onStop).toHaveBeenCalledOnce();
+  chat.view.rerender(<ChatWorkspace {...chat} currentConversationId={1} chatBusy={false}
+    messages={[message]} />);
+  await waitFor(() => expect(chat.onSend).toHaveBeenCalledWith("原会话排队问题", [], [], false));
+});
+
+it("在停止输入 300ms 后自动持久化当前会话草稿", () => {
+  vi.useFakeTimers();
+  try {
+    const drafts = new Map<number, string>();
+    const onPersistComposerDrafts = vi.fn();
+    renderChat([message], { composerDrafts: drafts, onPersistComposerDrafts });
+    fireEvent.change(screen.getByRole("textbox", { name: "输入消息" }), { target: { value: "防抖自动保存" } });
+    expect(onPersistComposerDrafts).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(300);
+    expect(drafts.get(conversation.id)).toBe("防抖自动保存");
+    expect(onPersistComposerDrafts).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("命中 revealMessageId 时高亮目标消息并触发回调", () => {
+  vi.useFakeTimers();
+  const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+    cb(0);
+    return 1;
+  });
+  try {
+    const target: ChatMessage = { id: 99, role: "assistant", content: "匹配的历史答案", created_at: "2026-10-10T00:00:05Z" };
+    const onRevealedMessage = vi.fn();
+    renderChat([message, target], { revealMessageId: 99, onRevealedMessage });
+    expect(onRevealedMessage).toHaveBeenCalledTimes(1);
+    const row = document.querySelector<HTMLElement>('[data-message-id="99"]');
+    expect(row?.classList.contains("is-search-target")).toBe(true);
+    vi.advanceTimersByTime(2400);
+    expect(row?.classList.contains("is-search-target")).toBe(false);
+  } finally {
+    raf.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it("在 StrictMode 与帧前重渲染下仍保留 revealMessageId 的滚动和高亮", () => {
+  vi.useFakeTimers();
+  let nextId = 1;
+  const frames = new Map<number, FrameRequestCallback>();
+  const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+    const id = nextId++;
+    frames.set(id, cb);
+    return id;
+  });
+  const caf = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    frames.delete(id);
+  });
+  try {
+    const target: ChatMessage = { id: 100, role: "assistant", content: "StrictMode 命中消息", created_at: "2026-10-10T00:00:06Z" };
+    const onRevealedMessage = vi.fn();
+    const { view, ...props } = renderChat([message, target], { revealMessageId: 100, onRevealedMessage });
+    view.rerender(
+      <StrictMode>
+        <ChatWorkspace {...props} revealMessageId={100} onRevealedMessage={() => onRevealedMessage()} />
+      </StrictMode>
+    );
+    expect(frames.size).toBeGreaterThanOrEqual(1);
+    act(() => {
+      for (const [id, cb] of [...frames.entries()]) {
+        frames.delete(id);
+        cb(16);
+      }
+    });
+    expect(onRevealedMessage).toHaveBeenCalledTimes(1);
+    const row = document.querySelector<HTMLElement>('[data-message-id="100"]');
+    expect(row?.classList.contains("is-search-target")).toBe(true);
+  } finally {
+    raf.mockRestore();
+    caf.mockRestore();
+    vi.useRealTimers();
+  }
 });

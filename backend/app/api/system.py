@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from ..branding import env
 
+import logging
 import os
+import sqlite3
 from pathlib import Path
 from typing import Any
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from .admin import require_admin
 from ..workspace import ensure_workspace, list_user_ids, use_workspace
 from ..database_lifecycle import database_status, initialize_or_report, rebuild_database_v2
@@ -23,17 +25,20 @@ def _startup_workspace(user_id: int, root: Path) -> None:
 
 
 def startup() -> None:
-    state = initialize_or_report()
-    if state["status"] != "ready":
-        return
+    """启动阶段初始化或报告数据库状态，并对健康工作区执行运行中断恢复。"""
+    initialize_or_report()
     user_ids = list_user_ids()
     if not user_ids:
         # A fresh installation only has the auth database. Business tables are
         # created with the first user's workspace, so there is nothing to recover.
         return
+    logger = logging.getLogger(__name__)
     for user_id in user_ids:
-        root = ensure_workspace(user_id)
-        _startup_workspace(user_id, root)
+        try:
+            root = ensure_workspace(user_id)
+            _startup_workspace(user_id, root)
+        except (sqlite3.DatabaseError, ValueError) as exc:
+            logger.warning("工作区 %s 启动恢复失败，已跳过等待恢复: %s", user_id, exc)
 
 
 @router.get("/health")
@@ -52,8 +57,13 @@ def public_announcement() -> dict[str, Any]:
 
 
 @router.get("/system/database-status")
-def get_database_status() -> dict[str, Any]:
-    return database_status()
+def get_database_status(request: Request) -> dict[str, Any]:
+    """返回数据库就绪状态；仅向管理员返回服务端数据库绝对路径。"""
+    status = database_status()
+    user = getattr(request.state, "user", None)
+    if not user or user.get("role") != "admin":
+        status.pop("database_path", None)
+    return status
 
 
 @router.post("/system/database-rebuild")

@@ -4,6 +4,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..search_options import WebSearchTimeRange
+
 
 SearchTopic = Literal["auto", "general", "news", "finance"]
 SearchCategory = Literal["general", "news", "company"]
@@ -25,6 +27,8 @@ class SearchRequest(BaseModel):
     topic: SearchTopic = "auto"
     source_preference: SearchSourcePreference = "none"
     task_category: SearchCategory = "general"
+    time_range: WebSearchTimeRange | None = None
+    include_domains: tuple[str, ...] = ()
 
 
 class SearchResponse(BaseModel):

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from hashlib import sha256
 
+from ..attachments.service import attachment_alias
 from ..documents.blocks import DocumentTarget
 from .source_versions import get_attachment_version, get_source_version
 
@@ -73,7 +74,8 @@ def _evidence_card(target, source, block, *, original, automatic):
     citation_id = "e_" + sha256(json.dumps([identity, block["block_id"], excerpt_hash], sort_keys=True).encode()).hexdigest()[:32]
     return {**identity, **({"conversation_id": source["conversation_id"]} if target.source_kind == "attachment" else {}),
             "citation_id": citation_id, "block_id": block["block_id"],
-            "title": str(source.get("title") or source.get("original_filename") or "资料")[:200],
+            "title": attachment_alias(target.attachment_id) if target.source_kind == "attachment"
+                     else str(source.get("title") or source.get("original_filename") or "资料")[:200],
             "locator": block["locator"], "excerpt": excerpt, "excerpt_hash": excerpt_hash,
             "usage": "automatic" if automatic else "explicit"}
 

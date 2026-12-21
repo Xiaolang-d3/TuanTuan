@@ -43,7 +43,7 @@ vi.mock("../components/AssistantSurface", () => ({
   AssistantSurface: ({ page, children }: { page: boolean; children: ReactNode }) => <section hidden={!page}>{children}</section>
 }));
 vi.mock("../components/ChatWorkspace", () => ({ ChatWorkspace: () => <><h2>测试工作区</h2><textarea aria-label="测试对话草稿" defaultValue="" /></> }));
-vi.mock("../features/home/HomePage", () => ({ HomePage: ({ creationEntry }: { creationEntry: (workspace: ReactNode) => ReactNode }) => <><h2>测试首页</h2>{creationEntry(null)}</> }));
+vi.mock("../features/home/HomePage", () => ({ HomePage: ({ creationEntry }: { creationEntry: ReactNode }) => <><h2>测试首页</h2>{creationEntry}</> }));
 vi.mock("../features/library/MyFilesView", () => ({ MyFilesView: () => <h2>测试我的文件</h2> }));
 vi.mock("../features/settings/AccountSettingsPage", () => ({ AccountSettingsPage: () => <h2>测试账号设置</h2> }));
 vi.mock("../features/settings/ModelSettingsPage", () => ({ ModelSettingsPage: () => <h2>测试模型设置</h2> }));
@@ -85,11 +85,16 @@ beforeEach(() => {
   api.fetchJson.mockReset();
   conversations.refreshConversations.mockResolvedValue([]);
   library.refreshLibrary.mockResolvedValue(undefined);
-  api.fetchJson.mockImplementation(async (path) => {
+  api.fetchJson.mockImplementation(async (path, options) => {
     if (path === "/system/database-status") return { status: "ready" };
     if (path === "/image-studio/options") return { default_profile_id: null, models: [] };
     if (path.startsWith("/image-studio/history")) return { items: [], has_more: false };
     if (path === "/image-studio/works") return { items: [] };
+    if (path === "/agent/model-connections") return { connections: [], profiles: [], default_profile_id: null };
+    if (path === "/agent/model-selection/preview" && String(options?.body ?? "").includes('"video"')) {
+      return { purpose: "video", eligible: false, profile_id: null, connection_id: null, model_name: null, reason: "视频生成接口暂未接入" };
+    }
+    if (path.startsWith("/video-studio/history")) return { items: [], has_more: false };
     if (path === "/channels/weixin") return { connected: false, enabled: false, error: "" };
     if (path === "/agent/settings") return { ...defaultAgentSettings, model_name: "test-model", api_key_configured: true };
     if (path === "/agent/model-monitor?hours=24" || path === "/agent/models/capabilities") return null;
@@ -258,7 +263,7 @@ describe("App identity placement", () => {
     renderApp();
     expect(await screen.findByRole("heading", { name: /^消息渠道$/ })).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: /^连接微信$/ })).toBeInTheDocument();
-    await waitFor(() => expect(document.title).toBe("消息渠道｜团团"));
+    await waitFor(() => expect(document.title).toBe("消息渠道｜TuanTuan"));
   });
   it.each(["#/chat/7", "#/chat/library"])("keeps conversation management visible outside hidden page content on %s", async (hash) => {
     const conversation: Conversation = { id: 7, title: "原有对话", summary: "", status: "active", updated_at: "2026-10-14" };
@@ -335,14 +340,9 @@ describe("App identity placement", () => {
     expect(within(document.querySelector(".sidebar-identity-slot")!).getByRole("link", { name: "设置" })).toBeInTheDocument();
     fireEvent.click(navigation.getByRole("link", { name: "我的作品" }));
     await screen.findByRole("heading", { name: "我的作品" });
-    expect(navigation.getByRole("link", { name: "我的作品" })).toHaveAttribute("aria-current", "page");
-    fireEvent.click(screen.getByRole("button", { name: "去图片创作" }));
-    await screen.findByRole("region", { name: "图片创作工作台" });
-    expect(window.location.hash).toBe("#/images");
-    expect(draft).toBeInTheDocument();
-    expect(draft).not.toBeVisible();
-    expect(navigation.getByRole("link", { name: "我的作品" })).not.toHaveAttribute("aria-current");
-    expect(navigation.getByRole("link", { name: "工作台" })).not.toHaveAttribute("aria-current");
+    expect(screen.queryByRole("button", { name: "去图片创作" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("link", { name: "设置" })[0]);
+    await screen.findByRole("heading", { name: "测试设置概览" });
     fireEvent.click(navigation.getByRole("link", { name: "工作台" }));
     fireEvent.click(await screen.findByRole("button", { name: /^记录$/ }));
     fireEvent.click(await screen.findByRole("button", { name: /原有对话/ }));
@@ -351,8 +351,7 @@ describe("App identity placement", () => {
     expect(window.location.hash).toBe("#/chat/7");
     fireEvent.click(navigation.getByRole("link", { name: "我的作品" }));
     await screen.findByRole("heading", { name: "我的作品" });
-    fireEvent.click(screen.getByRole("button", { name: "去图片创作" }));
-    await screen.findByRole("region", { name: "图片创作工作台" });
+    expect(screen.queryByRole("button", { name: "去图片创作" })).not.toBeInTheDocument();
     const accountTrigger = screen.getByRole("button", { name: "账号菜单" });
     expect(accountTrigger).not.toHaveClass("active");
     fireEvent.click(accountTrigger);
@@ -369,7 +368,7 @@ describe("App identity placement", () => {
     ["#/resources/works", "我的作品", "我的作品", "#/works"],
     ["#/skills", "技能中心", "技能中心", "#/skills"],
     ["#/images", "图片创作", null, "#/images"],
-    ["#/video", "视频", null, "#/video"]
+    ["#/video", "视频创作", null, "#/video"]
   ])("opens %s as an addressable product page", async (hash, heading, label, expectedHash) => {
     window.history.replaceState(null, "", hash);
     const { container } = renderApp();
@@ -380,9 +379,11 @@ describe("App identity placement", () => {
     if (expectedHash === "#/works" || expectedHash === "#/skills") {
       expect(container.querySelector("header.app-topbar")).toBeNull();
       const scope = expectedHash === "#/works" ? screen.getByRole("region", { name: "我的作品" }) : container.querySelector<HTMLElement>(".skills-center")!;
-      const tools = within(scope).getByRole("group", { name: "工作区工具" });
-      expect(within(tools).getByRole("button", { name: "全局搜索" })).toBeInTheDocument();
-      expect(within(tools).getByRole("button", { name: "任务中心" })).toBeInTheDocument();
+      if (expectedHash === "#/skills") {
+        const tools = within(scope).getByRole("group", { name: "工作区工具" });
+        expect(within(tools).getByRole("button", { name: "全局搜索" })).toBeInTheDocument();
+        expect(within(tools).getByRole("button", { name: "任务中心" })).toBeInTheDocument();
+      }
     }
     expect(window.location.hash).toBe(expectedHash);
   });

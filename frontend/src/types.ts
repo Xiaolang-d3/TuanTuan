@@ -12,6 +12,8 @@ export type Conversation = {
   task_status?: "active" | "completed" | "cancelled";
   updated_at: string;
   last_message_at?: string | null;
+  match_message_id?: number | null;
+  match_snippet?: string | null;
 };
 
 /** 知识条目的来源证据记录。 */
@@ -125,6 +127,8 @@ export type AgentCapabilities = {
     supported_topics?: Array<"auto" | "general" | "news" | "finance">;
     supports_auto_parameters?: boolean;
     supports_technical_preference?: boolean;
+    supports_time_range?: boolean;
+    supports_include_domains?: boolean;
   };
 };
 
@@ -148,7 +152,7 @@ export type ModelCatalogEntry = {
   owned_by?: string;
   input_types?: string[];
   output_types: ("chat" | "image" | "video")[];
-  output_types_source: "provider" | "inferred" | "configured" | "unknown";
+  output_types_source: "provider" | "database" | "inferred" | "configured" | "unknown";
   context_window?: number;
   max_output_tokens?: number;
 };
@@ -172,7 +176,20 @@ export type ModelConnection = {
   revision: number;
 };
 export type ReasoningEffort = "low" | "medium" | "high";
+/** 视频生成各入口共享的有效参数，source 表示优先级最高的配置来源。 */
+export type VideoOptions = {
+  modes: ("text_to_video" | "image_to_video")[];
+  resolutions: ("480p" | "720p" | "768p" | "1080p" | "4k")[];
+  aspectRatios: ("16:9" | "9:16" | "1:1")[];
+  durations: number[];
+  supportsEndFrame: boolean;
+  supportsAudio: boolean;
+  supportsMotionLevel: boolean;
+  sizeFormat: "pixels" | "size" | "resolution" | "auto";
+  source: "manual" | "provider" | "builtin" | "inferred" | "default";
+};
 export type ModelProfile = {
+  video_options?: VideoOptions;
   id: string;
   connection_id: string;
   model_name: string;
@@ -184,15 +201,18 @@ export type ModelProfile = {
   context_limit?: number | null;
   reasoning_effort?: ReasoningEffort | null;
   output_types?: Array<"chat" | "image" | "video">;
-  output_types_source?: "configured" | "inferred" | "unknown";
-  supported_purposes?: Array<"chat" | "image" | "vision">;
+  output_types_source?: ModelCatalogEntry["output_types_source"];
+  /** 仅包含手动指定的能力，避免编辑时固化服务商声明。 */
+  capability_overrides?: Record<string, unknown>;
+  vision_status?: "supported" | "unsupported" | "unknown";
+  supported_purposes?: Array<"chat" | "image" | "vision" | "video">;
 };
 export type ModelCatalog = {
   connections: ModelConnection[];
   profiles: ModelProfile[];
   default_profile_id: string | null;
   effective_execution_profile_id?: string | null;
-  purpose_defaults?: { chat: string | null; image: string | null; vision?: string | null };
+  purpose_defaults?: { chat: string | null; image: string | null; vision?: string | null; video?: string | null };
   purpose_version?: number;
   service_connection_id?: string | null;
 };
@@ -317,19 +337,6 @@ export type ProfileCapabilityReport = {
   litellm_known: boolean;
   pricing: { input_per_million_usd: number | null; output_per_million_usd: number | null };
   probe_error?: string | null;
-};
-
-export type ModelRetryPolicy = { timeout: number; rate_limit: number; server_error: number };
-export type ModelFallbackPolicy = {
-  enabled: boolean;
-  fallback_profile_ids: string[];
-  context_window_profile_ids: string[];
-  content_policy_profile_ids: string[];
-  retry_policy: ModelRetryPolicy;
-  allowed_fails: number;
-  cooldown_seconds: number;
-  revision: number;
-  backend?: "litellm" | "native";
 };
 
 export type ModelServiceMonitor = {

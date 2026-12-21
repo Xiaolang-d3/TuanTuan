@@ -103,6 +103,9 @@
 .model-parameters--inline .model-effort-choice:hover:not(:has(input:disabled)):not(:has(input:checked)) { background: color-mix(in srgb, var(--color-text-muted) 12%, var(--color-surface)); }
 @media (pointer: coarse), (max-width: 600px) {
   .model-menu { max-height: 280px; }
+  /* 键盘弹出后仍保留一行可滚动的模型，参数区随外层菜单滚动。 */
+  .model-menu .model-menu-results { min-height: var(--touch-target, 44px); }
+  .model-menu-results:has(.model-menu-more) { min-height: calc(2 * var(--touch-target, 44px)); }
   .model-option, .model-menu-settings-toggle, .model-parameters--inline .model-effort-choices > .model-effort-choice { min-height: 44px; }
   .model-menu-refresh { width: 44px; height: 44px; }
   .model-menu-search { min-height: 44px; }

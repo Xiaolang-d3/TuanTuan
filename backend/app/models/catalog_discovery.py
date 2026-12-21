@@ -6,8 +6,20 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 
+from .video_options import validate_video_override
+
 
 _ALL_KINDS = ContextVar("all_catalog_kinds", default=False)
+_CONTEXT_WINDOW_KEYS = ("context_window", "context_length", "max_model_len", "max_context_tokens", "input_token_limit")
+
+
+def _positive_int(data: dict, keys: tuple[str, ...]) -> int | None:
+    """从候选字段中按顺序读取第一个正整数值（排除 bool）。"""
+    for key in keys:
+        value = data.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    return None
 
 
 @contextmanager
@@ -33,7 +45,20 @@ def rejected_kind_parameter(error):
     return "kind" in body and any(word in body for word in ("unsupported", "unknown", "unexpected", "unrecognized", "extra_forbidden", "not permitted"))
 
 
+def _copy_video_options(data, entry):
+    if "video_options" not in data:
+        return
+    # 服务商和旧缓存的可选字段无效时，保留同一条目的其他能力。
+    try:
+        options = validate_video_override(data["video_options"])
+    except ValueError:
+        return
+    if options:
+        entry["video_options"] = options
+
+
 def normalize_catalog(items, *, api_key=""):
+    """将服务商目录投影为可缓存条目，分别识别输入和输出能力。"""
     from .selection import model_output_types
 
     entries = []
@@ -53,16 +78,17 @@ def normalize_catalog(items, *, api_key=""):
         identity = identity.strip()
         seen.add(identity)
         modalities = data.get("modalities")
-        inputs = modalities.get("input") if isinstance(modalities, dict) else modalities
-        outputs = modalities.get("output") if isinstance(modalities, dict) else data.get("output_modalities")
+        architecture = data.get("architecture") if isinstance(data.get("architecture"), dict) else {}
+        # OpenRouter 将输入和输出分别放在 architecture 中。平铺的 modalities 只说明输入。
+        inputs = (modalities.get("input") if isinstance(modalities, dict) else modalities) or data.get("input_modalities") or architecture.get("input_modalities")
+        outputs = (modalities.get("output") if isinstance(modalities, dict) else None) or data.get("output_modalities") or architecture.get("output_modalities")
         output_map = {"text": "chat", "chat": "chat", "image": "image", "video": "video"}
         kind = data.get("kind")
         declared = [output_map[kind]] if isinstance(kind, str) and kind in output_map else []
         if isinstance(outputs, list):
             declared.extend(output_map[value] for value in outputs if isinstance(value, str) and value in output_map)
-        inferred, source = model_output_types({"model_name": identity}, {})
-        entry = {"id": identity, "output_types": list(dict.fromkeys(declared)) if declared else inferred,
-                 "output_types_source": "provider" if declared else source}
+        types, source = (list(dict.fromkeys(declared)), "provider") if declared else model_output_types({"model_name": identity}, {})
+        entry = {"id": identity, "output_types": types, "output_types_source": source}
         if isinstance(inputs, list):
             entry["input_types"] = list(dict.fromkeys(value for value in inputs if isinstance(value, str) and value in {"text", "image", "audio", "video"}))
         for key in ("display_name", "owned_by"):
@@ -72,10 +98,13 @@ def normalize_catalog(items, *, api_key=""):
                 if api_key and api_key in value:
                     continue
                 entry[key] = value[:160]
-        for key in ("context_window", "max_output_tokens"):
-            value = data.get(key)
-            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-                entry[key] = value
+        context_window = _positive_int(data, _CONTEXT_WINDOW_KEYS)
+        if context_window is not None:
+            entry["context_window"] = context_window
+        max_output = _positive_int(data, ("max_output_tokens",))
+        if max_output is not None:
+            entry["max_output_tokens"] = max_output
+        _copy_video_options(data, entry)
         entries.append(entry)
     return entries
 
@@ -149,7 +178,12 @@ def _public_cached_entry(model_id, metadata_json):
         value = data.get(key)
         if isinstance(value, list):
             result[key] = list(dict.fromkeys(item for item in value if isinstance(item, str) and item in allowed))
-    if data.get("output_types_source") in ("provider", "inferred", "unknown", "configured"):
+    # 旧版名称推断可能已失效，读取时重算，保留服务声明和显式配置。
+    if data.get("output_types_source") in ("inferred", "unknown", "database"):
+        from .selection import model_output_types
+
+        result["output_types"], result["output_types_source"] = model_output_types({"model_name": model_id}, {})
+    if data.get("output_types_source") in ("provider", "configured"):
         result["output_types_source"] = data["output_types_source"]
     for key in ("display_name", "owned_by"):
         value = data.get(key)
@@ -160,10 +194,13 @@ def _public_cached_entry(model_id, metadata_json):
             except UnicodeEncodeError:
                 continue
             result[key] = value
-    for key in ("context_window", "max_output_tokens"):
-        value = data.get(key)
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-            result[key] = value
+    context_window = _positive_int(data, _CONTEXT_WINDOW_KEYS)
+    if context_window is not None:
+        result["context_window"] = context_window
+    max_output = _positive_int(data, ("max_output_tokens",))
+    if max_output is not None:
+        result["max_output_tokens"] = max_output
+    _copy_video_options(data, result)
     return result
 
 
@@ -224,13 +261,21 @@ def discovered_entry(conn, connection_id, revision, model_name):
         "SELECT metadata_json FROM model_catalog_entries WHERE connection_id=? AND connection_revision=? AND model_id=?",
         (connection_id, revision, model_name),
     ).fetchone()
-    return json.loads(row["metadata_json"]) if row else None
+    return _public_cached_entry(model_name, row["metadata_json"]) if row else None
 
 
 def discovered_capabilities(conn, connection_id, revision, model_name):
-    entry = discovered_entry(conn, connection_id, revision, model_name)
-    if not entry or entry["output_types_source"] != "provider":
-        return {}
-    return {key: "supported" if kind in entry["output_types"] else "unsupported" for kind, key in (
-        ("chat", "chat"), ("image", "image_generation"), ("video", "video_generation"),
-    )}
+    """返回指定连接版本和模型由服务商声明的能力，忽略推断结果。"""
+    return provider_capabilities(discovered_entry(conn, connection_id, revision, model_name) or {})
+
+
+def provider_capabilities(entry):
+    """从已规范化的目录条目提取服务商明确声明的输入和输出能力。"""
+    capabilities = {}
+    if entry.get("output_types_source") == "provider" and entry.get("output_types"):
+        capabilities = {key: "supported" if kind in entry["output_types"] else "unsupported" for kind, key in (
+            ("chat", "chat"), ("image", "image_generation"), ("video", "video_generation"),
+        )}
+    if entry.get("input_types"):
+        capabilities["vision"] = "supported" if "image" in entry["input_types"] else "unsupported"
+    return capabilities

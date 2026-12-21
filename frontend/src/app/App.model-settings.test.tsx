@@ -188,6 +188,8 @@ describe("App model settings", () => {
     expect(screen.queryByRole("heading", { name: "模型额度" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /高级/ }));
     expect(await screen.findByRole("heading", { name: "模型额度" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "阶段模型分工" })).toBeInTheDocument();
+    expect(api.fetchJson.mock.calls.some(([path]) => path === "/agent/model-fallbacks")).toBe(false);
     expect(api.fetchJson.mock.calls.some(([path]) => path.endsWith("/discover"))).toBe(false);
   });
   it("does not silently discover models or authenticate saved keychain credentials on load", async () => {

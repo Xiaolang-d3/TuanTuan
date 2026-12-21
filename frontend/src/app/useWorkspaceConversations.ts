@@ -40,9 +40,24 @@ export function useWorkspaceConversations({ appRoute, navigateRoute, userEmail, 
   }, [currentConversationId]);
 
   const composerDrafts = useMemo(() => readStringMap(preferenceKey("tuantuan-composer-drafts", userEmail)), [userEmail]);
+  const [draftConversationIds, setDraftConversationIds] = useState<ReadonlySet<number>>(() => new Set(composerDrafts.keys()));
+  useEffect(() => {
+    setDraftConversationIds(new Set(composerDrafts.keys()));
+  }, [composerDrafts]);
   const persistComposerDrafts = useCallback(() => {
     writeStringMap(preferenceKey("tuantuan-composer-drafts", userEmail), composerDrafts);
+    setDraftConversationIds((current) => {
+      if (current.size === composerDrafts.size && Array.from(composerDrafts.keys()).every((id) => current.has(id))) {
+        return current;
+      }
+      return new Set(composerDrafts.keys());
+    });
   }, [composerDrafts, userEmail]);
+  const removeConversation = useCallback(async (conversation: Conversation) => {
+    const removed = await conversationState.removeConversation(conversation);
+    if (removed && composerDrafts.delete(conversation.id)) persistComposerDrafts();
+    return removed;
+  }, [composerDrafts, conversationState.removeConversation, persistComposerDrafts]);
   const [pinnedConversationIds, setPinnedConversationIds] = useState<number[]>(() => readIdList(preferenceKey("tuantuan-pinned-conversations", userEmail)));
   useEffect(() => {
     setPinnedConversationIds(readIdList(preferenceKey("tuantuan-pinned-conversations", userEmail)));
@@ -124,8 +139,8 @@ export function useWorkspaceConversations({ appRoute, navigateRoute, userEmail, 
   }
 
   return {
-    ...conversationState, currentConversationIdRef, currentConversation, selectConversation, loadInitialConversations,
-    ensurePresentationConversation, openAgentRunConversation, composerDrafts, persistComposerDrafts, pinnedConversationIds,
+    ...conversationState, removeConversation, currentConversationIdRef, currentConversation, selectConversation, loadInitialConversations,
+    ensurePresentationConversation, openAgentRunConversation, composerDrafts, draftConversationIds, persistComposerDrafts, pinnedConversationIds,
     togglePinnedConversation, conversationFolders, conversationFolderAssignments, createConversationFolder, renameConversationFolder,
     removeConversationFolder, assignConversationFolder
   };

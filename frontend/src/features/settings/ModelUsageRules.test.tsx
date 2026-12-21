@@ -9,8 +9,8 @@ const catalog: ModelCatalog = {
   profiles: [
     { id: "chat", connection_id: "shared", model_name: "chat-model", enabled: true, revision: 1, supported_purposes: ["chat"] },
     { id: "image", connection_id: "shared", model_name: "gpt-image-2", enabled: true, revision: 1, supported_purposes: ["image"] },
-    { id: "video", connection_id: "shared", model_name: "sora-2", enabled: true, revision: 1, supported_purposes: [] }
-  ], default_profile_id: "chat", purpose_defaults: { chat: "chat", image: null }, purpose_version: 4
+    { id: "video", connection_id: "shared", model_name: "sora-2", enabled: true, revision: 1, supported_purposes: ["video"] }
+  ], default_profile_id: "chat", purpose_defaults: { chat: "chat", image: null, video: null }, purpose_version: 4
 };
 
 describe("ModelUsageRules", () => {
@@ -31,7 +31,15 @@ describe("ModelUsageRules", () => {
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     expect(onMutate).not.toHaveBeenCalled();
-    expect(screen.getByText("暂未接入")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "更换视频生成模型" })).toBeInTheDocument();
+  });
+  it("allows selecting a video default model", async () => {
+    const onMutate = vi.fn().mockResolvedValue(true);
+    render(<ModelUsageRules catalog={catalog} busy={false} loading={false} onMutate={onMutate} onApplied={vi.fn().mockResolvedValue(undefined)} />);
+    fireEvent.click(screen.getByRole("button", { name: "更换视频生成模型" }));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "video" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存视频生成规则" }));
+    await waitFor(() => expect(onMutate).toHaveBeenCalledWith("/agent/model-defaults/video", "POST", { profile_id: "video", expected_version: 4 }));
   });
   it("saves only the edited purpose using its original version", async () => {
     const onMutate = vi.fn().mockResolvedValue(true);

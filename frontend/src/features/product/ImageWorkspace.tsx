@@ -27,7 +27,7 @@ export function ImageWorkspace(props: ImageWorkspaceProps) {
 }
 
 function ImageWorkspaceForAccount({api,enabled,accountKey,onOpenSettings,onOpenWorks,onOpenConversation,refreshConversations,onLibraryChanged,
-  creationDraft,onCreationDraftConsumed,initialTaskId,onCloseInitialTask,receipts}:ImageWorkspaceProps & {receipts: Map<string, DraftReceipt>}) {
+  creationDraft,onCreationDraftConsumed,initialTaskId,initialTaskEdit,onCloseInitialTask,receipts}:ImageWorkspaceProps & {receipts: Map<string, DraftReceipt>}) {
   const storageKey=`tuantuan:image-studio:draft:${accountKey}`;
   const [draft,setDraft]=useState(()=>storedDraft(storageKey));const input=useRef<HTMLTextAreaElement>(null);
   const [canEdit,setCanEdit]=useState(true);
@@ -59,12 +59,12 @@ function ImageWorkspaceForAccount({api,enabled,accountKey,onOpenSettings,onOpenW
     detailQuery.current?.abort();detailQuery.current=c;
     setGenerationId(null);setFocusedTask(null);setEditId(null);setDetailError("");
     api.task(initialTaskId,c.signal).then(task=>{
-      if(!c.signal.aborted)setFocusedTask(task);
+      if(!c.signal.aborted){setFocusedTask(task);if(initialTaskEdit)setEditId(task.id);}
     }).catch(()=>{
       if(!c.signal.aborted)setInitialTaskError("无法打开这条图片记录，记录可能已删除或暂时无法读取。");
     });
     return ()=>c.abort();
-  },[api,enabled,initialTaskId]);
+  },[api,enabled,initialTaskId,initialTaskEdit]);
   const selected = preview.data?.selection;
   const sizes = selected?.sizes ?? [];
   const size = selection.size ?? defaultSize(sizes);

@@ -78,7 +78,7 @@ export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, g
     const viewport = bodyRef.current;
     if (!viewport?.clientWidth || !viewport.clientHeight) return;
     const compact = viewport.clientWidth <= 600;
-    setFitScale(Math.min(1, Math.max(1, viewport.clientWidth - (compact ? 32 : 64)) / image.naturalWidth, Math.max(1, viewport.clientHeight - 112) / image.naturalHeight));
+    setFitScale(Math.min(1, Math.max(1, viewport.clientWidth - (compact ? 32 : 64)) / image.naturalWidth, Math.max(1, viewport.clientHeight - 40) / image.naturalHeight));
   }
 
   function changeZoom(direction: number) {
@@ -94,10 +94,10 @@ export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, g
       const paddingX = viewport.clientWidth <= 600 ? 32 : 64;
       const oldWidth = Math.max(viewport.clientWidth, imageSize.width * previousScale.current + paddingX);
       const newWidth = Math.max(viewport.clientWidth, imageSize.width * imageScale + paddingX);
-      const oldHeight = Math.max(viewport.clientHeight, imageSize.height * previousScale.current + 112);
-      const newHeight = Math.max(viewport.clientHeight, imageSize.height * imageScale + 112);
+      const oldHeight = Math.max(viewport.clientHeight, imageSize.height * previousScale.current + 40);
+      const newHeight = Math.max(viewport.clientHeight, imageSize.height * imageScale + 40);
       viewport.scrollLeft = zoom === null ? 0 : (viewport.scrollLeft + viewport.clientWidth / 2 - oldWidth / 2) * ratio + newWidth / 2 - viewport.clientWidth / 2;
-      viewport.scrollTop = zoom === null ? 0 : (viewport.scrollTop + viewport.clientHeight / 2 - oldHeight / 2 + 32) * ratio + newHeight / 2 - 32 - viewport.clientHeight / 2;
+      viewport.scrollTop = zoom === null ? 0 : (viewport.scrollTop + viewport.clientHeight / 2 - oldHeight / 2) * ratio + newHeight / 2 - viewport.clientHeight / 2;
     }
     previousScale.current = imageScale;
   }, [imageScale, imageSize, zoom]);
@@ -173,6 +173,46 @@ export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, g
 
   const width = imageSize?.width ?? attachment.width;
   const height = imageSize?.height ?? attachment.height;
+  const frameStyle = imageSize ? { width: `max(100%, ${imageSize.width * imageScale + (bodyRef.current && bodyRef.current.clientWidth <= 600 ? 32 : 64)}px)`, height: `max(100%, ${imageSize.height * imageScale + 40}px)` } : undefined;
+  const zoomControls = (
+    <nav className="chat-image-controls" aria-label="图片缩放">
+      <button type="button" title="缩小（−）" aria-label="缩小图片" disabled={!imageSize || imageScale <= minScale} onClick={() => changeZoom(-1)}><Minus size={17} /></button>
+      <button type="button" className="chat-image-scale" title="查看原始尺寸（100%）" aria-label="查看原始尺寸" disabled={!imageSize} onClick={() => setZoom(1)}>{Math.round(imageScale * 100)}%</button>
+      <button type="button" title="放大（+）" aria-label="放大图片" disabled={!imageSize || imageScale >= 4} onClick={() => changeZoom(1)}><Plus size={17} /></button>
+      <span className="chat-image-control-divider" aria-hidden="true" />
+      <button type="button" className="chat-image-fit" title="适应窗口（0）" aria-label="适应窗口" aria-pressed={zoom === null} disabled={!imageSize} onClick={() => setZoom(null)}><Scan size={16} /><span>适应窗口</span></button>
+    </nav>
+  );
+
+  function renderViewport(content: ReactNode) {
+    return (
+      <div ref={bodyRef} className={`chat-attachment-body is-${format}${canPan ? " can-pan" : ""}${dragging ? " is-dragging" : ""}`} aria-busy={loading} tabIndex={format === "image" ? 0 : undefined} aria-label={format === "image" ? "图片画布" : undefined}
+        onDoubleClick={() => { if (format === "image" && imageSize) setZoom(current => current === 1 ? null : 1); }}
+        onPointerDown={(event) => {
+          if (format === "image") event.currentTarget.focus({ preventScroll: true });
+          if (format !== "image" || !canPan || event.button !== 0 || event.pointerType === "touch") return;
+          const viewport = event.currentTarget;
+          dragRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+          viewport.setPointerCapture(event.pointerId);
+          setDragging(true);
+        }}
+        onPointerMove={(event) => {
+          const drag = dragRef.current;
+          if (!drag || drag.id !== event.pointerId) return;
+          event.currentTarget.scrollLeft = drag.left - (event.clientX - drag.x);
+          event.currentTarget.scrollTop = drag.top - (event.clientY - drag.y);
+        }}
+        onPointerUp={(event) => {
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+          dragRef.current = null; setDragging(false);
+        }}
+        onLostPointerCapture={() => { dragRef.current = null; setDragging(false); }}
+        onPointerCancel={() => { dragRef.current = null; setDragging(false); }}>
+        {content}
+      </div>
+    );
+  }
+
   return createPortal(
     <div className={`chat-attachment-backdrop${format === "image" ? " is-image-backdrop" : ""}`} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section ref={dialogRef} className={`chat-attachment-dialog${format === "image" ? " is-image-preview" : ""}`} role="dialog" aria-modal="true" aria-label={`${attachment.original_filename} 预览`}
@@ -182,18 +222,28 @@ export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, g
             if (event.key === "ArrowLeft" && galleryIndex > 0) { event.preventDefault(); onNavigate?.(gallery[galleryIndex - 1]); }
             if (event.key === "ArrowRight" && galleryIndex >= 0 && galleryIndex < gallery.length - 1) { event.preventDefault(); onNavigate?.(gallery[galleryIndex + 1]); }
           }
-          if (format === "image" && !editorEnabled && imageSize && !event.altKey && !event.ctrlKey && !event.metaKey) {
+          if (format === "image" && imageSize && !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) && !event.altKey && !event.ctrlKey && !event.metaKey) {
             if (event.key === "+" || event.key === "=") { event.preventDefault(); changeZoom(1); }
             if (event.key === "-") { event.preventDefault(); changeZoom(-1); }
             if (event.key === "0") { event.preventDefault(); setZoom(null); }
           }
           if (event.key !== "Tab") return;
-          const fields = [...dialogRef.current!.querySelectorAll<HTMLElement>(":is(button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href],[tabindex='0'])")].filter(field => !field.closest("[hidden]"));
+          const fields = [...dialogRef.current!.querySelectorAll<HTMLElement>(":is(button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href],summary,[tabindex='0'])")]
+            .filter(field => !field.closest("[hidden], details:not([open]) > :not(summary)"));
           const first = fields[0], last = fields.at(-1);
           if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
           else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
         }}>
-        {format === "image" ? <button ref={closeRef} type="button" className="chat-image-close" onClick={onClose} aria-label="关闭附件预览"><X size={20} /></button> : <header className="chat-attachment-heading">
+        {format === "image" ? <header className="chat-image-header">
+          <div className="chat-image-name">
+            <strong title={attachment.original_filename}>{attachment.original_filename}</strong>
+            {attachment.origin === "generated" && width && height && width > 0 && height > 0 ? <span className="chat-image-dimensions">{width} × {height}</span> : null}
+          </div>
+          {editorEnabled && zoomControls}
+          {gallery.length > 1 ? <nav className="chat-image-nav" aria-label="切换图片"><button type="button" title="上一张（←）" aria-label="上一张图片" disabled={galleryIndex <= 0} onClick={() => onNavigate?.(gallery[galleryIndex - 1])}><ChevronLeft size={17} /></button><span className="chat-image-counter">{galleryIndex + 1} / {gallery.length}</span><button type="button" title="下一张（→）" aria-label="下一张图片" disabled={galleryIndex < 0 || galleryIndex >= gallery.length - 1} onClick={() => onNavigate?.(gallery[galleryIndex + 1])}><ChevronRight size={17} /></button></nav> : null}
+          <button type="button" className="chat-image-download" onClick={download} disabled={!blob} aria-label="下载原文件"><Download size={16} /><span>下载</span></button>
+          <button ref={closeRef} type="button" className="chat-image-close" onClick={onClose} aria-label="关闭附件预览"><X size={19} /></button>
+        </header> : <header className="chat-attachment-heading">
           <div className="chat-attachment-title"><div><h2 title={attachment.original_filename}>{attachment.original_filename}</h2></div></div>
           <div className="chat-attachment-actions" style={showTransferActions ? { flexWrap: "wrap", justifyContent: "flex-end" } : undefined}>
             {transferButtons}
@@ -201,49 +251,20 @@ export function AttachmentPreviewDialog({ attachment, localFile, loadOriginal, g
             <button ref={closeRef} type="button" className="chat-attachment-close" onClick={onClose} aria-label="关闭附件预览"><X size={19} /></button>
           </div>
         </header>}
-        {format === "image" && attachment.origin === "generated" && width && height && width > 0 && height > 0 ? <span className="chat-image-dimensions">{width} × {height}</span> : null}
-        {editorEnabled ? <ImageEditor attachment={attachment} url={url} onImageLoad={fitImage} onEdit={onEditGeneratedImage!} onSubmitted={onClose} onNavigate={item => onNavigate?.(item)} onDownload={download} loadError={error} onReload={() => setAttempt(current => current + 1)} navigation={gallery.length > 1 ? <><button type="button" aria-label="上一张图片" disabled={galleryIndex <= 0} onClick={() => onNavigate?.(gallery[galleryIndex - 1])}><ChevronLeft size={17} /></button><span className="chat-image-counter">{galleryIndex + 1} / {gallery.length}</span><button type="button" aria-label="下一张图片" disabled={galleryIndex < 0 || galleryIndex >= gallery.length - 1} onClick={() => onNavigate?.(gallery[galleryIndex + 1])}><ChevronRight size={17} /></button></> : null} /> : <>
+        {editorEnabled ? <ImageEditor attachment={imageSize ? { ...attachment, ...imageSize } : attachment} url={url} onImageLoad={image => { imageRef.current = image; fitImage(image); }}
+          preview={{ width: imageSize && imageSize.width * imageScale, wrap: canvas => renderViewport(<div className="chat-image-frame" style={frameStyle}>{canvas}</div>) }} onEdit={onEditGeneratedImage!} onSubmitted={onClose} onNavigate={item => onNavigate?.(item)} loadError={error} onReload={() => setAttempt(current => current + 1)} /> : <>
         <div className={`chat-attachment-content${format === "image" ? " is-image" : ""}`}>
-        <div ref={bodyRef} className={`chat-attachment-body is-${format}${canPan ? " can-pan" : ""}${dragging ? " is-dragging" : ""}`} aria-busy={loading} tabIndex={format === "image" ? 0 : undefined} aria-label={format === "image" ? "图片画布" : undefined}
-          onDoubleClick={() => { if (format === "image" && imageSize) setZoom(current => current === 1 ? null : 1); }}
-          onPointerDown={(event) => {
-            if (format === "image") event.currentTarget.focus({ preventScroll: true });
-            if (format !== "image" || !canPan || event.button !== 0 || event.pointerType === "touch") return;
-            const viewport = event.currentTarget;
-            dragRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
-            viewport.setPointerCapture(event.pointerId);
-            setDragging(true);
-          }}
-          onPointerMove={(event) => {
-            const drag = dragRef.current;
-            if (!drag || drag.id !== event.pointerId) return;
-            event.currentTarget.scrollLeft = drag.left - (event.clientX - drag.x);
-            event.currentTarget.scrollTop = drag.top - (event.clientY - drag.y);
-          }}
-          onPointerUp={(event) => {
-            if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-            dragRef.current = null; setDragging(false);
-          }}
-          onLostPointerCapture={() => { dragRef.current = null; setDragging(false); }}
-          onPointerCancel={() => { dragRef.current = null; setDragging(false); }}>
-          {loading ? <div className="chat-attachment-empty" role="status"><LoaderCircle size={20} className="spinning" /><p>正在打开附件…</p></div>
+        {renderViewport(
+          loading ? <div className="chat-attachment-empty" role="status"><LoaderCircle size={20} className="spinning" /><p>正在打开附件…</p></div>
             : error ? <div className="chat-attachment-empty"><p role="alert">{error}</p><button type="button" onClick={() => setAttempt(current => current + 1)}><RotateCcw size={15} />重新加载</button></div>
-            : format === "image" && url ? <div className="chat-image-frame" style={imageSize ? { width: `max(100%, ${imageSize.width * imageScale + (bodyRef.current && bodyRef.current.clientWidth <= 600 ? 32 : 64)}px)`, height: `max(100%, ${imageSize.height * imageScale + 112}px)` } : undefined}><img ref={imageRef} src={url} alt={attachment.original_filename} aria-describedby={imageHintId} draggable={false} style={imageSize ? { width: imageSize.width * imageScale, maxWidth: "none" } : undefined} onLoad={(event) => fitImage(event.currentTarget)} onError={() => setError("图片无法显示，请重新加载或下载原文件查看")} /></div>
+            : format === "image" && url ? <div className="chat-image-frame" style={frameStyle}><img ref={imageRef} src={url} alt={attachment.original_filename} aria-describedby={imageHintId} draggable={false} style={imageSize ? { width: imageSize.width * imageScale, maxWidth: "none" } : undefined} onLoad={(event) => fitImage(event.currentTarget)} onError={() => setError("图片无法显示，请重新加载或下载原文件查看")} /></div>
             : format !== "image" && blob ? <DocumentViewer file={blob} format={format} title={attachment.original_filename} fallbackText={text} />
-            : <div className="chat-attachment-empty"><p>此格式暂不支持在线预览，可下载原文件查看。</p></div>}
-        </div>
+            : <div className="chat-attachment-empty"><p>此格式暂不支持在线预览，可下载原文件查看。</p></div>
+        )}
         {format === "image" && ((url && !error) || showTransferActions || libraryFooter) ? <div className="chat-image-toolbar">
           {url && !error ? <>
-            <nav className="chat-image-controls" aria-label="图片缩放">
-              {gallery.length > 1 ? <><button type="button" title="上一张（←）" aria-label="上一张图片" disabled={galleryIndex <= 0} onClick={() => onNavigate?.(gallery[galleryIndex - 1])}><ChevronLeft size={17} /></button><span className="chat-image-counter">{galleryIndex + 1} / {gallery.length}</span><button type="button" title="下一张（→）" aria-label="下一张图片" disabled={galleryIndex < 0 || galleryIndex >= gallery.length - 1} onClick={() => onNavigate?.(gallery[galleryIndex + 1])}><ChevronRight size={17} /></button><span className="chat-image-control-divider" aria-hidden="true" /></> : null}
-              <button type="button" title="缩小（−）" aria-label="缩小图片" disabled={!imageSize || imageScale <= minScale} onClick={() => changeZoom(-1)}><Minus size={17} /></button>
-              <button type="button" className="chat-image-scale" title="查看原始尺寸（100%）" aria-label="查看原始尺寸" disabled={!imageSize} onClick={() => setZoom(1)}>{Math.round(imageScale * 100)}%</button>
-              <button type="button" title="放大（+）" aria-label="放大图片" disabled={!imageSize || imageScale >= 4} onClick={() => changeZoom(1)}><Plus size={17} /></button>
-              <span className="chat-image-control-divider" aria-hidden="true" />
-              <button type="button" className="chat-image-fit" title="适应窗口（0）" aria-label="适应窗口" aria-pressed={zoom === null} disabled={!imageSize} onClick={() => setZoom(null)}><Scan size={16} /><span>适应窗口</span></button>
-              <button type="button" onClick={download} disabled={!blob} aria-label="下载原文件"><Download size={16} /></button>
-            </nav>
-            <span id={imageHintId} className="sr-only">双击查看原图，放大后可拖动</span>
+            {zoomControls}
+            <span id={imageHintId} hidden>双击查看原图，放大后可拖动</span>
           </> : null}
           {showTransferActions ? (
             <div className="chat-image-controls" role="group" aria-label="附件流转操作" style={{ flexWrap: "wrap" }}>
