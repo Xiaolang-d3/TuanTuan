@@ -607,7 +607,7 @@ export function WorksPage({
         </div>
         <div className="works-page-actions">
           {workspaceActions}
-          <button type="button" className="studio-primary" onClick={onOpenImages}>
+          <button type="button" className="studio-primary" aria-label="去图片创作" title="去图片创作" onClick={onOpenImages}>
             去图片创作<ArrowRight size={15} aria-hidden="true" />
           </button>
         </div>

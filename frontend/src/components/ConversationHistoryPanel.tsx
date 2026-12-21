@@ -360,6 +360,7 @@ function ConversationHistoryPanelBody({
       className={`conversation-history-panel ${open ? "drawer-open" : ""}`}
       hidden={!open}
       role={modal ? "dialog" : undefined}
+      aria-modal={modal || undefined}
       aria-label="对话记录"
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !modal || event.defaultPrevented || openMenuId !== null) return;

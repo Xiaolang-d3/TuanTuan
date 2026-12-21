@@ -65,7 +65,7 @@
 .chat-workspace .chat-generated-image .generated-image-preview > button[data-has-thumbnail="true"] { display: block; width: auto; max-width: 100%; aspect-ratio: auto; }
 .chat-workspace .chat-generated-image .generated-image-preview > button:first-child[data-has-thumbnail="true"] { background: transparent; }
 .chat-workspace .chat-generated-image .generated-image-preview > button:first-child:focus-visible { border-color: transparent; outline: 2px solid var(--color-brand); outline-offset: -2px; box-shadow: none; }
-.chat-generated-image .generated-image-preview img { display: block; width: auto; height: auto; max-width: 100%; max-height: 320px; object-fit: contain; border-radius: 0; }
+.chat-generated-image .generated-image-preview img { display: block; width: auto; height: auto; max-width: 100%; max-height: min(320px, 70vw); object-fit: contain; border-radius: 0; }
 @media (prefers-reduced-motion: no-preference) {
   .chat-generated-image .generated-image-preview img { animation: generated-image-reveal 180ms ease-out; }
 }

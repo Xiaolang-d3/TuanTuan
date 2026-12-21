@@ -1103,6 +1103,18 @@
     font-size: 14px;
   }
 }
+@media (max-width: 600px) {
+  .fl-preview {
+    inset: 58px 0 0 auto;
+    height: calc(100dvh - 58px - env(safe-area-inset-bottom));
+  }
+  .fl-reader {
+    height: calc(100dvh - 58px - env(safe-area-inset-bottom));
+  }
+  .fl-reader > .fl-viewer-footer {
+    padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+}
 @media (max-width: 420px) {
   .fl-header { gap: 8px; padding-inline: 12px; }
   .fl-header-actions { gap: 4px; }

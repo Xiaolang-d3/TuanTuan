@@ -870,8 +870,11 @@ button.composer-context-status {
   .app-shell.has-chat-dock .sidebar.shell-light.collapsed {
     width: 100%;
   }
-  .app-shell.has-chat-dock .content {
+  .app-shell.has-chat-dock .content,
+  .app-shell.has-chat-dock .sidebar.collapsed + .content {
+    margin-left: 0;
     margin-right: 0;
+    transition: none;
   }
   .app-shell.chat-focused .chat-dock {
     display: flex;

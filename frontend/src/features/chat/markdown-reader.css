@@ -45,7 +45,7 @@
 @media (pointer: coarse) { .message-markdown .chat-code-block button { min-height: 44px; } }
 :is(.chat-result-body,.chat-attachment-markdown,.fl-text-page,.document-review-result) .chat-table-scroll { max-width: 100%; overflow: auto; }
 .message-markdown .chat-markdown-image { display: inline-block; max-width: 100%; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
-.message-markdown .chat-markdown-image img { display: block; max-width: 100%; max-height: 320px; object-fit: contain; border-radius: 10px; }
+.message-markdown .chat-markdown-image img { display: block; max-width: 100%; max-height: min(320px, 70vw); object-fit: contain; border-radius: 10px; }
 
 .message-markdown a.md-citation:focus-visible,
 .md-citation-popover-actions :focus-visible {

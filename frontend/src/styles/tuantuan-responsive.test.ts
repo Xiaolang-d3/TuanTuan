@@ -13,6 +13,14 @@ const settingsStyles = readFileSync(
   resolve(workingDirectory, "src/features/settings/settings-workspace.css"),
   "utf8"
 );
+const fileLibraryStyles = readFileSync(
+  resolve(workingDirectory, "src/features/library/file-library.css"),
+  "utf8"
+);
+const assistantSurfaceStyles = readFileSync(
+  resolve(workingDirectory, "src/components/AssistantSurface.css"),
+  "utf8"
+);
 
 function mediaBlocks(styles: string, query: string): string[] {
   const blocks: string[] = [];
@@ -77,5 +85,18 @@ describe("responsive application shell styles", () => {
 
     expect(settingsWorkspace).toContain("padding: var(--space-5) 0 var(--space-10)");
     expect(mobileSettings).toContain(".settings-workspace { padding-top: 0; }");
+  });
+
+  it("aligns the file preview with the phone navigation height", () => {
+    const phonePreview = mediaBlocks(fileLibraryStyles, "(max-width: 600px)").join("\n");
+
+    expect(phonePreview).toContain("inset: 58px 0 0 auto");
+    expect(phonePreview).toContain("height: calc(100dvh - 58px - env(safe-area-inset-bottom))");
+  });
+
+  it("aligns the assistant popup with the phone navigation height", () => {
+    const phoneAssistant = mediaBlocks(assistantSurfaceStyles, "(max-width: 600px)").join("\n");
+
+    expect(phoneAssistant).toContain("inset: 58px 8px calc(8px + env(safe-area-inset-bottom)) 8px");
   });
 });

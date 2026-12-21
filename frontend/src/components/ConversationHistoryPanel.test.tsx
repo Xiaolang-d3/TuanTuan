@@ -216,7 +216,7 @@ describe("ConversationHistoryPanel", () => {
 
     it("makes the content behind it inert, moves focus in and closes with Escape", () => {
       const props = renderOverlay(true);
-      expect(screen.getByRole("dialog", { name: "对话记录" })).not.toHaveAttribute("aria-modal");
+      expect(screen.getByRole("dialog", { name: "对话记录" })).toHaveAttribute("aria-modal", "true");
       expect(screen.getByRole("button", { name: "背景按钮" })).toHaveAttribute("inert");
       expect(screen.getByRole("button", { name: "关闭对话记录" })).toHaveFocus();
       fireEvent.keyDown(screen.getByRole("searchbox", { name: "搜索对话标题、摘要或正文" }), { key: "Escape" });
