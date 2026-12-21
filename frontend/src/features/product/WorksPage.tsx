@@ -1,7 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Archive,
-  ArrowRight,
   Check,
   Copy,
   Download,
@@ -71,8 +70,6 @@ export function WorksPage({
   active = true,
   userScope,
   embedded = false,
-  workspaceActions,
-  onOpenImages,
   onOpenRecord,
   linkedWork,
   onCloseLinkedWork,
@@ -605,12 +602,6 @@ export function WorksPage({
           {embedded ? <h2>我的作品</h2> : <h1>我的作品</h1>}
           <p>生成的图片、演示文稿和视频都会汇集在这里，随时查看、对比版本、整理或继续创作。</p>
         </div>
-        <div className="works-page-actions">
-          {workspaceActions}
-          <button type="button" className="studio-primary" aria-label="去图片创作" title="去图片创作" onClick={onOpenImages}>
-            去图片创作<ArrowRight size={15} aria-hidden="true" />
-          </button>
-        </div>
       </header>
 
       <div ref={scroll} className={`studio-scroll${dockVisible ? " has-batch-dock" : ""}`} aria-busy={loading}>
@@ -781,10 +772,6 @@ export function WorksPage({
                 onClick={() => { setStarredOnly(false); setQueryInput(""); setQuery(""); setOffset(0); }}
               >
                 清空筛选条件
-              </button>
-            ) : filter === "image" ? (
-              <button type="button" className="studio-primary" onClick={onOpenImages}>
-                去图片创作<ArrowRight size={15} aria-hidden="true" />
               </button>
             ) : null}
           </div>

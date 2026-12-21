@@ -1128,7 +1128,18 @@
   }
   .studio .final-work-filters button:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
 }
-
+@media (max-width: 480px) {
+  :root .works-page-host .studio.works-upgraded :is(.works-filter-bar button, .works-refresh) {
+    min-height: 34px;
+    min-width: 34px;
+  }
+  :root .works-page-host .studio.works-upgraded .final-work-filters button {
+    min-width: 0;
+    padding-inline: 9px;
+    font-size: 12px;
+  }
+  .works-page-host .studio .works-refresh { height: 34px; }
+}
 @media (max-width: 600px) {
   .works-page-host .studio .works-page-head { padding-block: 4px; }
   .works-page-host .studio .works-page-actions,
