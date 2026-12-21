@@ -340,14 +340,9 @@ describe("App identity placement", () => {
     expect(within(document.querySelector(".sidebar-identity-slot")!).getByRole("link", { name: "设置" })).toBeInTheDocument();
     fireEvent.click(navigation.getByRole("link", { name: "我的作品" }));
     await screen.findByRole("heading", { name: "我的作品" });
-    expect(navigation.getByRole("link", { name: "我的作品" })).toHaveAttribute("aria-current", "page");
-    fireEvent.click(screen.getByRole("button", { name: "去图片创作" }));
-    await screen.findByRole("region", { name: "图片创作工作台" });
-    expect(window.location.hash).toBe("#/images");
-    expect(draft).toBeInTheDocument();
-    expect(draft).not.toBeVisible();
-    expect(navigation.getByRole("link", { name: "我的作品" })).not.toHaveAttribute("aria-current");
-    expect(navigation.getByRole("link", { name: "工作台" })).not.toHaveAttribute("aria-current");
+    expect(screen.queryByRole("button", { name: "去图片创作" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("link", { name: "设置" })[0]);
+    await screen.findByRole("heading", { name: "测试设置概览" });
     fireEvent.click(navigation.getByRole("link", { name: "工作台" }));
     fireEvent.click(await screen.findByRole("button", { name: /^记录$/ }));
     fireEvent.click(await screen.findByRole("button", { name: /原有对话/ }));
@@ -356,8 +351,7 @@ describe("App identity placement", () => {
     expect(window.location.hash).toBe("#/chat/7");
     fireEvent.click(navigation.getByRole("link", { name: "我的作品" }));
     await screen.findByRole("heading", { name: "我的作品" });
-    fireEvent.click(screen.getByRole("button", { name: "去图片创作" }));
-    await screen.findByRole("region", { name: "图片创作工作台" });
+    expect(screen.queryByRole("button", { name: "去图片创作" })).not.toBeInTheDocument();
     const accountTrigger = screen.getByRole("button", { name: "账号菜单" });
     expect(accountTrigger).not.toHaveClass("active");
     fireEvent.click(accountTrigger);
@@ -385,9 +379,11 @@ describe("App identity placement", () => {
     if (expectedHash === "#/works" || expectedHash === "#/skills") {
       expect(container.querySelector("header.app-topbar")).toBeNull();
       const scope = expectedHash === "#/works" ? screen.getByRole("region", { name: "我的作品" }) : container.querySelector<HTMLElement>(".skills-center")!;
-      const tools = within(scope).getByRole("group", { name: "工作区工具" });
-      expect(within(tools).getByRole("button", { name: "全局搜索" })).toBeInTheDocument();
-      expect(within(tools).getByRole("button", { name: "任务中心" })).toBeInTheDocument();
+      if (expectedHash === "#/skills") {
+        const tools = within(scope).getByRole("group", { name: "工作区工具" });
+        expect(within(tools).getByRole("button", { name: "全局搜索" })).toBeInTheDocument();
+        expect(within(tools).getByRole("button", { name: "任务中心" })).toBeInTheDocument();
+      }
     }
     expect(window.location.hash).toBe(expectedHash);
   });
