@@ -1,7 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Archive,
-  ArrowRight,
   Check,
   Copy,
   Download,
@@ -71,8 +70,6 @@ export function WorksPage({
   active = true,
   userScope,
   embedded = false,
-  workspaceActions,
-  onOpenImages,
   onOpenRecord,
   linkedWork,
   onCloseLinkedWork,
@@ -123,6 +120,7 @@ export function WorksPage({
     trash: initialSnapshot?.response.counts.trash ?? 0,
   }));
   const [loading, setLoading] = useState(!initialSnapshot);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(Boolean(initialSnapshot));
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
 
@@ -255,6 +253,7 @@ export function WorksPage({
     const defaultView = filter === "image" && !starredOnly && !trashMode && !query && sort === "newest" && offset === 0 && !linkedWork;
     if (freshSnapshot && defaultView && !retry && Date.now() - freshSnapshot.created < 15_000) {
       setLoading(false);
+      setHasLoadedOnce(true);
       return;
     }
     snapshotRef.current = undefined;
@@ -269,6 +268,7 @@ export function WorksPage({
       setTotal(0);
       setHasMore(false);
       setCounts(current => ({ ...current, video: 0 }));
+      setHasLoadedOnce(true);
       setLoading(false);
       setLoadingMore(false);
       return () => controller.abort();
@@ -290,6 +290,7 @@ export function WorksPage({
       })
       .finally(() => {
         if (!controller.signal.aborted) {
+          setHasLoadedOnce(true);
           setLoading(false);
           setLoadingMore(false);
         }
@@ -594,6 +595,7 @@ export function WorksPage({
 
   const groups = useMemo(() => groupByTimeline(items), [items]);
   const hasActiveFilters = starredOnly || query.trim().length > 0;
+  const isEmptyView = !items.length && !hasActiveFilters && !trashMode;
   const linkedMissing = Boolean(linkedWork && linkedResolved?.key === linkedWork && linkedResolved.item === null);
   const dockVisible = selectMode && !trashMode;
 
@@ -605,16 +607,10 @@ export function WorksPage({
           {embedded ? <h2>我的作品</h2> : <h1>我的作品</h1>}
           <p>生成的图片、演示文稿和视频都会汇集在这里，随时查看、对比版本、整理或继续创作。</p>
         </div>
-        <div className="works-page-actions">
-          {workspaceActions}
-          <button type="button" className="studio-primary" aria-label="去图片创作" title="去图片创作" onClick={onOpenImages}>
-            去图片创作<ArrowRight size={15} aria-hidden="true" />
-          </button>
-        </div>
       </header>
 
       <div ref={scroll} className={`studio-scroll${dockVisible ? " has-batch-dock" : ""}`} aria-busy={loading}>
-        <div className="works-filter-bar">
+        <div className={`works-filter-bar${isEmptyView ? " is-empty" : ""}`}>
           <div className="works-filter-left">
             <div className="final-work-filters" role="group" aria-label="作品类型">
               {(Object.keys(filters) as WorkKind[]).map(value => (
@@ -625,7 +621,7 @@ export function WorksPage({
                   onClick={() => switchFilter(value)}
                 >
                   <span>{filters[value]}</span>
-                  <span className="works-tab-count">{counts[value]}</span>
+                  {counts[value] > 0 && <span className="works-tab-count">{counts[value]}</span>}
                 </ActionButton>
               ))}
             </div>
@@ -641,7 +637,7 @@ export function WorksPage({
             </button>
           </div>
 
-          <div className="works-filter-right">
+          {!isEmptyView && <div className="works-filter-right">
             <button
               type="button"
               className="works-chip-toggle"
@@ -726,7 +722,7 @@ export function WorksPage({
             >
               <RefreshCw size={15} aria-hidden="true" />
             </button>
-          </div>
+          </div>}
         </div>
 
         {trashMode && (
@@ -756,7 +752,7 @@ export function WorksPage({
         {linkedMissing && <p role="status" className="works-status-note">关联的作品已不存在。</p>}
         {error && <p role="alert" className="studio-error">作品列表未能读取：{error} <button type="button" onClick={refreshAll}>重新加载</button></p>}
 
-        {loading && !items.length ? (
+        {loading && !items.length && !hasLoadedOnce ? (
           <PageLoading label="正在读取作品…" layout="gallery" />
         ) : !error && !items.length ? (
           <div className="studio-empty">
@@ -781,10 +777,6 @@ export function WorksPage({
                 onClick={() => { setStarredOnly(false); setQueryInput(""); setQuery(""); setOffset(0); }}
               >
                 清空筛选条件
-              </button>
-            ) : filter === "image" ? (
-              <button type="button" className="studio-primary" onClick={onOpenImages}>
-                去图片创作<ArrowRight size={15} aria-hidden="true" />
               </button>
             ) : null}
           </div>
