@@ -1,6 +1,6 @@
 import { useAui, useAuiState } from "@assistant-ui/store";
 import { flushTapSync } from "@assistant-ui/tap";
-import { Expand, Shrink, ListPlus, FileText, ImagePlus, Keyboard, LoaderCircle, Plug, Search, X } from "lucide-react";
+import { Expand, Shrink, ListPlus, FileText, ImagePlus, Keyboard, LoaderCircle, Plug, Search, X, MapPin, GitCompare, Workflow, Brain } from "lucide-react";
 import { useState, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { CHAT_ATTACHMENT_ACCEPT, DOCUMENT_ATTACHMENT_ACCEPT, chatAttachmentKind } from "../../features/chat/attachment-formats";
 import { ComposerModelPicker } from "../../features/chat/ComposerModelPicker";
@@ -21,6 +21,7 @@ import type { useQuickPresentationComposer } from "./useQuickPresentationCompose
 const WELCOME_STARTERS = [
   {
     id: "trip",
+    icon: MapPin,
     title: "出行攻略规划",
     tag: "时间轴 + 对比",
     description: "按时间节点规划一日游动线并附避坑要点",
@@ -28,6 +29,7 @@ const WELCOME_STARTERS = [
   },
   {
     id: "compare",
+    icon: GitCompare,
     title: "多方案对比",
     tag: "对比卡片 + 图表",
     description: "结构化拆解优缺点、预算与适用场景",
@@ -35,6 +37,7 @@ const WELCOME_STARTERS = [
   },
   {
     id: "flow",
+    icon: Workflow,
     title: "系统架构流程图",
     tag: "流程图",
     description: "梳理业务链路、异常处理与关键节点",
@@ -42,6 +45,7 @@ const WELCOME_STARTERS = [
   },
   {
     id: "mindmap",
+    icon: Brain,
     title: "知识体系梳理",
     tag: "思维导图",
     description: "分层展开核心概念与学习路径",
@@ -52,7 +56,7 @@ const WELCOME_STARTERS = [
 type QueuedPrompt = { text: string; web: boolean; options?: WebSearchOptions };
 
 type ChatComposerProps = Pick<ChatWorkspaceProps,
-  "imageProposals" | "onSend" | "onAttachmentInvalid" | "revisions" | "libraryReferences" | "loadReference" | "otherConversations" | "contextOptions" | "onContextChange" | "onPreviewContext" | "onStartFromSummary" | "messages" | "sendError" | "latestAgent" | "onLoadMemory" | "additionalServiceModels" | "attachmentBusy" | "chatBusy" | "chatInputRef" | "currentConversationId"
+  "imageProposals" | "onSend" | "onAttachmentInvalid" | "revisions" | "libraryReferences" | "loadReference" | "otherConversations" | "onSelectConversation" | "contextOptions" | "onContextChange" | "onPreviewContext" | "onStartFromSummary" | "messages" | "sendError" | "latestAgent" | "onLoadMemory" | "additionalServiceModels" | "attachmentBusy" | "chatBusy" | "chatInputRef" | "currentConversationId"
   | "currentModelName" | "defaultModelName" | "density" | "modelConfigured" | "modelProfiles" | "modelProfileUnavailable"
   | "recentModels" | "modelSelectionBusy" | "modelSettings" | "modelUnavailable" | "onComposerDraftConsumed" | "onDiscoverServiceModels"
   | "onDraftFilesChange" | "onModelProfileChange" | "onOpenLibrary" | "onOpenModelSettings" | "onSelectSkill"
@@ -92,6 +96,7 @@ export function ChatComposer(props: ChatComposerProps) {
   const aui = useAui();
   const composerText = useAuiState((state) => state.composer.text);
   const [expanded, setExpanded] = useState(false);
+  const [selectedStarter, setSelectedStarter] = useState<string | null>(null);
   const [queuesByConversation, setQueuesByConversation] = useState<Record<number, QueuedPrompt[]>>({});
   const queueKey = conversationId ?? 0;
   const queue = queuesByConversation[queueKey] ?? [];
@@ -131,6 +136,7 @@ export function ChatComposer(props: ChatComposerProps) {
     wasBusy.current = props.chatBusy;
     setRemoved(undefined);
     setExpanded(false);
+    setSelectedStarter(null);
   }, [conversationId]);
   useEffect(() => {
     const finished = wasBusy.current && !props.chatBusy;
@@ -208,7 +214,8 @@ export function ChatComposer(props: ChatComposerProps) {
     : quickMode ? (quickBusy ? "正在提交 PPT" : pptProblem || quickStatus?.reason || "生成 PPT")
     : composerText.trim() ? "发送消息" : "找不到发送的内容";
 
-  function applyWelcomeStarter(template: string) {
+  function applyWelcomeStarter(template: string, starterId?: string) {
+    setSelectedStarter(starterId ?? null);
     composer.setText(template);
     requestAnimationFrame(() => {
       const input = props.chatInputRef.current;
@@ -380,24 +387,6 @@ export function ChatComposer(props: ChatComposerProps) {
         <div className="chat-welcome">
           <h2>今天，想完成什么？</h2>
           <p>提问、查资料，或描述你想生成的图片。</p>
-          {!quickMode ? (
-            <div className="chat-welcome-starters" role="group" aria-label="快速体验场景">
-              {WELCOME_STARTERS.map((starter) => (
-                <button
-                  key={starter.id}
-                  type="button"
-                  className="chat-welcome-starter"
-                  onClick={() => applyWelcomeStarter(starter.prompt)}
-                >
-                  <span className="chat-welcome-starter-head">
-                    <strong>{starter.title}</strong>
-                    <small>{starter.tag}</small>
-                  </span>
-                  <span className="chat-welcome-starter-desc">{starter.description}</span>
-                </button>
-              ))}
-            </div>
-          ) : null}
         </div>
       ) : null}
       {props.modelFeedback}
@@ -479,7 +468,7 @@ export function ChatComposer(props: ChatComposerProps) {
                   }
                 }}
         value={composerText}
-        onChange={(next) => { setDismissed(null); setMentionIndex(0); flushTapSync(() => aui.composer().setText(next)); }}
+        onChange={(next) => { setSelectedStarter(null); setDismissed(null); setMentionIndex(0); flushTapSync(() => aui.composer().setText(next)); }}
         onSubmit={() => {
           if (quickMode) {
             if (!props.chatBusy && !quickDisabled) void submitQuickPpt();
@@ -585,6 +574,37 @@ export function ChatComposer(props: ChatComposerProps) {
         <ChatContextChips context={props.sessionContext} />
         {imageMode.issue}
       </PromptComposer>
+      {!quickMode && !props.hasConversationContent && props.density !== "dock" ? (
+        <section className="chat-welcome-support" aria-label="继续工作与快速开始">
+          {props.otherConversations?.length ? (
+            <div className="chat-recent-work">
+              <div className="chat-welcome-support-head"><strong>继续工作</strong><span>最近对话</span></div>
+              <div className="chat-recent-work-list">
+                {props.otherConversations.slice(0, 3).map((chat) => (
+                  <button key={chat.id} type="button" className="chat-recent-work-item" onClick={() => props.onSelectConversation?.(chat.id)}>
+                    <span>{chat.title || "未命名对话"}</span><small>打开</small>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {selectedStarter ? <p className="chat-starter-selection" role="status">已选择：{WELCOME_STARTERS.find((starter) => starter.id === selectedStarter)?.title}</p> : null}
+          <div className="chat-welcome-support-head"><strong>快速开始</strong><span>选一个方向，输入框会自动填充</span></div>
+          <div className="chat-welcome-starters" role="group" aria-label="快速体验场景">
+            {WELCOME_STARTERS.map((starter) => (
+              <button
+                key={starter.id}
+                type="button"
+                className={`chat-welcome-starter${selectedStarter === starter.id ? " is-selected" : ""}`}
+                onClick={() => applyWelcomeStarter(starter.prompt, starter.id)}
+              >
+                <span className="chat-welcome-starter-head"><span className="chat-welcome-starter-title"><starter.icon size={16} aria-hidden="true" /><strong>{starter.title}</strong></span><small>{starter.tag}</small></span>
+                <span className="chat-welcome-starter-desc">{starter.description}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      ) : null}
       {props.attachmentPreview}
     </div>
   );
