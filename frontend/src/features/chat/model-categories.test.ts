@@ -16,7 +16,7 @@ describe("model output categories", () => {
     expect(modelCategories("private-movie", "auto", { video_generation: "supported" })).toEqual(["video"]);
   });
 
-  it.each(["sora-2", "google/veo-3.1-generate-preview", "grok-imagine-video-1.5", "wan2.2-t2v"])("keeps %s out of both conversation and Images API routing", name => {
+  it.each(["sora-2", "google/veo-3.1-generate-preview", "grok-imagine-video-1.5", "wan2.2-t2v", "gen4.5", "gen4_turbo", "klingO3_pro", "ray-2", "ray-flash-2"])("keeps %s out of both conversation and Images API routing", name => {
     expect(modelCategories(name, "images")).toEqual(["video"]);
   });
 

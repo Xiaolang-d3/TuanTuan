@@ -87,7 +87,7 @@ export function ModelConnectionManager({ catalog, loading, busy, error, defaultL
     if (!currentConnection || managedConnection || busy || defaultLocked) return;
     const connectionId = currentConnection.id;
     const profile = savedProfiles.get(name);
-    if (modelCategories(name, currentConnection.model_protocol, profile?.capabilities).includes("video")) { setNotice("视频生成接口暂未接入，暂时无法使用视频模型。"); return; }
+    if (modelCategories(name, currentConnection.model_protocol, profile?.capabilities).includes("video")) { setNotice("视频模型请在视频创作中使用。"); return; }
     if (profile && !profile.enabled) { setNotice("此模型已停用，请在设置中启用后再选择。"); return; }
     const profileId = profile?.id ?? await onEnsureProfile?.(connectionId, name, currentConnection.revision);
     if (profileId && selectedRef.current === connectionId) await setDefault(profileId);
@@ -142,7 +142,7 @@ export function ModelConnectionManager({ catalog, loading, busy, error, defaultL
     const source = catalog.connections.find(item => item.id === profile?.connection_id);
     if (source?.auth_kind === "chatgpt_subscription") return;
     if (profile && modelCategories(profile.model_name, source?.model_protocol, profile.capabilities).includes("video")) {
-      setNotice("视频生成接口暂未接入，暂时无法设为默认模型。");
+      setNotice("视频模型不能设为默认对话模型。");
       return;
     }
     if (await onMutate("/agent/model-default", "POST", { profile_id: profileId })) {
@@ -271,12 +271,12 @@ export function ModelConnectionManager({ catalog, loading, busy, error, defaultL
           const categories = purposeMode ? profile?.output_types ?? inferredOutputTypes(name, connection.model_protocol, profile?.capabilities) : modelCategories(name, connection.model_protocol, profile?.capabilities);
           const isVideo = categories.includes("video");
           const inferred = categories.map(category => ({ chat: "对话", image: "图片生成", video: "视频生成" })[category]).join("、") || "待确认";
-          const capabilityNames: Record<string, string> = { vision: "图片输入", tools: "工具调用", streaming: "流式输出", image_generation: "图片生成" };
+          const capabilityNames: Record<string, string> = { vision: "图片输入", tools: "工具调用", streaming: "流式输出", image_generation: "图片生成", video_generation: "视频生成" };
           const supported = Object.entries(profile?.capabilities ?? {}).filter(([, value]) => value === "supported").map(([key]) => capabilityNames[key]).filter(Boolean);
           return <Fragment key={name}><div className={`model-profile-row${purposeMode ? " model-directory-row" : ""}${profile?.id === catalog.default_profile_id ? " is-default" : ""}`}>
-            <span><strong>{name}</strong>{profile?.id === catalog.default_profile_id && !purposeMode ? <small>默认模型</small> : profile && !profile.enabled ? <small>已停用</small> : null}{!singleService ? <small>来源：{connection.name || connection.model_base_url || "模型服务"}</small> : null}{!purposeMode ? <><small>分类参考：{inferred}{isVideo ? "（暂未接入）" : ""}</small><small>{supported.length ? `已配置能力：${supported.join("、")}` : "能力待确认"}</small></> : null}</span>
+            <span><strong>{name}</strong>{profile?.id === catalog.default_profile_id && !purposeMode ? <small>默认模型</small> : profile && !profile.enabled ? <small>已停用</small> : null}{!singleService ? <small>来源：{connection.name || connection.model_base_url || "模型服务"}</small> : null}{!purposeMode ? <><small>分类参考：{inferred}{isVideo ? "（仅用于视频创作）" : ""}</small><small>{supported.length ? `已配置能力：${supported.join("、")}` : "能力待确认"}</small></> : null}</span>
             {purposeMode ? <span className="model-directory-capabilities">{inferred}<small>{profile?.output_types_source === "configured" ? "已配置" : categories.length ? "自动识别" : "请确认能力"}{supported.length ? ` · ${supported.join("、")}` : ""}</small>{categories.includes("image") && profile && !profile.supported_purposes?.includes("image") ? <small>图片生成接口待接入</small> : null}</span> : null}
-            <div>{purposeMode ? isVideo ? <span className="model-enabled-label">暂未接入</span> : profile?.enabled ? <span className="model-enabled-label">已启用{catalog.purpose_defaults?.chat === profile.id ? " · 聊天默认" : ""}{catalog.purpose_defaults?.image === profile.id ? " · 图片默认" : ""}</span> : <button type="button" aria-label={`${name} 启用模型`} disabled={busy || (!profile && !onEnsureProfile)} onClick={() => void enableModel(name)}>启用</button> : !managedConnection && profile?.id !== catalog.default_profile_id ? <button type="button" aria-label={`${name} 用于新对话`} disabled={busy || defaultLocked || isVideo || (!profile && !onEnsureProfile)} onClick={() => void useModel(name)}>使用</button> : null}<button type="button" aria-label={`${name} 设置`} disabled={busy || (managedConnection && !canDiscover)} onClick={() => void openModelSettings(name)}>设置</button></div>
+            <div>{purposeMode ? profile?.enabled ? <span className="model-enabled-label">已启用{catalog.purpose_defaults?.chat === profile.id ? " · 聊天默认" : ""}{catalog.purpose_defaults?.image === profile.id ? " · 图片默认" : ""}{catalog.purpose_defaults?.video === profile.id ? " · 视频默认" : ""}</span> : <button type="button" aria-label={`${name} 启用模型`} disabled={busy || (!profile && !onEnsureProfile)} onClick={() => void enableModel(name)}>启用</button> : !managedConnection && profile?.id !== catalog.default_profile_id ? <button type="button" aria-label={`${name} 用于新对话`} disabled={busy || defaultLocked || isVideo || (!profile && !onEnsureProfile)} onClick={() => void useModel(name)}>使用</button> : null}<button type="button" aria-label={`${name} 设置`} disabled={busy || (managedConnection && !canDiscover)} onClick={() => void openModelSettings(name)}>设置</button></div>
           </div>{parameterProfile?.model_name === name && parameterProfile.connection_id === connection.id ? modelPanel : null}</Fragment>;
         })}</div>
         {purposeMode && !visibleNames.length && !service.busy && (service.models.length > 0 || savedProfiles.size > 0) ? <p role="status" className="model-connections-hint">{singleService ? "当前分类下没有模型，可切换分类或重新读取模型。" : "没有符合筛选条件的模型，请调整分类或搜索词。"}</p> : null}

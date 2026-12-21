@@ -363,7 +363,7 @@ test("workbench records open in a compact popover and open image results read-on
   await draft.fill("需要保留的草稿");
   await trigger.press("Enter");
   const filters = records.getByRole("group", { name: "创作类型" });
-  await expect(filters.getByRole("button")).toHaveText(["对话", "图片", "PPT"]);
+  await expect(filters.getByRole("button")).toHaveText(["对话", "图片", "视频", "PPT"]);
   await expect(filters.getByRole("button", { name: "对话", exact: true })).toHaveAttribute("aria-pressed", "true");
   const chat = records.getByRole("button", { name: "资料研究", exact: true });
   await expect(chat).toHaveText("资料研究");
@@ -588,7 +588,35 @@ test("task notifications open the original receipt without resubmitting", async 
   expect(writes).toEqual([]);
 });
 
+test("mobile video gallery opens a generated work and links to its task", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 760 });
+  await page.route("**/video-studio/options", route => route.fulfill({ json: { models: [], default_profile_id: null } }));
+  await page.route("**/video-studio/history", route => route.fulfill({ json: { items: [{
+    id: "clip", filename: "日出.mp4", status: "succeeded", prompt: "日出时镜头缓缓推向海面", model_name: "gen4.5",
+    artifact_id: "movie", version: 1, mode: "text", duration: 4, ratio: "16:9", resolution: "720p", created_at: conversation.updated_at,
+  }] } }));
+  await page.route("**/video-studio/tasks/clip/thumbnail", route => route.fulfill({ status: 404 }));
+  await page.route("**/artifacts/movie/versions/1/file", route => route.fulfill({ status: 404 }));
+  await page.goto("/#/works");
+  const gallery = page.getByRole("region", { name: "我的作品" });
+  const filter = gallery.getByRole("button", { name: "视频", exact: true });
+  await expect(filter).toBeInViewport();
+  await filter.click();
+  await expect(filter).toHaveAttribute("aria-pressed", "true");
+  await gallery.getByRole("button", { name: "打开 日出.mp4" }).click();
+  const dialog = page.getByRole("dialog", { name: "视频作品" });
+  await expect(dialog.getByRole("button", { name: "重新加载视频" })).toBeVisible();
+  expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await dialog.getByRole("button", { name: "查看生成任务" }).click();
+  await expect(page.getByRole("region", { name: "视频预览" }).getByText("日出时镜头缓缓推向海面")).toBeVisible();
+});
+
 test("mobile navigation keeps settings reachable through the account menu", async ({ page }, testInfo) => {
+  await page.route("**/video-studio/options", route => route.fulfill({ json: {
+    default_profile_id: "v1", models: [{ profile_id: "v1", provider: "runway", model_name: "gen4.5",
+      variants: [{ mode: "text", ratio: "16:9", duration: 4, resolution: "720p" }] }],
+  } }));
+  await page.route("**/video-studio/history", route => route.fulfill({ json: { items: [] } }));
   await page.route("**/agent/settings", route => route.fulfill({ json: defaultAgentSettings }));
   await page.route("**/works/final", route => route.fulfill({ json: { items: [{
     id: "mobile-work", kind: "presentation", filename: "活动方案.pptx", created_at: conversation.updated_at,
@@ -614,7 +642,11 @@ test("mobile navigation keeps settings reachable through the account menu", asyn
     const entry = page.getByRole("region", { name: "工作台" });
     await expect(entry.getByRole("textbox", { name: "工作台草稿" })).toBeVisible();
     await entry.getByRole("button", { name: "查看视频工作区" }).click();
-    await expect(page.getByText("视频生成尚未接入。")).toBeVisible();
+    const studio = page.getByRole("region", { name: "视频", exact: true });
+    await expect(studio.getByRole("button", { name: "生成视频" })).toBeDisabled();
+    await studio.getByRole("textbox", { name: "视频描述" }).fill("日出时镜头缓缓推向海面");
+    await expect(studio.getByRole("button", { name: "生成视频" })).toBeEnabled();
+    expect(await studio.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
     await navigation.getByRole("link", { name: "我的作品", exact: true }).click();
     await expect(page).toHaveURL(/#\/works$/);
     const works = page.getByRole("region", { name: "我的作品" });

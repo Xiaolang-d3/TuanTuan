@@ -21,7 +21,7 @@ _MAX_ITEMS = 200
 _MAX_ID_LENGTH = 128
 _ID_PATTERN = r"^[^/\s\x00-\x1f\x7f]+$"
 
-ProjectKind = Literal["chat", "image", "presentation", "library", "image_work", "final_work"]
+ProjectKind = Literal["chat", "image", "video", "presentation", "library", "image_work", "final_work"]
 ProjectId = Annotated[str, Path(min_length=1, max_length=_MAX_ID_LENGTH)]
 SourceId = Annotated[str, Path(min_length=1, max_length=_MAX_ID_LENGTH, pattern=_ID_PATTERN)]
 ProjectName = Annotated[str, StringConstraints(min_length=1, max_length=120)]
@@ -95,6 +95,8 @@ _SOURCE_JOINS = """
         AND (t.status <> 'done' OR EXISTS (SELECT 1 FROM chat_image_assets a WHERE a.operation_id = t.id))
     LEFT JOIN background_jobs j ON link.kind = 'presentation' AND j.id = link.source_id
         AND j.kind IN ('ppt.generate', 'ppt.quick_generate')
+    LEFT JOIN background_jobs v ON link.kind = 'document' AND link.source_id GLOB 'video:*'
+        AND v.id = substr(link.source_id, 7) AND v.kind = 'video.generate'
     LEFT JOIN image_studio_works iw ON link.kind = 'image_work' AND iw.id = link.source_id
     LEFT JOIN library_sources iw_source ON iw_source.id = iw.source_id
     LEFT JOIN final_works fw ON link.kind = 'final_work' AND fw.id = link.source_id AND fw.kind = 'presentation'
@@ -104,8 +106,10 @@ _SOURCE_JOINS = """
                  THEN json_extract(l.metadata_json, '$.organization.trashed_at') IS NULL ELSE 0 END
 """
 _ITEM_COLUMNS = """
-    link.kind, link.source_id,
+    CASE WHEN v.id IS NOT NULL THEN 'video' ELSE link.kind END AS kind,
+    COALESCE(v.id, link.source_id) AS source_id,
     CASE link.kind
+        WHEN 'document' THEN COALESCE(NULLIF(substr(trim(json_extract(v.request_json, '$.prompt')), 1, 120), ''), '视频创作')
         WHEN 'chat' THEN COALESCE(NULLIF(substr(trim(c.title), 1, 240), ''), '对话')
         WHEN 'image' THEN COALESCE(NULLIF(substr(trim(t.prompt), 1, 120), ''), '图片创作')
         WHEN 'presentation' THEN COALESCE(NULLIF(substr(trim(CASE WHEN json_valid(j.request_json)
@@ -120,7 +124,14 @@ _ITEM_COLUMNS = """
                   THEN json_extract(j.request_json, '$.conversation_id') END END) AS conversation_id
 """
 _IS_LIVE_SOURCE = ("(c.id IS NOT NULL OR t.id IS NOT NULL OR j.id IS NOT NULL "
-                   "OR l.id IS NOT NULL OR iw.id IS NOT NULL OR fw.id IS NOT NULL)")
+                   "OR v.id IS NOT NULL OR l.id IS NOT NULL OR iw.id IS NOT NULL OR fw.id IS NOT NULL)")
+
+
+def _item_key(project_id: str, kind: ProjectKind, source_id: str) -> tuple[str, str, str]:
+    # 沿用项目表的 document 类型，前缀仅在存储层区分视频任务。
+    if kind == "video":
+        return project_id, "document", f"video:{source_id}"
+    return project_id, kind, source_id
 
 
 def _timestamp() -> str:
@@ -256,7 +267,7 @@ def link_item(project_id: ProjectId, payload: ItemCreate) -> ProjectItem:
         # can disappear between validation and recording the relation.
         conn.execute("BEGIN IMMEDIATE")
         _project(conn, project_id)
-        key = (project_id, payload.kind, payload.source_id)
+        key = _item_key(project_id, payload.kind, payload.source_id)
         item = conn.execute(
             f"SELECT {_ITEM_COLUMNS} FROM (SELECT ? AS kind, ? AS source_id) link {_SOURCE_JOINS} "
             f"WHERE {_IS_LIVE_SOURCE}", key[1:],
@@ -283,7 +294,7 @@ def unlink_item(project_id: ProjectId, kind: ProjectKind, source_id: SourceId) -
         _project(conn, project_id)
         if conn.execute(
             "DELETE FROM project_items WHERE project_id = ? AND kind = ? AND source_id = ?",
-            (project_id, kind, source_id),
+            _item_key(project_id, kind, source_id),
         ).rowcount:
             conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (_timestamp(), project_id))
     return Response(status_code=204)

@@ -82,6 +82,15 @@ def test_worker_recovery_reuses_committed_artifact_instead_of_exporting_twice(sc
     assert jobs.get(item["id"], scope)["status"] == "succeeded" and len(exported) == 1
 
 
+def test_video_artifact_media_types(scope):
+    jobs, claim, path = output(scope, b"video")
+    path = path.with_suffix(".mp4")
+    path.write_bytes(b"video")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    artifact = ArtifactService(jobs.repository).publish(claim["id"], claim["owner_token"], path.name, "result.mp4", digest, scope)
+    assert artifact["media_type"] == "video/mp4"
+
+
 def test_non_regular_file_is_rejected_before_opening(scope, monkeypatch):
     import stat
     from pathlib import Path

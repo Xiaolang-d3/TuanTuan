@@ -94,6 +94,19 @@ describe("UnifiedModelManager", () => {
     expect(screen.getByRole("form", { name: "添加服务" })).toBeVisible();
     expect(screen.queryByRole("heading", { name: "连接模型服务，开始使用" })).not.toBeInTheDocument();
   });
+  it("saves only adapter-supported video profiles as the video default", async () => {
+    const snapshot: ModelCatalog = {
+      ...catalog, purpose_defaults: { chat: "p1", image: null, video: null },
+      profiles: [...catalog.profiles, { ...catalog.profiles[3], id: "runway", model_name: "gen4_turbo", supported_purposes: ["video"] }]
+    };
+    const page = props({ catalog: snapshot });
+    render(<UnifiedModelManager {...page} />);
+    fireEvent.click(screen.getByRole("button", { name: "选择视频生成模型" }));
+    expect(screen.queryByRole("radio", { name: /sora-2/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: /gen4_turbo/ }));
+    fireEvent.click(screen.getByRole("button", { name: "设为默认" }));
+    await waitFor(() => expect(page.onMutate).toHaveBeenCalledWith("/agent/model-defaults/video", "POST", { profile_id: "runway", expected_version: 7 }));
+  });
   it("shows defaults and opens a purpose-specific picker without leaving the overview", () => {
     render(<UnifiedModelManager {...props()} />);
     const summary = screen.getByRole("region", { name: "当前默认模型" });

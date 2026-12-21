@@ -4,28 +4,21 @@ import { PageMemory } from "../../app/pageMemory";
 import { VideoPage, WorksPage } from "./ProductPages";
 
 import type { createApiClient } from "../../api/client";
+import type { LibrarySource } from "../../types";
 import { downloadBlob } from "../chat/result-files";
 import * as imageApi from "./imageStudioApi";
 vi.mock("../chat/result-files",()=>({downloadBlob:vi.fn()}));
 afterEach(()=>{cleanup();vi.restoreAllMocks();vi.unstubAllGlobals();});
 
-function callbacks() {
-  return { onOpenChat: vi.fn(), onOpenLibrary: vi.fn(), onOpenSettings: vi.fn() };
-}
-
 describe("product pages", () => {
-  it("states video limitations without presenting a generation action", () => {
-    const props = callbacks();
-    render(<VideoPage {...props} />);
-    expect(screen.getByText("视频生成尚未接入。")).toBeInTheDocument();
-    expect(screen.getByText("图生视频的首版范围待定，目前还不能在这里生成视频。")).toBeInTheDocument();
-    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /生成视频/ })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "返回对话" }));
+  it("offers model settings when no video model is configured", async () => {
+    const settings = vi.fn();
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(() => Promise.resolve(Response.json({ models: [], items: [] }))));
+    render(<VideoPage apiBase="/api" accessToken="" ready onOpenSettings={settings} />);
+    expect(await screen.findByText("尚未配置可用的视频模型。")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "生成视频" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    expect(props.onOpenChat).toHaveBeenCalledTimes(1);
-    expect(props.onOpenSettings).toHaveBeenCalledTimes(1);
-    expect(props.onOpenLibrary).not.toHaveBeenCalled();
+    expect(settings).toHaveBeenCalledOnce();
   });
 
   it("opens and downloads an archived image work", async () => {
@@ -49,7 +42,7 @@ describe("product pages", () => {
     const onOpenRecord=vi.fn();
     render(<WorksPage apiBase="/api" accessToken="" ready fetchJson={fetchJson as ReturnType<typeof createApiClient>} onOpenImages={vi.fn()} onOpenRecord={onOpenRecord}/>);
     const filters = within(screen.getByRole("group", { name: "作品类型" }));
-    expect(filters.getAllByRole("button").map(button => button.textContent)).toEqual(["图片", "演示文稿"]);
+    expect(filters.getAllByRole("button").map(button => button.textContent)).toEqual(["图片", "演示文稿", "视频"]);
     expect(filters.getByRole("button", { name: "图片" })).toHaveAttribute("aria-pressed", "true");
     expect(await screen.findByRole("button", { name: "打开 海报.png" })).toBeVisible();
     expect(screen.queryByText("海报.png")).not.toBeInTheDocument();
@@ -69,6 +62,20 @@ describe("product pages", () => {
     expect(within(dlg).getByText(`${original.size} 字节`)).toBeVisible();
     fireEvent.click(within(dlg).getByText("下载原图"));
     expect(api.assetFile).toHaveBeenCalledWith("gen-asset",expect.any(AbortSignal));expect(downloadBlob).toHaveBeenCalledWith(original,"海报.png");
+  });
+
+  it("lists library videos in the works page", async () => {
+    const video: LibrarySource = {
+      id: 21, source_kind: "upload", title: "演示视频", original_filename: "演示视频.mp4", mime_type: "video/mp4",
+      source_uri: "upload:video", privacy_mode: "redacted", enabled: false, parse_status: "failed", character_count: 0,
+      file_available: true, created_at: "2026-11-25", updated_at: "2026-11-25",
+    };
+    render(<WorksPage apiBase="/api" accessToken="session" ready librarySources={[video]}
+      fetchJson={vi.fn().mockResolvedValue({ items: [] }) as ReturnType<typeof createApiClient>} onOpenImages={vi.fn()} />);
+    const filter = screen.getByRole("button", { name: "视频" });
+    fireEvent.click(filter);
+    expect(await screen.findByRole("button", { name: "打开 演示视频" })).toBeVisible();
+    expect(filter).toHaveAttribute("aria-pressed", "true");
   });
 
   it("filters finalized presentation files and downloads from the works endpoint", async () => {

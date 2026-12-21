@@ -23,7 +23,7 @@ from .. import platform_models
 from . import settings
 
 
-_CAPABILITY_NAMES = ("vision", "tools", "streaming", "image_generation")
+_CAPABILITY_NAMES = ("vision", "tools", "streaming", "image_generation", "video_generation")
 REASONING_EFFORTS = ("low", "medium", "high")
 _SETTINGS_CACHE_LIMIT = 256
 _PUBLIC_SETTINGS_CACHE: dict[str, dict[str, Any]] = {}
@@ -605,7 +605,7 @@ def _validated_profile(values, current=None):
     if "max_output_tokens" in parameters and (isinstance(parameters["max_output_tokens"], bool) or not isinstance(parameters["max_output_tokens"], int) or parameters["max_output_tokens"] <= 0):
         raise ValueError("max_output_tokens 需要为正整数")
     capabilities = {name: "unknown" for name in _CAPABILITY_NAMES} | dict(result.get("capabilities") or {})
-    if set(capabilities) - set((*_CAPABILITY_NAMES, "chat", "video_generation")) or any(value not in {"supported", "unsupported", "unknown"} for value in capabilities.values()):
+    if set(capabilities) - set((*_CAPABILITY_NAMES, "chat")) or any(value not in {"supported", "unsupported", "unknown"} for value in capabilities.values()):
         raise ValueError("模型能力需要为 supported、unsupported 或 unknown")
     context_limit = result.get("context_limit")
     if context_limit is not None and (isinstance(context_limit, bool) or not isinstance(context_limit, int) or context_limit <= 0):
@@ -727,7 +727,7 @@ def set_default_model_profile(profile_id: str, values: dict[str, Any] | None = N
         from .model_purposes import purpose_defaults, supported_purposes, model_output_types
         types, _ = model_output_types(profile, connection)
         if types == ["video"]:
-            raise ValueError("视频生成接口暂未接入，不能设为默认模型")
+            raise ValueError("视频模型不能用于默认对话，请在视频生成设置中选择")
         defaults, _ = purpose_defaults(conn)
         kinds = supported_purposes(profile, connection)
         for kind in kinds:

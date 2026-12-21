@@ -25,12 +25,13 @@ _TITLES = {
     "document.review": "文档审阅",
     "library.source_backfill": "资料正文提取",
     "image.generate": "图片生成",
+    "video.generate": "视频生成",
     "image.edit": "图片编辑",
 }
 
 
 class TaskSource(BaseModel):
-    kind: Literal["image", "chat"]
+    kind: Literal["image", "video", "chat"]
     id: str
 
 
@@ -59,8 +60,8 @@ WITH jobs AS (
            CASE j.status WHEN 'waiting_user' THEN 'awaiting_confirmation'
                          WHEN 'succeeded' THEN 'completed' ELSE j.status END AS status,
            j.updated_at AS recorded_at,
-           'chat' AS source_kind,
-           CAST(c.id AS TEXT) AS source_id,
+           CASE WHEN j.kind = 'video.generate' THEN 'video' ELSE 'chat' END AS source_kind,
+           CASE WHEN j.kind = 'video.generate' THEN j.id ELSE CAST(c.id AS TEXT) END AS source_id,
            j.revision AS revision
     FROM background_jobs j
     LEFT JOIN attachments a ON j.kind='library.source_backfill'

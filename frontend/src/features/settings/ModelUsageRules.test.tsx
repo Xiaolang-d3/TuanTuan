@@ -31,7 +31,7 @@ describe("ModelUsageRules", () => {
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     expect(onMutate).not.toHaveBeenCalled();
-    expect(screen.getByText("暂未接入")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "更换视频生成模型" })).toBeDisabled();
   });
   it("saves only the edited purpose using its original version", async () => {
     const onMutate = vi.fn().mockResolvedValue(true);

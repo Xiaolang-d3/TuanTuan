@@ -70,5 +70,41 @@ def test_records_join_sources_with_stable_pages_and_safe_fields(accounts):
     assert result.json()["items"] == [{**image_record, "status": "done", "thumbnail_asset_id": "first-preview"}]
     assert "private-path" not in result.text
     assert other.get("/creation-records").json() == {"items": [], "has_more": False}
-    for params in ({"kind": "video"}, {"kind": "document"}, {"limit": 51}, {"offset": -1}):
+    for params in ({"kind": "audio"}, {"kind": "document"}, {"limit": 51}, {"offset": -1}):
         assert owner.get("/creation-records", params=params).status_code == 422
+
+
+def test_video_job_is_private_and_links_to_the_same_source_across_views(accounts):
+    owner, other, _ = accounts
+    user_id = owner.get("/auth/me").json()["user"]["id"]
+    with use_workspace(user_id), db.connect() as conn:
+        conn.execute(
+            "INSERT INTO background_jobs (id, kind, idempotency_key, request_hash, request_json, snapshot_json, status) "
+            "VALUES ('clip', 'video.generate', 'clip-key', '', ?, '{}', 'succeeded')",
+            ('{"prompt":"Aurora 海岸","profile_id":"private-model"}',),
+        )
+    record, = owner.get("/creation-records?kind=video").json()["items"]
+    assert (record["id"], record["kind"], record["title"], record["status"]) == ("clip", "video", "Aurora 海岸", "succeeded")
+    assert owner.get("/creation-records").json()["items"] == [record]
+    assert other.get("/creation-records?kind=video").json()["items"] == []
+    search = owner.get("/search?q=aurora&kind=video")
+    hit, = search.json()["items"]
+    assert (hit["kind"], hit["id"]) == ("video", "clip")
+    assert owner.get("/search?q=aurora").json()["items"] == [hit]
+    assert other.get("/search?q=aurora").json()["items"] == []
+    tasks = owner.get("/task-center")
+    task, = tasks.json()["items"]
+    assert task["source"] == {"kind": "video", "id": "clip"}
+    assert (task["title"], task["status"]) == ("视频生成", "completed")
+    for response in (tasks, search):
+        assert "Aurora" not in response.text and "private-model" not in response.text
+
+    project = owner.post("/projects", json={"name": "短片"}).json()
+    path = f"/projects/{project['id']}"
+    payload = {"kind": "video", "source_id": "clip"}
+    assert owner.post(path + "/items", json={**payload, "kind": "presentation"}).status_code == 404
+    assert owner.post(path + "/items", json=payload).status_code == 201
+    assert owner.get(path).json()["items"] == [{**payload, "title": record["title"], "conversation_id": None}]
+    assert owner.delete(path + "/items/video/clip").status_code == 204
+    assert owner.get(path).json()["items"] == []
+    assert owner.get("/creation-records?kind=video").json()["items"] == [record]

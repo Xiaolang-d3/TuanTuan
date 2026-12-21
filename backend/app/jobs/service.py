@@ -19,6 +19,8 @@ class JobService:
     def enqueue(self, kind: str, request: dict, context: ExtensionContext, idempotency_key: str, *, snapshot: ExtensionRunSnapshot | None = None) -> dict:
         if kind.startswith("ppt."):
             raise JobConflict("PPT 任务必须通过专用制作入口创建")
+        if kind == "video.generate":
+            raise JobConflict("视频生成任务必须通过视频工作区创建")
         if kind == "document.review":
             raise JobConflict("全文审阅任务必须通过专用入口创建")
         if kind not in self.handlers:

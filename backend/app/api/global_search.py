@@ -35,7 +35,7 @@ class _SearchRoute(APIRoute):
 
 router = APIRouter(tags=["global search"], route_class=_SearchRoute)
 SearchKind = Literal[
-    "chat", "image", "presentation", "project", "image_work", "final_work", "knowledge"
+    "chat", "image", "video", "presentation", "project", "image_work", "final_work", "knowledge"
 ]
 
 
@@ -114,6 +114,11 @@ _SOURCES = {
         WHERE (t.status <> 'done' OR EXISTS (SELECT 1 FROM chat_image_assets a WHERE a.operation_id = t.id))
           AND keyword_match(t.prompt, :needle)
     """,
+    "video": f"""
+        SELECT 'video', j.id, '视频创作', strftime('{_UTC}', j.updated_at), NULL, j.status
+        FROM background_jobs j WHERE j.kind = 'video.generate'
+          AND keyword_match(CASE WHEN json_valid(j.request_json) THEN json_extract(j.request_json, '$.prompt') END, :needle)
+    """,
     "presentation": f"""
         SELECT 'presentation', j.id, '演示文稿', strftime('{_UTC}', j.updated_at), {_PPT_CONVERSATION}, j.status
         FROM background_jobs j
@@ -144,7 +149,7 @@ _SOURCES = {
     """,
 }
 _FALLBACK_TITLES = {
-    "chat": "对话", "image": "图片创作", "presentation": "演示文稿",
+    "chat": "对话", "image": "图片创作", "video": "视频创作", "presentation": "演示文稿",
     "project": "项目", "image_work": "图片作品", "final_work": "定稿作品", "knowledge": "资料",
 }
 

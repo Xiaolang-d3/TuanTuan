@@ -11,7 +11,7 @@ from .model_capabilities import infer_vision
 from ..platform_models import PREFIX, existing_platform_db, is_platform_db, is_platform_id, platform_profile_source, published_platform_records
 
 
-PURPOSE_LABELS = {"chat": "聊天", "image": "图片生成", "vision": "图像理解"}
+PURPOSE_LABELS = {"chat": "聊天", "image": "图片生成", "vision": "图像理解", "video": "视频生成"}
 
 
 def catalog_vision_statuses(conn, profile_id=None):

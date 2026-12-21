@@ -32,13 +32,40 @@ def test_shared_provider_has_independent_defaults_and_conflict_protection(client
     response = choose(client, "chat", profiles["gpt-4.1"]["id"])
     assert response.status_code == 200
     result = response.json()
-    assert result["purpose_defaults"] == {"chat": profiles["gpt-4.1"]["id"], "image": profiles["gpt-image-2"]["id"], "vision": None}
+    assert result["purpose_defaults"] == {"chat": profiles["gpt-4.1"]["id"], "image": profiles["gpt-image-2"]["id"], "vision": None, "video": None}
     assert result["default_profile_id"] == profiles["gpt-4.1"]["id"]
     assert "synthetic-key" not in response.text
     assert choose(client, "chat", profiles["sora-2"]["id"]).status_code == 400
     assert choose(client, "image", profiles["gpt-4.1"]["id"]).status_code == 400
     assert choose(client, "video", profiles["sora-2"]["id"]).status_code == 400
     assert all(item["connection_id"] == source["id"] for item in profiles.values())
+
+
+@pytest.mark.parametrize("base,name", [
+    ("https://api.openai.com/v1", "sora-2"),
+    ("https://generativelanguage.googleapis.com/v1beta", "veo-3.1-generate-preview"),
+    ("https://api.dev.runwayml.com/v1", "gen4_turbo"),
+    ("https://api-singapore.klingai.com/v1", "kling-v2-6"),
+    ("https://api.lumalabs.ai/dream-machine/v1", "ray-flash-2"),
+])
+def test_video_default_binds_supported_provider_without_changing_chat(client, base, name):
+    from app.agent.model_purposes import resolve_purpose_connection
+
+    catalog = client.post("/agent/model-connections", json={
+        "name": "video", "model_base_url": base, "api_key": "synthetic:test", "model_protocol": "auto",
+    }).json()
+    source = next(item for item in catalog["connections"] if item["name"] == "video")
+    result = client.post("/agent/model-profiles", json={"connection_id": source["id"], "model_name": name}).json()
+    profile = next(item for item in result["profiles"] if item["model_name"] == name)
+    assert profile["supported_purposes"] == ["video"]
+    saved = choose(client, "video", profile["id"]).json()
+    assert saved["purpose_defaults"]["video"] == profile["id"]
+    assert saved["default_profile_id"] == catalog["default_profile_id"]
+    assert resolve_purpose_connection("video", profile["id"])["connection_effective_base_url"] == base
+    assert resolve_purpose_connection("video")["selection_reason"] == "purpose_default"
+    assert client.patch(f'/agent/model-profiles/{profile["id"]}', json={
+        "expected_revision": profile["revision"], "capabilities": {"video_generation": "unsupported"},
+    }).status_code == 400
 
 
 def test_default_dependency_blocks_disable_and_incompatible_capability_change(client):
@@ -64,7 +91,7 @@ def test_vision_default_is_independent_and_uses_image_input_capability(client):
     assert client.put(f"{path}/capabilities", json={"overrides": {"vision": "supported"}}).status_code == 200
     response = choose(client, "vision", vision["id"])
     assert response.status_code == 200, response.text
-    assert response.json()["purpose_defaults"] == {"chat": text["id"], "image": None, "vision": vision["id"]}
+    assert response.json()["purpose_defaults"] == {"chat": text["id"], "image": None, "vision": vision["id"], "video": None}
     assert response.json()["default_profile_id"] == text["id"]
     profile = next(item for item in response.json()["profiles"] if item["id"] == vision["id"])
     assert client.patch(path, json={"expected_revision": profile["revision"], "context_limit": 8000}).status_code == 400

@@ -36,7 +36,7 @@ export function ModelOutputSettings({ profile, busy, readOnly = false, onSave, o
       const value = event.target.value as Status;
       setDraft(current => { const next = { ...current }; if (value === baseline[field.key]) delete next[field.key]; else next[field.key] = value; return next; }); setError("");
     }}><option value="unknown">自动识别</option><option value="supported">支持</option><option value="unsupported">不支持</option></select></label>)}</div><div className="model-connection-actions"><button type="button" disabled={locked} onClick={() => void save()}>{saving ? "保存中…" : "保存模型能力"}</button><button type="button" disabled={busy || saving} onClick={() => { setDraft(null); setError(""); }}>取消</button></div></> : <p>{profile.output_types?.map(type => ({ chat: "对话", image: "图片生成", video: "视频生成" })[type]).join("、") || "待确认"} · {profile.output_types_source === "configured" ? "已配置" : "自动识别"}</p>}
-    <p>声明能力不会接入新的生成接口。视频生成暂未接入，图片生成需匹配已支持的接口。</p>
+    <p>图片和视频生成需匹配已支持的服务地址与模型 ID。仅声明输出能力无法接入新接口。</p>
     {message ? <p role="status">{message}</p> : null}
     {error ? <p role="alert">{error}</p> : null}
   </section>;

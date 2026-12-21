@@ -19,7 +19,7 @@ type Props = {
   preferences: ReturnType<typeof useAgentPreferences>;
   fetchJson: ReturnType<typeof createApiClient>;
   userEmail: string;
-  purpose?: "image";
+  purpose?: "image" | "video";
   errorMessage: string;
 };
 

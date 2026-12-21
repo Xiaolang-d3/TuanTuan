@@ -28,8 +28,8 @@ export type AppRoute =
   | { section: "works"; work?: string }
   | { section: "skills" }
   | { section: "images"; taskId?: string }
-  | { section: "video" }
-  | { section: "settings"; page: "model"; purpose?: "image" }
+  | { section: "video"; jobId?: string }
+  | { section: "settings"; page: "model"; purpose?: "image" | "video" }
   | { section: "settings"; page: "extensions"; activityJobId?: string }
   | { section: "settings"; page: Exclude<SettingsPage, "model" | "extensions"> };
 
@@ -73,14 +73,18 @@ export function parseAppHash(hash: string): AppRoute | null {
     const taskId = new URLSearchParams(query).get("task");
     return taskId ? { section: "images", taskId } : { section: "images" };
   }
-  if (path === "video") return { section: "video" };
+  if (path === "video") {
+    const jobId = new URLSearchParams(query).get("job");
+    return jobId ? { section: "video", jobId } : { section: "video" };
+  }
   const chatRoute = path.match(/^chat\/(\d+)$/);
   if (chatRoute) return { section: "chat", conversationId: Number(chatRoute[1]) };
   if (path === "settings" || path === "settings/overview") {
     return { section: "settings", page: "overview" };
   }
   if (path === "settings/model" || path === "settings/models") {
-    if (new URLSearchParams(query).get("purpose") === "image") return { section: "settings", page: "model", purpose: "image" };
+    const purpose = new URLSearchParams(query).get("purpose");
+    if (purpose === "image" || purpose === "video") return { section: "settings", page: "model", purpose };
     return { section: "settings", page: "model" };
   }
   if (path === "settings/appearance") return { section: "settings", page: "appearance" };
@@ -113,9 +117,9 @@ export function appRouteHash(route: AppRoute): string {
   if (route.section === "works") return route.work ? `#/works?${new URLSearchParams({ work: route.work })}` : "#/works";
   if (route.section === "skills") return "#/skills";
   if (route.section === "images") return route.taskId ? `#/images?${new URLSearchParams({ task: route.taskId })}` : "#/images";
-  if (route.section === "video") return "#/video";
+  if (route.section === "video") return route.jobId ? `#/video?${new URLSearchParams({ job: route.jobId })}` : "#/video";
   if (route.page === "overview") return "#/settings";
-  if (route.page === "model" && route.purpose === "image") return "#/settings/model?purpose=image";
+  if (route.page === "model" && route.purpose) return `#/settings/model?purpose=${route.purpose}`;
   if (route.page === "extensions" && route.activityJobId) return `#/settings/extensions?${new URLSearchParams({ job: route.activityJobId })}`;
   return `#/settings/${route.page}`;
 }

@@ -16,7 +16,7 @@ from ..jobs.repository import JobConflict, JobRepository
 from ..workspace import current_workspace_root
 
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
-_MEDIA_TYPES = {".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation", ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".txt": "text/plain; charset=utf-8", ".md": "text/markdown; charset=utf-8"}
+_MEDIA_TYPES = {".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation", ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".txt": "text/plain; charset=utf-8", ".md": "text/markdown; charset=utf-8"}
 
 
 _MEDIA_TYPES[".docx"] = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"

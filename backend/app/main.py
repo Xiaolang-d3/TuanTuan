@@ -51,6 +51,8 @@ async def lifespan(_: FastAPI):
     register_backfill_handler(job_service)
     from .library.document_review import register_document_review_handler
     register_document_review_handler(job_service)
+    from .video.service import generate_video
+    job_service.handlers["video.generate"] = generate_video
     from .chat.studio_generate import recover_chat_proposals
     image_recoveries = []
     for user_id in list_user_ids():
@@ -298,7 +300,7 @@ async def require_login(request: Request, call_next: Any) -> Any:
     root = ensure_workspace(int(user["id"]))
     with use_workspace(int(user["id"]), root):
         response = await call_next(request)
-        if path in ("/works/final", "/projects") or path.startswith(("/auth/", "/image-studio/", "/works/final/", "/projects/")):
+        if path in ("/works/final", "/projects") or path.startswith(("/auth/", "/image-studio/", "/video-studio/", "/works/final/", "/projects/")):
             response.headers["Cache-Control"] = "no-store"
         return response
 

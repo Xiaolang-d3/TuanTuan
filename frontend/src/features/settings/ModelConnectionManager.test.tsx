@@ -107,7 +107,7 @@ describe("ModelConnectionManager", async () => {
     render(<ModelConnectionManager {...props({ fetchJson, onEnsureProfile: vi.fn().mockResolvedValue("new") })} />);
     fireEvent.click(screen.getByRole("button", { name: /主连接/ }));
     await screen.findByRole("button", { name: "sora-2 设置" });
-    expect(screen.getByText(/分类参考：视频生成（暂未接入）/)).toBeInTheDocument();
+    expect(screen.getByText(/分类参考：视频生成（仅用于视频创作）/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "sora-2 用于新对话" })).toBeDisabled();
     expect(screen.getByText(/分类参考：图片生成/)).toBeInTheDocument();
   });

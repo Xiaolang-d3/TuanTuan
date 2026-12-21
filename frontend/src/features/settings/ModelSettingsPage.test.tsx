@@ -136,7 +136,7 @@ describe("ModelSettingsPage", () => {
     const summary = screen.getByRole("heading", { name: "模型用途" }).closest("section")!;
     expect(within(summary).getByText("默认配置：gpt-image-2.5-sunburst")).toBeInTheDocument();
     expect(within(summary).getByText("自动选择已启用的聊天模型")).toBeInTheDocument();
-    expect(within(summary).getByText("暂未接入")).toBeInTheDocument();
+    expect(within(summary).getByText("自动选择可用的视频模型")).toBeInTheDocument();
   });
 
   it("focuses the first field and restores focus after Escape", async () => {

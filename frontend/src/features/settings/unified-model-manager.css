@@ -103,6 +103,7 @@
 .unified-model-manager .unified-key-input button { position: absolute; right: 3px; top: 2px; min-height: 34px; padding: 6px; }
 .unified-connection-editor details summary,.unified-capability-details > summary { font-size: 12px; cursor: pointer; color: var(--color-text-muted); padding-block: 7px; }
 .unified-connection-editor details .unified-connection-fields { margin-top: 12px; }
+.unified-connection-editor > details { font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
 .unified-alert,.unified-discard { padding: 12px; color: var(--color-warning); background: var(--color-surface-subtle); border-radius: 8px; font-size: 12px; line-height: 1.7; }
 .unified-notice { margin: 0; padding: 10px 0; font-size: 12px; line-height: 1.7; color: var(--color-brand-strong); }
 .unified-connection-editor [role=alert] { color: var(--color-warning); font-size: 12px; line-height: 1.7; margin: 0; }

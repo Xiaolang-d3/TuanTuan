@@ -10,7 +10,7 @@ const statuses = {
   failed: "失败", outcome_unknown: "结果待核实", cancelled: "已取消", interrupted: "已中断",
 };
 export type TaskCenterView = "tasks" | "notifications";
-export type TaskSource = { kind: "image" | "chat"; id: string };
+export type TaskSource = { kind: "image" | "video" | "chat"; id: string };
 type TaskItem = {
   kind: string; id: string; title: string; status: keyof typeof statuses; updated_at: string;
   source: TaskSource | null; notification_key: string;
