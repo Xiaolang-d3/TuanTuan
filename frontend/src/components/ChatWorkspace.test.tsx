@@ -215,6 +215,8 @@ function renderChat(messages: ChatMessage[] = [message], extras: {
   sendError?: string;
   modelConfigured?: boolean;
   currentModelName?: string;
+  visionInputUnavailable?: boolean;
+  visionModelName?: string | null;
   taskCancelBusy?: boolean;
   libraryAttachments?: { conversationId: number; attachments: ChatAttachment[] };
   onLibraryAttachmentsConsumed?: () => void;
@@ -248,6 +250,8 @@ function renderChat(messages: ChatMessage[] = [message], extras: {
     sendError: extras.sendError,
     modelConfigured: extras.modelConfigured,
     currentModelName: extras.currentModelName,
+    visionInputUnavailable: extras.visionInputUnavailable,
+    visionModelName: extras.visionModelName,
     onOpenModelSettings: vi.fn(),
     conversationTitle: conversation.title,
     messages,
@@ -536,6 +540,21 @@ describe("ChatWorkspace", () => {
     fireEvent.click(send);
     await waitFor(() => expect(props.onSend).toHaveBeenCalledWith("你好", [], [], false));
     expect(props.onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks image submission when no vision model is available", async () => {
+    const image: ChatAttachment = { id: "image-one", kind: "image", original_filename: "截图.png", parse_status: "parsed" };
+    const props = renderChat([], {
+      libraryAttachments: { conversationId: 1, attachments: [image] },
+      visionInputUnavailable: true,
+    });
+    const input = screen.getByRole("textbox", { name: "输入消息" });
+    fireEvent.change(input, { target: { value: "分析这张图" } });
+    const send = screen.getByRole("button", { name: "发送" });
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("当前没有可用的视觉模型"));
+    expect(send).toBeDisabled();
+    expect(send).toHaveAttribute("title", "当前没有可用的视觉模型，请切换模型或移除图片");
+    expect(props.onSend).not.toHaveBeenCalled();
   });
 
   it.each([{ state: "empty", messages: [] }, { state: "history", messages: [message] }])("keeps extension tools below the editor without submitting or clearing its draft ($state)", ({ messages }) => {

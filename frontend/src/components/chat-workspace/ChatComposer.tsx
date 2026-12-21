@@ -48,7 +48,7 @@ const WELCOME_STARTERS = [
 
 type ChatComposerProps = Pick<ChatWorkspaceProps,
   "onSend" | "onAttachmentInvalid" | "revisions" | "libraryReferences" | "loadReference" | "otherConversations" | "contextOptions" | "onContextChange" | "messages" | "sendError" | "latestAgent" | "onLoadMemory" | "additionalServiceModels" | "attachmentBusy" | "chatBusy" | "chatInputRef" | "currentConversationId"
-  | "currentModelName" | "defaultModelName" | "density" | "modelConfigured" | "modelProfiles" | "modelProfileUnavailable"
+  | "currentModelName" | "defaultModelName" | "density" | "modelConfigured" | "modelProfiles" | "modelProfileUnavailable" | "visionModelName" | "visionInputUnavailable"
   | "recentModels" | "modelSelectionBusy" | "modelSettings" | "modelUnavailable" | "onComposerDraftConsumed" | "onDiscoverServiceModels"
   | "onDraftFilesChange" | "onModelProfileChange" | "onOpenLibrary" | "onOpenModelSettings" | "onSelectSkill"
   | "onServiceModelChange" | "onWebSearchChange" | "selectedModelProfileId" | "selectedSkillId" | "serviceModels"
@@ -153,17 +153,21 @@ export function ChatComposer(props: ChatComposerProps) {
   const pptProblem = pptAttachmentProblem
     || (quickMode && [...composerText.trim()].length > 16_000 ? "主题或粘贴内容最多 16,000 字，请精简后发送。" : "");
   const quickDisabled = quickBaseDisabled || Boolean(pptProblem) || (!composerText.trim() && !props.pendingAttachments.length);
+  const hasImageAttachments = props.pendingAttachments.some(attachment => attachment.kind === "image");
+  const visionInputUnavailable = hasImageAttachments && props.visionInputUnavailable === true;
   const normalSendDisabled = threadDisabled
     || hasDraftFiles
     || Boolean(props.attachmentBusy)
     || Boolean(props.modelSelectionBusy)
     || Boolean(props.modelProfileUnavailable)
+    || visionInputUnavailable
     || !composerText.trim();
 
   const sendTitle = hasDraftFiles ? "请先上传或移除草稿附件"
     : props.attachmentBusy ? "资料处理完成后即可发送"
     : props.modelSelectionBusy ? "模型选择保存后即可发送"
     : props.modelProfileUnavailable ? "当前模型已停用，请切换模型"
+    : visionInputUnavailable ? "当前没有可用的视觉模型，请切换模型或移除图片"
     : quickMode ? (quickBusy ? "正在提交 PPT" : pptProblem || quickStatus?.reason || "生成 PPT")
     : composerText.trim() ? "发送消息" : "找不到发送的内容";
 
@@ -227,6 +231,12 @@ export function ChatComposer(props: ChatComposerProps) {
             <img className="composer-attachment-preview" src={props.uploadingPreview.url} alt={`${props.uploadingPreview.filename} 预览`} />
           </article>
         </div>
+      ) : null}
+      {hasImageAttachments && !visionInputUnavailable && props.visionModelName ? (
+        <p className="composer-input-hint">图片将自动发送给视觉模型：{props.visionModelName}</p>
+      ) : null}
+      {visionInputUnavailable ? (
+        <p className="composer-input-hint" role="alert">当前没有可用的视觉模型，请切换模型后再发送图片。</p>
       ) : null}
       {props.pendingAttachments.length ? (
         <div className="composer-attachments" aria-label="待发送附件">

@@ -242,7 +242,7 @@ def _ensure_catalog(db_path) -> None:
 
 
 def get_model_catalog(db_path: str | Path | None = None) -> dict[str, Any]:
-    from .model_purposes import catalog_vision_statuses, profile_with_vision_status, purpose_defaults, model_output_types, supported_purposes
+    from .model_purposes import catalog_vision_statuses, profile_with_vision_status, purpose_defaults, model_output_types, supported_purposes, selection_catalog
     from ..models.catalog_discovery import discovered_entry
     _ensure_catalog(db_path)
 
@@ -285,6 +285,8 @@ def get_model_catalog(db_path: str | Path | None = None) -> dict[str, Any]:
         purpose_profile = profile_with_vision_status(profile, source, vision_records.get(profile["id"], {}))
         profile.update(output_types=types, output_types_source=origin, supported_purposes=supported_purposes(purpose_profile, source))
     catalog = {"connections": [_public_connection(item, db_path) for item in connections], "profiles": profiles, "default_profile_id": row["default_model_profile_id"], "effective_execution_profile_id": execution_profile, "config_revision": row["config_revision"], "purpose_defaults": defaults, "purpose_version": purpose_version, "service_connection_id": service["id"] if service else None}
+    if not catalog["purpose_defaults"].get("vision"):
+        catalog["purpose_defaults"]["vision"] = selection_catalog(db_path, include_vision=True)["purpose_defaults"].get("vision")
     return catalog if platform_models.is_platform_db(db_path) else platform_models.merge_platform_catalog(catalog)
 
 

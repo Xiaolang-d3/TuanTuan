@@ -238,7 +238,7 @@ export type ChatWorkspaceProps = ResultServices & {
   voiceInput?: import("./voiceInput").VoiceInputService;
   conversationTitle?: string;
   currentModelName?: string;
-  modelProfiles?: Array<{ id: string; model_name: string; connection_name: string; connection_id?: string; capabilities?: Record<string, unknown> | null }>;
+  modelProfiles?: Array<{ id: string; model_name: string; connection_name: string; connection_id?: string; capabilities?: Record<string, unknown> | null; supported_purposes?: Array<"chat" | "image" | "vision"> }>;
   modelSettings?: ComposerModelSettings;
   serviceModels?: ServiceModelCatalog;
   additionalServiceModels?: ServiceModelCatalog[];
@@ -251,6 +251,10 @@ export type ChatWorkspaceProps = ResultServices & {
   modelSelectionFeedback?: { kind: "success" | "error"; text: string } | null;
   onDismissModelSelectionFeedback?: () => void;
   modelProfileUnavailable?: boolean;
+  /** 当前存在可用于图片输入的视觉模型时，图片请求会自动切换到该模型。 */
+  visionModelName?: string | null;
+  /** true 表示当前没有可用的图片处理路径，发送图片前应阻止请求。 */
+  visionInputUnavailable?: boolean;
   /** false 表示没有任何可用模型连接，输入框会提示去设置。 */
   modelConfigured?: boolean;
   onModelProfileChange?: (profileId: string | null) => Promise<void>;

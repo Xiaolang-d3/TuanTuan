@@ -351,6 +351,10 @@ export function App({
     } : undefined
   });
   const { activeModelProfiles } = conversationModels;
+  const visionDefaultProfile = activeModelProfiles.find(profile => profile.id === modelCatalog.catalog.purpose_defaults?.vision && profile.supported_purposes?.includes("vision"))
+    || activeModelProfiles.find(profile => profile.supported_purposes?.includes("vision"));
+  const visionModelName = visionDefaultProfile?.model_name ?? null;
+  const visionInputUnavailable = attachmentConfig?.vision_ready === false || (modelCatalog.loaded && !visionDefaultProfile);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -1126,7 +1130,7 @@ export function App({
             conversationTitle={currentConversation?.title}
             currentModelName={conversationModels.currentModelName}
             defaultModelName={conversationModels.defaultModelName}
-            modelProfiles={activeModelProfiles.map(profile => ({ id: profile.id, model_name: profile.model_name, connection_id: profile.connection_id, capabilities: profile.capabilities, connection_name: modelCatalog.catalog.connections.find(connection => connection.id === profile.connection_id)?.name || "模型连接" }))}
+            modelProfiles={activeModelProfiles.map(profile => ({ id: profile.id, model_name: profile.model_name, connection_id: profile.connection_id, capabilities: profile.capabilities, supported_purposes: profile.supported_purposes, connection_name: modelCatalog.catalog.connections.find(connection => connection.id === profile.connection_id)?.name || "模型连接" }))}
             serviceModels={conversationModels.serviceModels}
             additionalServiceModels={conversationModels.additionalServiceModels}
             onDiscoverServiceModels={conversationModels.discoverServiceModels}
@@ -1138,6 +1142,8 @@ export function App({
             modelSelectionFeedback={conversationModels.modelSelectionFeedback}
             onDismissModelSelectionFeedback={conversationModels.dismissModelSelectionFeedback}
             modelProfileUnavailable={conversationModels.modelProfileUnavailable}
+            visionModelName={visionModelName}
+            visionInputUnavailable={visionInputUnavailable}
             modelConfigured={capabilities ? capabilities.configured !== false : undefined}
             onModelProfileChange={conversationModels.selectConversationModel}
             messages={visibleChatMessages}

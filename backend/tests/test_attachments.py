@@ -21,6 +21,18 @@ from app.attachments.service import (
 )
 from app.db import init_db
 
+
+def test_attachment_vision_is_enabled_by_default(monkeypatch) -> None:
+    from app import config
+
+    monkeypatch.delenv("ATTACHMENT_VISION_ENABLED", raising=False)
+    config.get_settings.cache_clear()
+    try:
+        assert config.get_settings().attachment_vision_enabled is True
+    finally:
+        config.get_settings.cache_clear()
+
+
 def png_1x1() -> bytes:
     from PIL import Image
 
