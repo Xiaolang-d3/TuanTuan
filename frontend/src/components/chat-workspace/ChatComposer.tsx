@@ -198,7 +198,7 @@ export function ChatComposer(props: ChatComposerProps) {
     selectedSkillId: quickMode ? null : props.selectedSkillId,
     imageOptions: props.imageProposals?.api.options,
   });
-  const hasImageAttachments = pendingImages.length > 0;
+  const hasImageAttachments = props.pendingAttachments.some(attachment => attachment.kind === "image");
   const visionInputUnavailable = hasImageAttachments && props.visionInputUnavailable === true;
   const normalSendDisabled = threadDisabled
     || sendBlocked

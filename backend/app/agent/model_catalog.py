@@ -279,7 +279,7 @@ def _ensure_catalog(db_path) -> None:
 
 def get_model_catalog(db_path: str | Path | None = None) -> dict[str, Any]:
     """读取当前连接版本的模型目录，返回有效能力及编辑用的原始覆盖值。"""
-    from .model_purposes import catalog_vision_statuses, profile_with_vision_status, purpose_defaults, supported_purposes, selection_catalog
+    from .model_purposes import catalog_vision_statuses, profile_with_vision_status, purpose_defaults, supported_purposes
     _ensure_catalog(db_path)
 
     def _load():
@@ -321,8 +321,6 @@ def get_model_catalog(db_path: str | Path | None = None) -> dict[str, Any]:
             supported_purposes=supported_purposes(purpose_profile, source),
         )
     catalog = {"connections": [_public_connection(item, db_path) for item in connections], "profiles": profiles, "default_profile_id": row["default_model_profile_id"], "effective_execution_profile_id": execution_profile, "config_revision": row["config_revision"], "purpose_defaults": defaults, "purpose_version": purpose_version, "service_connection_id": service["id"] if service else None}
-    if not catalog["purpose_defaults"].get("vision"):
-        catalog["purpose_defaults"]["vision"] = selection_catalog(db_path, include_vision=True)["purpose_defaults"].get("vision")
     return catalog if platform_models.is_platform_db(db_path) else platform_models.merge_platform_catalog(catalog)
 
 
@@ -606,7 +604,7 @@ def _updated_connection(conn, connection_id, values, db_path, candidates, model_
         from .model_purposes import protect_purpose_defaults
         protect_purpose_defaults(conn, connection_id=connection_id)
     if updated["protocol"] != current["protocol"]:
-        from .model_purposes import catalog_vision_statuses, profile_with_vision_status, purpose_defaults, supported_purposes, selection_catalog
+        from .model_purposes import catalog_vision_statuses, profile_with_vision_status, purpose_defaults, supported_purposes
         defaults, _ = purpose_defaults(conn)
         for kind, profile_id in defaults.items():
             if profile_id and not profile_id.startswith("platform:"):
