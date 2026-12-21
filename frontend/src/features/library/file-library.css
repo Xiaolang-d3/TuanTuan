@@ -606,6 +606,15 @@
 .fl-error button {
   display: flex;
 }
+.fl-preview-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 49;
+  background: rgb(15 23 42 / 26%);
+}
+.file-library .fl-preview[role="dialog"] {
+  outline: none;
+}
 .fl-preview {
   width: clamp(340px, 32vw, 420px);
   flex: none;
@@ -1106,6 +1115,18 @@
     font-size: 14px;
   }
 }
+@media (max-width: 600px) {
+  .fl-preview {
+    inset: 58px 0 0 auto;
+    height: calc(100dvh - 58px - env(safe-area-inset-bottom));
+  }
+  .fl-reader {
+    height: calc(100dvh - 58px - env(safe-area-inset-bottom));
+  }
+  .fl-reader > .fl-viewer-footer {
+    padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+}
 @media (max-width: 420px) {
   .fl-preview .fl-viewer-footer.is-pinned {
     grid-template-columns: 1fr;
@@ -1123,7 +1144,7 @@
   }
   .fl-preview {
     top: 58px;
-    height: calc(100dvh - 58px);
+    height: calc(100dvh - 58px - env(safe-area-inset-bottom));
   }
 }
 @media (pointer: coarse) {

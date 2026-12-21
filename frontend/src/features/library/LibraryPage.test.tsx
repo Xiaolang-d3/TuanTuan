@@ -65,7 +65,7 @@ function renderWithTools(ui: ReactElement) {
 
 async function preview() {
   fireEvent.click(screen.getByRole("button", { name: "预览 读书笔记" }));
-  return screen.findByRole("complementary", { name: "文件快速预览" });
+  return screen.findByRole("dialog", { name: "文件快速预览" });
 }
 
 describe("file library (MyFilesView)", () => {
@@ -241,6 +241,23 @@ describe("file library (MyFilesView)", () => {
     expect(p.onLoadSource).toHaveBeenCalledOnce();
   });
 
+  it("traps focus in the mobile preview and restores focus after closing", async () => {
+    const p = props();
+    renderWithTools(<LibraryPage {...p} />);
+    const opener = screen.getByRole("button", { name: "预览 读书笔记" });
+    opener.focus();
+    const pane = await preview();
+    expect(pane).toHaveAttribute("aria-modal", "true");
+    expect(document.querySelector(".fl-browser")).toHaveAttribute("inert");
+    await waitFor(() => expect(within(pane).getByRole("button", { name: "关闭快速预览" })).toHaveFocus());
+    fireEvent.keyDown(pane, { key: "Tab" });
+    expect(within(pane).getByRole("button", { name: "关闭快速预览" })).toHaveFocus();
+    fireEvent.keyDown(pane, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "文件快速预览" })).not.toBeInTheDocument());
+    expect(opener).toHaveFocus();
+    expect(document.body.style.overflow).toBe("");
+  });
+
   it("keeps checkbox and file actions separate from reading and exposes batch actions directly", () => {
     const p = props();
     renderWithTools(<LibraryPage {...p} />);
@@ -262,7 +279,7 @@ describe("file library (MyFilesView)", () => {
     renderWithTools(<LibraryPage {...p} />);
     const row = screen.getByRole("button", { name: "预览 读书笔记" }).closest("tr")!;
     fireEvent.keyDown(row, { key: " ", code: "Space" });
-    await screen.findByRole("complementary", { name: "文件快速预览" });
+    await screen.findByRole("dialog", { name: "文件快速预览" });
     expect(screen.getByRole("checkbox", { name: "选择 读书笔记" })).not.toBeChecked();
     fireEvent.keyDown(row, { key: "Enter" });
     expect(screen.getByRole("region", { name: "文件阅读器" })).toBeInTheDocument();
@@ -280,7 +297,7 @@ describe("file library (MyFilesView)", () => {
     fireEvent.keyDown(within(panel).getByRole("combobox", { name: "筛选来源" }), { key: "Escape" });
     expect(panel).not.toBeInTheDocument();
     await waitFor(() => expect(trigger).toHaveFocus());
-    expect(screen.getByRole("complementary", { name: "文件快速预览" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "文件快速预览" })).toBeInTheDocument();
   });
 
   it("opens a saved result directly and consumes the initial source once", async () => {
@@ -380,7 +397,7 @@ describe("file library (MyFilesView)", () => {
     const loadOriginal = vi.fn().mockResolvedValue(new Blob(["image"], { type: "image/png" }));
     render(<LibraryPage {...p} sources={[image]} onLoadOriginal={loadOriginal} />);
     fireEvent.click(screen.getByRole("button", { name: "预览 小猫" }));
-    expect(screen.queryByRole("complementary", { name: "文件快速预览" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "文件快速预览" })).not.toBeInTheDocument();
     const viewer = await screen.findByRole("dialog", { name: "小猫.png 预览" });
     expect(await within(viewer).findByRole("img")).toHaveAttribute("src", "blob:library-cat");
     expect(within(viewer).queryByRole("button", { name: "加入知识库" })).not.toBeInTheDocument();
@@ -532,7 +549,7 @@ describe("file library (MyFilesView)", () => {
     fireEvent.click(screen.getByRole("button", { name: "快速预览" }));
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     complete(detail);
-    await waitFor(() => expect(screen.queryByRole("complementary")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "文件快速预览" })).not.toBeInTheDocument());
   });
 
   it("combines directory, origin and content search", async () => {
@@ -587,7 +604,7 @@ describe("file library (MyFilesView)", () => {
     expect(screen.getByRole("status")).toHaveTextContent("请先提取图片文字或补充文字说明");
 
     fireEvent.click(screen.getByRole("button", { name: "预览 演示视频.mp4" }));
-    const pane = await screen.findByRole("complementary", { name: "文件快速预览" });
+    const pane = await screen.findByRole("dialog", { name: "文件快速预览" });
     expect(within(pane).queryByRole("button", { name: "加入知识库" })).not.toBeInTheDocument();
     expect(within(pane).getByRole("button", { name: "用于对话" })).toBeDisabled();
   });

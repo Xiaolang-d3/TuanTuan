@@ -44,16 +44,35 @@
 @media (max-width: 700px) {
   .studio-grid.studio-image-gallery { --gallery-gap: 4px; columns: 2; }
 }
+.final-work-cover span, .final-work-detail p { font-size: 13px; color: var(--color-text-muted); }
 .studio-original video { display: block; width: 100%; max-height: 62dvh; background: #000; }
 @media (max-width: 700px) { .studio-original video { max-height: 42dvh; } }
-.final-work-cover span, .final-work-detail p { font-size: 13px; color: var(--color-text-muted); }
 .final-work-detail { justify-items: start; }
 .final-work-detail h3, .final-work-detail p { margin: 0; }
+.works-page-host .studio-dialog .studio-work-preview > .studio-primary { min-height: 40px; }
+@media (max-width: 700px) {
+  .works-page-host .studio-dialog .studio-work-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .works-page-host .studio-dialog .studio-work-preview > .studio-primary {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    order: -1;
+    width: 100%;
+    min-height: 46px;
+    box-shadow: 0 8px 18px color-mix(in srgb, var(--color-bg) 88%, transparent);
+  }
+}
 
 @media (max-width: 820px) {
-  .works-page-host > .app-topbar,
-  .studio .works-page-head > .works-page-heading { display: none; }
-  .studio .works-page-head { align-items: center; justify-content: flex-end; padding-bottom: 12px; }
+  .works-page-host > .app-topbar { display: none; }
+  .studio .works-page-head { align-items: center; justify-content: space-between; padding-bottom: 12px; gap: 8px; }
+  .studio .works-page-heading { min-width: 0; }
+  .studio .works-page-heading > p:last-child { display: none; }
+  .studio .works-page-heading :is(h1, h2) { font-size: clamp(20px, 4vw, 28px); }
   .studio .works-page-actions { flex-direction: row; align-items: center; gap: 8px; }
   .studio .works-page-actions > button { margin-top: 0; }
   .studio .final-work-filters button[aria-pressed="true"] {
@@ -73,14 +92,14 @@
 }
 .works-page-host .studio .final-work-filters button {
   background: transparent; color: var(--color-text-secondary); border: 0;
-  padding-inline: 16px; min-height: 32px; font-weight: 500; border-radius: 9px;
+  padding-inline: 16px; min-height: 40px; font-weight: 500; border-radius: 9px;
 }
 .works-page-host .studio .final-work-filters button[aria-pressed="true"] {
   background: var(--color-surface); color: var(--color-text); font-weight: 650;
   box-shadow: 0 1px 4px #131b301c;
 }
 .works-page-host .studio .works-refresh {
-  display: grid; place-items: center; min-width: 36px; height: 36px; padding: 0;
+  display: grid; place-items: center; min-width: 40px; height: 40px; padding: 0;
   color: var(--color-text-secondary); border-radius: var(--radius-md);
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -93,9 +112,39 @@
     box-shadow: 0 1px 4px #131b3026, inset 0 0 0 1px var(--color-border-strong);
   }
 }
+@media (max-width: 600px) {
+  .works-page-host .studio .works-page-head { padding-block: 4px; }
+  .works-page-host .studio .works-page-actions,
+  .works-page-host .studio .works-page-actions .workspace-actions { gap: 4px; }
+  .works-page-host .studio .works-page-actions .workspace-actions .ui-button-ghost,
+  .works-page-host .studio .works-page-actions > button {
+    width: 36px;
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0;
+    font-size: 0;
+  }
+  .works-page-host .studio .works-page-actions .workspace-actions .ui-button-ghost span { display: none; }
+  .works-page-host .studio .works-filter-bar { gap: 6px; margin-bottom: 10px; }
+  .works-page-host .studio .final-work-filters button,
+  .works-page-host .studio .works-refresh {
+    min-height: 36px;
+    min-width: 36px;
+  }
+  .works-page-host .studio .final-work-filters button {
+    padding-inline: 10px;
+    font-size: 12px;
+  }
+}
 .works-page-host .studio-card { border-radius: var(--radius-lg); transition: border-color var(--motion-hover), box-shadow var(--motion-popup); }
 .works-page-host .studio-card:focus-within { outline: 2px solid var(--focus-color); outline-offset: 2px; }
-.works-page-host .studio-card .studio-gallery-title strong { font-weight: 600; }
+.works-page-host .studio-card .studio-gallery-title strong {
+  display: block;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .works-page-host .studio-card .studio-gallery-meta p { color: var(--color-text-muted); font-size: 12px; }
 .works-page-host .studio .final-work-cover {
   color: var(--focus-color);

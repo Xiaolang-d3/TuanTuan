@@ -252,7 +252,7 @@ export function WorksPage({ apiBase, accessToken, fetchJson, ready, active = tru
   return <section className="studio" aria-label="我的作品">
     <header className="studio-head works-page-head">
       <div className="works-page-heading"><p className="studio-kicker">创作空间</p>{embedded ? <h2>我的作品</h2> : <h1>我的作品</h1>}<p>生成的图片、演示文稿和视频都在这里；存档的定稿独立于来源保存。</p></div>
-      <div className="works-page-actions">{workspaceActions}<button onClick={onOpenImages}>去图片创作<ArrowRight size={15}/></button></div>
+      <div className="works-page-actions">{workspaceActions}<button aria-label="去图片创作" title="去图片创作" onClick={onOpenImages}>去图片创作<ArrowRight size={15} aria-hidden="true"/></button></div>
     </header>
     <div ref={scroll} className="studio-scroll" aria-busy={pending}>
       <div className="works-filter-bar">
