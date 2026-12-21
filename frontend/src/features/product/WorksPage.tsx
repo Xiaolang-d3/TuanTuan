@@ -120,6 +120,7 @@ export function WorksPage({
     trash: initialSnapshot?.response.counts.trash ?? 0,
   }));
   const [loading, setLoading] = useState(!initialSnapshot);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(Boolean(initialSnapshot));
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
 
@@ -252,6 +253,7 @@ export function WorksPage({
     const defaultView = filter === "image" && !starredOnly && !trashMode && !query && sort === "newest" && offset === 0 && !linkedWork;
     if (freshSnapshot && defaultView && !retry && Date.now() - freshSnapshot.created < 15_000) {
       setLoading(false);
+      setHasLoadedOnce(true);
       return;
     }
     snapshotRef.current = undefined;
@@ -266,6 +268,7 @@ export function WorksPage({
       setTotal(0);
       setHasMore(false);
       setCounts(current => ({ ...current, video: 0 }));
+      setHasLoadedOnce(true);
       setLoading(false);
       setLoadingMore(false);
       return () => controller.abort();
@@ -287,6 +290,7 @@ export function WorksPage({
       })
       .finally(() => {
         if (!controller.signal.aborted) {
+          setHasLoadedOnce(true);
           setLoading(false);
           setLoadingMore(false);
         }
@@ -748,7 +752,7 @@ export function WorksPage({
         {linkedMissing && <p role="status" className="works-status-note">关联的作品已不存在。</p>}
         {error && <p role="alert" className="studio-error">作品列表未能读取：{error} <button type="button" onClick={refreshAll}>重新加载</button></p>}
 
-        {loading && !items.length ? (
+        {loading && !items.length && !hasLoadedOnce ? (
           <PageLoading label="正在读取作品…" layout="gallery" />
         ) : !error && !items.length ? (
           <div className="studio-empty">
