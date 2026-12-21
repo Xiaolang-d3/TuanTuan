@@ -874,6 +874,7 @@
   .works-filter-bar.is-empty .works-filter-left { width: auto; flex: 1; }
   .works-filter-bar.is-empty .final-work-filters { width: min(100%, 340px); }
   .works-filter-bar.is-empty .works-filter-right { display: none; }
+  .works-filter-bar.is-empty .works-refresh-mobile { display: grid !important; }
   .works-filter-right { width: 100%; }
   .studio .works-chip-toggle { padding-inline: 6px; }
   .works-batch-dock { gap: 6px; padding: 8px; }
