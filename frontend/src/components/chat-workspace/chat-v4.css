@@ -260,7 +260,7 @@
   .chat-workspace.is-page .creation-entry-footer {
     position: sticky;
     bottom: 0;
-    background: var(--creation-background);
+    background-color: inherit;
   }
 }
 .chat-workspace .chat-composer .composer-attachments {
