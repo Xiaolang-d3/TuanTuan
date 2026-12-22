@@ -45,6 +45,7 @@ describe("mobile composer", () => {
     const footer = rule(chat, ".chat-workspace.is-page .creation-entry-footer");
     expect(footer).toContain("position: sticky");
     expect(footer).toContain("bottom: 0");
+    expect(footer).toContain("background-color: inherit");
   });
 
   it("allows controls to wrap without shrinking send in a narrow chat", () => {
