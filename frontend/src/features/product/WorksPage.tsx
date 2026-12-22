@@ -11,6 +11,7 @@ import {
   Search,
   Star,
   Trash2,
+  Video,
   X,
 } from "lucide-react";
 import { PageMemory, useGalleryScroll, usePageState } from "../../app/pageMemory";
@@ -59,7 +60,7 @@ function groupByTimeline(items: WorkItem[]) {
 }
 
 /**
- * 我的作品：统一展示生成的图片（同源版本自动折叠）与演示文稿（支持多页在线预览），
+ * 我的作品：统一展示生成的图片（同源版本自动折叠）、演示文稿与生成或导入的视频，
  * 提供搜索、轻收藏、重命名、Shift 连选、多选批量处理及可撤销软删除回收站。
  */
 export function WorksPage({
@@ -82,7 +83,7 @@ export function WorksPage({
   embedded?: boolean;
   workspaceActions?: ReactNode;
   onOpenImages: () => void;
-  onOpenRecord?: (record: { kind: "presentation"; id: string; conversation_id: number | null }) => void;
+  onOpenRecord?: (record: { kind: "presentation" | "video"; id: string; conversation_id: number | null }) => void;
   linkedWork?: string;
   onCloseLinkedWork?: () => void;
   onReusePrompt?: (prompt: string) => void;
@@ -262,17 +263,6 @@ export function WorksPage({
     if (offset === 0) setLoading(true);
     else setLoadingMore(true);
     setError("");
-
-    if (filter === "video") {
-      setItems([]);
-      setTotal(0);
-      setHasMore(false);
-      setCounts(current => ({ ...current, video: 0 }));
-      setHasLoadedOnce(true);
-      setLoading(false);
-      setLoadingMore(false);
-      return () => controller.abort();
-    }
 
     api.list({ kind: filter, q: query, starred: starredOnly, trashed: trashMode, sort, limit: PAGE_SIZE, offset, signal: controller.signal })
       .then(result => {
@@ -595,7 +585,7 @@ export function WorksPage({
 
   const groups = useMemo(() => groupByTimeline(items), [items]);
   const hasActiveFilters = starredOnly || query.trim().length > 0;
-  const isEmptyView = !items.length && !hasActiveFilters && !trashMode;
+  const isEmptyView = !items.length && !hasActiveFilters && !trashMode && !counts.trash;
   const linkedMissing = Boolean(linkedWork && linkedResolved?.key === linkedWork && linkedResolved.item === null);
   const dockVisible = selectMode && !trashMode;
 
@@ -764,7 +754,7 @@ export function WorksPage({
                 : hasActiveFilters
                   ? "尝试调整搜索关键词或关闭收藏筛选。"
                   : filter === "video"
-                    ? "视频生成接入后，作品会自动出现在这里。"
+                    ? "生成成功或导入到我的文件的视频会显示在这里。"
                     : "在工作台生成图片或 PPT 后，会自动出现在这里。"}
             </p>
             {trashMode ? (
@@ -811,7 +801,7 @@ export function WorksPage({
                     const selected = selectedIds.has(work.key);
                     const verCount = work.versions.length;
                     const slideCount = work.slides.length;
-                    const showPptSummary = work.kind !== "image" && Boolean(work.summary.trim()) && work.summary.trim() !== work.title.trim();
+                    const showPptSummary = work.kind === "presentation" && Boolean(work.summary.trim()) && work.summary.trim() !== work.title.trim();
                     const confirmArmed = confirmKey === work.key;
 
                     return (
@@ -855,6 +845,8 @@ export function WorksPage({
                                 height={work.height ?? undefined}
                                 showPlaceholderText={false}
                               />
+                            ) : work.kind === "video" ? (
+                              <Video size={34} aria-hidden="true" />
                             ) : (
                               <>
                                 <Presentation size={34} aria-hidden="true" />
@@ -868,6 +860,9 @@ export function WorksPage({
                           {work.kind !== "image" && (
                             <span className="studio-card-body studio-gallery-title">
                               <strong>{work.title}</strong>
+                              {work.kind === "video" && (
+                                <span className="works-ppt-summary">{work.origin === "library" ? "我的文件导入" : work.origin === "archived" ? "生成 · 已归档" : "视频生成"}</span>
+                              )}
                               {showPptSummary && <span className="works-ppt-summary">{work.summary}</span>}
                               {work.projects.length > 0 && (
                                 <span className="works-card-projects">
@@ -1196,6 +1191,7 @@ export function WorksPage({
           onToggleProject={handleToggleProject}
           onReusePrompt={onReusePrompt}
           onEditTask={onEditTask}
+          onOpenRecord={onOpenRecord}
           onOpenConversation={onOpenConversation}
           onStartChatWithWork={onStartChatWithWork}
           onNotify={message => showToast(message)}

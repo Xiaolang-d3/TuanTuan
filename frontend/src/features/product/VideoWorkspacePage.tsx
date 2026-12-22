@@ -5,6 +5,7 @@ import { VideoWorkspace } from "./VideoWorkspace";
 
 export type VideoPageActions = {
   accountKey?: string | number;
+  initialTaskId?: string;
   onOpenSettings: () => void;
   onOpenWorks?: () => void;
   onOpenChat: () => void;
@@ -29,6 +30,7 @@ export function VideoWorkspacePage({
   );
   return (
     <VideoWorkspace
+      key={actions.accountKey}
       {...actions}
       api={api}
       enabled={ready && active && Boolean(accessToken)}

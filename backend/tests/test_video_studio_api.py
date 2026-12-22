@@ -1,12 +1,15 @@
 """End-to-end API tests for /video-studio/* endpoints, persistence, boundary and DB v54."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import time
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import av
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -337,6 +340,53 @@ def test_uncertain_task_recovers_on_status_query(video_client, monkeypatch):
     assert recovered.status_code == 200
     assert recovered.json()["status"] == "done"
     assert client.get(f"/video-studio/tasks/{tid}/file").content == _FAKE_MP4
+
+
+def test_resumed_polling_gets_new_timeout_window(tmp_path, monkeypatch):
+    db_file = tmp_path / "resume.db"
+    initialize_workspace(db_file)
+    monkeypatch.setattr(video_service, "POLL_INTERVAL_SECONDS", 0)
+    provider = AsyncMock()
+    provider.poll_video.return_value.status = "cancelled"
+    asyncio.run(video_service._poll_until_settled(
+        str(uuid4()), provider, "original-job", "16:9", None, db_file,
+        time.monotonic(), initial_elapsed=int(video_service.MAX_POLL_SECONDS) + 1,
+    ))
+    provider.poll_video.assert_awaited_once_with("original-job")
+
+
+def test_reference_video_validation_and_submission(video_client, monkeypatch):
+    client, profiles = video_client
+    buffer = BytesIO()
+    with av.open(buffer, 'w', format='mp4') as container:
+        stream = container.add_stream('mpeg4', rate=1)
+        stream.width, stream.height = 720, 1280
+        frame = av.VideoFrame.from_image(Image.new('RGB', (720, 1280), 'blue'))
+        for packet in [*stream.encode(frame), *stream.encode()]:
+            container.mux(packet)
+    data_url = 'data:video/mp4;base64,' + base64.b64encode(buffer.getvalue()).decode()
+    body = dict(request_id=str(uuid4()), mode='image_to_video', prompt='雨天', profile_id=profiles['external'],
+                duration_sec=5, resolution='1080p', reference_video=data_url)
+    submit = '/video-studio/generate'
+    assert client.post(submit, json=body).status_code == 400
+    connection = video_service.resolve_purpose_connection('video', profile_id=profiles['external'])
+    connection['video_options'].update(supportsReferenceVideo=True, resolutions=['1080p'], durations=[5])
+    monkeypatch.setattr(video_service, 'resolve_purpose_connection', lambda *args, **kwargs: connection)
+    assert client.post(submit, json={**body, 'reference_video': 'data:video/mp4;base64,AAAA'}).status_code == 400
+    assert client.post(submit, json=body).status_code == 409
+    received = []
+
+    async def capture(task_id, connection, params, db_path):
+        received.append(params.reference_video)
+
+    monkeypatch.setattr(video_service, '_run_video_task', capture)
+    body['confirm_data_boundary'] = True
+    result = client.post(submit, json=body)
+    assert result.status_code == 202
+    assert result.json()['aspectRatio'] == '9:16'
+    assert result.json()['durationSec'] == 1
+    assert client.post(submit, json=body).status_code == 202
+    assert received == [buffer.getvalue()]
 
 
 def test_workspace_upgrade_from_v54_creates_video_studio_tables(tmp_path: Path):

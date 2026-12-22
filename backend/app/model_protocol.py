@@ -7,7 +7,14 @@ from urllib.parse import urlsplit, urlunsplit
 
 ModelProtocol = Literal["auto", "openai", "responses", "images", "anthropic", "gemini", "ollama"]
 ResolvedModelProtocol = Literal["openai", "responses", "images", "anthropic", "gemini", "ollama"]
-VideoWireProtocol = Literal["openai_videos", "gemini_veo"]
+VideoWireProtocol = Literal["openai_videos", "gemini_veo", "runway", "kling", "luma"]
+
+_VIDEO_ENDPOINTS: dict[str, tuple[VideoWireProtocol, tuple[str, ...], tuple[str, ...]]] = {
+    "api.dev.runwayml.com": ("runway", ("gen4.5", "gen4_turbo", "klingO3_pro"), ("", "/v1")),
+    "api-singapore.klingai.com": ("kling", ("kling-v2-6",), ("", "/v1")),
+    "api-beijing.klingai.com": ("kling", ("kling-v2-6",), ("", "/v1")),
+    "api.lumalabs.ai": ("luma", ("ray-2", "ray-flash-2"), ("", "/dream-machine/v1")),
+}
 
 PROTOCOL_LABELS: dict[ResolvedModelProtocol, str] = {
     "openai": "OpenAI 兼容 Chat Completions",
@@ -129,6 +136,15 @@ def video_wire_protocol(
     protocol = normalize_model_protocol(configured)
     if protocol in {"anthropic", "ollama", "images"}:
         return None
+    # 按完整服务地址匹配，避免将兼容网关的同名模型切换到官方接口。
+    endpoint = urlsplit(base_url.strip())
+    if endpoint.hostname in _VIDEO_ENDPOINTS:
+        wire, models, paths = _VIDEO_ENDPOINTS[endpoint.hostname]
+        if protocol != "auto" or model_name not in models or endpoint.path.rstrip("/") not in paths:
+            return None
+        if endpoint.scheme != "https" or endpoint.netloc.lower() != endpoint.hostname or endpoint.query or endpoint.fragment:
+            return None
+        return wire
     if protocol == "gemini":
         return "gemini_veo"
     normalized_url = base_url.strip().lower()

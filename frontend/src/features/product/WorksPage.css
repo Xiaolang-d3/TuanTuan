@@ -58,7 +58,7 @@
 :root[data-theme="dark"] .studio .final-work-filters button {
   background: transparent;
   color: var(--color-text-secondary);
-  border: 0;
+  border: 0 solid transparent;
   padding-inline: 14px;
   min-height: 32px;
   font-weight: 500;
@@ -679,6 +679,7 @@
 .work-stage-image { cursor: zoom-in; width: 100%; }
 .work-stage-canvas.is-zoomed .work-stage-image { cursor: zoom-out; }
 .work-slide-preview { width: 100%; }
+.work-video-preview { width: 100%; max-height: 58dvh; object-fit: contain; }
 .work-slide-preview .studio-original img { width: 100%; max-height: 58dvh; aspect-ratio: 16 / 9; object-fit: contain; }
 .work-slide-fallback {
   display: grid;
@@ -1120,7 +1121,6 @@
     padding-bottom: 12px;
     gap: 8px;
   }
-  .studio .works-page-head .studio-kicker { display: block; }
   .studio .works-page-heading { min-width: 0; }
   .studio .works-page-heading > p:last-child { display: none; }
   .studio .works-page-heading :is(h1, h2) { font-size: clamp(20px, 4vw, 28px); }

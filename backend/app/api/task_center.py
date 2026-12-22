@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from ..chat.studio_generate import current_task_id
 from ..db import connect
 from ..extensions.contracts import ExtensionContext
+from ..video_studio.service import register_video_status
 
 router = APIRouter(tags=["task-center"])
 
@@ -25,12 +26,13 @@ _TITLES = {
     "document.review": "文档审阅",
     "library.source_backfill": "资料正文提取",
     "image.generate": "图片生成",
+    "video.generate": "视频生成",
     "image.edit": "图片编辑",
 }
 
 
 class TaskSource(BaseModel):
-    kind: Literal["image", "chat"]
+    kind: Literal["image", "video", "chat"]
     id: str
 
 
@@ -108,8 +110,14 @@ WITH jobs AS (
     LEFT JOIN agent_execution_runs r ON r.run_id=o.id AND r.conversation_id=o.conversation_id
     WHERE NOT EXISTS (SELECT 1 FROM image_studio_tasks t WHERE t.id=o.id)
       AND (o.status!='done' OR EXISTS (SELECT 1 FROM chat_image_assets a WHERE a.operation_id=o.id))
+), videos AS (
+    SELECT t.id, 'video.generate' AS kind,
+           CASE video_status(t.id, t.status, t.upstream_job_id <> '')
+                WHEN 'done' THEN 'completed' WHEN 'uncertain' THEN 'outcome_unknown' ELSE t.status END AS status,
+           t.updated_at AS recorded_at, 'video' AS source_kind, t.id AS source_id, NULL AS revision
+    FROM video_studio_tasks t
 ), tasks AS (
-    SELECT * FROM jobs UNION ALL SELECT * FROM studio UNION ALL SELECT * FROM chat_images
+    SELECT * FROM jobs UNION ALL SELECT * FROM studio UNION ALL SELECT * FROM chat_images UNION ALL SELECT * FROM videos
 )
 SELECT id, kind, status, strftime('%Y-%m-%dT%H:%M:%fZ', recorded_at) AS updated_at,
        source_kind, source_id, revision
@@ -148,5 +156,6 @@ def task_center(
     # receipt as unknown without converting it, requeueing it or calling a model.
     live_studio_task = current_task_id()
     with connect() as conn:
+        register_video_status(conn)
         rows = conn.execute(_TASKS, {"live_studio_task": live_studio_task, "limit": limit + 1, "offset": offset}).fetchall()
     return TaskCenterResponse(items=[_task_item(row) for row in rows[:limit]], has_more=len(rows) > limit)

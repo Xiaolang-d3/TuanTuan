@@ -143,7 +143,7 @@ vi.mock("../features/home/HomePage", () => ({
   }
 }));
 vi.mock("../features/product/ProductPages", () => ({
-  VideoPage: () => <h1>视频</h1>,
+  VideoPage: ({ initialTaskId }: { initialTaskId?: string }) => <h1>视频 {initialTaskId}</h1>,
   WorksPage: () => <h1>我的作品</h1>
 }));
 
@@ -197,6 +197,24 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   localStorage.clear();
+});
+
+it("opens the selected video creation record without starting a chat", async () => {
+  const fallback = api.fetchJson.getMockImplementation()!;
+  api.fetchJson.mockImplementation(async (path, options) => {
+    if (path.startsWith("/creation-records?") && path.includes("kind=video")) return {
+      items: [{ kind: "video", id: "clip-1", title: "极光海岸", status: "running", updated_at: "2026-10-14", conversation_id: null }],
+      has_more: false,
+    };
+    return fallback(path, options);
+  });
+  renderApp();
+  fireEvent.click(await screen.findByRole("button", { name: "记录" }));
+  fireEvent.click(await screen.findByRole("button", { name: "视频" }));
+  fireEvent.click(await screen.findByRole("button", { name: /极光海岸/ }));
+  expect(await screen.findByRole("heading", { name: "视频 clip-1" })).toBeVisible();
+  expect(window.location.hash).toBe("#/video?task=clip-1");
+  expect(state.chatWorkspaceMounts).toBe(0);
 });
 
 describe("App performance gates", () => {
