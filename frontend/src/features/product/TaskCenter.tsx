@@ -10,7 +10,7 @@ const statuses = {
   failed: "失败", outcome_unknown: "结果待核实", cancelled: "已取消", interrupted: "已中断",
 };
 export type TaskCenterView = "tasks" | "notifications";
-export type TaskSource = { kind: "image" | "chat"; id: string };
+export type TaskSource = { kind: "image" | "video" | "chat"; id: string };
 type TaskItem = {
   kind: string; id: string; title: string; status: keyof typeof statuses; updated_at: string;
   source: TaskSource | null; notification_key: string;
@@ -111,7 +111,7 @@ export function TaskCenter({ view, focusKey, fetchJson, onClose, onChange, onOpe
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent className="task-center" backdropClassName="task-center-backdrop">
       <header className="task-center-header">
-        <div><DialogTitle>{title}</DialogTitle><DialogDescription>{focusTarget?.status === "awaiting_confirmation" ? "已定位到首页所选任务，点击“处理确认”可查看确认要求。" : focusTarget ? "已定位到首页所选任务。" : "查看后台任务和图片回执。打开来源不会重新提交任务。"}</DialogDescription></div>
+        <div><DialogTitle>{title}</DialogTitle><DialogDescription>{focusTarget?.status === "awaiting_confirmation" ? "已定位到首页所选任务，点击“处理确认”可查看确认要求。" : focusTarget ? "已定位到首页所选任务。" : "查看后台任务、图片和视频生成记录。打开来源不会重新提交任务。"}</DialogDescription></div>
         <DialogClose className="ui-button ui-button-secondary ui-button-sm">关闭</DialogClose>
       </header>
       {focusTarget && <p className="task-center-located" role="status">已定位：{focusTarget.title}</p>}

@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { createApiClient } from "../../api/client";
 import type { VideoOptions } from "../../types";
 import { UnifiedModelInspector } from "./UnifiedModelInspector";
+import { VideoParameterSettings } from "./VideoParameterSettings";
 
 vi.mock("./ModelProfileCapabilities", () => ({ ModelProfileCapabilities: ({ disabled }: { disabled: boolean }) => <button disabled={disabled}>能力检测</button> }));
 afterEach(cleanup);
@@ -13,6 +14,14 @@ const video = {
   modes: ["text_to_video", "image_to_video"], aspectRatios: ["16:9"], durations: [5], resolutions: ["720p"],
   supportsEndFrame: true, supportsAudio: false, supportsMotionLevel: false, sizeFormat: "pixels",
 } satisfies Omit<VideoOptions, "source">;
+
+it("shows source timing instead of an editable placeholder for video editing", () => {
+  render(<VideoParameterSettings options={{ ...video, source: "builtin", supportsReferenceVideo: true, fixedParameters: true }}
+    disabled={false} onSave={vi.fn()} onDirtyChange={vi.fn()} onSavingChange={vi.fn()} />);
+  expect(screen.getByText(/时长和画幅跟随源视频/)).toBeVisible();
+  expect(screen.queryByText(/5 秒/)).toBeNull();
+  expect(screen.queryByText("编辑视频参数")).toBeNull();
+});
 
 it("clears unsaved video changes when the model no longer supports video", () => {
   const onDirtyChange = vi.fn();

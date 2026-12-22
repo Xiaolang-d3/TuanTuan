@@ -10,7 +10,7 @@ import re
 import shutil
 import threading
 from pathlib import Path
-from sqlite3 import Row
+from sqlite3 import Connection, Row
 from time import monotonic
 from typing import Any, Literal
 
@@ -31,7 +31,7 @@ from ..models.video_providers import (
 from ..observability.model_context import model_call_scope
 from ..redaction import redact_secrets
 from ..workspace import resolve_db_path, resolve_document_dir
-from .media import decode_frame_data_url, extract_video_thumbnail, make_frame_preview_data_url, sniff_video_mime
+from .media import decode_frame_data_url, decode_reference_video, extract_video_thumbnail, make_frame_preview_data_url, sniff_video_mime
 
 log = logging.getLogger(__name__)
 
@@ -91,6 +91,7 @@ class VideoGenerateIn(BaseModel):
     confirm_data_boundary: bool | None = None
     first_frame: VideoFramePayload | None = None
     last_frame: VideoFramePayload | None = None
+    reference_video: str | None = None
 
     @field_validator("prompt")
     @classmethod
@@ -141,16 +142,20 @@ def _format_timestamp(value: str) -> str:
     return value.replace(" ", "T") + "Z" if "T" not in value else value
 
 
+def _display_status(status: str, has_upstream: bool, is_live: bool) -> str:
+    if status in {"queued", "running"} and not has_upstream and not is_live:
+        return "uncertain"
+    return status
+
+
 def _task_to_dict(row: Row | dict[str, Any], *, is_live: bool = True) -> dict[str, Any]:
     data = dict(row)
     first_frame = json.loads(data["first_frame_json"]) if data.get("first_frame_json") else None
     last_frame = json.loads(data["last_frame_json"]) if data.get("last_frame_json") else None
-    status = data["status"]
+    status = _display_status(data["status"], bool(data.get("upstream_job_id")), is_live)
     error = data.get("error") or ""
-    if status in {"queued", "running"} and not is_live and not data.get("upstream_job_id"):
-        status = "uncertain"
-        if not error:
-            error = _UNCERTAIN_MESSAGE
+    if status != data["status"] and not error:
+        error = _UNCERTAIN_MESSAGE
     item: dict[str, Any] = {
         "id": data["id"],
         "mode": data["mode"],
@@ -203,6 +208,16 @@ def _is_task_live(workspace: Path, task_id: str) -> bool:
     with _lock:
         task = _active.get((workspace, task_id))
         return bool(task and not task.done())
+
+
+def register_video_status(conn: Connection) -> None:
+    """为当前账户的只读索引注册视频状态函数，复用工作台的失联判定，不探测上游。"""
+    workspace = resolve_db_path()
+
+    def video_status(task_id: str, status: str, has_upstream: bool) -> str:
+        return _display_status(status, has_upstream, _is_task_live(workspace, task_id))
+
+    conn.create_function("video_status", 3, video_status)
 
 
 def _active_count_for_workspace(workspace: Path) -> int:
@@ -347,7 +362,8 @@ async def _poll_until_settled(
     transient_failures = 0
     while True:
         elapsed = initial_elapsed + max(0, int(monotonic() - started_monotonic))
-        if elapsed > MAX_POLL_SECONDS:
+        # 手动恢复查询后重新计时，累计耗时仅用于展示。
+        if elapsed - initial_elapsed > MAX_POLL_SECONDS:
             _mark_terminal_error(
                 task_id,
                 status="uncertain",
@@ -597,7 +613,9 @@ def _existing_task_or_conflict(conn, task_id: str, digest: str) -> Row | None:
 
 async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
     """Validate, persist receipt and dispatch one non-retriable async video generation task."""
-    if request.mode == "image_to_video" and request.first_frame is None:
+    if request.reference_video is not None and (request.mode != 'image_to_video' or request.first_frame or request.last_frame):
+        raise ValueError('请单独上传参考视频，不要同时提交首尾帧')
+    if request.mode == "image_to_video" and request.first_frame is None and request.reference_video is None:
         raise ValueError("图生视频请先选择首帧图片")
 
     first_decoded: tuple[bytes, str, int, int] | None = None
@@ -609,6 +627,9 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
 
     first_sha = hashlib.sha256(first_decoded[0]).hexdigest() if first_decoded else None
     last_sha = hashlib.sha256(last_decoded[0]).hexdigest() if last_decoded else None
+    clip = await asyncio.to_thread(decode_reference_video, request.reference_video) if request.reference_video is not None else None
+    if clip:
+        first_sha = 'video:' + hashlib.sha256(clip[0]).hexdigest()
     digest = _request_digest(request, first_sha, last_sha)
     task_id = request.request_id
     db_path = resolve_db_path()
@@ -621,6 +642,8 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
     connection = resolve_purpose_connection("video", profile_id=request.profile_id)
     # 已受理任务按原编号查询；仅新任务按当前模型配置校验，避免历史参数再次提交。
     options = connection['video_options']
+    if bool(clip) != bool(options.get('supportsReferenceVideo')):
+        raise ValueError('当前模型需要上传参考视频' if not clip else '当前模型不支持参考视频')
     for label, value, key in (
         ('分辨率', request.resolution, 'resolutions'), ('时长', request.duration_sec, 'durations'),
         ('画面比例', request.aspect_ratio, 'aspectRatios'), ('生成模式', request.mode, 'modes'),
@@ -637,10 +660,10 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
     if request.first_frame and request.mode != 'image_to_video':
         raise ValueError('请切换到图生视频后使用首帧')
     configured_base = str(connection.get("connection_configured_base_url") or "").strip()
-    if request.mode == "image_to_video" and request.first_frame is not None:
+    if request.first_frame or clip:
         if configured_base and not _is_local_endpoint(configured_base) and not request.confirm_data_boundary:
             raise VideoStudioConflict(
-                "发送首/尾帧参考图到外部模型服务前，请先确认数据边界提示",
+                "发送参考素材到外部模型服务前，请先确认数据边界提示",
                 code="video_data_boundary_confirmation_required",
             )
 
@@ -670,6 +693,7 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
         seed=request.seed.strip(),
         first_frame=VideoFrameInput(data=first_decoded[0], mime_type=first_decoded[1]) if first_decoded else None,
         last_frame=VideoFrameInput(data=last_decoded[0], mime_type=last_decoded[1]) if last_decoded else None,
+        reference_video=clip[0] if clip else None,
     )
 
     with _lock:
@@ -692,8 +716,8 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
                     request.mode,
                     request.prompt,
                     request.negative_prompt.strip(),
-                    request.duration_sec,
-                    request.aspect_ratio,
+                    clip[1] if clip else request.duration_sec,
+                    clip[2] if clip else request.aspect_ratio,
                     request.resolution,
                     int(request.with_audio),
                     request.motion_level,

@@ -7,7 +7,7 @@ import { CommandContext, type Command } from "./commandContext";
 import "./GlobalSearch.css";
 
 const labels = {
-  chat: "对话", image: "图片记录", presentation: "PPT",
+  chat: "对话", image: "图片记录", video: "视频记录", presentation: "PPT",
   project: "项目", image_work: "图片作品", final_work: "PPT 定稿", knowledge: "知识资料",
 };
 export type SearchHit = { kind: keyof typeof labels; id: string; title: string; updated_at: string; conversation_id: number | null; status: string | null };

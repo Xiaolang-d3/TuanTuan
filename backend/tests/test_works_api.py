@@ -21,7 +21,7 @@ from app.domain.agent import ModelImageOutput
 from app.extensions.contracts import ExtensionContext
 from app.jobs.repository import JobRepository
 from app.jobs.worker import JobWorkerManager
-from app.workspace import current_workspace_root, use_workspace
+from app.workspace import current_workspace_root, resolve_document_dir, use_workspace
 
 
 def _seed_image(operation_id: str, cid: int, *, prompt: str, source_asset_id: str | None = None, created_at: str):
@@ -103,6 +103,50 @@ def test_v52_upgrade_adds_work_item_states(tmp_path):
         assert "cover_key" in cols
 
 
+def test_video_works_include_imports_and_keep_one_entry_after_archive(clients):
+    owner, other, _ = clients
+    with use_workspace(1), db.connect() as conn:
+        root = resolve_document_dir()
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "movie.mp4").write_bytes(b"movie")
+        conn.executemany(
+            "INSERT INTO video_studio_tasks(id,request_hash,mode,prompt,status,profile_id,video_path) "
+            "VALUES (?, 'hash','text_to_video','日出',?,'test','movie.mp4')",
+            [("sun", "done"), ("failed", "failed")],
+        )
+    upload = owner.post(
+        "/library/sources/import", files={"files": ("clip.mp4", b"import", "video/mp4")}, data={"enabled": "false"},
+    )
+    source = upload.json()["results"][0]["source"]["id"]
+    project = owner.post("/projects", json={"name": "短片"}).json()
+    assert owner.post(f"/projects/{project['id']}/items", json={"kind": "video", "source_id": "sun"}).status_code == 201
+    videos = owner.get("/works?kind=video").json()
+    generated = next(item for item in videos["items"] if item["key"] == "video_task:sun")
+    assert generated["projects"] == [{"id": project["id"], "name": "短片"}]
+    assert videos["counts"]["video"] == videos["total"] == 2
+    assert other.get("/works?kind=video").json()["total"] == 0
+    assert {item["key"]: owner.get(item["download_path"]).content for item in videos["items"]} == {
+        "video_task:sun": b"movie", f"library_video:{source}": b"import",
+    }
+    assert owner.patch("/works/item/video_task:sun", json={"title": "朝阳", "starred": True}).status_code == 200
+    archived = owner.post("/video-studio/works/sun").json()["id"]
+    assert owner.get("/works?kind=video").json()["total"] == 2
+    with use_workspace(1), db.connect() as conn:
+        conn.execute("DELETE FROM video_studio_tasks WHERE id = 'sun'")
+    item, = owner.get("/works?kind=video&starred=true&q=朝阳").json()["items"]
+    assert item["download_path"] == f"/video-studio/works/{archived}/file"
+    assert owner.get(item["download_path"]).content == b"movie"
+    result = owner.post("/works/batch/download", json={"keys": [item["key"], f"library_video:{source}"]})
+    with zipfile.ZipFile(io.BytesIO(result.content)) as zipped:
+        assert {zipped.read(name) for name in zipped.namelist()} == {b"movie", b"import"}
+    assert owner.patch(f"/works/item/library_video:{source}", json={"trashed": True}).status_code == 200
+    assert owner.get("/works?kind=video").json()["total"] == 1
+    trashed, = owner.get("/works?kind=video&trashed=true").json()["items"]
+    assert trashed["key"] == f"library_video:{source}"
+    assert owner.patch(f"/works/item/library_video:{source}", json={"trashed": False}).status_code == 200
+    assert owner.get("/works?kind=video").json()["total"] == 2
+
+
 def test_works_lineage_slides_mutations_zip_and_isolation(clients):
     owner, other, anon = clients
     assert anon.get("/works").status_code == 401
@@ -124,7 +168,7 @@ def test_works_lineage_slides_mutations_zip_and_isolation(clients):
 
     # Image listing folds v1 + v2 into one item without duplicating archived a2.
     img_res = owner.get("/works", params={"kind": "image"}).json()
-    assert img_res["counts"] == {"image": 2, "presentation": 1, "trash": 0}
+    assert img_res["counts"] == {"image": 2, "presentation": 1, "video": 0, "trash": 0}
     assert [item["key"] for item in img_res["items"]] == [f"image_work:{archived_img['id']}", f"image_asset:{a3['id']}"]
     stacked = img_res["items"][0]
     assert [v["label"] for v in stacked["versions"]] == ["v1 原图", "v2 编辑"]

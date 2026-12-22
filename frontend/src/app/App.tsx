@@ -791,8 +791,9 @@ export function App({
 
   function openCreationRecord(record: Pick<CreationRecord, "kind" | "id" | "conversation_id">) {
     const intent = ++recordNavigation.current;
-    if (record.kind === "image") navigateRoute({ section: "images", taskId: record.id });
-    else if (record.conversation_id !== null) {
+    if (record.kind === "video") return navigateRoute({ section: "video", taskId: record.id });
+    if (record.kind === "image") return navigateRoute({ section: "images", taskId: record.id });
+    if (record.conversation_id !== null) {
       const conversationId = record.conversation_id;
       const origin = window.location.hash;
       const stillOpening = () => recordNavigation.current === intent && recordClient.current === fetchJson && window.location.hash === origin;
@@ -810,11 +811,9 @@ export function App({
 
   function openTaskSource(source: TaskSource) {
     setTaskCenter(null);
-    if (source.kind === "image") openCreationRecord({ kind: "image", id: source.id, conversation_id: null });
-    else {
-      const conversationId = Number(source.id);
-      if (Number.isSafeInteger(conversationId) && conversationId > 0) openCreationRecord({ kind: "chat", id: source.id, conversation_id: conversationId });
-    }
+    if (source.kind !== "chat") return openCreationRecord({ ...source, conversation_id: null });
+    const conversationId = Number(source.id);
+    if (Number.isSafeInteger(conversationId) && conversationId > 0) openCreationRecord({ ...source, conversation_id: conversationId });
   }
 
   function openTaskConfirmation(jobId: string) {
@@ -884,6 +883,7 @@ export function App({
         { label: "新建对话", run: () => void createNewConversation() },
         { label: "打开我的文件", run: () => navigateRoute({ section: "files" }) },
         { label: "打开我的作品", run: () => selectProductNav("works") },
+        { label: "打开视频创作", run: () => navigateRoute({ section: "video" }) },
         { label: "进入对话", run: () => selectProductNav("chat") },
         { label: "打开技能中心", run: () => selectProductNav("skills") },
         { label: "打开任务中心", run: () => openTasks?.() },
@@ -1047,10 +1047,11 @@ export function App({
           fetchJson={fetchJson}
           ready={databaseReady}
           active={appRoute.section === "video"}
+          initialTaskId={appRoute.taskId}
           accountKey={userEmail}
           onOpenChat={() => navigateRoute({ section: "chat", conversationId: currentConversationId ?? undefined })}
           onOpenLibrary={() => navigateRoute({ section: "files" })}
-          onOpenSettings={() => navigateRoute({ section: "settings", page: "model" })}
+          onOpenSettings={() => navigateRoute({ section: "settings", page: "model", purpose: "video" })}
           onOpenWorks={() => navigateRoute({ section: "works" })}
         /></Suspense> : null}
         {appRoute.section === "works" ? <Suspense fallback={<PageLoading label="正在加载作品…" layout="gallery" />}><WorksPage

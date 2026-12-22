@@ -7,6 +7,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from ..model_protocol import video_wire_protocol
+
 VideoResolution = Literal['480p', '720p', '768p', '1080p', '4k']
 SizeFormat = Literal['pixels', 'size', 'resolution', 'auto']
 
@@ -46,6 +48,27 @@ def resolve_video_options(model_name: str, parameters: dict, discovery: dict | N
     options = _VideoOptions().model_dump()
     source = 'default'
     host = urlsplit(base_url).hostname
+    # 官方模型的输入类型和尺寸编码不能被兼容网关的通用覆盖项改写。
+    wire = video_wire_protocol(model_name, 'auto', base_url)
+    if wire in {'runway', 'kling', 'luma'}:
+        options.update(source='builtin', fixedParameters=True)
+    if wire == 'runway':
+        options.update(resolutions=['720p'], aspectRatios=['16:9', '9:16'])
+        if name == 'klingo3_pro':
+            # 参考视频决定最终时长与画幅，界面默认值不发送至上游。
+            options.update(modes=['image_to_video'], supportsReferenceVideo=True, resolutions=['1080p'],
+                           aspectRatios=['16:9'], durations=[5], sizeFormat='auto')
+        if name == 'gen4_turbo':
+            options.update(modes=['image_to_video'], durations=[5, 10])
+        if name == 'gen4.5':
+            options.update(durations=list(range(2, 11)))
+        return options
+    if wire == 'kling':
+        return {**options, 'durations': [5, 10], 'supportsEndFrame': True, 'sizeFormat': 'resolution'}
+    if wire == 'luma':
+        # Ray 首帧须使用公开 URL，工作台不公开托管用户上传的素材。
+        return {**options, 'modes': ['text_to_video'], 'durations': [5, 9], 'resolutions': ['720p', '1080p', '4k'],
+                'sizeFormat': 'resolution'}
     if name == 'minimax-h3':
         # 已知该服务仅接受 768P，未声明传输格式时留给服务选择，避免发送不兼容的像素值。
         options.update(resolutions=['768p'], sizeFormat='auto', aspectRatios=['16:9'])

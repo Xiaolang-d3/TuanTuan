@@ -20,6 +20,34 @@ _ASPECT_THUMB_SIZES: dict[str, tuple[int, int]] = {
 }
 
 
+def decode_reference_video(data_url: str) -> tuple[bytes, int, str]:
+    """校验 MP4 参考素材，返回原始内容、向上取整的秒数和画幅分类，非法输入抛出 ValueError。"""
+    prefix = 'data:video/mp4;base64,'
+    limit = 32 * 1024 * 1024
+    if not data_url.startswith(prefix) or len(data_url) > len(prefix) + (limit + 2) // 3 * 4:
+        raise ValueError('参考视频仅支持不超过 32 MB 的 MP4')
+    try:
+        raw = base64.b64decode(data_url[len(prefix):], validate=True)
+    except ValueError as exc:
+        raise ValueError('参考视频编码损坏') from exc
+    if len(raw) > limit or raw[4:8] != b'ftyp':
+        raise ValueError('参考视频仅支持不超过 32 MB 的 MP4')
+    try:
+        # 固定容器格式并禁用外部协议，仅读取上传的内存数据。
+        with av.open(BytesIO(raw), format='mp4', options={'protocol_whitelist': ''}) as video:
+            if not video.streams.video or not video.duration or not 0 < video.duration <= 10 * av.time_base:
+                raise ValueError('请选择时长可识别且不超过 10 秒的参考视频')
+            track = video.streams.video[0]
+            if not (720 <= track.width <= 3840 and 720 <= track.height <= 3840 and track.width * track.height <= 4096 * 2160):
+                raise ValueError('参考视频宽高需在 720 至 3840 像素之间，总像素不能超过 4K')
+            if next(video.decode(video=0), None) is None:
+                raise ValueError('无法读取参考视频首帧')
+            ratio = '1:1' if track.width == track.height else '16:9' if track.width > track.height else '9:16'
+            return raw, (video.duration + av.time_base - 1) // av.time_base, ratio
+    except av.FFmpegError as exc:
+        raise ValueError('参考视频无法解析') from exc
+
+
 def decode_frame_data_url(data_url: str) -> tuple[bytes, str, int, int]:
     """Decode and validate an uploaded or captured image data URL via Pillow."""
     match = _DATA_URL_RE.match(data_url.strip())

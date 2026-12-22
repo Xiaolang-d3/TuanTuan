@@ -85,6 +85,7 @@ type WorkLightboxProps = {
   onToggleProject: (work: WorkItem, project: Project, linked: boolean) => Promise<void>;
   onReusePrompt?: (prompt: string) => void;
   onEditTask?: (taskId: string, editInitially: boolean) => void;
+  onOpenRecord?: (record: { kind: "video"; id: string; conversation_id: null }) => void;
   onOpenConversation?: (conversationId: number) => void;
   onStartChatWithWork?: (work: WorkItem, file?: File) => void;
   onNotify: (message: string) => void;
@@ -93,7 +94,7 @@ type WorkLightboxProps = {
 
 /**
  * 作品详情检视弹窗：支持多倍率缩放拖拽、版本谱系与封面设置、原图滑块对比、
- * PPT 多页全屏放映与 PDF 导出、原地重命名及带文件发起对话。
+ * 视频播放、PPT 多页全屏放映与 PDF 导出、原地重命名及带文件发起对话。
  */
 export function WorkLightbox({
   work,
@@ -115,6 +116,7 @@ export function WorkLightbox({
   onToggleProject,
   onReusePrompt,
   onEditTask,
+  onOpenRecord,
   onOpenConversation,
   onStartChatWithWork,
   onNotify,
@@ -221,10 +223,10 @@ export function WorkLightbox({
   const originVersion = work.kind === "image" && work.versions.length > 1 ? work.versions[0] : undefined;
   const activeSlide = work.kind === "presentation" ? work.slides[slideIdx] : undefined;
 
-  const primaryPath = work.kind === "image"
+  const primaryPath = work.kind !== "presentation"
     ? (activeVersion?.file_path ?? work.download_path ?? undefined)
     : activeSlide?.preview_path;
-  const primaryBlob = useStudioBlob(primaryPath, loadBlob, cacheScope);
+  const primaryBlob = useStudioBlob(primaryPath, loadBlob, work.kind === "video" ? undefined : cacheScope);
   const originBlob = useStudioBlob(compareMode && originVersion ? originVersion.file_path : undefined, loadBlob, cacheScope);
 
   const canCompare = work.kind === "image" && work.versions.length > 1 && versionIdx > 0;
@@ -285,7 +287,7 @@ export function WorkLightbox({
       if (renaming) return;
 
       const target = event.target as HTMLElement | null;
-      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) {
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target instanceof HTMLVideoElement) {
         return;
       }
 
@@ -408,8 +410,8 @@ export function WorkLightbox({
   }
 
   async function downloadCurrent() {
-    const outName = downloadFilename(work.title, work.filename, work.kind === "image" ? ".png" : ".pptx");
-    if (work.kind === "image" && primaryBlob.file) {
+    const outName = downloadFilename(work.title, work.filename, work.kind === "image" ? ".png" : work.kind === "video" ? ".mp4" : ".pptx");
+    if (work.kind !== "presentation" && primaryBlob.file) {
       downloadBlob(primaryBlob.file.blob, outName);
       return;
     }
@@ -656,6 +658,12 @@ export function WorkLightbox({
                     </div>
                   </div>
                 )
+              ) : work.kind === "video" ? (
+                primaryBlob.error ? (
+                  <div><p role="alert">{primaryBlob.error}</p><button type="button" onClick={primaryBlob.retry}>重新加载视频</button></div>
+                ) : primaryBlob.file ? (
+                  <video controls playsInline src={primaryBlob.file.url} aria-label={work.title} className="work-video-preview" />
+                ) : <p role="status">正在加载视频…</p>
               ) : work.slides.length > 0 ? (
                 <div className="work-slide-preview">
                   <StudioOriginal image={primaryBlob} name={`${work.title} 第 ${slideIdx + 1} 页`} />
@@ -803,8 +811,8 @@ export function WorkLightbox({
             )}
 
             <dl>
-              {displayModel && <><dt>图片模型</dt><dd>{displayModel}</dd></>}
-              {work.kind === "image" && work.requested_size && <><dt>请求画幅</dt><dd>{work.requested_size}</dd></>}
+              {displayModel && <><dt>{work.kind === "video" ? "视频模型" : "图片模型"}</dt><dd>{displayModel}</dd></>}
+              {work.kind !== "presentation" && work.requested_size && <><dt>请求画幅</dt><dd>{work.requested_size}</dd></>}
               {displayWidth && displayHeight ? <><dt>实际尺寸</dt><dd>{displayWidth} × {displayHeight} 像素</dd></> : null}
               {work.kind === "presentation" && work.slides.length > 0 && <><dt>幻灯片页数</dt><dd>{work.slides.length} 页</dd></>}
               {displaySize != null && <><dt>文件大小</dt><dd>{formatWorkBytes(displaySize)}</dd></>}
@@ -820,11 +828,11 @@ export function WorkLightbox({
                   <button
                     type="button"
                     className="studio-primary"
-                    disabled={work.kind === "image" ? !primaryBlob.file : busyAction === "download"}
+                    disabled={work.kind === "presentation" ? busyAction === "download" : !primaryBlob.file}
                     onClick={() => void downloadCurrent()}
                   >
                     <Download size={15} aria-hidden="true" />
-                    {busyAction === "download" ? "正在下载…" : work.kind === "image" ? "下载原图" : "下载 PPTX"}
+                    {busyAction === "download" ? "正在下载…" : work.kind === "image" ? "下载原图" : work.kind === "video" ? "下载视频" : "下载 PPTX"}
                   </button>
                 )}
                 {work.kind === "image" && (
@@ -868,7 +876,13 @@ export function WorkLightbox({
                     查看所属对话
                   </button>
                 )}
-                {onStartChatWithWork && (
+                {work.kind === "video" && work.task_id && onOpenRecord && (
+                  <button type="button" onClick={() => {
+                    onClose();
+                    onOpenRecord({ kind: "video", id: work.task_id!, conversation_id: null });
+                  }}>查看生成记录</button>
+                )}
+                {work.kind !== "video" && onStartChatWithWork && (
                   <button type="button" disabled={busyAction === "chat"} onClick={() => void startChatWithFile()}>
                     {busyAction === "chat" ? "准备中…" : work.kind === "presentation" ? "围绕 PPT 对话" : "带入新对话"}
                   </button>

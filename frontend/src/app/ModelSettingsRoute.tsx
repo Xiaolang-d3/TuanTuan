@@ -19,7 +19,7 @@ type Props = {
   fetchJson: ReturnType<typeof createApiClient>;
   userEmail: string;
   onStartChat: () => void;
-  purpose?: "image";
+  purpose?: "image" | "video";
   errorMessage: string;
 };
 

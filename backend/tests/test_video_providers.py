@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from app.model_protocol import is_video_generation_model, video_wire_protocol
+from app.models.selection import supported_purposes
 from app.models.video_options import resolve_video_options, validate_video_override
 from app.models.video_providers import (
     GeminiVeoProvider,
@@ -277,3 +278,126 @@ async def test_gemini_veo_lifecycle_frames_base64_and_uri():
 
         await provider.cancel_video(created.job_id)
     assert any(url.endswith(":cancel") for _, url in calls)
+
+
+_RUNWAY = 'https://api.dev.runwayml.com/v1'
+_KLING = 'https://api-singapore.klingai.com'
+_LUMA = 'https://api.lumalabs.ai/dream-machine/v1'
+_CDN = 'https://cdn.example.test/out.mp4'
+
+
+@pytest.mark.parametrize('base,model,protocol,modes', [
+    (_RUNWAY, 'gen4.5', 'runway', ['text_to_video', 'image_to_video']),
+    (_RUNWAY, 'gen4_turbo', 'runway', ['image_to_video']),
+    (_RUNWAY, 'klingO3_pro', 'runway', ['image_to_video']),
+    (_KLING, 'kling-v2-6', 'kling', ['text_to_video', 'image_to_video']),
+    (_LUMA, 'ray-2', 'luma', ['text_to_video']),
+    (_LUMA, 'ray-flash-2', 'luma', ['text_to_video']),
+])
+def test_native_video_options(base, model, protocol, modes):
+    assert video_wire_protocol(model, 'auto', base) == protocol
+    assert video_wire_protocol('unsupported', 'auto', base) is None
+    assert video_wire_protocol(model, 'auto', base + '/other') is None
+    assert video_wire_protocol(model, 'auto', 'https://relay.example.test/v1') == 'openai_videos'
+    assert supported_purposes({'model_name': model}, {'effective_base_url': base}) == ['video']
+    options = resolve_video_options(model, {}, None, base)
+    assert options['fixedParameters'] is True
+    assert options['modes'] == modes and options['source'] == 'builtin'
+    assert bool(options.get('supportsReferenceVideo')) == (model == 'klingO3_pro')
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('anyio_backend', ['asyncio'])
+@pytest.mark.parametrize('base,model,mode,route,poll', [
+    (_RUNWAY, 'klingO3_pro', 'image_to_video', 'video_to_video', 'tasks/task1'),
+    (_RUNWAY, 'gen4.5', 'text_to_video', 'text_to_video', 'tasks/task1'),
+    (_RUNWAY, 'gen4_turbo', 'image_to_video', 'image_to_video', 'tasks/task1'),
+    (_KLING, 'kling-v2-6', 'image_to_video', 'image-to-video/kling-2.6', 'tasks?task_ids=task1'),
+    (_KLING, 'kling-v2-6', 'text_to_video', 'text-to-video/kling-2.6', 'tasks?task_ids=task1'),
+    (_LUMA, 'ray-2', 'text_to_video', 'generations/video', 'generations/task1'),
+])
+async def test_native_video_lifecycle(base, model, mode, route, poll):
+    connection = {'model_name': model, 'model_base_url': base, 'api_key': 'test'}
+    video_edit = model == 'klingO3_pro'
+    frame = VideoFrameInput(b'first', 'image/png') if mode == 'image_to_video' and not video_edit else None
+    params = VideoGenerationParams(mode=mode, prompt='sea', first_frame=frame, resolution='1080p' if video_edit else '720p',
+                                   last_frame=frame if base == _KLING else None, reference_video=_FAKE_MP4 if video_edit else None)
+    complete = iter([False, True])
+    deletes = []
+
+    def handle(request):
+        url = str(request.url)
+        if url == _CDN:
+            assert 'authorization' not in request.headers
+            if request.method == 'POST':
+                assert b'signed' in request.content and (_FAKE_MP4 if video_edit else b'first') in request.content
+                return httpx.Response(204)
+            return httpx.Response(200, content=_FAKE_MP4)
+        assert request.headers['authorization'] == 'Bearer test'
+        if base == _RUNWAY:
+            assert request.headers['x-runway-version'] == '2024-11-06'
+        if url == f'{_RUNWAY}/uploads':
+            assert json.loads(request.content)['type'] == 'ephemeral'
+            return httpx.Response(200, json={'uploadUrl': _CDN, 'runwayUri': 'runway://file', 'fields': {'key': 'signed'}})
+        if request.method == 'POST':
+            assert url == f'{base}/{route}'
+            body = json.loads(request.content)
+            if video_edit:
+                assert body == {'model': model, 'promptText': 'sea', 'promptVideo': 'runway://file'}
+            if base == _RUNWAY and not video_edit:
+                assert body['ratio'] == '1280:720' and body['duration'] == 5
+                if frame:
+                    assert body['promptImage'] == 'runway://file'
+            if base == _KLING:
+                assert body['settings']['resolution'] == '720p'
+                if frame:
+                    assert body['contents'][1:] == [{'type': kind, 'url': 'Zmlyc3Q='} for kind in ('first_frame', 'last_frame')]
+                    assert 'aspect_ratio' not in body['settings']
+                if not frame:
+                    assert body['settings']['aspect_ratio'] == '16:9'
+                return httpx.Response(200, json={'code': 0, 'data': {'id': 'task1'}})
+            if base == _LUMA:
+                assert body['duration'] == '5s' and body['model'] == model
+            return httpx.Response(200, json={'id': 'task1'})
+        assert url == f'{base}/{poll}'
+        if request.method == 'DELETE':
+            deletes.append(url)
+            return httpx.Response(204)
+        done = next(complete)
+        if base == _RUNWAY:
+            return httpx.Response(200, json={'status': 'SUCCEEDED' if done else 'RUNNING', 'output': [_CDN]})
+        if base == _KLING:
+            return httpx.Response(200, json={'data': [{'id': 'task1', 'status': 'succeeded' if done else 'processing',
+                                                       'outputs': [{'type': 'video', 'url': _CDN}]}]})
+        return httpx.Response(200, json={'state': 'completed' if done else 'dreaming', 'assets': {'video': _CDN}})
+
+    async with build_video_provider(connection, transport=httpx.MockTransport(handle)) as provider:
+        created = await provider.create_video(params)
+        assert created.job_id == 'task1'
+        assert (await provider.poll_video(created.job_id)).status == 'running'
+        result = await provider.poll_video(created.job_id)
+        assert result.status == 'done' and result.download_url == _CDN
+        assert await provider.download_video(created.job_id, result.download_url) == (_FAKE_MP4, 'video/mp4')
+        await provider.cancel_video(created.job_id)
+        assert bool(deletes) == (base == _RUNWAY)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('anyio_backend', ['asyncio'])
+@pytest.mark.parametrize('status,frame,rejected', [(400, False, True), (503, False, False), (503, True, True),
+                                                  (200, False, False), (200, True, True)])
+async def test_native_video_submission_billing_boundary(status, frame, rejected):
+    paths = []
+
+    def handle(request):
+        paths.append(request.url.path)
+        return httpx.Response(status, json={'uploadUrl': 'http://127.0.0.1/private'})
+
+    connection = {'model_name': 'gen4.5', 'model_base_url': _RUNWAY, 'api_key': 'test'}
+    params = VideoGenerationParams(mode='image_to_video' if frame else 'text_to_video', prompt='sea',
+                                   first_frame=VideoFrameInput(b'pic', 'image/png') if frame else None)
+    async with build_video_provider(connection, transport=httpx.MockTransport(handle)) as provider:
+        with pytest.raises(VideoRequestError) as exc:
+            await provider.create_video(params)
+    assert exc.value.definitely_rejected is rejected
+    assert paths == ['/v1/uploads' if frame else '/v1/text_to_video']
