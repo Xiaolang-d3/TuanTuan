@@ -79,7 +79,8 @@ class Settings(BaseModel):
     minio_bucket_legacy_fallback: bool = True
     minio_secure: bool = False
     minio_public_endpoint: str | None = None
-    attachment_vision_enabled: bool = False
+    # 图片默认允许按用户明确选择随模型请求发送；显式环境变量仍可关闭。
+    attachment_vision_enabled: bool = True
     attachment_vision_url_ttl_seconds: int = Field(default=300, ge=60, le=3600)
     web_research_enabled: bool = False
     web_search_provider: Literal["auto", "tavily", "agent_search"] = "auto"
@@ -231,7 +232,7 @@ def get_settings() -> Settings:
         minio_bucket_legacy_fallback="MINIO_BUCKET" not in os.environ,
         minio_secure=os.getenv("MINIO_SECURE", "false").lower() == "true",
         minio_public_endpoint=os.getenv("MINIO_PUBLIC_ENDPOINT") or None,
-        attachment_vision_enabled=os.getenv("ATTACHMENT_VISION_ENABLED", "false").lower() == "true",
+        attachment_vision_enabled=os.getenv("ATTACHMENT_VISION_ENABLED", "true").lower() == "true",
         attachment_vision_url_ttl_seconds=os.getenv("ATTACHMENT_VISION_URL_TTL_SECONDS", "300"),
         web_research_enabled=os.getenv("WEB_RESEARCH_ENABLED", "false").lower() == "true",
         web_search_provider=os.getenv("WEB_SEARCH_PROVIDER", "auto").strip().lower(),

@@ -117,6 +117,15 @@ def selection_catalog(db_path=None, *, include_vision=False):
     for purpose, selected in platform_defaults.items():
         if not defaults.get(purpose) and selected in available:
             defaults[purpose] = selected
+    if include_vision and not defaults.get("vision"):
+        auto_vision = select_model_for_purpose(
+            {"connections": sources, "profiles": profiles, "purpose_defaults": defaults,
+             "default_profile_id": default, "effective_execution_profile_id": default,
+             "strict_capabilities": bool(payload.get("strict_capabilities", False))},
+            "vision", strict_capabilities=bool(payload.get("strict_capabilities", False)),
+        )
+        if auto_vision["eligible"]:
+            defaults["vision"] = auto_vision["profile_id"]
     return {"connections": sources, "profiles": profiles, "purpose_defaults": defaults, "default_profile_id": default,
             "effective_execution_profile_id": payload.get("roles", {}).get("execute") or default,
             "strict_capabilities": bool(payload.get("strict_capabilities", False))}

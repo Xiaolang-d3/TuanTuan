@@ -57,7 +57,7 @@ type QueuedPrompt = { text: string; web: boolean; options?: WebSearchOptions };
 
 type ChatComposerProps = Pick<ChatWorkspaceProps,
   "imageProposals" | "onSend" | "onAttachmentInvalid" | "revisions" | "libraryReferences" | "loadReference" | "otherConversations" | "onSelectConversation" | "contextOptions" | "onContextChange" | "onPreviewContext" | "onStartFromSummary" | "messages" | "sendError" | "latestAgent" | "onLoadMemory" | "additionalServiceModels" | "attachmentBusy" | "chatBusy" | "chatInputRef" | "currentConversationId"
-  | "currentModelName" | "defaultModelName" | "density" | "modelConfigured" | "modelProfiles" | "modelProfileUnavailable"
+  | "currentModelName" | "defaultModelName" | "density" | "modelConfigured" | "modelProfiles" | "modelProfileUnavailable" | "visionModelName" | "visionInputUnavailable"
   | "recentModels" | "modelSelectionBusy" | "modelSettings" | "modelUnavailable" | "onComposerDraftConsumed" | "onDiscoverServiceModels"
   | "onDraftFilesChange" | "onModelProfileChange" | "onOpenLibrary" | "onOpenModelSettings" | "onSelectSkill"
   | "onServiceModelChange" | "onWebSearchChange" | "selectedModelProfileId" | "selectedSkillId" | "serviceModels"
@@ -198,10 +198,12 @@ export function ChatComposer(props: ChatComposerProps) {
     selectedSkillId: quickMode ? null : props.selectedSkillId,
     imageOptions: props.imageProposals?.api.options,
   });
+  const hasImageAttachments = props.pendingAttachments.some(attachment => attachment.kind === "image");
+  const visionInputUnavailable = hasImageAttachments && props.visionInputUnavailable === true;
   const normalSendDisabled = threadDisabled
     || sendBlocked
     || Boolean(props.modelSelectionBusy)
-    || imageMode.blocked || (!imageMode.active && Boolean(props.modelProfileUnavailable))
+    || imageMode.blocked || visionInputUnavailable || (!imageMode.active && Boolean(props.modelProfileUnavailable))
     || !composerText.trim();
 
   const sendTitle = hasDraftFiles ? "请先上传或移除草稿附件"
@@ -210,6 +212,7 @@ export function ChatComposer(props: ChatComposerProps) {
     : uploads.some(job => job.error) ? "请先处理失败的附件"
     : props.attachmentBusy || uploading ? "资料处理完成后即可发送"
     : props.modelSelectionBusy ? "模型选择保存后即可发送"
+    : visionInputUnavailable ? "当前没有可用的视觉模型，请切换模型或移除图片"
     : !imageMode.active && props.modelProfileUnavailable ? "当前模型已停用，请切换模型"
     : quickMode ? (quickBusy ? "正在提交 PPT" : pptProblem || quickStatus?.reason || "生成 PPT")
     : composerText.trim() ? "发送消息" : "找不到发送的内容";
@@ -288,6 +291,12 @@ export function ChatComposer(props: ChatComposerProps) {
   const composerHeader = (
     <>
       {renderDraftAttachments("image")}
+      {hasImageAttachments && !visionInputUnavailable && props.visionModelName ? (
+        <p className="composer-input-hint">图片将自动发送给视觉模型：{props.visionModelName}</p>
+      ) : null}
+      {visionInputUnavailable ? (
+        <p className="composer-input-hint" role="alert">当前没有可用的视觉模型，请切换模型后再发送图片。</p>
+      ) : null}
       {pendingImages.length || uploads.some(job => job.preview) ? (
         <div className="composer-attachments composer-image-strip" role="group" aria-label="待发送图片">
           {pendingImages.map(attachment => (

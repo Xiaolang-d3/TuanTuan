@@ -278,6 +278,19 @@ def test_chatgpt_subscription_text_rebind_requires_an_interactive_turn(client, m
     assert {stage["profile_id"] for stage in interactive["stage_connections"].values()} == {chat["id"]}
 
 
+def test_image_input_auto_selects_first_verified_vision_model_without_saved_default(client, monkeypatch):
+    from app.agent import bootstrap
+
+    _, text = add_service(client, "text-service", "deepseek-v3-flash")
+    _, vision = add_service(client, "vision-service", "gpt-4.1")
+    monkeypatch.setattr(bootstrap, "_cached_components", lambda connection: (connection, {}))
+
+    binding = bootstrap.get_agent_runtime(user_content="看看这张图", has_image_input=True)
+
+    assert binding["profile_id"] == vision["id"]
+    assert binding["selection_reason"] == "vision_default"
+
+
 def test_image_input_binds_vision_default_only_for_new_vision_turns(client, monkeypatch):
     from app.agent import bootstrap
     from app.agent.model_binding import internal_model_selection
