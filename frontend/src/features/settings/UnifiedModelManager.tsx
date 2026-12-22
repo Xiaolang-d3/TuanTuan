@@ -26,7 +26,7 @@ export type UnifiedModelManagerProps = {
   additionalConnectionActions?: ReactNode;
   userEmail?: string;
   onStartChat?: () => void;
-  initialPurpose?: "image";
+  initialPurpose?: "image" | "video";
 };
 type Row = { connection: ModelConnection; name: string; profile?: ModelProfile; entry?: ModelCatalogEntry; types: ModelCategory[] };
 const defaultPurposes = {

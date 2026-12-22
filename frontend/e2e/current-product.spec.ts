@@ -364,7 +364,7 @@ test("workbench records open in a compact popover and open image results read-on
   await draft.fill("需要保留的草稿");
   await trigger.press("Enter");
   const filters = records.getByRole("group", { name: "创作类型" });
-  await expect(filters.getByRole("button")).toHaveText(["对话", "图片", "PPT"]);
+  await expect(filters.getByRole("button")).toHaveText(["对话", "图片", "视频", "PPT"]);
   await expect(filters.getByRole("button", { name: "对话", exact: true })).toHaveAttribute("aria-pressed", "true");
   const chat = records.getByRole("button", { name: /^资料研究 / });
   await expect(chat.locator("strong")).toHaveText("资料研究");
@@ -818,12 +818,13 @@ test("task notifications open the original receipt without resubmitting", async 
 test("mobile navigation keeps settings reachable through the account menu", async ({ page }, testInfo) => {
   await page.route("**/agent/settings", route => route.fulfill({ json: defaultAgentSettings }));
   await page.route(/\/works\?/, route => route.fulfill({ json: {
-    items: [{
+    items: new URL(route.request().url()).searchParams.get("kind") !== "presentation" ? [] : [{
       key: "final_work:mobile-work", kind: "presentation", origin: "archived", title: "活动方案.pptx",
       filename: "活动方案.pptx", created_at: conversation.updated_at, size_bytes: 18, summary: "",
       projects: [], versions: [], slides: [], download_path: "/works/final/mobile-work/file",
       project_ref: { kind: "final_work", source_id: "mobile-work" }
-    }], total: 1, has_more: false, counts: { image: 0, presentation: 1, trash: 0 }
+    }], total: Number(new URL(route.request().url()).searchParams.get("kind") === "presentation"),
+    has_more: false, counts: { image: 0, presentation: 1, video: 0, trash: 0 }
   } }));
   await page.addInitScript(() => localStorage.setItem("tuantuan-sidebar:e2e@local.test", "collapsed"));
   for (const width of [390, 320]) {
@@ -854,8 +855,15 @@ test("mobile navigation keeps settings reachable through the account menu", asyn
     await expect(page.locator(".works-page-host > .app-topbar")).toBeHidden();
     await expect(works.getByText("创作空间", { exact: true })).toBeHidden();
     await expect(works.getByRole("heading", { name: "我的作品", exact: true })).toBeInViewport({ ratio: 1 });
-    await expect(works.getByText(/生成的图片和演示文稿都在这里/)).toBeHidden();
-    await expect(works.getByRole("button", { name: "去图片创作", exact: true })).toBeVisible();
+    await expect(works.getByText(/生成的图片、演示文稿和视频都会汇集在这里/)).toBeHidden();
+    // 第二个视口会保留上次选中的演示文稿分类。
+    await works.getByRole("button", { name: "图片", exact: true }).click();
+    await expect(works.getByRole("heading", { name: "还没有图片" })).toBeVisible();
+    const videos = works.getByRole("button", { name: "视频", exact: true });
+    await videos.click();
+    await expect(videos).toHaveAttribute("aria-pressed", "true");
+    await expect(works.getByRole("heading", { name: "还没有视频" })).toBeInViewport();
+    await page.screenshot({ path: testInfo.outputPath(`mobile-video-${width}.png`), animations: "disabled" });
     const presentations = works.getByRole("button", { name: "演示文稿 1", exact: true });
     await presentations.click();
     await expect(presentations).toHaveAttribute("aria-pressed", "true");

@@ -215,7 +215,7 @@ def test_project_fields_and_lists_are_bounded(accounts):
     path = f"/projects/{project_id}"
     for payload in ({"name": None}, {"description": None}):
         expect(owner.patch(path, json=payload), 422)
-    for kind, source_id in [("video", "1"), ("document", "doc-1"), ("library", 321), ("library", ""),
+    for kind, source_id in [("audio", "1"), ("document", "doc-1"), ("library", 321), ("library", ""),
                             ("chat", "x" * 129), ("presentation", "a/b")]:
         link(owner, project_id, kind, source_id, 422)
     expect(owner.get(f"/projects/{'x' * 129}"), 422)

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { inferredOutputTypes, modelCategories } from "./model-categories";
 
 describe("model output categories", () => {
-  it.each(["MiniMax-H3", "minimax/h3", "MiniMax-Hailuo-2.3", "runway-gen4-turbo", "pika-2.2", "luma-ray-2", "vidu2.0", "pixverse-v5", "fal-ai/kling-video/v2/master/image-to-video"])("recognizes %s without guessing chat", name => {
+  it.each(["gen4.5", "gen4_turbo", "klingO3_pro", "ray-2", "ray-flash-2", "MiniMax-H3", "minimax/h3", "MiniMax-Hailuo-2.3", "runway-gen4-turbo", "pika-2.2", "luma-ray-2", "vidu2.0", "pixverse-v5", "fal-ai/kling-video/v2/master/image-to-video"])("recognizes %s without guessing chat", name => {
     expect(inferredOutputTypes(name)).toEqual(["video"]);
     expect(inferredOutputTypes(name, "auto", { video_generation: "unsupported" })).toEqual([]);
   });

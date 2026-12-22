@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, History, Image, MessageCircle, Presentation, Search, X } from "lucide-react";
+import { ArrowRight, History, Image, MessageCircle, Presentation, Search, Video, X } from "lucide-react";
 import { ActionButton } from "../../components/ui/ActionButton";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { creationKinds, readCreationRecords, type CreationKind, type CreationRecord, type FetchCreationJson } from "./creationRecordsApi";
 import { createImageStudioApi, type ImageStudioApi } from "./imageStudioApi";
+import { createVideoStudioApi } from "./videoStudioApi";
 import { StudioThumb } from "./StudioMedia";
 import "./CreationRecords.css";
 
-const icons = { chat: MessageCircle, image: Image, presentation: Presentation };
+const icons = { chat: MessageCircle, image: Image, video: Video, presentation: Presentation };
 const statuses: Record<string, string> = {
   active: "进行中", archived: "已归档", queued: "排队中", running: "进行中", done: "已完成",
   succeeded: "已完成", completed: "已完成", failed: "失败", uncertain: "结果待确认",
@@ -27,12 +28,15 @@ export function CreationRecordsPopover({ apiBase, accessToken, fetchJson, onOpen
   defaultOpen: boolean;
 }) {
   const [open, setOpen] = useState(defaultOpen);
-  const thumbnail = useMemo(() => createImageStudioApi(apiBase, accessToken, fetchJson).thumbnail, [apiBase, accessToken, fetchJson]);
+  const thumbnail = useMemo(() => ({
+    image: createImageStudioApi(apiBase, accessToken, fetchJson).thumbnail,
+    video: createVideoStudioApi(apiBase, accessToken, fetchJson).thumbnail,
+  }), [apiBase, accessToken, fetchJson]);
   return <Popover.Root open={open} onOpenChange={setOpen}>
     <Popover.Trigger render={<ActionButton variant="ghost" size="sm" icon={<History size={16} aria-hidden="true" />} />}>
       记录
     </Popover.Trigger>
-    <PopoverContent className="creation-records-popover" align="end" sideOffset={6}>
+    <PopoverContent className="creation-records-popover" positionMethod="fixed" align="end" sideOffset={6}>
       <header className="creation-records-heading">
         <Popover.Title>创作记录</Popover.Title>
         <Popover.Close render={<ActionButton variant="ghost" size="sm" aria-label="关闭创作记录" icon={<X size={16} aria-hidden="true" />} />} />
@@ -42,7 +46,7 @@ export function CreationRecordsPopover({ apiBase, accessToken, fetchJson, onOpen
   </Popover.Root>;
 }
 
-function CreationRecords({ fetchJson, thumbnail, onOpen }: Props & { thumbnail: ImageStudioApi["thumbnail"] }) {
+function CreationRecords({ fetchJson, thumbnail, onOpen }: Props & { thumbnail: Record<"image" | "video", ImageStudioApi["thumbnail"]> }) {
   const [kind, setKind] = useState<CreationKind>("chat");
   const [query, setQuery] = useState("");
   const [offset, setOffset] = useState(0);
@@ -108,8 +112,8 @@ function CreationRecords({ fetchJson, thumbnail, onOpen }: Props & { thumbnail: 
       const status = record.status ? statuses[record.status] : null;
       return <li key={`${record.kind}:${record.id}`}>
         <button type="button" className="creation-records-row" onClick={() => onOpen(record)}>
-          {record.kind === "image" ? <span className="creation-records-media" aria-hidden="true">
-            {record.thumbnail_asset_id ? <StudioThumb id={record.thumbnail_asset_id} load={thumbnail} showPlaceholderText={false} /> : <Icon size={20} />}
+          {record.kind === "image" || record.kind === "video" ? <span className="creation-records-media" aria-hidden="true">
+            {record.thumbnail_asset_id ? <StudioThumb id={record.thumbnail_asset_id} load={thumbnail[record.kind]} showPlaceholderText={false} /> : <Icon size={20} />}
           </span> : <Icon size={17} aria-hidden="true" />}
           <span className="creation-records-copy"><strong title={record.title}>{record.title}</strong>
             {(record.kind !== "chat" || !Number.isNaN(date.getTime())) && <span>

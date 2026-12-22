@@ -93,6 +93,7 @@ export type VideoGenerateRequest = {
   seed?: string;
   parent_task_id?: string;
   confirm_data_boundary?: boolean;
+  reference_video?: string;
   first_frame?: { label: string; data_url: string; width: number; height: number };
   last_frame?: { label: string; data_url: string; width: number; height: number };
 };
@@ -234,7 +235,7 @@ export function inferVideoModelOption(profile: ModelProfile, connection?: ModelC
     id: profile.id,
     name: profile.model_name,
     serviceName: connection?.name || "模型连接",
-    summary: tags.filter(Boolean).join(" · "),
+    summary: options.supportsReferenceVideo ? "视频编辑" : tags.filter(Boolean).join(" · "),
     requiresBoundaryConfirmation: !local && Boolean(baseUrl),
     usdPerSec720p: local ? 0 : null,
     usdPerSec1080p: local ? 0 : null,

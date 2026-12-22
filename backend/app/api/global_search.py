@@ -14,6 +14,7 @@ from ..branding import DATABASE_NAME
 from ..chat.studio_generate import current_task_id
 from ..privacy import scan_and_redact
 from ..redaction import redact_secrets
+from ..video_studio.service import register_video_status
 from ..workspace import snapshot_workspace
 
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -35,7 +36,7 @@ class _SearchRoute(APIRoute):
 
 router = APIRouter(tags=["global search"], route_class=_SearchRoute)
 SearchKind = Literal[
-    "chat", "image", "presentation", "project", "image_work", "final_work", "knowledge"
+    "chat", "image", "video", "presentation", "project", "image_work", "final_work", "knowledge"
 ]
 
 
@@ -122,6 +123,14 @@ _SOURCES = {
         ))
           AND keyword_match(t.prompt, :needle)
     """,
+    "video": f"""
+        SELECT 'video', t.id, COALESCE(NULLIF(ws.custom_title, ''), '视频创作'), strftime('{_UTC}', t.updated_at),
+               NULL, video_status(t.id, t.status, t.upstream_job_id <> '')
+        FROM video_studio_tasks t
+        LEFT JOIN work_item_states ws ON ws.work_key = 'video_task:' || t.id
+        WHERE ws.trashed_at IS NULL AND ws.purged_at IS NULL
+          AND (keyword_match(t.prompt, :needle) OR keyword_match(ws.custom_title, :needle))
+    """,
     "presentation": f"""
         SELECT 'presentation', j.id, COALESCE(NULLIF(ws.custom_title, ''), '演示文稿'), strftime('{_UTC}', j.updated_at), {_PPT_CONVERSATION}, j.status
         FROM background_jobs j
@@ -163,7 +172,7 @@ _SOURCES = {
     """,
 }
 _FALLBACK_TITLES = {
-    "chat": "对话", "image": "图片创作", "presentation": "演示文稿",
+    "chat": "对话", "image": "图片创作", "video": "视频创作", "presentation": "演示文稿",
     "project": "项目", "image_work": "图片作品", "final_work": "定稿作品", "knowledge": "资料",
 }
 
@@ -193,6 +202,8 @@ def _search_workspace(root: Path, needle: str, kind: SearchKind | None, limit: i
     database_uri = (root.absolute() / DATABASE_NAME).as_uri() + "?mode=ro"
     with closing(sqlite3.connect(database_uri, uri=True, timeout=10)) as conn:
         conn.row_factory = sqlite3.Row
+        if "video" in sources:
+            register_video_status(conn)
         conn.create_function("keyword_match", 2, _matches, deterministic=True)
         conn.create_function("chat_title", 2, _chat_title, deterministic=True)
         rows = conn.execute(query, args).fetchall()

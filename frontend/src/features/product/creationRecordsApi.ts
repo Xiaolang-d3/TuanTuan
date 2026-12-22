@@ -1,4 +1,4 @@
-export type CreationKind = "chat" | "image" | "presentation";
+export type CreationKind = "chat" | "image" | "video" | "presentation";
 export type CreationRecord = {
   kind: CreationKind;
   id: string;
@@ -12,7 +12,7 @@ export type FetchCreationJson = <T>(path: string, init?: RequestInit) => Promise
 export type CreationPage = { items: CreationRecord[]; has_more: boolean };
 
 export const creationKinds: Record<CreationKind, string> = {
-  chat: "对话", image: "图片", presentation: "PPT",
+  chat: "对话", image: "图片", video: "视频", presentation: "PPT",
 };
 
 export function readCreationRecords(fetchJson: FetchCreationJson, options: {

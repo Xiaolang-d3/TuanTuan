@@ -18,15 +18,17 @@ from .chat.image_assets import asset_file
 from .chat.studio_library import work_file
 from .db import connect
 from .extensions.contracts import ExtensionContext
+from .library.sources import get_source_file
+from .video_studio.service import video_file
 
-WorkKind = Literal["image", "presentation"]
+WorkKind = Literal["image", "presentation", "video"]
 SortOrder = Literal["newest", "oldest"]
 
 MAX_BATCH_KEYS = 100
 MAX_ZIP_KEYS = 50
 MAX_ZIP_BYTES = 256 * 1024 * 1024
 MAX_PDF_PAGES = 100
-WORK_KEY_RE = re.compile(r"^(?:image_work|image_asset|final_work|presentation):[A-Za-z0-9_-]{1,128}$")
+WORK_KEY_RE = re.compile(r"^(?:image_work|image_asset|final_work|presentation|video_task|library_video):[A-Za-z0-9_-]{1,128}$")
 _PPT_KINDS = ("ppt.generate", "ppt.quick_generate")
 
 
@@ -74,7 +76,8 @@ def _load_project_links(conn: sqlite3.Connection) -> dict[tuple[str, str], list[
     rows = conn.execute(
         "SELECT link.kind, link.source_id, p.id AS project_id, p.name AS project_name "
         "FROM project_items link JOIN projects p ON p.id = link.project_id "
-        "WHERE link.kind IN ('image', 'image_work', 'presentation', 'final_work') "
+        "WHERE link.kind IN ('image', 'image_work', 'presentation', 'final_work', 'library') "
+        "OR (link.kind = 'document' AND link.source_id GLOB 'video_task:*') "
         "ORDER BY p.updated_at DESC, p.id DESC"
     ).fetchall()
     grouped: dict[tuple[str, str], list[dict]] = {}
@@ -439,14 +442,71 @@ def _build_presentation_items(
     return items
 
 
+def _build_video_items(
+    conn: sqlite3.Connection, states: dict[str, sqlite3.Row], links: dict[tuple[str, str], list[dict]],
+) -> list[dict]:
+    # 归档是独立文件。优先展示可用的归档，沿用原任务键以保留收藏、改名和回收站状态。
+    rows = conn.execute("""
+        WITH files AS (
+            SELECT s.id AS source_id, s.title, s.original_filename, s.created_at,
+                   json_extract(s.metadata_json, '$.size_bytes') AS size_bytes,
+                   w.task_id, w.id AS archive_id, w.metadata_json
+            FROM library_sources s LEFT JOIN video_studio_works w ON w.source_id = s.id
+            WHERE s.mime_type LIKE 'video/%' AND s.stored_path != ''
+              AND coalesce(json_extract(s.metadata_json, '$.organization.trashed_at'), '') = ''
+        )
+        SELECT f.source_id, f.title, f.original_filename, f.created_at, f.size_bytes, f.task_id,
+               f.archive_id, t.id AS live_task, t.prompt, t.thumbnail_path,
+               json_extract(f.metadata_json, '$.model_name') AS model_name,
+               json_extract(f.metadata_json, '$.aspect_ratio') AS aspect_ratio
+        FROM files f LEFT JOIN video_studio_tasks t ON t.id = f.task_id
+        UNION ALL
+        SELECT NULL, substr(t.prompt, 1, 48), t.video_path, t.created_at, t.video_size_bytes,
+               t.id, NULL, t.id, t.prompt, t.thumbnail_path, t.model_name, t.aspect_ratio
+        FROM video_studio_tasks t
+        WHERE t.status = 'done' AND t.video_path != ''
+          AND NOT EXISTS (SELECT 1 FROM files f WHERE f.task_id = t.id)
+    """)
+    items = []
+    for row in rows:
+        task_id, source_id = row["task_id"], row["source_id"]
+        key = f"video_task:{task_id}" if task_id else f"library_video:{source_id}"
+        if key in states and states[key]["purged_at"]:
+            continue
+        title, starred, _, trashed = _pick_state(states, [key])
+        filename = Path(row["original_filename"]).name
+        ref = ("video", task_id) if row["live_task"] else ("library", str(source_id))
+        download = f"/library/sources/{source_id}/file" if source_id else f"/video-studio/tasks/{task_id}/file"
+        if row["archive_id"]:
+            download = f"/video-studio/works/{row['archive_id']}/file"
+        items.append({
+            "key": key, "cover_key": None, "kind": "video",
+            "origin": "archived" if row["archive_id"] else "generated" if task_id else "library",
+            "title": title or row["title"] or filename, "filename": filename,
+            "summary": row["prompt"] or "", "model_name": row["model_name"] or "",
+            "requested_size": row["aspect_ratio"] or "", "width": None, "height": None,
+            "size_bytes": row["size_bytes"], "created_at": _iso_utc(row["created_at"]),
+            "conversation_id": None, "task_id": row["live_task"],
+            "thumbnail_path": f"/video-studio/tasks/{task_id}/thumbnail" if row["thumbnail_path"] else None,
+            "download_path": download, "starred": starred, "trashed_at": trashed,
+            "project_ref": {"kind": ref[0], "source_id": ref[1]}, "projects": links.get(("document", key) if row["live_task"] else ref, []),
+            "versions": [], "slides": [], "_member_keys": [key], "_video_source_id": source_id,
+        })
+    return items
+
+
 def _load_all_items(conn: sqlite3.Connection) -> list[dict]:
     states = _load_states(conn)
     links = _load_project_links(conn)
-    return _build_image_items(conn, states, links) + _build_presentation_items(conn, states, links)
+    return (
+        _build_image_items(conn, states, links)
+        + _build_presentation_items(conn, states, links)
+        + _build_video_items(conn, states, links)
+    )
 
 
 def _public_item(item: dict) -> dict:
-    return {k: v for k, v in item.items() if k != "_member_keys"}
+    return {k: v for k, v in item.items() if not k.startswith("_")}
 
 
 def _matches_query(item: dict, needle: str) -> bool:
@@ -488,6 +548,7 @@ def list_works(
     counts = {
         "image": sum(1 for item in pool if item["kind"] == "image"),
         "presentation": sum(1 for item in pool if item["kind"] == "presentation"),
+        "video": sum(1 for item in pool if item["kind"] == "video"),
         "trash": trash_count,
     }
     filtered = [item for item in pool if item["kind"] == kind]
@@ -764,6 +825,10 @@ def _unique_arcname(name: str, used: set[str]) -> str:
 def _resolve_download_payload(item: dict, context: ExtensionContext, artifacts: ArtifactService) -> tuple[str, bytes] | None:
     key = item.get("cover_key") or item["key"]
     kind_prefix, raw_id = key.split(":", 1)
+    if item["kind"] == "video":
+        source_id = item["_video_source_id"]
+        path, filename, _ = get_source_file(source_id) if source_id else video_file(raw_id)
+        return filename, path.read_bytes()
     if kind_prefix == "image_work":
         path, filename, _ = work_file(raw_id)
         return filename, path.read_bytes()

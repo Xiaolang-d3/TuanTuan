@@ -1,7 +1,8 @@
-"""Async video generation providers (OpenAI Videos / Gemini Veo) with strict SSRF and billing boundaries."""
+"""Async video generation providers with strict SSRF and billing boundaries."""
 from __future__ import annotations
 
 import base64
+import re
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Any, Literal
@@ -11,7 +12,7 @@ import httpx
 
 from .video_options import SizeFormat, VideoResolution
 from ..model_connection import normalize_api_root
-from ..model_network import hosted_models, model_address_error, model_http_client, validate_public_model_url
+from ..model_network import PublicModelTransport, hosted_models, model_address_error, model_http_client, validate_public_model_url
 from ..model_protocol import VideoWireProtocol, video_wire_protocol
 from ..observability.model_monitor import record_model_service_event
 from ..redaction import redact_secrets, remember_secret
@@ -52,6 +53,8 @@ class VideoFrameInput:
 
 @dataclass(frozen=True)
 class VideoGenerationParams:
+    """视频生成参数。参考视频编辑使用原始 MP4 字节，不与图片首尾帧混用。"""
+
     mode: Literal["text_to_video", "image_to_video"]
     prompt: str
     negative_prompt: str = ""
@@ -64,6 +67,7 @@ class VideoGenerationParams:
     seed: str = ""
     first_frame: VideoFrameInput | None = None
     last_frame: VideoFrameInput | None = None
+    reference_video: bytes | None = None
 
 
 @dataclass(frozen=True)
@@ -581,17 +585,153 @@ def _extract_veo_video(body: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+class _NativeVideoProvider(_BaseVideoProvider):
+    """Runway、可灵和 Luma 的异步 JSON 任务，共用轮询和下载边界。"""
+
+    def __init__(self, protocol: VideoWireProtocol, model: str, api_key: str, base_url: str,
+                 transport: httpx.AsyncBaseTransport | None) -> None:
+        if not api_key:
+            raise VideoRequestError('credential_missing', '启用视频生成前请先配置 API Key', definitely_rejected=True)
+        self.protocol = protocol
+        headers = {'Authorization': f'Bearer {api_key}'}
+        if protocol == 'runway':
+            headers['X-Runway-Version'] = '2024-11-06'
+        root = {'runway': '/v1', 'kling': '', 'luma': '/dream-machine/v1'}[protocol]
+        super().__init__(api_key=api_key, model=model, base_url=f'https://{urlsplit(base_url).hostname}{root}',
+                         headers=headers, transport=transport)
+
+    async def _upload(self, name: str, data: bytes, mime: str) -> str:
+        # 临时素材上传发生在创建计费任务之前。预签名表单不能携带模型服务的凭据。
+        try:
+            response = await self._client.post(f'{self._base_url}/uploads', json={'filename': name, 'type': 'ephemeral'})
+            upload = response.raise_for_status().json()
+            validate_public_model_url(upload['uploadUrl'])
+            async with httpx.AsyncClient(transport=self._transport or PublicModelTransport(), timeout=120) as client:
+                saved = await client.post(upload['uploadUrl'], data=upload['fields'], files={'file': (name, data, mime)})
+                saved.raise_for_status()
+            return upload['runwayUri']
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            raise VideoRequestError('upload_failed', 'Runway 临时素材上传失败，尚未提交生成', definitely_rejected=True) from exc
+
+    async def _submit(self, params: VideoGenerationParams) -> httpx.Response:
+        prompt = f'{params.prompt}\nAvoid: {params.negative_prompt}' if params.negative_prompt else params.prompt
+        if self.protocol == 'runway':
+            payload = {'model': self._model, 'promptText': prompt}
+            if self._model == 'klingO3_pro':
+                if not params.reference_video:
+                    raise VideoRequestError('missing_reference', '请上传参考视频', definitely_rejected=True)
+                payload['promptVideo'] = await self._upload('reference.mp4', params.reference_video, 'video/mp4')
+                return await self._client.post(f'{self._base_url}/video_to_video', json=payload)
+            payload.update(duration=params.duration_sec, ratio='1280:720' if params.aspect_ratio == '16:9' else '720:1280')
+            if params.first_frame:
+                image = params.first_frame
+                payload['promptImage'] = await self._upload('first' + _EXT_BY_MIME[image.mime_type], image.data, image.mime_type)
+            return await self._client.post(f'{self._base_url}/{params.mode}', json=payload)
+        if self.protocol == 'kling':
+            settings = {'duration': params.duration_sec, 'resolution': params.resolution}
+            payload = {'settings': settings}
+            if params.first_frame:
+                # 图生视频画幅由首帧决定，只有文生接口接受 aspect_ratio。
+                payload['contents'] = [{'type': 'prompt', 'text': prompt}] + [
+                    {'type': kind, 'url': base64.b64encode(frame.data).decode('ascii')}
+                    for kind, frame in [('first_frame', params.first_frame), ('last_frame', params.last_frame)] if frame
+                ]
+                return await self._client.post(f'{self._base_url}/image-to-video/kling-2.6', json=payload)
+            settings['aspect_ratio'] = params.aspect_ratio
+            payload['prompt'] = prompt
+            return await self._client.post(f'{self._base_url}/text-to-video/kling-2.6', json=payload)
+        return await self._client.post(f'{self._base_url}/generations/video', json={
+            'model': self._model, 'prompt': prompt, 'duration': f'{params.duration_sec}s',
+            'aspect_ratio': params.aspect_ratio, 'resolution': params.resolution,
+        })
+
+    async def create_video(self, params: VideoGenerationParams) -> UpstreamVideoCreate:
+        """提交生成参数并返回任务号。响应未确认时标记为不确定，不自动重发。"""
+        started = perf_counter()
+        try:
+            response = await self._submit(params)
+            body = response.raise_for_status().json()
+            if self.protocol == 'kling':
+                if body['code'] != 0:
+                    raise VideoRequestError('provider_rejected', '可灵拒绝生成请求，请检查参数与额度', definitely_rejected=True)
+                body = body['data']
+            task = body['id']
+            if not isinstance(task, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,256}', task):
+                raise ValueError('无效任务编号')
+            self._record('video_create', started)
+            return UpstreamVideoCreate(task, 'queued')
+        except VideoRequestError as exc:
+            self._record('video_create', started, status='error', error_code=exc.code)
+            raise
+        except httpx.HTTPStatusError as exc:
+            error = _map_http_status_error(exc, self._secret, route_hint='视频生成接口')
+            self._record('video_create', started, status='error', error_code=error.code)
+            raise error from exc
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            self._record('video_create', started, status='error', error_code='service_unavailable')
+            raise VideoRequestError('service_unavailable', '视频提交状态未确认，请核对任务', definitely_rejected=False) from exc
+
+    async def poll_video(self, job_id: str) -> UpstreamVideoStatus:
+        """查询任务状态及下载地址，查询异常保留原任务号供稍后恢复。"""
+        task = quote(job_id, safe='')
+        path = {'runway': f'tasks/{task}', 'kling': f'tasks?task_ids={task}', 'luma': f'generations/{task}'}
+        try:
+            response = await self._client.get(f'{self._base_url}/{path[self.protocol]}')
+            body = response.raise_for_status().json()
+            if self.protocol == 'kling':
+                body = next(item for item in body['data'] if item['id'] == job_id)
+            status = str(body['state' if self.protocol == 'luma' else 'status']).lower()
+            if status in {'failed', 'expired'}:
+                return UpstreamVideoStatus('failed', error='上游视频生成失败，请检查提示词和参考素材')
+            if status in {'cancelled', 'canceled'}:
+                return UpstreamVideoStatus('cancelled')
+            if status in {'submitted', 'pending', 'queued', 'throttled'}:
+                return UpstreamVideoStatus('queued')
+            if status in {'running', 'processing', 'dreaming'}:
+                progress = body.get('progress')
+                return UpstreamVideoStatus('running', _clamp_progress(progress * 100 if isinstance(progress, float) else progress, 25))
+            if status not in {'succeeded', 'completed'}:
+                raise ValueError('未知任务状态')
+            if self.protocol == 'runway':
+                return UpstreamVideoStatus('done', 100, download_url=body['output'][0])
+            if self.protocol == 'kling':
+                video = next(item for item in body['outputs'] if item['type'] == 'video')
+                return UpstreamVideoStatus('done', 100, download_url=video['url'])
+            return UpstreamVideoStatus('done', 100, download_url=body['assets']['video'])
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, StopIteration) as exc:
+            raise VideoRequestError('poll_unavailable', '暂时无法查询视频任务状态', definitely_rejected=False) from exc
+
+    async def download_video(self, job_id: str, download_url: str | None = None) -> tuple[bytes, str]:
+        """按任务返回的预签名地址下载内容和 MIME 类型，禁止转发 API Key。"""
+        if not download_url:
+            raise VideoRequestError('video_download_failed', '服务商未返回下载地址', definitely_rejected=False)
+        return await _download_video_url(download_url, api_headers={}, same_origin_root=self._base_url,
+                                         transport=self._transport or PublicModelTransport())
+
+    async def cancel_video(self, job_id: str) -> None:
+        """仅 Runway 支持此任务取消请求，其余服务仅在本地停止轮询。"""
+        if self.protocol != 'runway':
+            return
+        try:
+            await self._client.delete(f"{self._base_url}/tasks/{quote(job_id, safe='')}")
+        except httpx.HTTPError:
+            return
+
+
 def build_video_provider(
     connection: dict[str, Any],
     *,
     transport: httpx.AsyncBaseTransport | None = None,
-) -> OpenAIVideosProvider | GeminiVeoProvider:
+) -> OpenAIVideosProvider | GeminiVeoProvider | _NativeVideoProvider:
     """Instantiate the matching async video provider for a resolved model connection."""
     protocol = video_wire_protocol(
         connection["model_name"],
         connection.get("model_protocol", "auto"),
         connection.get("model_base_url", ""),
     )
+    if protocol in {'runway', 'kling', 'luma'}:
+        return _NativeVideoProvider(protocol, connection['model_name'], connection.get('api_key', ''),
+                                    connection['model_base_url'], transport)
     if protocol == "gemini_veo":
         return GeminiVeoProvider(
             api_key=connection.get("api_key", ""),

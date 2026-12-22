@@ -193,6 +193,74 @@ afterEach(() => {
 });
 
 describe("VideoWorkspace", () => {
+  it("opens a linked task outside the first history page and handles a missing link", async () => {
+    const api = makeFakeApi();
+    const props = { api, enabled: true, onOpenSettings: vi.fn() };
+    const view = render(<VideoWorkspace {...props} initialTaskId="old" />);
+    expect(await screen.findByRole("dialog", { name: "视频详情" })).toBeInTheDocument();
+    expect(api.task).toHaveBeenCalledWith("old", expect.any(AbortSignal));
+    vi.mocked(api.task).mockRejectedValueOnce(new Error("任务不存在"));
+    view.rerender(<VideoWorkspace {...props} initialTaskId="missing" />);
+    expect(await screen.findByText(/无法打开视频任务/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("validates Runway MP4 metadata and confirms the reference video before sending", async () => {
+    const model: VideoModelOption = {
+      ...makeModels()[0], name: "video-editor", serviceName: "Runway", supportsReferenceVideo: true,
+      modes: ["image_to_video"], durations: [5], aspectRatios: ["16:9"], resolutions: ["1080p"],
+      supportsAudio: false, supportsEndFrame: false,
+    };
+    const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([model]) });
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    const input = await screen.findByLabelText("上传参考视频");
+    expect(screen.queryByLabelText("视频画幅")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("调整视频参数")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("视频画面描述"), { target: { value: "把天空改成星空" } });
+    const submit = screen.getByRole("button", { name: "生成视频" });
+    const select = (file: File) => fireEvent.change(input, { target: { files: [file] } });
+    select(new File(["png"], "still.png", { type: "image/png" }));
+    expect(await screen.findByText("参考视频仅支持 MP4 格式。")).toBeInTheDocument();
+    const clip = new File(["mp4"], "clip.mp4", { type: "video/mp4" });
+    select(Object.defineProperty(new File([], "large.mp4", { type: "video/mp4" }), "size", { value: 32 * 1024 * 1024 + 1 }));
+    expect(await screen.findByText("参考视频不能超过 32 MiB。")).toBeInTheDocument();
+    const duration = vi.spyOn(HTMLMediaElement.prototype, "duration", "get").mockReturnValue(10.1);
+    const width = vi.spyOn(HTMLVideoElement.prototype, "videoWidth", "get").mockReturnValue(719);
+    vi.spyOn(HTMLVideoElement.prototype, "videoHeight", "get").mockReturnValue(3840);
+    vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(function (this: HTMLMediaElement) {
+      this.dispatchEvent(new Event("loadedmetadata"));
+    });
+    select(clip);
+    expect(await screen.findByText("参考视频时长须在 10 秒以内。")).toBeInTheDocument();
+    duration.mockReturnValue(10);
+    select(clip);
+    expect(await screen.findByText("参考视频宽高须各为 720–3840 像素。")).toBeInTheDocument();
+    width.mockReturnValue(720);
+    select(clip);
+    const confirm = await screen.findByRole("checkbox", { name: /参考视频发送到「Runway」/ });
+    expect(submit).toBeDisabled();
+    fireEvent.click(confirm);
+    fireEvent.click(submit);
+    expect(api.generate).toHaveBeenCalledWith(expect.objectContaining({
+      reference_video: "data:video/mp4;base64,bXA0", mode: "image_to_video", confirm_data_boundary: true,
+    }));
+    expect(vi.mocked(api.generate).mock.calls[0][0]).not.toHaveProperty("first_frame");
+    expect(sessionStorage.getItem("tuantuan:video-studio:draft:default")).not.toContain("data:video");
+    await screen.findByText(`已提交「${model.name}」视频任务。`);
+  });
+
+  it("uses first-frame aspect ratio for direct Kling image generation", async () => {
+    const model = { ...makeModels()[0], name: "kling-v2-6", fixedParameters: true };
+    const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([model]) });
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    await screen.findByLabelText("视频模型");
+    fireEvent.click(screen.getByRole("tab", { name: "图生视频" }));
+    expect(screen.queryByLabelText("视频画幅")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("调整视频参数"));
+    await screen.findByLabelText("移动端视频时长");
+    expect(screen.queryByLabelText("移动端视频画幅")).not.toBeInTheDocument();
+  });
+
   it("shows model onboarding when no video models are configured", async () => {
     const api = makeFakeApi({
       listModels: vi.fn().mockResolvedValue([]),

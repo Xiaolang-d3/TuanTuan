@@ -36,7 +36,7 @@ export type WorkItem = {
   key: string;
   cover_key?: string | null;
   kind: WorkKind;
-  origin: "archived" | "generated" | "record";
+  origin: "archived" | "generated" | "record" | "library";
   title: string;
   filename: string;
   summary: string;

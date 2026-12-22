@@ -56,6 +56,12 @@ export function VideoParameterSettings({ options, disabled, onSave, onDirtyChang
       onSavingChange(false);
     }
   }
+  if (options.fixedParameters) return <section className="model-output-settings video-parameters" aria-label="视频参数">
+    <h4>视频参数 · 服务限定</h4>
+    <p>{options.supportsReferenceVideo ? "参考视频 · 时长和画幅跟随源视频" :
+      `${options.modes.map(mode => modes[mode]).join("、")} · ${options.aspectRatios.join("、")} · ${options.durations.join("、")} 秒`} · {options.resolutions.join("、").toUpperCase()}</p>
+    <p>可用参数由服务商限定，请在视频工作台选择。</p>
+  </section>;
   return <section className="model-output-settings video-parameters" aria-label="视频参数">
     <h4>视频参数 · {sources[source]}</h4>
     {options.sizeFormat === "auto" && !draft && <p>请求不指定分辨率，实际输出由服务决定。若服务要求指定尺寸，请按接口文档编辑传参方式。</p>}

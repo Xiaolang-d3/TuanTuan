@@ -93,6 +93,41 @@ function makePresentationWork(overrides: Partial<WorkItem> = {}): WorkItem {
 }
 
 describe("WorksPage upgraded interactions", () => {
+  it("plays and downloads generated videos and distinguishes imported files", async () => {
+    vi.stubGlobal("URL", Object.assign(class extends URL {}, {
+      createObjectURL: vi.fn().mockReturnValue("blob:movie"), revokeObjectURL: vi.fn(),
+    }));
+    const movie = new Blob(["movie"], { type: "video/mp4" });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, blob: async () => movie }));
+    const generated = makeImageWork({
+      key: "video_task:sun", kind: "video", title: "日出", filename: "video.mp4", task_id: "sun",
+      download_path: "/video-studio/tasks/sun/file", thumbnail_path: null, conversation_id: null, versions: [],
+    });
+    const imported = { ...generated, key: "library_video:2", title: "剪辑", origin: "library", task_id: null, download_path: "/library/sources/2/file" } satisfies WorkItem;
+    const request = vi.fn(async (endpoint: string) => {
+      const items = endpoint.includes("kind=video") ? [generated, imported] : [];
+      return { items, total: items.length, has_more: false, counts: { image: 0, presentation: 0, video: 2, trash: 0 } };
+    });
+    const onOpenRecord = vi.fn();
+    render(<WorksPage apiBase="/api" accessToken="tok" ready fetchJson={request as ReturnType<typeof createApiClient>} onOpenImages={vi.fn()} onOpenRecord={onOpenRecord} />);
+    fireEvent.click(screen.getByRole("button", { name: /视频/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "打开 日出" }));
+    const player = await screen.findByLabelText("日出", { selector: "video" });
+    expect(player).toHaveAttribute("src", "blob:movie");
+    expect(player).toHaveAttribute("controls");
+    fireEvent.keyDown(player, { key: "ArrowRight" });
+    fireEvent.click(screen.getByRole("button", { name: "下载视频" }));
+    expect(downloadBlob).toHaveBeenCalledWith(movie, "日出.mp4");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "查看生成记录" }));
+    expect(onOpenRecord).toHaveBeenCalledWith({ kind: "video", id: "sun", conversation_id: null });
+    expect(screen.getByText("我的文件导入")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "打开 剪辑" }));
+    expect(await screen.findByLabelText("剪辑", { selector: "video" })).toBeVisible();
+    expect(fetch).toHaveBeenLastCalledWith("/api/library/sources/2/file", expect.anything());
+    expect(screen.queryByRole("button", { name: "查看生成记录" })).not.toBeInTheDocument();
+  });
+
   it("supports dual categories, timeline grouping, version filmstrip + compare slider, and PPT slide flipping", async () => {
     vi.stubGlobal("URL", Object.assign(class extends URL {}, {
       createObjectURL: vi.fn().mockReturnValue("blob:preview"),
@@ -147,6 +182,7 @@ describe("WorksPage upgraded interactions", () => {
         return { items: [ppt], total: 1, has_more: false, counts: { image: 1, presentation: 1, trash: 0 } } satisfies WorksListResponse;
       }
       if (endpoint.startsWith("/works?")) {
+        if (endpoint.includes("kind=video")) return { items: [], total: 0, has_more: false, counts: { image: 1, presentation: 1, video: 0, trash: 0 } };
         return { items: [stackedImage], total: 1, has_more: false, counts: { image: 1, presentation: 1, trash: 0 } } satisfies WorksListResponse;
       }
       return { items: [] };
@@ -170,7 +206,7 @@ describe("WorksPage upgraded interactions", () => {
     expect(filterGroup.getAllByRole("button")).toHaveLength(3);
     fireEvent.click(filterGroup.getByRole("button", { name: /视频/ }));
     expect(await screen.findByRole("heading", { name: "还没有视频" })).toBeVisible();
-    expect(screen.getByText("视频生成接入后，作品会自动出现在这里。")).toBeVisible();
+    expect(screen.getByText("生成成功或导入到我的文件的视频会显示在这里。")).toBeVisible();
     fireEvent.click(filterGroup.getByRole("button", { name: /图片/ }));
     expect(await screen.findByText("2 版本")).toBeVisible();
     expect(screen.getByRole("region", { name: "今天" })).toBeVisible();

@@ -130,7 +130,7 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result ?? ""));
-    reader.onerror = () => reject(new Error("无法读取图片内容"));
+    reader.onerror = () => reject(new Error("无法读取文件内容"));
     reader.readAsDataURL(blob);
   });
 }
@@ -378,6 +378,7 @@ export type VideoWorkspaceProps = {
   api: VideoStudioApi;
   enabled: boolean;
   accountKey?: string | number;
+  initialTaskId?: string;
   onOpenSettings: () => void;
   onOpenWorks?: () => void;
   onOpenChat?: () => void;
@@ -388,7 +389,7 @@ export type VideoWorkspaceProps = {
  * 视频创作工作台：连接真实模型能力、作品/资料库素材与视频任务接口。
  * @param props 视频 API 客户端、就绪状态与页面导航回调。
  */
-export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpenWorks }: VideoWorkspaceProps) {
+export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpenSettings, onOpenWorks }: VideoWorkspaceProps) {
   const feedback = useContext(Feedback);
   const promptInputRef = useRef<HTMLTextAreaElement>(null);
   const storageKey = `tuantuan:video-studio:draft:${accountKey ?? "default"}`;
@@ -429,6 +430,9 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
   const [lastFrame, setLastFrame] = useState<VideoFrameRef | undefined>(() => initialDraft.lastFrame);
   const [parentTaskId, setParentTaskId] = useState<string | undefined>(undefined);
   const [boundaryConfirmed, setBoundaryConfirmed] = useState(false);
+  const videoInputRef = useRef<HTMLInputElement>(null);
+  const [referenceVideo, setReferenceVideo] = useState<{ name: string; url: string }>();
+  const videoSelection = useRef(0);
 
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState("");
@@ -448,6 +452,16 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
     if (models.length === 0) return null;
     return models.find(item => item.id === modelId) ?? models[0];
   }, [modelId, models]);
+
+  const videoEditing = Boolean(selectedModel?.supportsReferenceVideo);
+  const followsFirstFrame = mode === "image_to_video" && selectedModel?.fixedParameters && selectedModel.name.toLowerCase() === "kling-v2-6";
+
+  // 参考视频仅保留在当前模型的内存中，切换时作废尚在读取的文件。
+  useEffect(() => {
+    setReferenceVideo(undefined);
+    setBoundaryConfirmed(false);
+    return () => { videoSelection.current += 1; };
+  }, [selectedModel?.id]);
 
   // 持久化当前草稿与参数到 sessionStorage。
   useEffect(() => {
@@ -552,6 +566,25 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
       controller.abort();
     };
   }, [api, enabled, modeFilter, query, refreshTick, statusFilter]);
+
+  useEffect(() => {
+    setFocusedTaskId(enabled && initialTaskId ? initialTaskId : null);
+  }, [enabled, initialTaskId]);
+
+  // 历史首页只包含最近 24 条，深链可单独读取旧任务并沿用列表的轮询和操作。
+  const missingLinkedTask = initialTaskId && focusedTaskId === initialTaskId && !tasks.some(task => task.id === initialTaskId);
+  useEffect(() => {
+    if (!enabled || historyLoading || !initialTaskId || !missingLinkedTask) return;
+    const controller = new AbortController();
+    void api.task(initialTaskId, controller.signal).then(task => {
+      if (!controller.signal.aborted) setTasks(prev => [task, ...prev]);
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      setFocusedTaskId(null);
+      setNotice(`无法打开视频任务：${videoFailureMessage(error)}`);
+    });
+    return () => controller.abort();
+  }, [api, enabled, historyLoading, initialTaskId, missingLinkedTask]);
 
   const syncToastForTask = useCallback((task: VideoTask) => {
     if (!feedback || !watchedIdsRef.current.has(task.id)) return;
@@ -708,6 +741,8 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
     setStylePreset("none");
     setNegativePrompt(task.negativePrompt ?? "");
     setSeed(task.seed ?? "");
+    videoSelection.current += 1;
+    setReferenceVideo(undefined);
     setFirstFrame(task.firstFrame);
     setLastFrame(!targetModel || targetModel.supportsEndFrame ? task.lastFrame : undefined);
     setParentTaskId(undefined);
@@ -718,9 +753,9 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
   }
 
   function extendFromTail(task: VideoTask, frameUrl: string) {
-    const targetModel = selectedModel?.modes.includes("image_to_video")
+    const targetModel = !videoEditing && selectedModel?.modes.includes("image_to_video")
       ? selectedModel
-      : models.find(item => item.modes.includes("image_to_video"));
+      : models.find(item => !item.supportsReferenceVideo && item.modes.includes("image_to_video"));
     if (!targetModel) {
       setFocusedTaskId(null);
       setNotice("请先配置支持图生视频的模型再续拍。");
@@ -766,7 +801,7 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
     setEnhanceMode(nextMode);
     if (promptBeforeEnhance === null) setPromptBeforeEnhance(prompt);
     setPrompt(enhanceVideoPrompt(prompt, mode, {
-      frameLabel: firstFrame?.label,
+      frameLabel: videoEditing ? undefined : firstFrame?.label,
       style: stylePreset,
       enhanceMode: nextMode,
       withAudio: Boolean(selectedModel?.supportsAudio && withAudio),
@@ -803,14 +838,48 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
     setNotice(`已添加「${file.name || sourceLabel}」为首帧并切换至图生视频。`);
   }
 
+  async function selectReferenceVideo(file?: File) {
+    const selection = ++videoSelection.current;
+    setBoundaryConfirmed(false);
+    setReferenceVideo(undefined);
+    setNotice("");
+    if (!file) return;
+    if (file.type !== "video/mp4") return setNotice("参考视频仅支持 MP4 格式。");
+    if (file.size > 32 * 1024 * 1024) return setNotice("参考视频不能超过 32 MiB。");
+    setNotice("正在读取参考视频…");
+    try {
+      const url = await blobToDataUrl(file);
+      if (selection !== videoSelection.current) return;
+      const video = document.createElement("video");
+      video.preload = "metadata";
+      video.onerror = () => {
+        if (selection === videoSelection.current) setNotice("无法读取参考视频，请选择有效的 MP4 文件。");
+      };
+      video.onloadedmetadata = () => {
+        if (selection !== videoSelection.current) return;
+        if (!(video.duration > 0 && video.duration <= 10)) return setNotice("参考视频时长须在 10 秒以内。");
+        if ([video.videoWidth, video.videoHeight].some(size => size < 720 || size > 3840)) {
+          return setNotice("参考视频宽高须各为 720–3840 像素。");
+        }
+        setReferenceVideo({ name: file.name, url });
+        setNotice("");
+      };
+      video.src = url;
+    } catch (error) {
+      if (selection === videoSelection.current) setNotice(videoFailureMessage(error));
+    }
+  }
+
   function handleDrop(event: DragEvent<HTMLFormElement>) {
     event.preventDefault();
     setIsDragging(false);
+    if (videoEditing) return void selectReferenceVideo(event.dataTransfer.files[0]);
     const file = Array.from(event.dataTransfer.files).find(item => item.type.startsWith("image/"));
     if (file) void adoptImageFileAsFirstFrame(file, "拖入图片");
   }
 
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    if (videoEditing) return;
     const item = Array.from(event.clipboardData?.items ?? []).find(entry => entry.type.startsWith("image/"));
     const file = item?.getAsFile();
     if (!file) return;
@@ -820,8 +889,9 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
 
   const hasConfiguredModels = models.length > 0;
   const executionReady = hasConfiguredModels && serviceReady && preview?.eligible && preview.profile_id === selectedModel?.id;
-  const needsBoundaryCheck = mode === "image_to_video" && !!firstFrame && Boolean(selectedModel?.requiresBoundaryConfirmation);
-  const missingFirstFrame = mode === "image_to_video" && !firstFrame;
+  const reference = videoEditing ? referenceVideo : firstFrame;
+  const needsBoundaryCheck = mode === "image_to_video" && !!reference && Boolean(selectedModel?.requiresBoundaryConfirmation);
+  const missingReference = mode === "image_to_video" && !reference;
   const atConcurrencyLimit = activeTasks.length >= MAX_ACTIVE_TASKS;
 
   const canSubmit = enabled
@@ -830,7 +900,7 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
     && !submitting
     && !atConcurrencyLimit
     && !!prompt.trim()
-    && !missingFirstFrame
+    && !missingReference
     && (!needsBoundaryCheck || boundaryConfirmed);
 
   async function submitGeneration(event: FormEvent) {
@@ -849,22 +919,24 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
         request_id: requestId,
         mode,
         prompt: cleanPrompt,
-        negative_prompt: negativePrompt.trim() || undefined,
         profile_id: selectedModel.id,
         aspect_ratio: aspectRatio,
         duration_sec: durationSec,
         resolution,
         with_audio: selectedModel.supportsAudio && withAudio,
-        motion_level: selectedModel.supportsMotionLevel ? motionLevel : undefined,
-        seed: seed.trim() || undefined,
-        parent_task_id: mode === "image_to_video" ? parentTaskId : undefined,
         confirm_data_boundary: needsBoundaryCheck ? boundaryConfirmed : undefined,
-        first_frame: mode === "image_to_video" && firstFrame
-          ? { label: firstFrame.label, data_url: firstFrame.url, width: firstFrame.width, height: firstFrame.height }
-          : undefined,
-        last_frame: mode === "image_to_video" && selectedModel.supportsEndFrame && lastFrame
-          ? { label: lastFrame.label, data_url: lastFrame.url, width: lastFrame.width, height: lastFrame.height }
-          : undefined,
+        ...(videoEditing ? { reference_video: referenceVideo?.url } : {
+          negative_prompt: negativePrompt.trim() || undefined,
+          motion_level: selectedModel.supportsMotionLevel ? motionLevel : undefined,
+          seed: seed.trim() || undefined,
+          parent_task_id: mode === "image_to_video" ? parentTaskId : undefined,
+          first_frame: mode === "image_to_video" && firstFrame
+            ? { label: firstFrame.label, data_url: firstFrame.url, width: firstFrame.width, height: firstFrame.height }
+            : undefined,
+          last_frame: mode === "image_to_video" && selectedModel.supportsEndFrame && lastFrame
+            ? { label: lastFrame.label, data_url: lastFrame.url, width: lastFrame.width, height: lastFrame.height }
+            : undefined,
+        }),
       });
       setTasks(prev => [created, ...prev]);
       setPrompt("");
@@ -884,7 +956,7 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
     () => (focusedTaskId ? tasks.find(item => item.id === focusedTaskId) ?? null : null),
     [focusedTaskId, tasks],
   );
-  const suggestedAspect = mode === "image_to_video" && firstFrame
+  const suggestedAspect = !videoEditing && !followsFirstFrame && mode === "image_to_video" && firstFrame
     ? aspectRatioFromDimensions(firstFrame.width, firstFrame.height)
     : null;
   const availableRatios = selectedModel?.aspectRatios ?? (["16:9", "9:16", "1:1"] as VideoAspectRatio[]);
@@ -1324,13 +1396,13 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
                       className="video-mode-tab"
                       disabled={!!selectedModel && !selectedModel.modes.includes(item)}
                     >
-                      {VIDEO_MODE_TEXT[item]}
+                      {videoEditing && item === "image_to_video" ? "视频编辑" : VIDEO_MODE_TEXT[item]}
                     </TabsTrigger>
                   ))}
                 </TabsList>
               </Tabs>
 
-              {parentTaskId && (
+              {!videoEditing && parentTaskId && (
                 <span className="video-parent-pill">
                   <Link2 size={12} aria-hidden="true" />续拍衔接上一镜头
                   <button
@@ -1365,7 +1437,7 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
                 </label>
                 <span className="video-model-summary">
                   {selectedModel.summary}
-                  {(selectedModel.source === "default" || selectedModel.source === "inferred" || selectedModel.sizeFormat === "auto") && " · 参数未经验证，请核对模型配置"}
+                  {!videoEditing && (selectedModel.source === "default" || selectedModel.source === "inferred" || selectedModel.sizeFormat === "auto") && " · 参数未经验证，请核对模型配置"}
                 </span>
               </div>
             ) : (
@@ -1376,7 +1448,18 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
           </div>
 
           <div className="video-composer-body">
-            {mode === "image_to_video" && (
+            {videoEditing ? (
+              <div className="video-frame-slots">
+                <input type="file" ref={videoInputRef} tabIndex={-1} className="video-hidden-input" accept="video/mp4" aria-label="上传参考视频"
+                  disabled={!enabled} onChange={event => {
+                    void selectReferenceVideo(event.currentTarget.files?.[0]);
+                    event.currentTarget.value = "";
+                  }} />
+                <button type="button" className="video-frame-trigger" disabled={!enabled} onClick={() => videoInputRef.current?.click()}>
+                  <Upload size={16} aria-hidden="true" />{referenceVideo ? "更换视频" : "参考视频"}
+                </button>
+              </div>
+            ) : mode === "image_to_video" && (
               <div className="video-frame-slots" aria-label="参考帧">
                 <FrameSlotPopover
                   api={api}
@@ -1441,7 +1524,7 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
                   if (promptBeforeEnhance !== null) setPromptBeforeEnhance(null);
                 }}
                 placeholder={
-                  mode === "image_to_video"
+                  videoEditing ? "描述希望对参考视频做的修改…" : mode === "image_to_video"
                     ? "描述图片如何动起来，也可以直接粘贴截图…"
                     : "描述画面主体、动作与镜头运动（也可直接粘贴截图切换图生视频）…"
                 }
@@ -1564,6 +1647,12 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
             </div>
           </div>
 
+          {videoEditing && (
+            <div className="video-composer-hint" role="status">
+              <span>{referenceVideo ? `${referenceVideo.name} · ` : "MP4 · 最多 32 MiB、10 秒，宽高各 720–3840 像素。"}画幅和时长跟随源视频。</span>
+              {referenceVideo && <button type="button" className="video-inline-btn" onClick={() => void selectReferenceVideo()}>移除参考视频</button>}
+            </div>
+          )}
           {showAspectSuggestion && suggestedAspect && (
             <div className="video-composer-hint" role="status">
               <span>
@@ -1587,13 +1676,13 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
                 checked={boundaryConfirmed}
                 onChange={event => setBoundaryConfirmed(event.target.checked)}
               />
-              我同意将参考图发送到「{selectedModel.serviceName}」用于此次视频生成。
+              我同意将{videoEditing ? "参考视频" : "参考图"}发送到「{selectedModel.serviceName}」用于此次视频生成。
             </label>
           )}
 
           <div className="studio-controls">
-            <div className="studio-parameters video-desktop-params">
-              <div className="video-param-pills" role="group" aria-label="视频画幅">
+            {!videoEditing && <div className="studio-parameters video-desktop-params">
+              {followsFirstFrame ? <span className="studio-muted">画幅跟随首帧</span> : <div className="video-param-pills" role="group" aria-label="视频画幅">
                 {availableRatios.map(ratio => (
                   <button
                     key={ratio}
@@ -1605,7 +1694,7 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
                     {ratio}
                   </button>
                 ))}
-              </div>
+              </div>}
 
               <div className="video-param-pills" role="group" aria-label="视频时长">
                 {availableDurations.map(sec => (
@@ -1698,9 +1787,9 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
                   </label>
                 </PopoverContent>
               </Popover.Root>
-            </div>
+            </div>}
 
-            <button
+            {!videoEditing && <button
               type="button"
               className="video-mobile-param-trigger"
               aria-label="调整视频参数"
@@ -1709,19 +1798,19 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
               onClick={() => setMobileSheetOpen(true)}
             >
               <span>
-                {selectedModel?.name ?? "未选模型"} · {aspectRatio} · {durationSec}s · {resolution}
+                {selectedModel?.name ?? "未选模型"} · {followsFirstFrame ? "画幅跟随首帧" : aspectRatio} · {durationSec}s · {resolution}
                 {selectedModel?.supportsAudio ? (withAudio ? " · 有声" : " · 静音") : ""}
               </span>
               <SlidersHorizontal size={13} aria-hidden="true" />
-            </button>
+            </button>}
 
             <div className="video-submit-group">
-              <span
+              {!videoEditing && <span
                 className={`video-estimate${costInfo.isHighCost ? " is-high-cost" : ""}`}
                 title={costInfo.isHighCost ? "当前为高规格长时长配置，预计费用较高" : undefined}
               >
                 {resolution} · {estLabel} · {costInfo.text}
-              </span>
+              </span>}
               <button
                 className="studio-primary"
                 type="submit"
@@ -1731,10 +1820,10 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
                     ? serviceStatusMessage || "视频生成尚未就绪"
                     : atConcurrencyLimit
                       ? `最多同时进行 ${MAX_ACTIVE_TASKS} 个视频任务`
-                      : missingFirstFrame
-                        ? "图生视频请先选择首帧图片"
+                      : missingReference
+                        ? videoEditing ? "请先选择参考视频" : "图生视频请先选择首帧图片"
                         : needsBoundaryCheck && !boundaryConfirmed
-                          ? "请先确认外部模型参考图发送提示"
+                          ? "请先确认向外部模型发送参考素材"
                           : undefined
                 }
               >
@@ -1746,14 +1835,14 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
         </form>
       </footer>
 
-      <Dialog open={mobileSheetOpen} onOpenChange={setMobileSheetOpen}>
+      <Dialog open={!videoEditing && mobileSheetOpen} onOpenChange={setMobileSheetOpen}>
         <DialogContent className="video-mobile-sheet" backdropClassName="action-dialog-backdrop">
           <div className="video-mobile-sheet-head">
             <DialogTitle>视频生成参数</DialogTitle>
             <DialogClose render={<button type="button" className="video-inline-btn" />}>完成</DialogClose>
           </div>
           <div className="video-mobile-sheet-body">
-            <div className="video-sheet-options">
+            {!followsFirstFrame && <div className="video-sheet-options">
               <span>画幅比例</span>
               <div className="video-param-pills" role="group" aria-label="移动端视频画幅">
                 {availableRatios.map(ratio => (
@@ -1767,7 +1856,7 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
                   </button>
                 ))}
               </div>
-            </div>
+            </div>}
             <div className="video-sheet-options">
               <span>视频时长</span>
               <div className="video-param-pills" role="group" aria-label="移动端视频时长">
@@ -1877,6 +1966,7 @@ export function VideoWorkspace({ api, enabled, accountKey, onOpenSettings, onOpe
           onVerifyUncertain={verifyUncertainTask}
           onDelete={async taskId => {
             await api.remove(taskId);
+            setFocusedTaskId(null);
             setTasks(prev => prev.filter(item => item.id !== taskId));
             setNotice("已删除视频记录。");
           }}

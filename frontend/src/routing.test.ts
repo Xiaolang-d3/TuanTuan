@@ -50,6 +50,12 @@ describe("product destination routes", () => {
     expect(parseAppHash("#/projects?id=a%2Fb+%26+c")).toEqual(project);
     expect(parseAppHash(appRouteHash(start))).toEqual(start);
   });
+  it("opens a specific video task after refresh", () => {
+    const clip = { section: "video", taskId: "clip/1 & 2" } as const;
+    expect(appRouteHash(clip)).toBe("#/video?task=clip%2F1+%26+2");
+    expect(initialAppRoute(appRouteHash(clip))).toEqual(clip);
+    expect(parseAppHash("#/video?task=")).toEqual({ section: "video" });
+  });
   it("preserves encoded image record links without changing the old workspace URL", () => {
     const task = { section: "images", taskId: "a/b & c" } as const;
     expect(parseAppHash(appRouteHash(task))).toEqual(task);
@@ -107,11 +113,11 @@ describe("model settings route", () => {
     expect(appRouteHash({ section: "settings", page: "model" })).toBe("#/settings/model");
   });
 
-  it("restores only the image default-model intent when reloading model settings", () => {
-    const route = { section: "settings", page: "model", purpose: "image" } as const;
-    expect(appRouteHash(route)).toBe("#/settings/model?purpose=image");
+  it.each(["image", "video"] as const)("restores the %s default-model intent when reloading model settings", purpose => {
+    const route = { section: "settings", page: "model", purpose } as const;
+    expect(appRouteHash(route)).toBe(`#/settings/model?purpose=${purpose}`);
     expect(initialAppRoute(appRouteHash(route))).toEqual(route);
-    expect(parseAppHash("#/settings/models?purpose=image")).toEqual(route);
+    expect(parseAppHash(`#/settings/models?purpose=${purpose}`)).toEqual(route);
     expect(parseAppHash("#/settings/model?purpose=unknown")).toEqual({ section: "settings", page: "model" });
     expect(parseAppHash("#/settings/appearance?purpose=image")).toEqual({ section: "settings", page: "appearance" });
   });

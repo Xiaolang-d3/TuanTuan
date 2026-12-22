@@ -7,6 +7,7 @@ export const MODEL_CATEGORIES: Array<{ id: ModelCategory; label: string }> = [
 /** Menu categories describe output types, not whether a model accepts images. */
 function automaticCategories(name: string, protocol?: string, capabilities?: Record<string, unknown> | null): ModelCategory[] {
   const model = name.trim().toLowerCase().split("/").pop() ?? "";
+  if (["gen4.5", "gen4_turbo", "klingo3_pro", "ray-2", "ray-flash-2"].includes(model)) return ["video"];
   // 服务未提供目录结果时，保留完整路径以识别带供应商前缀的模型别名。
   if (/(?:^|[-_./])(?:sora|veo|kling|seedance|cogvideox?|ltx-video|hunyuan-?video|grok-imagine-video|minimax[-_./]h3|hailuo|runway[-_./]gen|pika|luma[-_./](?:ray|dream-machine)|vidu|pixverse)(?:$|[-_./\d])|(?:^|\/)wan[-_.]?\d|\/(?:text|image|reference)-to-video$/i.test(name.trim())) return ["video"];
   if (protocol === "images" || /^(?:gpt-image-|chatgpt-image-|dall-e-|imagen[-_.]|flux[-_.]|stable-diffusion|sdxl|sd3[-_.]|qwen-image|z-image|nano-banana|seedream|ideogram|recraft|grok-imagine-image)|^gemini.*[-_.]image(?:$|[-_.])/.test(model)) return ["image"];
