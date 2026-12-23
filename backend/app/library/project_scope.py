@@ -1,7 +1,7 @@
 """Resolve project references against the live, account-local library."""
 from typing import Any
 
-from ..db import connect
+from ..db import connect, json_dump
 
 
 _ELIGIBLE_FILTER = """
@@ -50,36 +50,23 @@ def project_contexts_for_conversations(conn, conversation_ids: list[int]) -> dic
     """批量加载会话列表所属的项目上下文与已授权资料，避免 N+1 查询。"""
     if not conversation_ids:
         return {}
-    unique_ids = list(dict.fromkeys(int(cid) for cid in conversation_ids))
-    placeholders = ",".join("?" for _ in unique_ids)
-    projects = {
-        int(row["conversation_id"]): {"id": row["id"], "name": row["name"], "sources": []}
-        for row in conn.execute(
-            f"""
-            SELECT scope.conversation_id, project.id, project.name
-            FROM conversation_project_scopes scope
-            JOIN projects project ON project.id = scope.project_id
-            WHERE scope.conversation_id IN ({placeholders})
-            """,
-            unique_ids,
-        ).fetchall()
-    }
-    if not projects:
-        return {}
-    scoped_ids = list(projects.keys())
-    source_placeholders = ",".join("?" for _ in scoped_ids)
-    for row in conn.execute(
-        f"""
-        SELECT scope.conversation_id, source.id, substr(source.title, 1, 240) AS title
+    # 用一个 JSON 数组避免超出 SQLite 参数上限。授权条件放在左连接中，保留没有可用资料的项目会话。
+    rows = conn.execute(f"""
+        SELECT scope.conversation_id, project.id, project.name,
+               source.id AS source_id, substr(source.title, 1, 240) AS title
         FROM conversation_project_scopes scope
-        JOIN conversation_project_sources selected USING (conversation_id)
-        JOIN library_sources source ON source.id = selected.source_id
-        JOIN project_items link ON link.project_id = scope.project_id AND link.kind = 'library'
-            AND link.source_id = CAST(source.id AS TEXT)
-        WHERE scope.conversation_id IN ({source_placeholders}) {_ELIGIBLE_FILTER}
-        ORDER BY scope.conversation_id, source.id
-        """,
-        scoped_ids,
-    ).fetchall():
-        projects[int(row["conversation_id"])]["sources"].append({"id": row["id"], "title": row["title"]})
+        JOIN projects project ON project.id = scope.project_id
+        LEFT JOIN conversation_project_sources selected USING (conversation_id)
+        LEFT JOIN project_items link ON link.project_id = scope.project_id AND link.kind = 'library'
+            AND link.source_id = CAST(selected.source_id AS TEXT)
+        LEFT JOIN library_sources source ON source.id = selected.source_id AND link.source_id IS NOT NULL
+            {_ELIGIBLE_FILTER}
+        WHERE scope.conversation_id IN (SELECT value FROM json_each(?))
+        ORDER BY scope.conversation_id, selected.source_id
+    """, (json_dump(conversation_ids),))
+    projects = {}
+    for row in rows:
+        context = projects.setdefault(row["conversation_id"], {"id": row["id"], "name": row["name"], "sources": []})
+        if row["source_id"] is not None:
+            context["sources"].append({"id": row["source_id"], "title": row["title"]})
     return projects

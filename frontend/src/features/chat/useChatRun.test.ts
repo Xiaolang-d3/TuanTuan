@@ -50,9 +50,11 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it("仅发送本轮用户消息给 /ag-ui，不重复上传完整历史", async () => {
   const { result } = setup();
-  act(() => result.current.setChatMessages([userMessage, assistantMessage]));
+  const history = [{ ...userMessage, id: 1 }, { ...assistantMessage, id: 2 }];
+  act(() => result.current.setChatMessages(history));
   client.runAgent.mockImplementationOnce(async () => emit("onStateSnapshotEvent", { event: { snapshot } }));
   await act(() => result.current.sendChatMessage("新问题"));
+  expect(result.current.chatMessages).toEqual([...history, userMessage, assistantMessage]);
   const initConfig = client.init.mock.calls[0][0] as { initialMessages: Array<{ role: string; content: string }> };
   expect(initConfig.initialMessages).toHaveLength(1);
   expect(initConfig.initialMessages[0]).toMatchObject({ role: "user", content: "新问题" });
