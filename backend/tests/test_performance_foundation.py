@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from app.agent import model_catalog, settings
 from app.agent.run_cancellation import RunCancellationRequested, await_with_cancellation
 from app.agent.run_store import AgentRunStore
 from app.attachments.service import AttachmentStore, create_attachment, get_attachment, list_attachments, parse_attachment
+from app.chat import conversations
 from app.chat.conversations import create_conversation
 from app.chat.service import refresh_conversation_summary, save_chat_message
 from app.database_lifecycle import REBUILD_CONFIRMATION, rebuild_database_v2
@@ -256,6 +258,41 @@ def test_await_with_cancellation_uses_event_without_polling(
 
     asyncio.run(scenario())
     assert check_count == 1
+
+
+def test_conversation_list_batches_project_contexts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "projects.db"
+    db.init_db(path)
+    with db.connect(path) as conn:
+        conn.execute("INSERT INTO projects(id, name) VALUES ('p', '项目')")
+        conn.executemany("INSERT INTO conversations(id) VALUES (?)", [(i,) for i in range(100, 121)])
+        conn.executemany("INSERT INTO conversation_project_scopes VALUES (?, 'p')", [(i,) for i in range(100, 120)])
+        conn.executemany(
+            "INSERT INTO library_sources(id, title, content_hash, enabled) VALUES (?, ?, ?, ?)",
+            [(1, '甲', 'a', 1), (2, '乙', 'b', 1), (3, '已停用', 'c', 0), (4, '已解绑', 'd', 1)],
+        )
+        conn.executemany("INSERT INTO project_items(project_id, kind, source_id) VALUES ('p', 'library', ?)",
+                         [('1',), ('2',), ('3',)])
+        conn.executemany("INSERT INTO conversation_project_sources VALUES (?, ?)",
+                         [(100, 2), (100, 1), (101, 2), (102, 3), (102, 4)])
+
+    queries = []
+
+    @contextmanager
+    def traced_connection(db_path):
+        with db.connect(db_path) as conn:
+            conn.set_trace_callback(queries.append)
+            yield conn
+
+    monkeypatch.setattr(conversations, 'connect', traced_connection)
+    items = {item['id']: item for item in conversations.list_conversations(path)}
+    assert items[100]['project_context'] == {
+        'id': 'p', 'name': '项目', 'sources': [{'id': 1, 'title': '甲'}, {'id': 2, 'title': '乙'}],
+    }
+    assert items[101]['project_context']['sources'] == [{'id': 2, 'title': '乙'}]
+    assert items[102]['project_context']['sources'] == items[103]['project_context']['sources'] == []
+    assert 'project_context' not in items[120]
+    assert sum(sql.lstrip().upper().startswith('SELECT') for sql in queries) == 2
 
 
 def test_hot_indexes_exist_and_list_queries_omit_large_fields(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

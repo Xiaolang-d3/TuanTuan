@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -31,6 +32,7 @@ from app.knowledge.embeddings import EmbeddingSpec, FastEmbedEmbedder, embed_tex
 from app.library import document_context as document_context_mod
 from app.library import evidence as evidence_mod
 from app.library import service as library_service
+from app.library import sources as library_sources
 from app.library.evidence import evidence_for_target
 from app.library.knowledge import propose_knowledge, review_knowledge
 from app.library.sources import create_text_source
@@ -342,6 +344,64 @@ def test_tavily_client_pooling_mock_isolation_cross_loop_and_to_thread(
     assert to_thread_funcs == ["_resolve_public_addresses", "_resolve_public_addresses"]
 
 
+def test_library_context_reads_only_needed_bodies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "context.db"
+    init_db(path)
+    with connect(path) as conn:
+        conn.executemany(
+            """INSERT INTO library_sources(id, title, content_hash, content, redacted_content, privacy_mode)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            [(i, str(i), str(i), "原文" * 3000, "脱敏" * 3000, "original" if i == 9 else "redacted")
+             for i in range(1, 11)],
+        )
+        conn.execute("UPDATE library_sources SET redacted_content = '　 ' WHERE id = 10")
+
+    bodies = []
+
+    @contextmanager
+    def measured_connection(db_path):
+        with connect(db_path) as conn:
+            row_factory = conn.row_factory
+
+            def measure(cursor, values):
+                bodies.extend(value[:2] for value in values if isinstance(value, str) and value.startswith(("原文", "脱敏")))
+                return row_factory(cursor, values)
+
+            conn.row_factory = measure
+            yield conn
+
+    monkeypatch.setattr(library_sources, "connect", measured_connection)
+    data = library_service.model_context(path)
+    assert data["document"] == f"## 9\n{'原文' * 2000}\n\n## 8\n{'脱敏' * 2000}\n\n## 7\n{'脱敏' * 2000}"
+    assert data["document_truncated"]
+    assert [s["id"] for s in data["sources"]] == list(range(10, 0, -1))
+    assert bodies == ["原文", "脱敏", "脱敏"]
+    assert library_service.model_context(path, source_ids={8})["document_truncated"]
+    assert library_service.model_context(path, source_ids=set())["sources"] == []
+
+
+def test_library_context_offloads_project_and_source_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "offload.db"
+    init_db(path)
+    threads = []
+    project_source_ids = library_tool_mod.project_source_ids
+
+    def read_project(*args):
+        threads.append(threading.get_ident())
+        return project_source_ids(*args)
+
+    def read_context(*args, **kwargs):
+        threads.append(threading.get_ident())
+        return library_service.model_context(*args, **kwargs)
+
+    monkeypatch.setattr(library_tool_mod, "project_source_ids", read_project)
+    monkeypatch.setattr(library_tool_mod, "model_context", read_context)
+    tool = library_tool_mod.GetLibraryContextTool(path)
+    result = asyncio.run(tool.execute({}, ToolContext(platform_name="manual", conversation_id=1)))
+    assert result.ok
+    assert len(threads) == 2 and threading.get_ident() not in threads
+
+
 def test_search_library_tool_offload_cache_invalidation_and_lightweight_facts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -365,6 +425,11 @@ def test_search_library_tool_offload_cache_invalidation_and_lightweight_facts(
     )
     monkeypatch.setattr(
         library_service,
+        "context_sources",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("confirmed_facts_context 不应调用 context_sources")),
+    )
+    monkeypatch.setattr(
+        library_sources,
         "enabled_source_details",
         lambda *a, **kw: (_ for _ in ()).throw(AssertionError("confirmed_facts_context 不应调用 enabled_source_details")),
     )
