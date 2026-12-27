@@ -55,6 +55,7 @@ def _spec(
 TOOL_SPECS: dict[str, ToolSpec] = {
     "ask_user": _spec("ask_user", "确认任务信息", "read_only", "dialog.ask"),
     "search_public_web": _spec("search_public_web", "检索公开网页", "external_read", "web.search.generic"),
+    "fetch_url": _spec("fetch_url", "读取网页", "external_read", "web.fetch"),
     "get_library_context": _spec("get_library_context", "读取知识库", "read_only", "library.read"),
     "search_library": _spec("search_library", "检索资料", "read_only", "library.search"),
     "read_library_source": _spec("read_library_source", "分页读取资料", "read_only", "library.read.blocks"),

@@ -21,6 +21,7 @@ from .capability_resolver import (
     requests_private_library,
     requests_public_web,
     resolve_capabilities,
+    user_urls,
 )
 from .plan_builder import fallback_plan
 from .progress import requests_writing_output
@@ -338,6 +339,7 @@ def refine_route_from_classifier(
                 need_knowledge_proposal=proposal_requested,
                 user_explicitly_requested_web="public_web" in sources,
                 needs_synthesis=understanding.needs_planning,
+                has_user_url=bool(user_urls(content)),
             ),
             registered_specs=surface,
             web_search_allowed=not web_forbidden and any(

@@ -56,7 +56,9 @@ from .brief_delivery import (
     BRIEF_START, BriefReview, brief_candidate, brief_has_claim_support, brief_review_messages,
     brief_source_messages, partial_brief,
 )
-from .capability_resolver import attachment_only_request, forbids_public_web, is_mixed_run, requests_knowledge_proposal, requests_public_web
+from .capability_resolver import (
+    attachment_only_request, forbids_public_web, is_mixed_run, requests_knowledge_proposal, requests_public_web, user_urls,
+)
 from .completion import contract_criteria, task_observations, validate_completion, verify_contract
 from .context_manager import WorkingMemory, request_text_breakdown
 from .citations import (
@@ -111,7 +113,8 @@ from .tool_executor import ToolExecutor
 
 
 StreamCallback = Callable[[AgentStreamEvent], Awaitable[None]]
-WEB_RESEARCH_TOOLS = {"search_public_web"}
+# 联网工具集合：联网关闭时一并移除；_web_source_urls 一并收集其来源供引用校验。
+WEB_RESEARCH_TOOLS = {"search_public_web", "fetch_url"}
 MAX_INVALID_ARGUMENT_RETRIES = 2
 CITATION_REPAIR_TIMEOUT_SECONDS = 30
 CITATION_REPAIR_MAX_OUTPUT_TOKENS = 3000
@@ -242,7 +245,7 @@ def _requires_search(options: WebSearchOptions | None) -> bool:
 
 
 def _drop_web_from_route(route: TaskRoute) -> TaskRoute:
-    return _drop_tool_from_route(route, SEARCH_TOOL_NAME)
+    return _drop_tool_from_route(_drop_tool_from_route(route, SEARCH_TOOL_NAME), "fetch_url")
 
 
 def _drop_tool_from_plan(plan: AgentPlan | None, route: TaskRoute) -> AgentPlan | None:
@@ -3499,6 +3502,12 @@ class AgentRuntime:
             web_search_options=self._search_context.get(),
             require_external_query_approval=bool(egress and egress.mixed),
             approved_external_queries=tuple(egress.approved) if egress else (),
+            # fetch_url 白名单 = 用户原话网址 ∪ 本轮搜索/读取来源。契约缺失时退回 user_content，
+            # 残余风险：user_content 可能带附件正文，其中网址会进入白名单（仍受公网校验约束）。
+            fetchable_urls=tuple(dict.fromkeys((
+                *user_urls(ctx.contract.request if ctx.contract else ctx.user_content),
+                *sorted(_web_source_urls(ctx.messages)),
+            ))),
         )
 
     def _normalize_tool_result(self, ctx: RunContext, tool_call: ToolCall, result: ToolResult) -> ToolResult:
