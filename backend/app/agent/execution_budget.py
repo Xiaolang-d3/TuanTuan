@@ -5,8 +5,25 @@ import hashlib
 from dataclasses import dataclass
 from time import monotonic
 
-from ..domain import AgentMessage, ExecutionBudgetState, ToolResult
+from ..domain import AgentMessage, AgentPlan, ExecutionBudgetState, ToolEvent, ToolResult
 from .citations import canonical_url
+from .web_react import WEB_TOOL, EvidenceDecision
+
+
+def _review_excerpts(message: AgentMessage) -> set[str]:
+    # 摘录按内容去重，避免换调用 ID、来源编号或空白后重复计为进展。
+    data = message.payload
+    if data["status"] != "done":
+        return set()
+    inputs = set()
+    if data["tool_name"] == WEB_TOOL:
+        for source in [*data.get("sources", []), *data.get("evidence", [])]:
+            if isinstance(source, dict) and str(source.get("url")).startswith(("http://", "https://")):
+                text = source.get("excerpt") or source.get("snippet") or source.get("content") or ""
+                inputs.add(" ".join(str(text)[:1200].split()))
+        return inputs - {""}
+    return {" ".join(card["excerpt"][:800].split()) for card in data.get("evidence", [])[:8]
+            if card.get("citation_id") and card.get("excerpt")} - {""}
 
 
 @dataclass(frozen=True)
@@ -67,6 +84,47 @@ class ExecutionBudget:
                 fresh = True
                 seen.append(digest)
         self.state.searches_without_progress = 0 if fresh else self.state.searches_without_progress + 1
+
+    def remaining_revisions(self, plan: AgentPlan) -> int:
+        """按当前计划策略返回复核可用的修订次数，升级时保留已耗额度。"""
+        return max(0, (2 if plan.strategy == "adaptive" else 1) - self.state.revision_attempts)
+
+    def review_stop(
+        self, plan: AgentPlan, decision: EvidenceDecision, observations: list[AgentMessage], previous_checks: list[ToolEvent],
+    ) -> str:
+        """对最新观察的首次复核记账，返回阻止继续执行的原因，空串表示仍有额度。"""
+        state = self.state
+        previous = observations[:-1]
+        latest = observations[-1]
+        data = latest.payload
+        supported = {str(key) for check in previous_checks for key in check.data.get("support", {})}
+        fresh = _review_excerpts(latest).difference(*(_review_excerpts(message) for message in previous))
+        progress = bool(fresh) or any(str(key) not in supported for key in decision.support)
+        # 新游标允许按原计划继续翻页，单靠游标不能再次改写同一目标。
+        cursor = data.get("next_cursor")
+        new_page = (data["status"] == "done" and data["tool_name"] == "read_library_source"
+                    and data.get("has_more") and cursor and all(item.payload.get("next_cursor") != cursor for item in previous))
+        # 用冻结的条件编号识别缺口，避免模型改写缺口描述后重置计数。
+        missing = [f"evidence:{i}" for i in range(1, len(plan.success_criteria) + 1) if i not in decision.support]
+        target = next((step for step in plan.steps if step.id == decision.step_id), None)
+        criterion = decision.criterion_id or (target.criterion_id if target else "")
+        gap = criterion if criterion in missing else ",".join(missing)
+        state.stalled_reviews = 0 if progress or new_page else (state.stalled_reviews + 1 if state.last_gap == gap else 1)
+        state.last_gap = gap
+        if decision.action == "replan" or decision.issue == "invalid_replan":
+            if not self.remaining_revisions(plan):
+                return "revision_budget"
+            state.revision_attempts += 1
+            same_gap = state.revision_attempts > 1 and state.revision_gap == gap
+            state.revision_gap = gap
+            if same_gap and not progress:
+                code = (data.get("error") or {}).get("code")
+                if data["status"] != "failed" or not code or any(
+                    message.payload["tool_name"] == data["tool_name"]
+                    and (message.payload.get("error") or {}).get("code") == code for message in previous
+                ):
+                    return "review_no_progress"
+        return "review_no_progress" if state.stalled_reviews >= 2 and decision.action != "deliver" else ""
 
     @classmethod
     def restore(cls, state: ExecutionBudgetState | None, messages: list[AgentMessage], limits: ExecutionLimits):

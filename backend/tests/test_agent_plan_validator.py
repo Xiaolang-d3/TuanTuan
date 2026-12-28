@@ -144,6 +144,34 @@ def test_parse_plan_ignores_non_dict_steps_and_clamps_title() -> None:
     assert len(plan.goal) <= 300
 
 
+def test_review_keeps_verified_parents_and_does_not_guess_by_position():
+    route = TaskRoute('library_search', True, ('search_library',))
+    response = ModelResponse(content='{"success_criteria":["甲","乙"],"steps":['
+                             '{"id":"one","criterion_id":"evidence:2","tool_name":"search_library","status":"done"},'
+                             '{"id":"two","tool_name":"search_library","depends_on":["one"]}]}')
+    plan = parse_plan(response, '目标', route, review_task=True)
+    plan.review_task_evidence = True
+    normalized = validate_plan(route, plan, review_task=True).normalized_plan
+    assert normalized.review_task_evidence
+    assert [(s.criterion_id, s.status) for s in normalized.steps] == [('evidence:2', 'pending'), ('', 'pending')]
+    plan.steps[0].criterion_id = 'evidence:3'
+    assert not validate_plan(route, plan, review_task=True).valid
+
+
+def test_review_rejects_bad_dependencies_and_checks_fallback_length():
+    route = TaskRoute('library_search', True, ('search_library', 'read_library_source'))
+    assert not validate_plan(route, _plan(), max_steps=1, review_task=True).valid
+    plan = _plan(*route.allowed_tools)
+    plan.success_criteria = ['查证']
+    assert all(s.criterion_id == 'evidence:1' for s in validate_plan(route, plan, review_task=True).normalized_plan.steps)
+    for ids in [['step-1'], ['step-2'], ['unknown']]:
+        plan.steps[0].depends_on = ids
+        assert not validate_plan(route, plan, review_task=True).valid
+    plan.steps[0].depends_on = []
+    plan.steps[1].id = 'step-1'
+    assert not validate_plan(route, plan, review_task=True).valid
+
+
 def test_parse_plan_recovers_from_malformed_payload() -> None:
     route = TaskRoute("library_search", False, ("get_library_context",))
     plan = parse_plan(ModelResponse(content="不是 JSON"), "目标", route, SURFACE)

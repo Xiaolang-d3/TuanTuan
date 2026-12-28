@@ -11,7 +11,7 @@ from typing import Any, Literal
 from pydantic import ValidationError
 
 from ..db import connect
-from ..domain import AgentRunResult, AgentRunSnapshot, ToolCall, ToolError, ToolResult
+from ..domain import AgentPlan, AgentRunResult, AgentRunSnapshot, ToolCall, ToolError, ToolResult
 from ..search_options import WebSearchOptions, web_search_options_from_payload
 from ..tooling import ToolSpec
 from .image_progress import image_progress, read_image_progress
@@ -196,7 +196,22 @@ class AgentRunStore:
         return run
 
     def list_steps(self, run_id: str) -> list[dict]:
-        with connect(self._db_path) as conn:
+        """按 run_id 返回当前修订计划的步骤，未修订的运行仍返回全部历史行。"""
+        with connect(self._db_path) as conn, conn:
+            # 同一个读事务内取计划和步骤，避免并发修订时读到两个版本。
+            conn.execute("BEGIN")
+            run = conn.execute(
+                """
+                SELECT COALESCE(
+                    CASE WHEN json_valid(result_json) THEN json_extract(result_json, '$.plan') END,
+                    CASE WHEN json_valid(checkpoint_json) THEN json_extract(checkpoint_json, '$.plan') END
+                ) AS plan_json
+                FROM agent_execution_runs WHERE run_id = ?
+                """,
+                (run_id,),
+            ).fetchone()
+            if run is None:
+                return []
             rows = conn.execute(
                 """
                 SELECT * FROM agent_run_steps
@@ -204,7 +219,14 @@ class AgentRunStore:
                 """,
                 (run_id,),
             ).fetchall()
-        return [_safe_row_to_dict(row) for row in rows]
+        plan = self._decode_model(AgentPlan, _safe_row_to_dict(run)["plan"])
+        if plan is None or plan.revision <= 0:
+            return [_safe_row_to_dict(row) for row in rows]
+        by_id = {row["step_id"]: row for row in rows}
+        return [
+            {**by_id[step.id], "position": position, "status": step.status}
+            for position, step in enumerate(plan.steps) if step.id in by_id
+        ]
 
     def list_tool_executions(self, run_id: str) -> list[dict]:
         with connect(self._db_path) as conn:
@@ -243,7 +265,8 @@ class AgentRunStore:
         self,
         run_id: str,
         snapshot: AgentRunSnapshot,
-    ) -> None:
+    ) -> bool:
+        """为 run_id 保存快照和步骤，运行不存在、已取消或非运行态时返回 False。"""
         with connect(self._db_path) as conn:
             row = conn.execute(
                 "SELECT CASE WHEN json_valid(checkpoint_json) THEN json_extract(checkpoint_json, '$.web_search_options') END, "
@@ -278,7 +301,9 @@ class AgentRunStore:
                     run_id,
                 ),
             )
-            if snapshot.plan is not None and updated.rowcount > 0:
+            if updated.rowcount == 0:
+                return False
+            if snapshot.plan is not None:
                 for position, step in enumerate(snapshot.plan.steps):
                     conn.execute(
                         """
@@ -311,6 +336,7 @@ class AgentRunStore:
                             step.status,
                         ),
                     )
+        return True
 
     def record_image_progress(self, run_id: str, stage: str) -> dict | None:
         """保存显式图片运行的新阶段。恢复时的旧阶段或重复阶段不写入。"""

@@ -8,7 +8,9 @@ from ..domain import AgentMessage, AgentPlan, ToolEvent
 from ..domain.agent import CompletionCriterion, TaskContract, VerificationResult
 from ..tooling import TOOL_SPECS, ToolSpec
 from .capability_resolver import TaskRoute, capability_group
+from .egress_policy import normalize_query
 from .orchestration import required_tools_for_route
+from .web_react import LOCAL_READ_TOOLS, REVIEW_EVENTS, WEB_TOOL, review_observations
 
 
 @dataclass(frozen=True)
@@ -101,16 +103,83 @@ def contract_criteria(
     return tuple(criteria)
 
 
+def task_observations(messages: list[AgentMessage], plan: AgentPlan) -> list[AgentMessage]:
+    """按执行顺序取当前任务的工具观察，兼容旧网页计划保存的观察标记。"""
+    start = next((i + 1 for i in reversed(range(len(messages)))
+                  if messages[i].role == "user" and messages[i].payload.get("task_user_turn")), 0)
+    return [message for message in messages[start:] if message.role == "tool" and (
+        message.payload.get("task_observation") or (plan.review_web_evidence and message.payload.get("web_react_observation"))
+    )]
+
+
+def _reviewed_sources(
+    contract: TaskContract, plan: AgentPlan, messages: list[AgentMessage],
+    check: ToolEvent | None, delivery: ToolEvent | None,
+) -> set[str]:
+    """只承认当前任务、同一次观察和同一修订下通过复核的可见来源。"""
+    observations = task_observations(messages, plan)
+    if not observations or not observations[-1].tool_call_id:
+        return set()
+    if (not check or not delivery or check.data.get("decision") not in {"answer", "deliver"}
+            or plan.success_criteria != [item.requirement for item in contract.criteria if item.kind == "evidence"]):
+        return set()
+    for event in (check, delivery):
+        if (event.status != "done" or event.data.get("contract_version") != contract.version
+                or event.data.get("revision") != plan.revision
+                or event.data.get("observation_id") != observations[-1].tool_call_id):
+            return set()
+
+    # 已完成步骤可跨计划修订保留，但同一次工具调用不能充当两项操作的回执。
+    steps = {step.id: step for step in plan.steps}
+    if plan.review_web_evidence and (contract.offline or contract.attachment_scope is not None):
+        return set()
+    allowed = {WEB_TOOL} if plan.review_web_evidence else LOCAL_READ_TOOLS
+    receipts = set()
+    completed = set()
+    for message in observations:
+        data = message.payload
+        if data.get("tool_name") not in allowed:
+            return set()
+        if data.get("status") != "done":
+            continue
+        step = steps.get(data.get("step_id"))
+        if (not step or step.status != "done" or step.tool_name != data["tool_name"]
+                or not message.tool_call_id or message.tool_call_id in receipts
+                or not set(step.depends_on) <= completed):
+            return set()
+        if (step.search_query and normalize_query(step.search_query)
+                != normalize_query(data.get("observed_arguments", {}).get("query", data.get("query", "")))):
+            return set()
+        completed.add(step.id)
+        receipts.add(message.tool_call_id)
+    if any(step.id not in completed and (step.search_query or step.depends_on) for step in plan.steps):
+        return set()
+
+    # 复用复核时的摘录窗口、网页去重和编号，避免把 W1 映射到另一来源。
+    _, excerpts = review_observations(observations)
+    sources = {key for key, excerpt in excerpts.items() if excerpt.strip()}
+    if contract.attachment_scope is None:
+        return sources
+    return sources.intersection(
+        card["citation_id"] for message in observations if message.payload["status"] == "done"
+        for card in message.payload.get("evidence", ())
+        if (card.get("attachment_id"), card.get("source_revision")) in contract.attachment_scope
+    )
+
+
 def verify_contract(
     contract: TaskContract, events: list[ToolEvent], messages: list[AgentMessage],
     completed_tools: set[str], tool_specs: dict[str, ToolSpec], *, conversation_id: int | None = None,
+    plan: AgentPlan | None = None,
 ) -> tuple[VerificationResult, ...]:
-    """根据已记录的工具回执、任务状态和复核结果验证契约。"""
+    """逐项返回契约核验结果。带策略的复核任务由 plan 指定当前修订及必需步骤。"""
     results = []
     done = {event.tool_name: event.tool_call_id for event in events if event.status == "done"}
     done.update({name: done.get(name, "") for name in completed_tools})
-    evidence = next((event for event in reversed(events) if event.tool_name in {"task_evidence_check", "web_evidence_check"}), None)
+    evidence = next((event for event in reversed(events) if event.tool_name in REVIEW_EVENTS), None)
     evidence_delivery = next((event for event in reversed(events) if event.tool_name == "agent_delivery_review"), None)
+    sources = (_reviewed_sources(contract, plan, messages, evidence, evidence_delivery)
+               if plan and plan.strategy and (plan.review_task_evidence or plan.review_web_evidence) else None)
     draft = next((event for event in reversed(events) if event.tool_name == "delivery_validator"), None)
     jobs = [message.payload["job"] for message in messages if message.role == "tool"
             and message.payload.get("tool_name") in {"create_presentation", "get_presentation"}
@@ -146,6 +215,8 @@ def verify_contract(
             key = criterion.id.removeprefix("evidence:")
             support = evidence.data.get("support", {}) if evidence else {}
             references = tuple(support.get(key, support.get(int(key), ())))
+            if sources is not None and not sources.issuperset(references):
+                references = ()
             status = "satisfied" if references and evidence_delivery and evidence_delivery.status == "done" else "unverifiable"
         elif criterion.kind == "draft":
             method = "delivery_review"

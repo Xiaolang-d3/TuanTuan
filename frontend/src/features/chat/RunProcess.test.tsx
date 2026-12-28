@@ -169,6 +169,55 @@ describe("RunProcess", () => {
     expect(within(tasks).getAllByRole("listitem")[1]).toHaveTextContent("查生效条款待执行");
   });
 
+  it("tracks same-tool steps across two replans and restores the final plan from history", () => {
+    const notice = { id: "notice", title: "查公告", tool_name: "search_public_web", risk: "read_only", status: "done" } as const;
+    const terms = { ...notice, id: "terms", title: "查条款", status: "pending" } as const;
+    const date = { ...terms, id: "date", title: "查生效日期" };
+    const plan = { goal: "核实新规", route: "web", requires_confirmation: false, steps: [{ ...notice, status: "pending" as const }] };
+    const first = { ...plan, steps: [notice, terms] };
+    const second = { ...plan, steps: [notice, { ...terms, status: "done" as const }, date] };
+    const events = [
+      event("plan", "已规划步骤", { tool_name: "agent_planner", data: { plan } }),
+      event("notice-search", "已查公告", { tool_name: notice.tool_name, data: { step_id: notice.id } }),
+      event("evidence-replan-1", "已按证据缺口调整计划", {
+        tool_name: "agent_planner", data: { evidence_replan: true, plan: first }
+      })
+    ];
+    const view = render(<RunProcess streaming agent={run({ events: [...events] })} />);
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    const rows = () => within(screen.getByRole("list", { name: "任务步骤" })).getAllByRole("listitem");
+    expect(rows().map(row => row.textContent)).toEqual(["查公告已完成", "查条款待执行"]);
+
+    const search = event("date-search", "正在查生效日期", {
+      round: 3, tool_name: date.tool_name, status: "running", data: { step_id: date.id }
+    });
+    events.push(
+      event("terms-search", "已查条款", { round: 2, tool_name: terms.tool_name, data: { step_id: terms.id } }),
+      event("evidence-replan-2", "已按证据缺口调整计划", {
+        round: 2, tool_name: "agent_planner", data: { evidence_replan: true, plan: second }
+      }),
+      search
+    );
+    view.rerender(<RunProcess streaming agent={run({ events: [...events] })} />);
+    expect(screen.getByRole("status")).toHaveTextContent("查生效日期");
+    expect(rows().map(row => row.textContent)).toEqual(["查公告已完成", "查条款已完成", "查生效日期进行中"]);
+    expect(rows()[2]).toHaveAttribute("aria-current", "step");
+
+    const saved = run({ rounds: 3, events: [...events, { ...search, status: "done", message: "已查生效日期" }],
+      plan: { ...second, steps: second.steps.map(step => ({ ...step, status: "done" })) } });
+    const checkFinalPlan = () => {
+      fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+      expect(rows().map(row => row.textContent)).toEqual(["查公告已完成", "查条款已完成", "查生效日期已完成"]);
+      const log = screen.getByRole("list", { name: "任务过程" });
+      expect(within(log).getAllByText("已按证据缺口调整计划")).toHaveLength(2);
+    };
+    view.rerender(<RunProcess streaming={false} agent={saved} />);
+    checkFinalPlan();
+    view.unmount();
+    render(<RunProcess streaming={false} agent={saved} />);
+    checkFinalPlan();
+  });
+
   it("shows a partial evidence result when the run finishes with a verified subset", () => {
     const check = event("check", "证据不足，正在整理可核实的结果", { tool_name: "web_evidence_check", data: { decision: "partial" } });
     const view = render(<RunProcess streaming agent={run({ events: [check] })} />);
