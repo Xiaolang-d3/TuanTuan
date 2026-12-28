@@ -38,6 +38,7 @@ def validate_plan(
     if plan.route != route.kind:
         return PlanValidationResult(valid=False, reason="计划车道与路由不一致")
 
+    parents = {f"evidence:{i}" for i in range(1, len(plan.success_criteria) + 1)}
     steps: list[AgentPlanStep] = []
     planned_tools: set[str] = set()
     step_ids: set[str] = set()
@@ -51,6 +52,8 @@ def validate_plan(
             continue
         if review_task and (raw_step.id in step_ids or not set(raw_step.depends_on) <= step_ids):
             return PlanValidationResult(valid=False, reason="步骤 ID 重复或依赖未排在前面")
+        if review_task and raw_step.criterion_id and raw_step.criterion_id not in parents:
+            return PlanValidationResult(valid=False, reason="步骤引用了不存在的验收条件")
         step_ids.add(raw_step.id)
         spec = specs[tool_name]
         planned_tools.add(tool_name)
@@ -63,6 +66,7 @@ def validate_plan(
                 search_query=raw_step.search_query if tool_name in {"search_public_web", "search_library"} else "",
                 tool_name=tool_name,
                 risk=spec.risk,
+                criterion_id=raw_step.criterion_id if review_task else "",
                 status=raw_step.status,
             )
         )
@@ -96,9 +100,6 @@ def validate_plan(
             )
         )
 
-    if len(steps) > max_steps:
-        return PlanValidationResult(valid=False, reason="计划步骤过多")
-
     if not steps and allowed:
         for tool_name in route.allowed_tools:
             spec = specs[tool_name]
@@ -111,7 +112,14 @@ def validate_plan(
                 )
             )
 
+    if len(steps) > max_steps:
+        return PlanValidationResult(valid=False, reason="计划步骤过多")
+    if review_task and len(parents) == 1:
+        for step in steps:
+            step.criterion_id = "evidence:1"
     normalized = AgentPlan(
+        revision=plan.revision, strategy=plan.strategy,
+        review_task_evidence=plan.review_task_evidence, review_web_evidence=plan.review_web_evidence,
         goal=(plan.goal.strip()[:300] or "完成当前工作任务"),
         route=route.kind,
         steps=steps,

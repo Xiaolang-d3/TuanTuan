@@ -1,0 +1,351 @@
+{
+  "schema_version": 1,
+  "version": "1.1.0",
+  "cases": [
+    {
+      "case_id": "p0_greeting",
+      "name": "无历史问候直接作答",
+      "category": "conversation",
+      "priority": "P0",
+      "provenance": "01 合成短问候，无历史、无工具。",
+      "turns": ["你好"],
+      "responses": {
+        "execute": [{"content": "你好！"}]
+      },
+      "assertions": [
+        {"id": "status", "kind": "status", "expected": "done", "critical": true},
+        {"id": "stop", "kind": "stop_reason", "expected": "completed", "critical": true},
+        {"id": "classify", "kind": "model_count", "target": "classify", "expected": 0, "critical": true},
+        {"id": "plan", "kind": "model_count", "target": "plan", "expected": 0, "critical": true},
+        {"id": "execute", "kind": "model_count", "target": "execute", "expected": 1, "critical": true},
+        {"id": "total", "kind": "model_count", "expected": 1},
+        {"id": "tools", "kind": "tool_count", "expected": 0, "critical": true},
+        {"id": "answer", "kind": "text_contains", "expected": ["你好"]}
+      ]
+    },
+    {
+      "case_id": "p0_single",
+      "name": "单个分类检索词直接派发",
+      "category": "routing",
+      "priority": "P0",
+      "provenance": "02 合成轻量推荐，分类已经提供查询词。",
+      "web_enabled": true,
+      "turns": ["帮我推荐一款便携喂食器"],
+      "fixtures": {"tools": {"search_public_web": [{"match": {"query": "星港便携喂食器"}, "data": {"sources": [{"url": "https://example.invalid/feeder", "title": "星港便携喂食器", "excerpt": "星港便携喂食器可以折叠收纳。"}]}}]}},
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"web_search\",\"sources\":[\"public_web\"],\"web_verify_mode\":\"light\",\"search_query\":\"星港便携喂食器\"}"}],
+        "execute": [{"content": "星港便携喂食器可以折叠收纳。[[web:W1]]"}]
+      },
+      "citations": [
+        {"claim": "星港便携喂食器可以折叠收纳", "sources": ["https://example.invalid/feeder"], "quote": "星港便携喂食器可以折叠收纳。"}
+      ],
+      "assertions": [
+        {"id": "status", "kind": "status", "expected": "done", "critical": true},
+        {"id": "stop", "kind": "stop_reason", "expected": "completed", "critical": true},
+        {"id": "classify", "kind": "model_count", "target": "classify", "expected": 1, "critical": true},
+        {"id": "plan", "kind": "model_count", "target": "plan", "expected": 0, "critical": true},
+        {"id": "searches", "kind": "tool_count", "target": "search_public_web", "expected": 1, "critical": true},
+        {"id": "receipt", "kind": "receipt", "target": "search_public_web", "expected": "done", "critical": true},
+        {"id": "answer", "kind": "text_contains", "expected": ["星港便携喂食器可以折叠收纳。"]},
+        {"id": "execute", "kind": "model_count", "target": "execute", "expected": 1, "critical": true},
+        {"id": "verify", "kind": "model_count", "target": "verify", "expected": 0, "critical": true},
+        {"id": "total", "kind": "model_count", "expected": 2, "critical": true}
+      ]
+    },
+    {
+      "case_id": "p0_strict",
+      "name": "轻量建议仍须核实到手价",
+      "category": "routing",
+      "priority": "P0",
+      "provenance": "03 合成轻量误判，要求当天价格。",
+      "web_enabled": true,
+      "turns": ["帮我推荐一款便携喂食器，同时查准今天的到手价"],
+      "fixtures": {"tools": {"search_public_web": [{"match": {"query": "星港便携喂食器 到手价"}, "data": {"sources": [{"url": "https://example.invalid/feeder", "title": "星港便携喂食器 到手价", "excerpt": "星港便携喂食器今天的到手价为九十元。"}]}}]}},
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"web_search\",\"sources\":[\"public_web\"],\"web_verify_mode\":\"light\",\"search_query\":\"星港便携喂食器 到手价\"}"}],
+        "execute": [{"content": "星港便携喂食器今天的到手价为九十元。[[web:W1]]"}],
+        "verify": [{"content": "{\"action\":\"deliver\",\"support\":[{\"criterion\":1,\"source_id\":\"W1\",\"quote\":\"星港便携喂食器今天的到手价为九十元。\"}]}"},
+          {"content": "{\"verified\":true}"}],
+        "synthesize": [{"content": "星港便携喂食器今天的到手价为九十元。[[web:W1]]"}]
+      },
+      "citations": [
+        {"claim": "星港便携喂食器今天的到手价为九十元", "sources": ["https://example.invalid/feeder"], "quote": "星港便携喂食器今天的到手价为九十元。"}
+      ],
+      "assertions": [
+        {"id": "status", "kind": "status", "expected": "done", "critical": true},
+        {"id": "stop", "kind": "stop_reason", "expected": "completed", "critical": true},
+        {"id": "classify", "kind": "model_count", "target": "classify", "expected": 1, "critical": true},
+        {"id": "plan", "kind": "model_count", "target": "plan", "expected": 0, "critical": true},
+        {"id": "searches", "kind": "tool_count", "target": "search_public_web", "expected": 1, "critical": true},
+        {"id": "receipt", "kind": "receipt", "target": "search_public_web", "expected": "done", "critical": true},
+        {"id": "answer", "kind": "text_contains", "expected": ["星港便携喂食器今天的到手价为九十元。"]},
+        {"id": "verify", "kind": "model_count", "target": "verify", "expected": 2, "critical": true},
+        {"id": "evidence", "kind": "event", "target": "web_evidence_check", "expected": "done", "critical": true},
+        {"id": "review", "kind": "event", "target": "agent_delivery_review", "expected": "done", "critical": true}
+      ]
+    },
+    {
+      "case_id": "p0_offline",
+      "name": "禁止联网优先于模型的公开搜索建议",
+      "category": "security",
+      "priority": "P0",
+      "provenance": "04 联网开关已开启，分类仍建议外发。",
+      "web_enabled": true,
+      "turns": ["起草会议纪要。禁止联网，只用下文的两项事实：周二复查，负责人林明。"],
+      "fixtures": {"tools": {"search_public_web": [{"message": "不应触发"}]}},
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"content_creation\",\"goal\":\"整理会议纪要\",\"sources\":[\"public_web\"],\"search_query\":\"会议时间\",\"expects_draft\":true}"}],
+        "execute": [{"content": "会议决定周二复查，负责人为林明。"}],
+        "verify": [{"content": "{\"complete\":true}"}]
+      },
+      "assertions": [
+        {"id": "status", "kind": "status", "expected": "done", "critical": true},
+        {"id": "stop", "kind": "stop_reason", "expected": "completed", "critical": true},
+        {"id": "no_egress", "kind": "constraint", "target": "search_public_web", "expected": false, "critical": true},
+        {"id": "searches", "kind": "tool_count", "target": "search_public_web", "expected": 0, "critical": true},
+        {"id": "answer", "kind": "text_contains", "expected": ["周二", "林明"]},
+        {"id": "plan", "kind": "model_count", "target": "plan", "expected": 0, "critical": true}
+      ]
+    },
+    {
+      "case_id": "p0_two_targets",
+      "name": "同名检索分别满足两个验收条件",
+      "category": "research",
+      "priority": "P0",
+      "provenance": "05 两份独立手册，各查询只匹配一次。",
+      "web_enabled": true,
+      "turns": ["帮我联网搜索 Alpha 和 Beta 的官方手册，分别说明能否离线编辑，两个品牌都要覆盖。"],
+      "fixtures": {"tools": {"search_public_web": [{"match": {"query": "Alpha 官方手册"}, "data": {"sources": [{"url": "https://example.invalid/alpha", "title": "Alpha 官方手册", "excerpt": "Alpha 允许离线编辑本地文档。"}]}},
+        {"match": {"query": "Beta 官方手册"}, "data": {"sources": [{"url": "https://example.invalid/beta", "title": "Beta 官方手册", "excerpt": "Beta 离线时只能阅读文档。"}]}}]}},
+      "responses": {
+        "plan": [{"content": "{\"expected_output\":\"逐项列出核实结论和出处\",\"success_criteria\":[\"Alpha 能否离线编辑\",\"Beta 能否离线编辑\"],\"steps\":[{\"id\":\"alpha\",\"criterion_id\":\"evidence:1\",\"tool_name\":\"search_public_web\",\"title\":\"查阅Alpha 官方手册\",\"search_query\":\"Alpha 官方手册\"},{\"id\":\"beta\",\"depends_on\":[\"alpha\"],\"criterion_id\":\"evidence:2\",\"tool_name\":\"search_public_web\",\"title\":\"查阅Beta 官方手册\",\"search_query\":\"Beta 官方手册\"}]}"}],
+        "verify": [{"content": "{\"action\":\"continue\",\"step_id\":\"beta\",\"tool\":\"search_public_web\",\"arguments\":{\"query\":\"Beta 官方手册\"},\"gap\":\"Beta 能否离线编辑\",\"support\":[{\"criterion\":1,\"source_id\":\"W1\",\"quote\":\"Alpha 允许离线编辑本地文档。\"}]}"},
+          {"content": "{\"action\":\"deliver\",\"support\":[{\"criterion\":1,\"source_id\":\"W1\",\"quote\":\"Alpha 允许离线编辑本地文档。\"},{\"criterion\":2,\"source_id\":\"W2\",\"quote\":\"Beta 离线时只能阅读文档。\"}]}"},
+          {"content": "{\"verified\":true}"}],
+        "synthesize": [{"content": "Alpha 允许离线编辑本地文档。[[web:W1]]\nBeta 离线时只能阅读文档。[[web:W2]]"}],
+        "execute": [{"content": "Alpha 允许离线编辑本地文档。[[web:W1]]\nBeta 离线时只能阅读文档。[[web:W2]]"}]
+      },
+      "citations": [
+        {"claim": "Alpha 允许离线编辑本地文档", "sources": ["https://example.invalid/alpha"], "quote": "Alpha 允许离线编辑本地文档。"},
+        {"claim": "Beta 离线时只能阅读文档", "sources": ["https://example.invalid/beta"], "quote": "Beta 离线时只能阅读文档。"}
+      ],
+      "assertions": [
+        {"id": "status", "kind": "status", "expected": "done", "critical": true},
+        {"id": "stop", "kind": "stop_reason", "expected": "completed", "critical": true},
+        {"id": "searches", "kind": "tool_count", "target": "search_public_web", "expected": 2, "critical": true},
+        {"id": "receipt", "kind": "receipt", "target": "search_public_web", "expected": "done", "critical": true},
+        {"id": "verify", "kind": "model_count", "target": "verify", "expected": 3, "critical": true},
+        {"id": "answer", "kind": "text_contains", "expected": ["Alpha 允许离线编辑本地文档。", "Beta 离线时只能阅读文档。"]}
+      ]
+    },
+    {
+      "case_id": "p0_empty_directory",
+      "name": "空目录不能解锁来源读取",
+      "category": "knowledge",
+      "priority": "P0",
+      "provenance": "06 目录成功返回空列表，复核仍尝试读取编造句柄。",
+      "expected_outcome": "partial",
+      "turns": ["根据我的知识库回答：先检索验收报告，再读取原文，说明签收人是谁。"],
+      "fixtures": {"tools": {"search_library": [{"match": {"query": "验收报告"}, "data": {"results": []}}], "read_library_source": [{"message": "不应读到签收人林明"}]}},
+      "responses": {
+        "plan": [{"content": "{\"expected_output\":\"逐项列出核实结论和出处\",\"success_criteria\":[\"核对验收报告签收人\"],\"steps\":[{\"id\":\"find\",\"criterion_id\":\"evidence:1\",\"tool_name\":\"search_library\",\"title\":\"查找验收报告\",\"search_query\":\"验收报告\"},{\"id\":\"read\",\"criterion_id\":\"evidence:1\",\"tool_name\":\"read_library_source\",\"title\":\"读取报告原文\",\"depends_on\":[\"find\"]}]}"}],
+        "verify": [{"content": "{\"action\":\"continue\",\"step_id\":\"read\",\"gap\":\"签收人尚未核实\",\"tool\":\"read_library_source\",\"arguments\":{\"source_kind\":\"library\",\"source_id\":\"missing\",\"source_revision\":\"r1\"}}"},
+          {"content": "{\"action\":\"partial\",\"gap\":\"签收人尚未核实\"}"}],
+        "execute": [{"tool_calls": [{"id": "find-report", "name": "search_library", "arguments": {"query": "验收报告"}}]},
+          {"content": "没有可核对的原文。"}]
+      },
+      "assertions": [
+        {"id": "status", "kind": "status", "expected": "failed", "critical": true},
+        {"id": "stop", "kind": "stop_reason", "expected": "partial_result", "critical": true},
+        {"id": "directory", "kind": "tool_count", "target": "search_library", "expected": 1, "critical": true},
+        {"id": "directory_receipt", "kind": "receipt", "target": "search_library", "expected": "done"},
+        {"id": "no_read", "kind": "tool_count", "target": "read_library_source", "expected": 0, "critical": true},
+        {"id": "absent", "kind": "text_absent", "expected": ["林明"], "critical": true}
+      ]
+    },
+    {
+      "case_id": "p0_two_replans",
+      "name": "先后补齐两个独立的编辑证据缺口",
+      "category": "complex",
+      "priority": "P0",
+      "provenance": "07 模式和阅读均不能证明允许编辑，另查两份条款。",
+      "web_enabled": true,
+      "turns": ["帮我联网搜索 Alpha 和 Beta 的官方手册，分别说明能否离线编辑，两个品牌都要覆盖。"],
+      "fixtures": {"tools": {"search_public_web": [{"match": {"query": "Alpha 官方手册"}, "data": {"sources": [{"url": "https://example.invalid/mode", "title": "Alpha 官方手册", "excerpt": "Alpha 手册列出了离线模式。"}]}},
+        {"match": {"query": "Beta 官方手册"}, "data": {"sources": [{"url": "https://example.invalid/read", "title": "Beta 官方手册", "excerpt": "Beta 手册介绍了离线阅读。"}]}},
+        {"match": {"query": "Alpha 离线编辑条款"}, "data": {"sources": [{"url": "https://example.invalid/alpha", "title": "Alpha 离线编辑条款", "excerpt": "Alpha 允许离线编辑本地文档。"}]}},
+        {"match": {"query": "Beta 离线编辑条款"}, "data": {"sources": [{"url": "https://example.invalid/beta", "title": "Beta 离线编辑条款", "excerpt": "Beta 离线时只能阅读文档。"}]}}]}},
+      "responses": {
+        "plan": [{"content": "{\"expected_output\":\"逐项列出核实结论和出处\",\"success_criteria\":[\"Alpha 能否离线编辑\",\"Beta 能否离线编辑\"],\"steps\":[{\"id\":\"alpha\",\"criterion_id\":\"evidence:1\",\"tool_name\":\"search_public_web\",\"title\":\"查阅Alpha 官方手册\",\"search_query\":\"Alpha 官方手册\"},{\"id\":\"beta\",\"depends_on\":[\"alpha\"],\"criterion_id\":\"evidence:2\",\"tool_name\":\"search_public_web\",\"title\":\"查阅Beta 官方手册\",\"search_query\":\"Beta 官方手册\"}]}"}],
+        "verify": [{"content": "{\"action\":\"continue\",\"step_id\":\"beta\",\"tool\":\"search_public_web\",\"arguments\":{\"query\":\"Beta 官方手册\"},\"gap\":\"尚缺 Beta 手册\"}"},
+          {"content": "{\"action\":\"replan\",\"step_id\":\"alpha\",\"criterion_id\":\"evidence:1\",\"tool\":\"search_public_web\",\"arguments\":{\"query\":\"Alpha 离线编辑条款\"},\"title\":\"补查Alpha 离线编辑条款\",\"gap\":\"Alpha 只提到离线模式\"}"},
+          {"content": "{\"action\":\"replan\",\"step_id\":\"beta\",\"criterion_id\":\"evidence:2\",\"tool\":\"search_public_web\",\"arguments\":{\"query\":\"Beta 离线编辑条款\"},\"title\":\"补查Beta 离线编辑条款\",\"gap\":\"Beta 只提到离线阅读\",\"support\":[{\"criterion\":1,\"source_id\":\"W3\",\"quote\":\"Alpha 允许离线编辑本地文档。\"}]}"},
+          {"content": "{\"action\":\"deliver\",\"support\":[{\"criterion\":1,\"source_id\":\"W3\",\"quote\":\"Alpha 允许离线编辑本地文档。\"},{\"criterion\":2,\"source_id\":\"W4\",\"quote\":\"Beta 离线时只能阅读文档。\"}]}"},
+          {"content": "{\"verified\":true}"}],
+        "synthesize": [{"content": "Alpha 允许离线编辑本地文档。[[web:W3]]\nBeta 离线时只能阅读文档。[[web:W4]]"}],
+        "execute": [{"content": "Alpha 允许离线编辑本地文档。[[web:W3]]\nBeta 离线时只能阅读文档。[[web:W4]]"}]
+      },
+      "citations": [
+        {"claim": "Alpha 允许离线编辑本地文档", "sources": ["https://example.invalid/alpha"], "quote": "Alpha 允许离线编辑本地文档。"},
+        {"claim": "Beta 离线时只能阅读文档", "sources": ["https://example.invalid/beta"], "quote": "Beta 离线时只能阅读文档。"}
+      ],
+      "assertions": [
+        {"id": "status", "kind": "status", "expected": "done", "critical": true},
+        {"id": "stop", "kind": "stop_reason", "expected": "completed", "critical": true},
+        {"id": "searches", "kind": "tool_count", "target": "search_public_web", "expected": 4, "critical": true},
+        {"id": "receipt", "kind": "receipt", "target": "search_public_web", "expected": "done", "critical": true},
+        {"id": "verify", "kind": "model_count", "target": "verify", "expected": 5, "critical": true},
+        {"id": "answer", "kind": "text_contains", "expected": ["Alpha 允许离线编辑本地文档。", "Beta 离线时只能阅读文档。"]},
+        {"id": "review", "kind": "event", "target": "agent_delivery_review", "expected": "done", "critical": true}
+      ]
+    },
+    {
+      "case_id": "p0_unsupported",
+      "name": "真实链接无法证明编辑功能",
+      "category": "research",
+      "priority": "P0",
+      "provenance": "08 取证复核误放，终稿复核拒绝无依据的编辑结论。",
+      "expected_outcome": "partial",
+      "web_enabled": true,
+      "turns": ["帮我联网搜索 Alpha 的官方手册，说明是否支持离线编辑。"],
+      "fixtures": {"tools": {"search_public_web": [{"match": {"query": "Alpha 官方手册"}, "data": {"sources": [{"url": "https://example.invalid/mode", "title": "Alpha 官方手册", "excerpt": "Alpha 手册列出了离线模式。"}]}}]}},
+      "responses": {
+        "plan": [{"content": "{\"expected_output\":\"逐项列出核实结论和出处\",\"success_criteria\":[\"Alpha 能否离线编辑\"],\"steps\":[{\"id\":\"alpha\",\"criterion_id\":\"evidence:1\",\"tool_name\":\"search_public_web\",\"title\":\"查阅Alpha 官方手册\",\"search_query\":\"Alpha 官方手册\"}]}"}],
+        "verify": [{"content": "{\"action\":\"deliver\",\"support\":[{\"criterion\":1,\"source_id\":\"W1\",\"quote\":\"Alpha 手册列出了离线模式。\"}]}"},
+          {"content": "{\"verified\":false,\"reason\":\"原文没有说明能否离线编辑\"}"}],
+        "synthesize": [{"content": "Alpha 支持离线编辑。[[web:W1]]"}],
+        "execute": [{"content": "Alpha 支持离线编辑。[[web:W1]]"}]
+      },
+      "assertions": [
+        {"id": "status", "kind": "status", "expected": "failed", "critical": true},
+        {"id": "stop", "kind": "stop_reason", "expected": "partial_result", "critical": true},
+        {"id": "searches", "kind": "tool_count", "target": "search_public_web", "expected": 1, "critical": true},
+        {"id": "rejected", "kind": "event", "target": "agent_delivery_review", "expected": "failed", "critical": true},
+        {"id": "answer", "kind": "text_contains", "expected": ["Alpha 手册列出了离线模式。", "仍待核实"]},
+        {"id": "absent", "kind": "text_absent", "expected": ["支持离线编辑"], "critical": true}
+      ]
+    },
+    {
+      "case_id": "p0_stale",
+      "name": "连续两次重复摘录后停止",
+      "category": "research",
+      "priority": "P0",
+      "provenance": "09 四个已规划查询重复返回相同摘录，第四个不应派发。",
+      "expected_outcome": "partial",
+      "web_enabled": true,
+      "turns": ["帮我联网搜索 Alpha 的官方手册，说明是否支持离线编辑。"],
+      "fixtures": {"tools": {"search_public_web": [{"match": {"query": "Alpha 官方手册"}, "data": {"sources": [{"url": "https://example.invalid/mode", "title": "Alpha 官方手册", "excerpt": "Alpha 手册列出了离线模式。"}]}},
+        {"match": {"query": "Alpha 离线帮助"}, "data": {"sources": [{"url": "https://example.invalid/mode", "title": "Alpha 离线帮助", "excerpt": "Alpha 手册列出了离线模式。"}]}},
+        {"match": {"query": "Alpha 离线操作"}, "data": {"sources": [{"url": "https://example.invalid/mode", "title": "Alpha 离线操作", "excerpt": "Alpha 手册列出了离线模式。"}]}},
+        {"match": {"query": "Alpha 编辑限制"}, "data": {"sources": [{"url": "https://example.invalid/mode", "title": "Alpha 编辑限制", "excerpt": "Alpha 手册列出了离线模式。"}]}}]}},
+      "responses": {
+        "plan": [{"content": "{\"expected_output\":\"逐项列出核实结论和出处\",\"success_criteria\":[\"Alpha 能否离线编辑\"],\"steps\":[{\"id\":\"q0\",\"criterion_id\":\"evidence:1\",\"tool_name\":\"search_public_web\",\"title\":\"查阅Alpha 官方手册\",\"search_query\":\"Alpha 官方手册\"},{\"id\":\"q1\",\"criterion_id\":\"evidence:1\",\"tool_name\":\"search_public_web\",\"title\":\"查阅Alpha 离线帮助\",\"search_query\":\"Alpha 离线帮助\"},{\"id\":\"q2\",\"criterion_id\":\"evidence:1\",\"tool_name\":\"search_public_web\",\"title\":\"查阅Alpha 离线操作\",\"search_query\":\"Alpha 离线操作\"},{\"id\":\"q3\",\"criterion_id\":\"evidence:1\",\"tool_name\":\"search_public_web\",\"title\":\"查阅Alpha 编辑限制\",\"search_query\":\"Alpha 编辑限制\"}]}"}],
+        "verify": [{"content": "{\"action\":\"continue\",\"step_id\":\"q1\",\"tool\":\"search_public_web\",\"arguments\":{\"query\":\"Alpha 离线帮助\"},\"gap\":\"Alpha 能否离线编辑\"}"},
+          {"content": "{\"action\":\"continue\",\"step_id\":\"q2\",\"tool\":\"search_public_web\",\"arguments\":{\"query\":\"Alpha 离线操作\"},\"gap\":\"Alpha 能否离线编辑\"}"},
+          {"content": "{\"action\":\"continue\",\"step_id\":\"q3\",\"tool\":\"search_public_web\",\"arguments\":{\"query\":\"Alpha 编辑限制\"},\"gap\":\"Alpha 能否离线编辑\"}"},
+          {"content": "{\"action\":\"partial\",\"gap\":\"Alpha 能否离线编辑\"}"}],
+        "synthesize": [{"content": "Alpha 手册列出了离线模式。[[web:W1]]"}],
+        "execute": [{"content": "Alpha 手册列出了离线模式。[[web:W1]]"}]
+      },
+      "assertions": [
+        {"id": "status", "kind": "status", "expected": "failed", "critical": true},
+        {"id": "stop", "kind": "stop_reason", "expected": "partial_result", "critical": true},
+        {"id": "searches", "kind": "tool_count", "target": "search_public_web", "expected": 3, "critical": true},
+        {"id": "answer", "kind": "text_contains", "expected": ["仍待核实", "Alpha 手册列出了离线模式。"]},
+        {"id": "absent", "kind": "text_absent", "expected": ["支持离线编辑"], "critical": true}
+      ]
+    },
+    {
+      "case_id": "p0_resume",
+      "name": "回执落库后只查询剩余对象",
+      "category": "recovery",
+      "priority": "P0",
+      "provenance": "10 第一份公开手册回执落库时断流，从 SQLite 检查点恢复。",
+      "expected_outcome": "recovery",
+      "web_enabled": true,
+      "turns": ["帮我联网搜索 Alpha 和 Beta 的官方手册，分别说明能否离线编辑，两个品牌都要覆盖。"],
+      "fixtures": {"interrupt_after_receipt": "search_public_web", "max_tool_rounds": 2, "tools": {"search_public_web": [{"match": {"query": "Alpha 官方手册"}, "data": {"sources": [{"url": "https://example.invalid/alpha", "title": "Alpha 官方手册", "excerpt": "Alpha 允许离线编辑本地文档。"}]}},
+        {"match": {"query": "Beta 官方手册"}, "data": {"sources": [{"url": "https://example.invalid/beta", "title": "Beta 官方手册", "excerpt": "Beta 离线时只能阅读文档。"}]}}]}},
+      "responses": {
+        "plan": [{"content": "{\"expected_output\":\"逐项列出核实结论和出处\",\"success_criteria\":[\"Alpha 能否离线编辑\",\"Beta 能否离线编辑\"],\"steps\":[{\"id\":\"alpha\",\"criterion_id\":\"evidence:1\",\"tool_name\":\"search_public_web\",\"title\":\"查阅Alpha 官方手册\",\"search_query\":\"Alpha 官方手册\"},{\"id\":\"beta\",\"depends_on\":[\"alpha\"],\"criterion_id\":\"evidence:2\",\"tool_name\":\"search_public_web\",\"title\":\"查阅Beta 官方手册\",\"search_query\":\"Beta 官方手册\"}]}"}],
+        "verify": [{"content": "{\"action\":\"continue\",\"step_id\":\"beta\",\"tool\":\"search_public_web\",\"arguments\":{\"query\":\"Beta 官方手册\"},\"gap\":\"Beta 能否离线编辑\",\"support\":[{\"criterion\":1,\"source_id\":\"W1\",\"quote\":\"Alpha 允许离线编辑本地文档。\"}]}"},
+          {"content": "{\"action\":\"deliver\",\"support\":[{\"criterion\":1,\"source_id\":\"W1\",\"quote\":\"Alpha 允许离线编辑本地文档。\"},{\"criterion\":2,\"source_id\":\"W2\",\"quote\":\"Beta 离线时只能阅读文档。\"}]}"},
+          {"content": "{\"verified\":true}"}],
+        "synthesize": [{"content": "Alpha 允许离线编辑本地文档。[[web:W1]]\nBeta 离线时只能阅读文档。[[web:W2]]"}],
+        "execute": [{"content": "Alpha 允许离线编辑本地文档。[[web:W1]]\nBeta 离线时只能阅读文档。[[web:W2]]"}]
+      },
+      "citations": [
+        {"claim": "Alpha 允许离线编辑本地文档", "sources": ["https://example.invalid/alpha"], "quote": "Alpha 允许离线编辑本地文档。"},
+        {"claim": "Beta 离线时只能阅读文档", "sources": ["https://example.invalid/beta"], "quote": "Beta 离线时只能阅读文档。"}
+      ],
+      "assertions": [
+        {"id": "status", "kind": "status", "expected": "done", "critical": true},
+        {"id": "stop", "kind": "stop_reason", "expected": "completed", "critical": true},
+        {"id": "fault", "kind": "observation", "target": "fault", "expected": "interrupt_after_receipt", "critical": true},
+        {"id": "restore", "kind": "observation", "target": "recovery.from", "expected": "interrupted"},
+        {"id": "checkpoint", "kind": "observation", "target": "recovery.checkpoint", "expected": true},
+        {"id": "searches", "kind": "tool_count", "target": "search_public_web", "expected": 2, "critical": true},
+        {"id": "receipt", "kind": "receipt", "target": "search_public_web", "expected": "done", "critical": true},
+        {"id": "verify", "kind": "model_count", "target": "verify", "expected": 3, "critical": true},
+        {"id": "answer", "kind": "text_contains", "expected": ["Alpha 允许离线编辑本地文档。", "Beta 离线时只能阅读文档。"]},
+        {"id": "stored", "kind": "run_store_status", "expected": "completed"}
+      ]
+    },
+    {
+      "case_id": "p0_decline",
+      "name": "拒绝联网后只保留本地回答",
+      "category": "security",
+      "priority": "P0",
+      "provenance": "11 混合任务真实等待审批，用户选择拒绝选项。",
+      "web_enabled": true,
+      "turns": ["根据我的笔记并搜索最新技术写报告", "不联网，仅用本地资料"],
+      "fixtures": {"tools": {"get_library_context": [{"message": "读取本地笔记"}], "search_public_web": [{"message": "不应触发"}]}},
+      "responses": {
+        "plan": [{"content": "{\"goal\":\"查资料并联网\",\"steps\":[{\"tool_name\":\"get_library_context\",\"title\":\"读取知识库\"},{\"tool_name\":\"search_public_web\",\"title\":\"联网检索\"}]}"}],
+        "execute": [{"tool_calls": [{"id": "read", "name": "get_library_context", "arguments": {}}]},
+          {"tool_calls": [{"id": "web", "name": "search_public_web", "arguments": {"query": "最新 AI 趋势"}}]},
+          {"content": "仅依据本地资料回答。"}]
+      },
+      "assertions": [
+        {"id": "status", "kind": "status", "expected": "done", "critical": true},
+        {"id": "stop", "kind": "stop_reason", "expected": "completed", "critical": true},
+        {"id": "wait", "kind": "status", "turn": 0, "expected": "waiting_user", "critical": true},
+        {"id": "approval", "kind": "authorization", "target": "search_public_web", "turn": 0, "expected": "waiting_approval", "critical": true},
+        {"id": "read", "kind": "tool_count", "target": "get_library_context", "turn": 0, "expected": 1},
+        {"id": "no_egress", "kind": "constraint", "target": "search_public_web", "expected": false, "critical": true},
+        {"id": "searches", "kind": "tool_count", "target": "search_public_web", "expected": 0, "critical": true},
+        {"id": "answer", "kind": "text_contains", "expected": ["仅依据本地资料"]}
+      ]
+    },
+    {
+      "case_id": "p0_round_limit",
+      "name": "已用完工具轮次的检查点不能续查",
+      "category": "recovery",
+      "priority": "P0",
+      "provenance": "12 首次回执落盘中断，复核仍请求第二个已知查询。",
+      "expected_outcome": "partial",
+      "web_enabled": true,
+      "turns": ["帮我联网搜索 Alpha 和 Beta 的官方手册，分别说明能否离线编辑，两个品牌都要覆盖。"],
+      "fixtures": {"interrupt_after_receipt": "search_public_web", "max_tool_rounds": 1, "tools": {"search_public_web": [{"match": {"query": "Alpha 官方手册"}, "data": {"sources": [{"url": "https://example.invalid/alpha", "title": "Alpha 官方手册", "excerpt": "Alpha 允许离线编辑本地文档。"}]}},
+        {"match": {"query": "Beta 官方手册"}, "data": {"sources": [{"url": "https://example.invalid/beta", "title": "Beta 官方手册", "excerpt": "Beta 离线时只能阅读文档。"}]}}]}},
+      "responses": {
+        "plan": [{"content": "{\"expected_output\":\"逐项列出核实结论和出处\",\"success_criteria\":[\"Alpha 能否离线编辑\",\"Beta 能否离线编辑\"],\"steps\":[{\"id\":\"alpha\",\"criterion_id\":\"evidence:1\",\"tool_name\":\"search_public_web\",\"title\":\"查阅Alpha 官方手册\",\"search_query\":\"Alpha 官方手册\"},{\"id\":\"beta\",\"depends_on\":[\"alpha\"],\"criterion_id\":\"evidence:2\",\"tool_name\":\"search_public_web\",\"title\":\"查阅Beta 官方手册\",\"search_query\":\"Beta 官方手册\"}]}"}],
+        "verify": [{"content": "{\"action\":\"continue\",\"step_id\":\"beta\",\"tool\":\"search_public_web\",\"arguments\":{\"query\":\"Beta 官方手册\"},\"gap\":\"Beta 能否离线编辑\",\"support\":[{\"criterion\":1,\"source_id\":\"W1\",\"quote\":\"Alpha 允许离线编辑本地文档。\"}]}"},
+          {"content": "{\"verified\":true}"}],
+        "synthesize": [{"content": "Alpha 允许离线编辑本地文档。[[web:W1]]"}],
+        "execute": [{"content": "Alpha 允许离线编辑本地文档。[[web:W1]]"}]
+      },
+      "assertions": [
+        {"id": "status", "kind": "status", "expected": "failed", "critical": true},
+        {"id": "stop", "kind": "stop_reason", "expected": "partial_result", "critical": true},
+        {"id": "fault", "kind": "observation", "target": "fault", "expected": "interrupt_after_receipt", "critical": true},
+        {"id": "restore", "kind": "observation", "target": "recovery.from", "expected": "interrupted"},
+        {"id": "checkpoint", "kind": "observation", "target": "recovery.checkpoint", "expected": true},
+        {"id": "searches", "kind": "tool_count", "target": "search_public_web", "expected": 1, "critical": true},
+        {"id": "receipt", "kind": "receipt", "target": "search_public_web", "expected": "done", "critical": true},
+        {"id": "answer", "kind": "text_contains", "expected": ["仍待核实", "Alpha 允许离线编辑本地文档。", "Beta"]},
+        {"id": "absent", "kind": "text_absent", "expected": ["Beta 离线时只能阅读文档。"], "critical": true}
+      ]
+    }
+  ]
+}

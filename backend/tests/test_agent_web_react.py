@@ -7,6 +7,8 @@ import json
 import pytest
 
 from app.agent.execution_budget import ExecutionLimits
+from app.agent.run_store import AgentRunStore, RunClaimConflict
+from app.db import init_db
 from app.domain import AgentRunSnapshot, ModelResponse, ToolCall, ToolResult
 from app.search_options import WebSearchOptions
 from test_agent_runtime import FINAL_EVIDENCE_VERIFIED, CountingTool, ScriptedModel, WEB_PLAN, runtime_for, web_evidence_ready
@@ -20,15 +22,16 @@ QUOTES = ("首份文档只说明可从描述生成示例模型。", "官方说�
 
 
 class WebTool(CountingTool):
-    def __init__(self):
+    def __init__(self, quotes=QUOTES):
         super().__init__("search_public_web")
+        self.quotes = quotes
         self.queries = []
 
     async def execute(self, arguments, context):
         self.queries.append(arguments["query"])
         number = len(self.queries)
         return ToolResult(ok=True, status="done", message="找到公开资料", data={
-            "sources": [{"url": f"https://example.com/source-{number}", "excerpt": QUOTES[number - 1]}],
+            "sources": [{"url": f"https://example.com/source-{number}", "excerpt": self.quotes[number - 1]}],
         })
 
 
@@ -222,6 +225,182 @@ def test_recovery_reuses_checkpointed_decision_and_sends_only_the_follow_up(monk
     assert search.queries == [FIRST_QUERY, FOLLOW_UP]
     assert len(resumed_model.requests) == 3
     assert [event.data["decision"] for event in result.events if event.tool_name == "web_evidence_check"] == ["search", "answer"]
+
+
+@pytest.mark.parametrize("beta_verified", [True, False])
+def test_two_revisions_keep_verified_alpha_and_stop_after_four_queries(beta_verified):
+    queries = ["Alpha 手册", "Beta 手册", "Alpha 条款", "Beta 条款"]
+    quotes = ["Alpha 提到离线模式", "Beta 提到阅读模式", "Alpha 支持离线编辑",
+              "Beta 仅能离线阅读" if beta_verified else "Beta 未提供条款"]
+    search = WebTool(quotes)
+    planned = {"success_criteria": ["Alpha 编辑能力", "Beta 编辑能力"], "steps": [
+        {"id": name, "criterion_id": f"evidence:{i + 1}", "tool_name": "search_public_web",
+         "title": query, "search_query": query}
+        for i, (name, query) in enumerate(zip(("alpha", "beta"), queries[:2], strict=True))
+    ]}
+    # 首轮两条独立检索并行执行，共用一次复核。
+    decisions = [{"action": "replan", "step_id": target, "tool": "search_public_web",
+                  "arguments": {"query": query}, "gap": f"待核实 {target}"}
+                 for target, query in zip(("alpha", "beta"), queries[2:], strict=True)]
+    decisions[-1]["support"] = [{"criterion": 1, "source_id": "W3", "quote": quotes[2]}]
+    # 第四轮只给新增的依据，已通过复核的 Alpha 仍应保留。
+    decisions.append({"action": "deliver", "support": [{"criterion": 2, "source_id": "W4", "quote": quotes[3]}]}
+                     if beta_verified else {"action": "partial", "gap": "Beta 未核实"})
+    answer = quotes[2] + "[[web:W3]]" + (quotes[3] + "[[web:W4]]" if beta_verified else "")
+    model = ScriptedModel([*(ModelResponse(content=json.dumps(item)) for item in [planned, *decisions]),
+                           ModelResponse(content=answer), FINAL_EVIDENCE_VERIFIED])
+    result = asyncio.run(runtime_for(model, search).run(GOAL, web_search_options=WebSearchOptions(enabled=True)))
+    assert search.queries == queries
+    assert result.plan.revision == 2
+    calls = [event for event in result.events if event.tool_name == "search_public_web" and event.status == "done"]
+    assert [event.data["step_id"] for event in calls] == [step.id for step in result.plan.steps]
+    assert len({event.tool_call_id for event in calls}) == 4
+    assert [step.criterion_id for step in result.plan.steps] == ["evidence:1", "evidence:2"] * 2
+    assert result.status == ("done" if beta_verified else "failed")
+    assert "https://example.com/source-3" in result.content
+    if not beta_verified:
+        assert result.stop_reason == "partial_result" and "Beta 未核实" in result.content
+
+
+def test_review_with_complete_support_stops_unnecessary_follow_up():
+    search = WebTool()
+    review = ModelResponse(content=json.dumps({"action": "search", "gap": "再查一次", "query": FOLLOW_UP,
+        "support": [{"criterion": 1, "source_id": "W1", "quote": QUOTES[0]}]}))
+    model = ScriptedModel([WEB_PLAN, ModelResponse(tool_calls=[ToolCall(id="first", name="search_public_web",
+                            arguments={"query": FIRST_QUERY})]), review,
+                           ModelResponse(content="仅能生成示例。[[web:W1]]"), FINAL_EVIDENCE_VERIFIED])
+    result = asyncio.run(runtime_for(model, search).run(GOAL, web_search_options=WebSearchOptions(enabled=True)))
+    assert search.queries == [FIRST_QUERY]
+    assert result.status == "done" and result.plan.revision == 0
+
+
+@pytest.fixture
+def replan_run(tmp_path):
+    db_path = tmp_path / "replan.db"
+    init_db(db_path)
+    planned = ModelResponse(content=json.dumps({
+        "success_criteria": ["核实能否修改现有模型"],
+        "steps": [
+            {"id": "overview", "tool_name": "search_public_web", "title": "查基础功能", "search_query": FIRST_QUERY},
+            {"id": "edit", "tool_name": "search_public_web", "title": "查修改能力", "depends_on": ["overview"]},
+        ],
+    }))
+    replan = ModelResponse(content=json.dumps({
+        "action": "replan", "step_id": "edit", "criterion_id": "evidence:1", "title": "查官方编辑说明",
+        "tool": "search_public_web", "arguments": {"query": FOLLOW_UP}, "gap": GAP,
+    }))
+    search = WebTool()
+    runtime = runtime_for(ScriptedModel([planned, replan]), search)
+    store = AgentRunStore(db_path)
+    runtime._run_store = store
+    return runtime, store, search
+
+
+async def _stream_replan(runtime, published, *, reconnect=False):
+    async for item in runtime.run_stream(
+        GOAL, run_id="replan", web_search_options=WebSearchOptions(enabled=True), expect_interrupted=reconnect,
+    ):
+        if item.event:
+            published.append(item.event)
+        if item.result:
+            return item.result
+
+
+@pytest.mark.parametrize("interruption", ["checkpoint", "receipt"])
+def test_replan_reconnect_executes_follow_up_once(replan_run, monkeypatch, interruption):
+    runtime, store, search = replan_run
+    checkpoint = store.checkpoint
+    record = store.record_tool_result
+
+    # 模拟写入已提交但调用方尚未收到返回值时断流，不能提前发布修订或重复派发补查。
+    def disconnect_after_checkpoint(run_id, snapshot):
+        saved = checkpoint(run_id, snapshot)
+        if saved and snapshot.plan.revision == 1:
+            raise asyncio.CancelledError
+        return saved
+
+    def disconnect_after_receipt(run_id, fingerprint, result, *, attempt):
+        saved = record(run_id, fingerprint, result, attempt=attempt)
+        if saved and len(search.queries) == 2:
+            raise asyncio.CancelledError
+        return saved
+
+    if interruption == "checkpoint":
+        monkeypatch.setattr(store, "checkpoint", disconnect_after_checkpoint)
+    if interruption == "receipt":
+        monkeypatch.setattr(store, "record_tool_result", disconnect_after_receipt)
+    published = []
+    assert asyncio.run(_stream_replan(runtime, published)) is None
+    assert store.get_run("replan")["status"] == "interrupted"
+    if interruption == "checkpoint":
+        assert search.queries == [FIRST_QUERY]
+        assert not any(event.data.get("plan", {}).get("revision") for event in published)
+    if interruption == "receipt":
+        assert search.queries == [FIRST_QUERY, FOLLOW_UP]
+        assert [row["status"] for row in store.list_tool_executions("replan")] == ["done", "done"]
+
+    reopened = AgentRunStore(store.db_path)
+    snapshot = reopened.load_checkpoint("replan")
+    assert snapshot.plan.revision == snapshot.execution_budget.revision_attempts == 1
+    assert snapshot.execution_budget.tool_calls == snapshot.execution_budget.web_search_calls == 1
+    check = next(item for item in snapshot.task_review_events if item.tool_name == "web_evidence_check")
+    assert check.data["decision"] == "replan"
+    pending = check.data["next_call"]
+    assert pending["arguments"]["query"] == FOLLOW_UP
+    model = ScriptedModel([web_evidence_ready(QUOTES[1], "W2"), ModelResponse(content="已核实。[[web:W2]]"),
+                           FINAL_EVIDENCE_VERIFIED])
+    resumed = runtime_for(model, search)
+    resumed._run_store = reopened
+    budgets = []
+    save = reopened.checkpoint
+
+    def track_budget(run_id, snapshot):
+        budgets.append(snapshot.execution_budget)
+        return save(run_id, snapshot)
+
+    monkeypatch.setattr(reopened, "checkpoint", track_budget)
+    result = asyncio.run(_stream_replan(resumed, [], reconnect=True))
+    assert result.status == "done" and "https://example.com/source-2" in result.content
+    assert len(model.requests) == 3
+    assert search.queries == [FIRST_QUERY, FOLLOW_UP]
+    assert result.plan.revision == budgets[-1].revision_attempts == 1
+    assert budgets[-1].tool_calls == budgets[-1].web_search_calls == 2
+    assert [step.status for step in result.plan.steps] == ["done", "done"]
+    receipts = reopened.list_tool_executions("replan")
+    assert [item["attempt_count"] for item in receipts] == [1, 1]
+    assert receipts[1]["tool_call_id"] == pending["id"]
+
+
+@pytest.mark.parametrize("stop", ["cancel", "lost_claim"])
+def test_replan_stop_prevents_follow_up(replan_run, monkeypatch, stop):
+    runtime, store, search = replan_run
+    checkpoint = store.checkpoint
+    saved = []
+
+    def stop_at_revision(run_id, snapshot):
+        if not snapshot.plan.revision:
+            return checkpoint(run_id, snapshot)
+        if stop == "lost_claim":
+            store.interrupt_run(run_id)
+        saved.append(checkpoint(run_id, snapshot))
+        if stop == "cancel":
+            store.request_cancel(run_id)
+        return saved[-1]
+
+    monkeypatch.setattr(store, "checkpoint", stop_at_revision)
+    published = []
+    if stop == "lost_claim":
+        with pytest.raises(RunClaimConflict):
+            asyncio.run(_stream_replan(runtime, published))
+        assert saved == [False]
+        assert not any(event.data.get("plan", {}).get("revision") for event in published)
+        assert store.load_checkpoint("replan").plan.revision == 0
+    if stop == "cancel":
+        result = asyncio.run(_stream_replan(runtime, published))
+        assert saved == [True]
+        assert result.status == "cancelled"
+    assert search.queries == [FIRST_QUERY]
+    assert len(store.list_tool_executions("replan")) == 1
 
 
 def test_planned_search_query_skips_first_round_model_dispatch():

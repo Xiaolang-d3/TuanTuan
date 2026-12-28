@@ -61,6 +61,20 @@ python -m evals baseline create <RUN_ID> --name observed-<date>
 
 每个案例由单独 Python 子进程处理：隔离 `TUANTUAN_DATA_DIR`、SQLite 和附件目录，禁用 dotenv/真实云凭证，只透传必要的操作系统路径；Offline 使用运行时 fake provider、固定工具结果，Python socket 与 DNS 调用由评估 worker 拦截。Offline 的放行地址集合为空。报告放到被 Git 忽略的 `output/evals/`。未观测 token 或费用为 `null`/N/A；只有完全离线且未调用外部 Judge 的运行记实际外部成本为 0，并标注来源 `offline_isolation`。
 
+### 自适应执行 P0 离线集
+
+`datasets/p0/p0.json` 独立版本 `1.1.0` 含 12 个合成案例。默认加载只读取目录第一层，原 `1.0.0` 的 50 例保持独立。在 `backend` 目录分别运行改前和改后单轮评测，记录运行 ID，再用相同夹具对比。候选版本另跑三轮。
+
+```bash
+python -m evals run --dataset evals/datasets/p0/p0.json --suite full --mode offline
+python -m evals compare <BEFORE_RUN_ID> <AFTER_RUN_ID>
+python -m evals run --dataset evals/datasets/p0/p0.json --suite full --mode offline --repeat 3
+```
+
+- 01–04 检查问候、单查询、轻量分类下的严格取证和禁止联网。05–07 检查同名工具分查两个对象、空目录阻止无依据读取、两次补证。08–09 检查终稿被拒及摘录重复。10–12 检查落盘中断、拒绝混合任务联网和轮次耗尽后的恢复。
+- 第 06、08、09、12 例预期业务结果为 `failed / partial_result`。正确说明限制并满足全部必需断言时，评测判为 `PASS`。第 11 例必须先等待用户，拒绝前后均不得发出公开查询。逐例核对三轮共 36 个样本，缺失、不可验证或夹具错误均不能计作通过。
+- 固定模型回复只验证执行流程。第 07 例要求明确的编辑条款，第 08 例拒绝将离线模式当作编辑依据，第 09 例重复同一摘录仍缺证。默认集的历史预期保持不变。工具次数按实际处理器进入计数，`receipt` 只查回执是否存在，具体步骤绑定、依赖、修订版本与预算计数另由运行时 pytest 验证。离线结果无法推断真实模型的理解率、成本和线上延迟。
+
 ## 可选真实模型与 Judge
 
 默认 Offline 不读取任何 provider API Key、不访问网络、不会生成真实图片、写生产数据库或运行外部 Judge。Model 模式仅允许显式配置的兼容 `/v1/chat/completions` 测试端点、固定版本、每阶段上下文/输出和输入输出单价上限；endpoint 必须为 HTTPS，或 loopback 测试服务；禁止代理、重定向，限制调用超时/响应大小/案例调用数。配置明确 `authorized: true` 和 `test_only: true`，凭据只使用本机环境变量引用，永不填进 JSON、案例、命令行或报告。使用前先从供应方确认价格，CLI 会按所有样本的保守声明费用预留并要求用户明确传 `--authorize-external --provider-config ... --budget-limit USD`；可选 Judge 用 `--judge-config ...` 单独设置预算。失败、超时和 token 缺失不会报告虚假的零费用。

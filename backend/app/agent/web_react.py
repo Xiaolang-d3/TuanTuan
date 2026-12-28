@@ -25,14 +25,16 @@ class EvidenceDecision:
     step_id: str = ""
     title: str = ""
     issue: str = ""
+    criterion_id: str = ""
+    depends_on: tuple[str, ...] = ()
+    split_query: str = ""
+    legacy_search: bool = False
     verified_quotes: list[dict] = field(default_factory=list)
     conflicts: tuple[int, ...] = ()
 
 
-def review_request(
-    plan: AgentPlan, observations: list[AgentMessage], tools: list[dict], prior_support: dict,
-) -> tuple[list[AgentMessage], dict[str, str]]:
-    """Build a no-tools review using compact current-run observations and prior evidence IDs."""
+def review_observations(observations: list[AgentMessage]) -> tuple[list[dict], dict[str, str]]:
+    """从当前任务的非空观察序列生成复核数据和可引用摘录。"""
     is_web = observations[-1].payload["tool_name"] == WEB_TOOL
     if is_web:
         web_messages = [message.model_copy(update={"payload": {**message.payload,
@@ -52,11 +54,22 @@ def review_request(
                     if card.get("citation_id") and card.get("excerpt") and len(excerpts) < 24:
                         excerpt = card["excerpt"][:800]
                         excerpts[card["citation_id"]] = excerpt
-                        cards.append({"source_id": card["citation_id"], "excerpt": excerpt})
+                        cards.append({"source_id": card["citation_id"], "excerpt": excerpt,
+                                      "library_source_id": card.get("source_id")})
             results.append({"tool": data["tool_name"], "arguments": data.get("observed_arguments", {}),
                             "status": data["status"], "message": message.content[:400], "evidence": cards,
                             **{key: data[key] for key in ("next_cursor", "has_more", "extraction_complete") if key in data}})
         results.reverse()
+    return results, excerpts
+
+
+def review_request(
+    plan: AgentPlan, observations: list[AgentMessage], tools: list[dict], prior_support: dict,
+    *, ready: list[str], remaining: dict[str, int],
+) -> tuple[list[AgentMessage], dict[str, str]]:
+    """结合当前证据、就绪步骤和预算构造无工具复核请求，返回请求及引文索引。"""
+    results, excerpts = review_observations(observations)
+    is_web = observations[-1].payload["tool_name"] == WEB_TOOL
     web_rules = (
         "逐项核对同一对象、站点和届次，优先采用主办方或官方原文，区分已确认和未公布。"
         "前轮已支持的条件可沿用，来源冲突或不再成立的条件用 conflicts 数组列出编号，不能沿用。"
@@ -71,7 +84,9 @@ def review_request(
             "所有条件都有证据，且有明确查询或依赖的步骤均已完成时，返回 {\"action\":\"deliver\",\"support\":[...]}。"
             "仍有可以执行的必需步骤时先继续。无依赖、无具体查询的备选步骤按证据缺口选择。"
             "需要执行现有步骤时返回 {\"action\":\"continue\",\"step_id\":\"步骤ID\",\"tool\":\"工具名\",\"arguments\":{},\"gap\":\"证据缺口\",\"support\":[...]}。"
-            "需要换到允许范围内的新步骤时用 replan，另给 title，保留已核实成果。"
+            "continue 只能执行 ready 中的步骤，不能改变既定查询。读取资料须用返回的 library_source_id 或原参数和 next_cursor。"
+            "需要补查时用 replan，另给 title、criterion_id（如 evidence:1）、可选 depends_on 数组。"
+            "指定待办 step_id 时替换它，另给 split_query 可拆成两个顺序查询。指定已完成步骤时追加补查。保留已核实成果。"
             "无法查证或来源冲突无法解决时用 partial，给出 gap 和已支持的条件。"
             "每轮只给一个能缩小缺口的动作，参数遵照工具定义。重复参数无效。" + web_rules
         )),
@@ -79,6 +94,8 @@ def review_request(
             "goal": plan.goal, "expected_output": plan.expected_output, "criteria": criteria,
             "steps": [step.model_dump(mode="json") for step in plan.steps], "tools": tools,
             "observations": results, "previously_supported": prior_support,
+            "ready": ready, "remaining": remaining,
+            "unmet": [key for key in criteria if str(key) not in {str(i) for i in prior_support}],
         }, ensure_ascii=False)),
     ], excerpts
 
@@ -117,6 +134,14 @@ def parse_evidence_decision(
     if not isinstance(payload, dict):
         issue = "invalid_review_response"
         payload = {}
+    decision = _parse_decision(payload, excerpts, plan, legacy_web, prior_quotes, issue)
+    if payload.get("action") == "replan" and decision.issue:
+        return replace(decision, issue="invalid_replan")
+    return decision
+
+
+def _parse_decision(payload: dict, excerpts: dict[str, str], plan: AgentPlan, legacy_web: bool,
+                    prior_quotes: tuple[dict, ...], issue: str) -> EvidenceDecision:
     action = payload.get("action")
     conditions = set(range(1, len(plan.success_criteria) + 1))
     support: dict[int, list[str]] = {}
@@ -163,14 +188,32 @@ def parse_evidence_decision(
         return replace(evidence, issue="invalid_review_response")
     gap = gap.strip()[:240]
     name, arguments, step_id = payload.get("tool"), payload.get("arguments"), payload.get("step_id")
-    if legacy_web and action == "search":
-        action, name, arguments, step_id = "continue", WEB_TOOL, {"query": payload.get("query")}, plan.steps[0].id
+    legacy_search = legacy_web and action == "search"
+    if legacy_search:
+        name, arguments = WEB_TOOL, {"query": payload.get("query")}
+        matches = [step.id for step in plan.steps if step.status == "pending" and step.tool_name == name
+                   and step.search_query and step.search_query == arguments["query"]]
+        if len(matches) == 1:
+            action, step_id = "continue", matches[0]
+        elif len(conditions) == 1 and not matches:
+            action, step_id = "replan", ""
+        else:
+            return replace(evidence, gap=gap, issue="invalid_review_action")
     if action in ("continue", "replan") and isinstance(name, str) and isinstance(arguments, dict):
         if name == WEB_TOOL and (not isinstance(arguments.get("query"), str) or not 2 <= len(arguments["query"].strip()) <= 500):
             return replace(evidence, gap=gap, issue="invalid_review_action")
         title = payload.get("title")
+        parent = payload.get("criterion_id", "")
+        dependencies = payload.get("depends_on", [])
+        split = payload.get("split_query", "")
+        if (not isinstance(parent, str) or not isinstance(split, str) or not isinstance(step_id or "", str)
+                or not isinstance(dependencies, list) or not all(isinstance(item, str) for item in dependencies)
+                or (action == "continue" and (dependencies or split))
+                or (action == "replan" and {"goal", "success_criteria", "route", "status", "steps"}.intersection(payload))):
+            return replace(evidence, gap=gap, issue="invalid_review_action")
         return replace(evidence, action=action, gap=gap,
-                       next_call=ToolCall(id="evidence-follow-up", name=name, arguments=arguments),
-                       step_id=step_id if isinstance(step_id, str) else "",
-                       title=title.strip()[:100] if isinstance(title, str) else "")
+                                next_call=ToolCall(id="evidence-follow-up", name=name, arguments=arguments),
+                                step_id=step_id if isinstance(step_id, str) else "",
+                                criterion_id=parent, depends_on=tuple(dependencies), split_query=split,
+                                legacy_search=legacy_search, title=title.strip()[:100] if isinstance(title, str) else "")
     return replace(evidence, gap=gap, issue="" if action == "partial" else "invalid_review_action")

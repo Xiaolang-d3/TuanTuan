@@ -445,7 +445,11 @@ def planner_prompt(
     goal: str,
     route: TaskRoute,
     tool_specs: dict[str, ToolSpec] | None = None,
+    *, review_task: bool = False,
 ) -> str:
+    """根据目标与授权生成规划请求，仅在证据复核任务中要求关联条件。"""
+    review_rules = ("每项验收条件须可单独核实，每个步骤用 criterion_id 指明主条件（从 evidence:1 顺序编号）。"
+                    "条件和步骤各最多六项，同一目标的相关查询可合并，不得省略用户要求。\n" if review_task else "")
     specs = tool_specs or TOOL_SPECS
     tool_lines = "\n".join(
         f"- {name}: {specs[name].title}，风险={specs[name].risk}"
@@ -459,13 +463,17 @@ def planner_prompt(
 
 返回且只返回 JSON：
 {{"goal":"一句话目标","expected_output":"要交付的具体结果","success_criteria":["可检查的完成条件"],"steps":[{{"id":"step-1","tool_name":"工具名","title":"要取得什么证据及用途","search_query":"公开搜索或知识库检索时的直接检索词（可选）","expected_result":"足以核对的结果","depends_on":[]}}]}}
-规则：先明确范围、信息来源与交付物；按依赖顺序排列，depends_on 只能引用在前面的步骤 ID；不必使用所有工具；不得添加未列出的工具；不要输出思维过程。用户此次的明确要求优先于记忆中的默认偏好。
+{review_rules}规则：先明确范围、信息来源与交付物；按依赖顺序排列，depends_on 只能引用在前面的步骤 ID；不必使用所有工具；不得添加未列出的工具；不要输出思维过程。用户此次的明确要求优先于记忆中的默认偏好。
 公开研究应区分事实数据与社区个体讨论，核对来源；涉及用户要求的时效性时核对时间；私人资料仅在用户要求时使用。
 交付物和完成条件不得超出用户原始目标。普通推荐先筛选少量相关候选，不自行要求覆盖所有分类、逐项核实更新时间或星标数量；缺失的次要信息可标注未核实。
 公开事实查询按用户要求分列 success_criteria（最多 6 项），每项用简短的公开关键词。多个条件可共用一次检索；需要不同来源且能独立查证时分别给出互不依赖的检索词。优先查官方原文，保留对象、地区、时间及用户筛选条件，勿混用不同届次或站点。
 每次补查应对应一个会影响结论的具体证据缺口；已有证据足以回答时立即汇总，不为增加来源数量持续搜索。
 为每个必要的公开搜索或知识库检索步骤提供 search_query，填写可直接检索且彼此不同的查询词；若存在关键歧义须先向用户澄清，或仅在额外条件成立时才需要该步骤，则省略 search_query，由后续核对或工具执行阶段决定。
 检索无结果或不相关时应调整查询或使用其他已授权来源，不能把工具调用成功当作目标已完成。"""
+
+
+class InvalidReviewPlan(ValueError):
+    """复核计划无法保留完整条件或步骤时，向调用方返回安全的校验提示。"""
 
 
 def parse_plan(
@@ -493,34 +501,49 @@ def parse_plan(
 
     allowed = set(route.allowed_tools)
     steps: list[AgentPlanStep] = []
+    criteria = payload.get("success_criteria", [])
+    if not isinstance(criteria, list):
+        if review_task:
+            raise InvalidReviewPlan("验收条件格式无效")
+        criteria = []
+    if review_task and (len(criteria) > 6 or any(not isinstance(item, str) or not item.strip() for item in criteria)):
+        raise InvalidReviewPlan("验收条件无效或超过六项，请缩小任务范围后重试")
     raw_steps = payload.get("steps")
     if not isinstance(raw_steps, list):
         raw_steps = []
     for item in raw_steps:
         if not isinstance(item, dict):
+            if review_task:
+                raise InvalidReviewPlan("计划步骤格式无效")
             continue
         tool_name = str(item.get("tool_name") or "").strip()
         if tool_name not in allowed:
             if review_task:
-                return fallback_plan(goal, route, specs)
+                return fallback_plan(goal, route, specs).model_copy(update={"success_criteria": criteria})
             continue
         if not review_task and tool_name in {step.tool_name for step in steps}:
             continue
         policy = specs.get(tool_name)
         if policy is None:
             continue
+        query = item.get("search_query")
+        query = query.strip() if isinstance(query, str) else ""
+        if tool_name == "search_public_web" and len(query) < 2:
+            query = ""
         try:
             step = AgentPlanStep(
                 id=str(item.get("id") or f"step-{len(steps) + 1}")[:80] if review_task else f"step-{len(steps) + 1}",
+                criterion_id=item.get("criterion_id", "") if review_task else "",
                 expected_result=str(item.get("expected_result") or "")[:240] if review_task else "",
                 depends_on=item.get("depends_on", []) if review_task else [],
-                search_query=item["search_query"].strip()[:500]
-                if review_task and tool_name in {"search_public_web", "search_library"} and isinstance(item.get("search_query"), str) else "",
+                search_query=query if review_task and tool_name in {"search_public_web", "search_library"} else "",
                 title=str(item.get("title") or policy.title)[:100],
                 tool_name=tool_name,
                 risk=policy.risk,
             )
         except ValidationError:
+            if review_task:
+                raise InvalidReviewPlan("计划的步骤、查询或依赖无效") from None
             continue
         steps.append(step)
     for tool_name in (() if review_task else required_tools_for_route(route)):
@@ -538,14 +561,14 @@ def parse_plan(
             )
         )
     if not steps:
-        return fallback_plan(goal, route, specs)
+        fallback = fallback_plan(goal, route, specs)
+        return fallback.model_copy(update={"success_criteria": criteria}) if review_task else fallback
     parsed_goal = str(payload.get("goal") or goal).strip()[:300]
     return AgentPlan(
         goal=parsed_goal or "完成当前工作任务",
         route=route.kind,
         steps=steps,
         expected_output=str(payload.get("expected_output") or "")[:500],
-        success_criteria=[item[:200] for item in payload.get("success_criteria", []) if isinstance(item, str)][:6]
-        if isinstance(payload.get("success_criteria"), list) else [],
+        success_criteria=criteria if review_task else [item[:200] for item in criteria if isinstance(item, str)][:6],
         requires_confirmation=any(step.risk == "confirmed_local_write" for step in steps),
     )

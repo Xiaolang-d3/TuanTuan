@@ -168,6 +168,72 @@ class AgentRunStoreTest(unittest.TestCase):
         self.assertEqual(finished["result"].content, "完成")
         self.assertFalse(finished["result_invalid"])
 
+    def test_checkpoint_reports_only_committed_updates(self) -> None:
+        run_id = "checkpoint-ownership"
+        snapshot = AgentRunSnapshot(route_kind="conversation", needs_plan=True, rounds_used=1)
+        self.assertIs(self.store.checkpoint(run_id, snapshot), False)
+        self.store.start_run(run_id, conversation_id=self.conversation_id, task_id=self.task_id, user_content="查询")
+        self.assertIs(self.store.checkpoint(run_id, snapshot), True)
+        snapshot.rounds_used = 2
+        self.store.interrupt_run(run_id)
+        self.assertIs(self.store.checkpoint(run_id, snapshot), False)
+        self.assertTrue(self.store.claim_interrupted_run(run_id, self.conversation_id))
+        self.store.request_cancel(run_id)
+        self.assertIs(self.store.checkpoint(run_id, snapshot), False)
+        self.assertEqual(self.store.load_checkpoint(run_id).rounds_used, 1)
+
+    def test_revised_checkpoint_hides_superseded_steps_but_keeps_history_and_receipts(self) -> None:
+        run_id = "revised-checkpoint"
+        self.store.start_run(run_id, conversation_id=self.conversation_id, task_id=self.task_id, user_content="查询")
+        old = AgentPlanStep(id="old", title="原查询", tool_name="read", risk="read_only", status="done")
+        snapshot = AgentRunSnapshot(route_kind="conversation", needs_plan=True,
+                                    plan=AgentPlan(goal="查询", route="conversation", steps=[old]))
+        self.store.checkpoint(run_id, snapshot)
+        call = ToolCall(id="call-1", name="read")
+        spec = ToolSpec(name="read", title="读取", risk="read_only", capabilities=frozenset({"candidate.read"}))
+        self.store.prepare_tool_call(run_id, "original", call, spec)
+        self.store.record_tool_result(run_id, "original", ToolResult(ok=True, status="done", message="原结果"))
+        receipts = self.store.list_tool_executions(run_id)
+
+        new = AgentPlanStep(id="new", title="补查", tool_name="read", risk="read_only")
+        snapshot.plan = AgentPlan(goal="查询", route="conversation", revision=1, steps=[new])
+        self.store.checkpoint(run_id, snapshot)
+        self.assertEqual([step["step_id"] for step in self.store.list_steps(run_id)], ["new"])
+        with connect(self.db_path) as conn:
+            history = conn.execute("SELECT step_id, status FROM agent_run_steps WHERE run_id = ?", (run_id,))
+            self.assertEqual(dict(history), {"old": "done", "new": "pending"})
+        self.assertEqual(self.store.list_tool_executions(run_id), receipts)
+
+    def test_revised_result_supplies_final_step_order_and_status(self) -> None:
+        run_id = "revised-result"
+        self.store.start_run(run_id, conversation_id=self.conversation_id, task_id=self.task_id, user_content="查询")
+        first = AgentPlanStep(id="first", title="查询", tool_name="read", risk="read_only")
+        second = AgentPlanStep(id="second", title="补查", tool_name="read", risk="read_only")
+        plan = AgentPlan(goal="查询", route="conversation", revision=1, steps=[first, second])
+        self.store.checkpoint(run_id, AgentRunSnapshot(route_kind="conversation", needs_plan=True, plan=plan))
+        second.status = "done"
+        first.status = "blocked"
+        plan.steps = [second, first]
+        self.store.finish(run_id, AgentRunResult(content="完成", provider="test", platform="manual", rounds=1, plan=plan))
+        self.assertEqual(
+            [(row["step_id"], row["position"], row["status"]) for row in self.store.list_steps(run_id)],
+            [("second", 0, "done"), ("first", 1, "blocked")],
+        )
+
+    def test_empty_plan_hides_step_history_only_after_revision(self) -> None:
+        run_id = "empty-plan"
+        self.store.start_run(run_id, conversation_id=self.conversation_id, task_id=self.task_id, user_content="查询")
+        step = AgentPlanStep(id="old", title="查询", tool_name="read", risk="read_only")
+        snapshot = AgentRunSnapshot(route_kind="conversation", needs_plan=True,
+                                    plan=AgentPlan(goal="查询", route="conversation", steps=[step]))
+        self.store.checkpoint(run_id, snapshot)
+        snapshot.plan.steps.clear()
+        self.store.checkpoint(run_id, snapshot)
+        self.assertEqual([row["step_id"] for row in self.store.list_steps(run_id)], ["old"])
+        snapshot.plan = AgentPlan(goal="查询", route="conversation", revision=1)
+        self.store.checkpoint(run_id, snapshot)
+        self.assertEqual(self.store.list_steps(run_id), [])
+
     def test_run_timing_uses_persisted_start_and_remains_stable_after_repeated_finish(self) -> None:
         started_at = "2026-10-11T00:00:00.125+00:00"
         completed_at = "2026-10-11T00:00:06.650+00:00"

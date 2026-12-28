@@ -110,6 +110,9 @@ class ToolEvent(BaseModel):
 
 
 class AgentPlanStep(BaseModel):
+    """计划中的执行步骤，criterion_id 对应冻结的证据条件。"""
+
+    criterion_id: str = Field(default="", exclude_if=lambda value: not value)
     id: str = Field(min_length=1)
     title: str = Field(min_length=1)
     tool_name: str = Field(min_length=1)
@@ -126,6 +129,10 @@ class AgentPlanStep(BaseModel):
 
 
 class AgentPlan(BaseModel):
+    """当前目标及其有序步骤，修订号独立于用户契约版本。"""
+
+    revision: int = Field(default=0, ge=0, exclude_if=lambda value: not value)
+    strategy: Literal["", "standard", "adaptive"] = Field(default="", exclude_if=lambda value: not value)
     goal: str = Field(min_length=1)
     route: str = Field(min_length=1)
     steps: list[AgentPlanStep] = Field(default_factory=list)
@@ -159,6 +166,12 @@ class PendingToolApproval(BaseModel):
 
 
 class ExecutionBudgetState(BaseModel):
+    """跨暂停与重连保留的逻辑调用、修订和进展计数。"""
+
+    revision_attempts: int = Field(default=0, ge=0, exclude_if=lambda value: not value)
+    stalled_reviews: int = Field(default=0, ge=0, exclude_if=lambda value: not value)
+    last_gap: str = Field(default="", exclude_if=lambda value: not value)
+    revision_gap: str = Field(default="", exclude_if=lambda value: not value)
     tool_calls: int = Field(default=0, ge=0)
     web_search_calls: int = Field(default=0, ge=0)
     searches_without_progress: int = Field(default=0, ge=0)
@@ -218,6 +231,9 @@ class VerificationResult(BaseModel):
 
 
 class AgentRunSnapshot(BaseModel):
+    """运行检查点，首个动作与其步骤一并保存，后续动作由复核事件携带。"""
+
+    task_step_id: str = Field(default="", exclude_if=lambda value: not value)
     contract: TaskContract | None = Field(default=None, exclude_if=lambda value: value is None)
     skill_catalog: list[dict[str, Any]] = Field(default_factory=list)
     skill_binding: dict[str, Any] | None = None

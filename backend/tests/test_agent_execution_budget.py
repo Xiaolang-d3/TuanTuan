@@ -7,6 +7,8 @@ import json
 from app.agent.execution_budget import ExecutionBudget, ExecutionLimits
 from app.agent.capability_resolver import TaskRoute
 from app.agent.runtime import AgentRuntime, RunContext
+from app.agent.web_react import EvidenceDecision
+from app.domain import ToolEvent
 from app.domain import AgentMessage, AgentPlan, AgentPlanStep, AgentRunSnapshot, ExecutionBudgetState, ModelResponse, ToolCall, ToolResult
 from app.models import ModelProviderRegistry
 from app.search_options import WebSearchOptions
@@ -162,6 +164,86 @@ def test_new_evidence_on_the_same_url_counts_as_progress_but_whitespace_does_not
     budget.record_result("search_public_web", result("first fact"))
     budget.record_result("search_public_web", result("a newly verified fact"))
     assert budget.stop_reason() == "web_search_no_progress"
+
+
+def review_observation(call_id, text="", **fields):
+    return AgentMessage(role="tool", tool_call_id=call_id, payload={
+        "tool_name": "search_library", "status": "done",
+        "evidence": [{"citation_id": call_id, "excerpt": text}] if text else [], **fields,
+    })
+
+
+def test_invalid_revision_spends_an_attempt_and_upgrade_preserves_it():
+    budget = ExecutionBudget()
+    plan = AgentPlan(goal="分别核实", route="library_search", strategy="standard", success_criteria=["甲", "乙"])
+    observations = [review_observation("1")]
+    invalid = EvidenceDecision(issue="invalid_replan", criterion_id="evidence:1")
+    assert budget.remaining_revisions(plan) == 1
+    assert budget.review_stop(plan, invalid, observations, []) == ""
+    assert budget.remaining_revisions(plan) == 0
+    assert budget.state.revision_attempts == 1
+    restored = ExecutionBudget(ExecutionBudgetState.model_validate_json(budget.state.model_dump_json()))
+    second = EvidenceDecision(action="replan", criterion_id="evidence:2")
+    observations.append(review_observation("2"))
+    assert budget.review_stop(plan, second, observations, []) == "revision_budget"
+    plan.strategy = "adaptive"
+    assert restored.remaining_revisions(plan) == 1
+    assert restored.review_stop(plan, second, observations, []) == ""
+    assert restored.remaining_revisions(plan) == 0
+    observations.append(review_observation("3", "新证据"))
+    assert restored.review_stop(plan, second, observations, []) == "revision_budget"
+    assert restored.state.revision_attempts == 2
+
+
+def test_second_revision_needs_new_evidence_or_a_new_failure_for_same_gap():
+    plan = AgentPlan(goal="核实", route="library_search", strategy="adaptive", success_criteria=["甲"])
+    decision = EvidenceDecision(action="replan")
+    budget = ExecutionBudget()
+    first = review_observation("1", "重复 摘录")
+    assert budget.review_stop(plan, decision, [first], []) == ""
+    for latest, expected in [
+        (review_observation("2", "重复   摘录"), "review_no_progress"),
+        (review_observation("2", "新证据"), ""),
+        (review_observation("2", status="failed", error={"code": "timeout"}), ""),
+    ]:
+        restored = ExecutionBudget(budget.state)
+        assert restored.review_stop(plan, decision, [first, latest], []) == expected
+        assert restored.state.revision_attempts == 2
+
+
+def test_web_review_ignores_renumbered_sources_and_invented_criteria():
+    plan = AgentPlan(goal="核实", route="web_search", strategy="adaptive", success_criteria=["甲"])
+    budget = ExecutionBudget()
+    observations = []
+    for number, expected in enumerate(("", "", "review_no_progress")):
+        observations.append(review_observation(str(number), tool_name="search_public_web",
+                                               sources=[{"url": URL, "content": QUOTE, "source_id": f"W{number}"}]))
+        decision = EvidenceDecision(action="continue", criterion_id=f"unknown:{number}")
+        assert budget.review_stop(plan, decision, observations, []) == expected
+
+
+def test_only_new_cursor_or_newly_supported_condition_resets_stalled_reviews():
+    budget = ExecutionBudget()
+    plan = AgentPlan(goal="核实", route="library_search", strategy="adaptive", success_criteria=["甲", "乙"])
+    decision = EvidenceDecision(action="continue", criterion_id="evidence:2")
+    observations = [review_observation("1")]
+    assert budget.review_stop(plan, decision, observations, []) == ""
+    assert budget.state.stalled_reviews == 1
+    for call_id in ("2", "3"):
+        observations.append(review_observation(call_id, tool_name="read_library_source", next_cursor="page2", has_more=True))
+        assert budget.review_stop(plan, decision, observations, []) == ""
+        assert budget.state.stalled_reviews == int(call_id == "3")
+    supported = EvidenceDecision(action="continue", criterion_id="evidence:2", support={1: ["1"]})
+    observations.append(review_observation("4"))
+    assert budget.review_stop(plan, supported, observations, []) == ""
+    assert budget.state.stalled_reviews == 0
+    checks = [ToolEvent(round=4, tool_call_id="check-4", tool_name="task_evidence_check", status="done",
+                        message="", data={"support": {"1": ["1"]}})]
+    observations.append(review_observation("5"))
+    assert budget.review_stop(plan, supported, observations, checks) == ""
+    observations.append(review_observation("6"))
+    assert budget.review_stop(plan, supported, observations, checks) == "review_no_progress"
+    assert budget.state.revision_attempts == 0
 
 
 def test_active_time_is_preserved_but_user_waiting_time_is_not_charged(monkeypatch):
