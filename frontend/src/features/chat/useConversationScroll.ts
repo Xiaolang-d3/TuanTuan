@@ -11,6 +11,7 @@ export function useConversationScroll(conversationId: number | null, messages: C
   const positions = useContext(PageMemory) ?? fallback.current;
   const key = "chat.position." + conversationId;
   const following = useRef(true);
+  const jump = useRef<{ target: number; top: number } | undefined>(undefined);
   type Position = { top: number; id?: string; offset: number };
   const pending = useRef<Position | undefined>(undefined);
   const windowRef = useRef<((id: number, ready: (row: HTMLElement) => void) => void) | null>(null);
@@ -36,6 +37,7 @@ export function useConversationScroll(conversationId: number | null, messages: C
     const viewport = viewportRef.current;
     if (!viewport) return;
     pending.current = undefined;
+    jump.current = undefined;
     if (conversationId) positions.delete(key);
     following.current = true;
     viewport.scrollTop = viewport.scrollHeight;
@@ -48,7 +50,8 @@ export function useConversationScroll(conversationId: number | null, messages: C
       followOutput();
       return;
     }
-    // 让滚动事件在真正抵达底部时恢复跟随，中途上滚仍保留阅读位置。
+    // 平滑滚动的目标不会随流式内容增长，抵达原终点后再补齐新增内容。
+    jump.current = { target: viewport.scrollHeight - viewport.clientHeight, top: viewport.scrollTop };
     viewport.scrollTo({ top: viewport.scrollHeight, behavior: "smooth" });
   }, [followOutput]);
   const restoreAnchor = useCallback((viewport: HTMLElement, saved: Position) => {
@@ -70,7 +73,13 @@ export function useConversationScroll(conversationId: number | null, messages: C
     const viewport = viewportRef.current;
     if (!viewport) return;
     if (!viewport.clientHeight || pending.current) return;
-    const atBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 64;
+    // 仅容忍分数像素，避免用户轻微上滚阅读时被后续输出拉回。
+    const atBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1;
+    if (jump.current && viewport.scrollTop < jump.current.top) jump.current = undefined;
+    if (jump.current) {
+      if (atBottom || viewport.scrollTop >= jump.current.target - 1) return followOutput();
+      jump.current.top = viewport.scrollTop;
+    }
     if (conversationId && previous.current.count) {
       if (atBottom) positions.delete(key);
       if (!atBottom) {
@@ -94,7 +103,7 @@ export function useConversationScroll(conversationId: number | null, messages: C
     following.current = atBottom;
     setAway(!atBottom);
     if (atBottom) setUnread(false);
-  }, [conversationId, positions, key]);
+  }, [conversationId, positions, key, followOutput]);
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
@@ -102,10 +111,15 @@ export function useConversationScroll(conversationId: number | null, messages: C
     const initial = old.conversationId !== conversationId || old.count === 0;
     const prepended = !initial && messages[0]?.id !== old.firstId && messages.some(message => message.id === old.firstId);
     if (initial) {
+      jump.current = undefined;
       // 消息异步加载前，空视口的 ResizeObserver 不能清除上次保存的锚点。
       pending.current = conversationId ? positions.get(key) as Position | undefined : undefined;
       following.current = !pending.current;
       if (!pending.current) followOutput();
+      if (pending.current) {
+        setAway(false);
+        setUnread(false);
+      }
       if (messages.length && pending.current) {
         if (!messages.some(message => String(message.id) === pending.current?.id)) pending.current.id = undefined;
         restoreAnchor(viewport, pending.current);
@@ -114,7 +128,10 @@ export function useConversationScroll(conversationId: number | null, messages: C
     if (prepended) {
       const saved = positions.get(key) as Position | undefined;
       if (saved?.id) restoreAnchor(viewport, saved);
-      if (!saved?.id) viewport.scrollTop += viewport.scrollHeight - old.height;
+      if (!saved?.id) {
+        viewport.scrollTop += viewport.scrollHeight - old.height;
+        if (saved) saved.top = viewport.scrollTop;
+      }
     }
     if (!initial && !prepended) {
       if (following.current && !suspended) followOutput();

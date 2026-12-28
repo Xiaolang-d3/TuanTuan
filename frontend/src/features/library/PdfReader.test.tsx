@@ -1,7 +1,22 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ getDocument: vi.fn(), render: vi.fn(), cancel: vi.fn(), destroy: vi.fn() }));
-vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({ GlobalWorkerOptions: {}, getDocument: mocks.getDocument }));
+vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({
+  GlobalWorkerOptions: {}, getDocument: mocks.getDocument,
+  TextLayer: class {
+    textDivs: HTMLElement[];
+    constructor({ container, textContentSource }: { container: HTMLElement; textContentSource: string[] }) {
+      this.textDivs = textContentSource.map(text => {
+        const span = document.createElement("span");
+        span.textContent = text;
+        container.append(span);
+        return span;
+      });
+    }
+    async render() {}
+    cancel() {}
+  }
+}));
 import PdfReader from "./PdfReader";
 
 describe("PDF original reader", () => {
@@ -9,6 +24,44 @@ describe("PDF original reader", () => {
     cleanup();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
+  });
+  it("marks partial PDF runs only on the cited page and keeps the page when text extraction fails", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const page = {
+      getViewport: () => ({ width: 595, height: 842, scale: 1 }), render: mocks.render,
+      getTextContent: vi.fn().mockResolvedValueOnce(["起始第三", "页事实结束"]).mockRejectedValue(new Error("no text"))
+    };
+    mocks.render.mockReturnValue({ promise: Promise.resolve(), cancel: mocks.cancel });
+    const pdf = { numPages: 3, getPage: vi.fn().mockResolvedValue(page) };
+    mocks.getDocument.mockReturnValue({ promise: Promise.resolve(pdf), destroy: mocks.destroy });
+    const view = render(<PdfReader bytes={new Uint8Array([1])} title="来源" initialPage={2} excerpt="第三 页事实" />);
+    await waitFor(() => expect([...view.container.querySelectorAll("mark")].map(node => node.textContent)).toEqual(["第三", "页事实"]));
+    const frame = screen.getByRole("region", { name: "PDF 页面" });
+    expect(frame).toHaveAttribute("tabindex", "0");
+    fireEvent.keyDown(frame, { key: "ArrowRight" });
+    await waitFor(() => expect(pdf.getPage).toHaveBeenCalledWith(3));
+    expect(view.container.querySelector("mark")).toBeNull();
+    expect(page.getTextContent).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(frame, { key: "ArrowLeft" });
+    expect(await screen.findByText(/仅定位到第 2 页/)).toBeVisible();
+    expect(screen.getByRole("img", { name: "来源，第 2 页" })).toBeVisible();
+  });
+  it("does not highlight a clamped page or repeated excerpt", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const page = {
+      getViewport: () => ({ width: 595, height: 842, scale: 1, userUnit: 1 }), render: mocks.render,
+      getTextContent: vi.fn().mockResolvedValue(["第一句", "第一句"])
+    };
+    mocks.render.mockReturnValue({ promise: Promise.resolve(), cancel: mocks.cancel });
+    const pdf = { numPages: 1, getPage: vi.fn().mockResolvedValue(page) };
+    mocks.getDocument.mockReturnValue({ promise: Promise.resolve(pdf), destroy: mocks.destroy });
+    const bytes = new Uint8Array([1]);
+    const view = render(<PdfReader bytes={bytes} title="来源" initialPage={3} excerpt="第一句" />);
+    expect(await screen.findByText(/没有引用页/)).toBeVisible();
+    expect(page.getTextContent).not.toHaveBeenCalled();
+    view.rerender(<PdfReader bytes={bytes} title="来源" initialPage={1} excerpt="第一句" />);
+    expect(await screen.findByText(/仅定位到第 1 页/)).toBeVisible();
+    expect(view.container.querySelector("mark")).toBeNull();
   });
   it("starts at the cited page and bounds an out-of-range target", async () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });

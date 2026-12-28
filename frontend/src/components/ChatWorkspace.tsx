@@ -1,10 +1,11 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { toString } from "mdast-util-to-string";
+import { continuationPrefix } from "../durable-agent-run";
 import { ChatCommands } from "../features/chat/ChatCommands";
 import { readStorageItem, writeStorageItem } from "../storage";
-import { Command } from "lucide-react";
 import { ChatWorkbench } from "../features/chat/ChatWorkbench";
 import { documentItem, WorkbenchContext, type WorkItem } from "../features/chat/workbench";
+import { ConversationFiles } from "../features/chat/AttachmentReadings";
 import { RevisionContext } from "../features/chat/AnswerVersions";
 import { AssistantRuntimeProvider, ThreadPrimitive, type ThreadMessageLike, useExternalStoreRuntime } from "@assistant-ui/react";
 import { CheckCircle2, Download, History, PanelsTopLeft, Pencil, Plus, TriangleAlert, X } from "lucide-react";
@@ -13,13 +14,14 @@ import { useContext, useLayoutEffect, useCallback, useEffect, useMemo, useRef, u
 import { AttachmentPreviewContext, AttachmentPreviewDialog } from "../features/chat/AttachmentPreviewDialog";
 import { DocumentReviewPanel } from "../features/chat/DocumentReviewPanel";
 import { AssetOriginalContext, LatestGeneratedImageContext, ProposalGalleryContext } from "../features/chat/GeneratedImage";
-import { AttachmentActionsContext, AttachmentThumbnailContext } from "../features/chat/HistoryAttachment";
-import { DeleteTurnContext, QuoteSelectionContext, ReadingScope, ResearchPanel, ResearchPanelActionsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
+import { AttachmentThumbnailContext } from "../features/chat/HistoryAttachment";
+import { clarificationQuestion, DeleteTurnContext, QuoteSelectionContext, ReadingScope, ResearchPanel, ResearchPanelActionsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
 import { QuickReplyContext } from "../features/chat/ChatMarkdown";
 import { ResultDialog } from "../features/chat/ResultDialog";
 import { ResultActionsContext } from "../features/chat/result-types";
 import type { AgentRunResult, AttachmentTransferActions, ChatAttachment, ChatClarification, ChatClarificationOption, ChatMessage, ChatWorkspaceProps } from "../features/chat/types";
 import { PresentationChat } from "../features/extensions/PresentationChat";
+import { ChatActionHints } from "./chat-workspace/ChatActionHints";
 import { ChatComposer } from "./chat-workspace/ChatComposer";
 import { ChatComposerStatus } from "./chat-workspace/ChatComposerStatus";
 import { ChatShortcutHelpDialog } from "./chat-workspace/ChatShortcutHelpDialog";
@@ -51,7 +53,7 @@ export function clarificationFromAgent(run?: AgentRunResult): ChatClarification 
     const raw = event.data?.clarification;
     if (!raw || typeof raw !== "object") continue;
     const record = raw as Record<string, unknown>;
-    const question = typeof record.question === "string" ? record.question.trim() : "";
+    const question = clarificationQuestion(raw);
     const options = Array.isArray(record.options)
       ? record.options.flatMap((item, index) => {
         const option = asClarificationOption(item, index);
@@ -66,18 +68,22 @@ export function clarificationFromAgent(run?: AgentRunResult): ChatClarification 
 
 type ChatWorkspaceContentProps = ChatWorkspaceProps & {
   attachments: Pick<ReturnType<typeof useConversationAttachments>,
-    "pendingAttachments" | "previewUrls" | "localFiles" | "uploadingPreview"
-    | "uploadAttachment" | "removePendingAttachment" | "clearSubmittedAttachments"
+    "pendingAttachments" | "previewUrls" | "localFiles" | "restoringDraft" | "draftRecovery" | "removingAttachmentId"
+    | "removePendingAttachment" | "clearSubmittedAttachments" | "visionAttachmentIds"
   >;
+  attachmentInput: ReturnType<typeof useComposerAttachments>;
   webSearchActive: boolean;
 };
 
-function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWorkspaceContentProps) {
-  const { pendingAttachments, previewUrls, localFiles, uploadingPreview } = attachments;
+function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, ...props }: ChatWorkspaceContentProps) {
+  const { pendingAttachments, previewUrls, localFiles, removingAttachmentId } = attachments;
+  const attachmentBusy = props.attachmentBusy || attachments.restoringDraft || Boolean(removingAttachmentId);
   const conversationId = props.currentConversationId;
+  const workspaceRef = useRef<HTMLElement>(null);
   const scope = JSON.stringify([props.readingScope, conversationId]);
   const enabled = props.density === "page" && !!conversationId;
   const [commands, setCommands] = useState(false);
+  const openCommands = () => setCommands(true);
   const headings = useMemo(() => !commands ? [] : props.messages.flatMap(message => {
     if (message.role !== "assistant" || !/^ {0,3}(?:#{1,4}\s|(?:=+|-+)\s*$)/m.test(message.content)) return [];
     return fromMarkdown(message.content).children.filter(node => node.type === "heading").filter(node => node.depth <= 4)
@@ -128,20 +134,15 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
     });
   }, [scope]);
   const [presentationContent, setPresentationContent] = useState<{ conversationId: number; hasContent: boolean } | null>(null);
-  const [reviewContent, setReviewContent] = useState<{ conversationId: number | null; hasContent: boolean } | null>(null);
   const [threadSearchOpen, setThreadSearchOpen] = useState(false);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
-  const handleReviewContentChange = useCallback((hasContent: boolean) => {
-    setReviewContent(previous => previous?.conversationId === conversationId && previous.hasContent === hasContent ? previous : { conversationId, hasContent });
-  }, [conversationId]);
   const handlePresentationContentChange = useCallback((conversationId: number, hasContent: boolean) => {
     setPresentationContent(previous => previous?.conversationId === conversationId && previous.hasContent === hasContent ? previous : { conversationId, hasContent });
   }, []);
-  const hasConversationContent = props.creationComposer === true || props.messages.length > 0 || (presentationContent?.conversationId === conversationId && presentationContent.hasContent) || (reviewContent?.conversationId === conversationId && reviewContent.hasContent);
+  const hasConversationContent = props.creationComposer === true || props.messages.length > 0 || (presentationContent?.conversationId === conversationId && presentationContent.hasContent);
   const composer = useConversationComposer(props);
-  const quickPresentation = useQuickPresentationComposer({ ...props, pendingAttachments, onClearSubmittedAttachments: attachments.clearSubmittedAttachments }, composer);
-  const { presentationService, pptSelected, quickMode, quickBusy, modelScope, submittedJob, reuseQuickPpt } = quickPresentation;
-  const attachmentInput = useComposerAttachments({ ...props, pendingAttachments, onUpload: attachments.uploadAttachment }, quickMode, quickBusy);
+  const quickPresentation = useQuickPresentationComposer({ ...props, attachmentBusy: attachmentInput.sendBlocked, pendingAttachments, onClearSubmittedAttachments: attachments.clearSubmittedAttachments }, composer);
+  const { presentationService, pptSelected, quickMode, modelScope, submittedJob, reuseQuickPpt } = quickPresentation;
   const {
     expandedPreview, setExpandedPreview, gallery, registerProposalGallery, resultSelection, setResultSelection,
     conversationListOpen, setConversationListOpen, researchPanelOpen, activeResearch,
@@ -189,7 +190,10 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
   );
   const currentConversation = props.conversations.find(conversation => conversation.id === conversationId);
   const projectContext = currentConversation?.project_context;
-  const clarification = clarificationFromAgent(props.latestAgent);
+  // 最近的助手消息可能属于上一轮，只有会话末条消息可以请求确认。
+  const lastMessage = props.messages.at(-1);
+  const waiting = !props.chatBusy && lastMessage?.role === "assistant" && lastMessage.payload?.agent?.status === "waiting_user";
+  const clarification = waiting ? clarificationFromAgent(lastMessage.payload?.agent) : null;
   const onOpenModelSettingsRef = useRef(props.onOpenModelSettings);
   onOpenModelSettingsRef.current = props.onOpenModelSettings;
   const handleOpenModelSettings = useCallback(() => { onOpenModelSettingsRef.current?.(); }, []);
@@ -198,8 +202,8 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
   const webSearchActiveRef = useRef(webSearchActive);
   webSearchActiveRef.current = webSearchActive;
   const handleQuickReply = useCallback((text: string) => {
-    void onSendRef.current(text, [], [], webSearchActiveRef.current);
-  }, []);
+    if (!attachmentInput.sendBlocked) void onSendRef.current(text, [], [], webSearchActiveRef.current);
+  }, [attachmentInput.sendBlocked]);
   const { getText, setText } = composer;
 
   const draftFollowUp = useCallback((text: string) => {
@@ -208,8 +212,8 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
     props.chatInputRef.current?.focus();
   }, [getText, setText, props.chatInputRef]);
   const quickReplyValue = useMemo(
-    () => ({ send: handleQuickReply, draft: draftFollowUp, busy: props.chatBusy }),
-    [handleQuickReply, draftFollowUp, props.chatBusy]
+    () => ({ send: handleQuickReply, draft: draftFollowUp, busy: props.chatBusy || attachmentInput.sendBlocked }),
+    [handleQuickReply, draftFollowUp, props.chatBusy, attachmentInput.sendBlocked]
   );
   const closeConversationList = useCallback(() => { setConversationListOpen(false); }, []);
   useEffect(() => {
@@ -287,14 +291,6 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       0,
     )
   ), [props.messages]);
-  const prevReviewAttachmentsRef = useRef<ChatAttachment[]>([]);
-  const reviewAttachments = useMemo(() => {
-    const next = [...props.messages.flatMap(message => message.payload?.attachments ?? []), ...pendingAttachments];
-    const prev = prevReviewAttachmentsRef.current;
-    if (next.length === prev.length && next.every((item, index) => item === prev[index])) return prev;
-    prevReviewAttachmentsRef.current = next;
-    return next;
-  }, [props.messages, pendingAttachments]);
   const attachmentTransferActions = useMemo<AttachmentTransferActions | null>(() => {
     if (!props.onSaveAttachmentToFiles) return null;
     return {
@@ -303,6 +299,18 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       }
     };
   }, [props.onSaveAttachmentToFiles]);
+  const historyMessages = props.revisions?.messages ?? props.messages;
+  const previousFiles = useRef(new Map<string, ChatAttachment>());
+  const conversationFiles = useMemo(() => {
+    const files = new Map<string, ChatAttachment>();
+    for (const message of historyMessages) {
+      for (const file of message.payload?.attachments ?? []) files.set(file.id, file);
+    }
+    // 流式增量会替换消息列表，附件不变时保持上下文引用，避免重绘历史回答。
+    const previous = previousFiles.current;
+    return previous.size === files.size && [...files].every(([id, file]) => previous.get(id) === file) ? previous : files;
+  }, [historyMessages]);
+  useLayoutEffect(() => { previousFiles.current = conversationFiles; }, [conversationFiles]);
   const modelFeedback = props.modelSelectionFeedback ? (
     <div className={`composer-model-feedback ${props.modelSelectionFeedback.kind}`} role={props.modelSelectionFeedback.kind === "error" ? "alert" : "status"}>
       {props.modelSelectionFeedback.kind === "error" ? <TriangleAlert size={16} aria-hidden="true" /> : <CheckCircle2 size={16} aria-hidden="true" />}
@@ -312,18 +320,19 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
   ) : null;
 
   return (
-    <section data-spacing={dense ? "compact" : "comfortable"} data-input-state={clarification ? "waiting" : props.chatBusy ? "busy" : "idle"} className={`chat-workspace ${props.density === "dock" ? "is-dock" : "is-page"} ${props.creationComposer ? "is-creation-chat" : ""} ${props.focused ? "is-focused" : ""} ${hasConversationContent ? "has-history" : "is-empty"} ${props.chatBusy ? "is-running" : ""} ${researchPanelOpen ? "has-research-panel" : ""}`}>
+    <section ref={workspaceRef} data-spacing={dense ? "compact" : "comfortable"} data-input-state={clarification ? "waiting" : props.chatBusy ? "busy" : "idle"} className={`chat-workspace ${props.density === "dock" ? "is-dock" : "is-page"} ${props.creationComposer ? "is-creation-chat" : ""} ${props.focused ? "is-focused" : ""} ${hasConversationContent ? "has-history" : "is-empty"} ${props.chatBusy ? "is-running" : ""} ${researchPanelOpen ? "has-research-panel" : ""}`}>
+      <ChatActionHints key={conversationId} root={workspaceRef} />
       <ResearchPanelActionsContext.Provider value={researchPanelActions}>
       <RevisionContext.Provider value={props.chatBusy ? undefined : props.revisions}>
       <ReadingScope.Provider value={scope}>
       <QuoteSelectionContext.Provider value={composer.applyQuote}>
       <DeleteTurnContext.Provider value={deleteTurn}>
+      <ConversationFiles.Provider value={conversationFiles}>
       <AttachmentPreviewContext.Provider value={setExpandedPreview}>
       <LatestGeneratedImageContext.Provider value={latestGeneratedImageId}>
       <ProposalGalleryContext.Provider value={registerProposalGallery}>
       <AssetOriginalContext.Provider value={assetOriginalLoader}>
       <AttachmentThumbnailContext.Provider value={attachmentThumbnailLoader}>
-      <AttachmentActionsContext.Provider value={attachmentTransferActions}>
       <ResultActionsContext.Provider value={resultActions}>
       <QuickReplyContext.Provider value={quickReplyValue}>
       <WorkbenchContext.Provider value={enabled ? openWorkbench : null}>
@@ -332,7 +341,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
         onDrop={event => {
           if (event.defaultPrevented || !event.dataTransfer.files.length) return;
           event.preventDefault();
-          if (!props.attachmentBusy) void attachmentInput.selectAttachments(Array.from(event.dataTransfer.files));
+          attachmentInput.selectAttachments(Array.from(event.dataTransfer.files), quickMode);
         }}>
         <header className="chat-session-header" aria-label="对话操作栏">
           {enabled && currentConversation && !projectContext && <button type="button" className="chat-name"
@@ -349,7 +358,6 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
             </div>
           </details>}
           <div className="chat-session-tools" role="toolbar" aria-label="对话操作">
-            {enabled && <button type="button" className="chat-session-tool" aria-label="快捷命令" title="快捷命令 Ctrl + K" onClick={() => setCommands(true)}><Command size={16} /></button>}
             {enabled && <button type="button" className="chat-session-tool desk-toggle" aria-label="对话工作台" title="对话工作台" aria-expanded={!!showDesk}
               onClick={() => {
                 if (active) return setDesk({ ...active, visible: !showDesk });
@@ -388,7 +396,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
               <Download size={16} /><span>导出</span>
             </button>
           </div>
-          {props.workspaceActions}
+          {props.renderWorkspaceActions?.(enabled ? openCommands : undefined)}
         </header>
         <ChatThread
           conversationId={conversationId}
@@ -399,16 +407,18 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           density={props.density}
           hiddenMessageCount={props.hiddenMessageCount}
           onLoadMore={props.onLoadMore}
+          onLoadAllHistory={props.onLoadAllHistory}
           chatEndRef={props.chatEndRef}
           scrolling={scrolling}
           modelFeedback={hasConversationContent ? modelFeedback : null}
           searchOpen={threadSearchOpen}
           commandsOpen={commands}
           onCloseSearch={() => setThreadSearchOpen(false)}
+          revealMessageId={props.revealMessageId}
+          onRevealedMessage={props.onRevealedMessage}
           imageProposals={props.imageProposals}
         >
           {presentationService && conversationId ? <PresentationChat service={presentationService} conversationId={conversationId} request={pptSelected && !quickMode ? 1 : 0} refreshSignal={presentationRefreshSignal} visible={props.visible ?? true} hideStoredForm={quickMode} modelScope={modelScope} disabled={Boolean(props.modelSelectionBusy)} submittedJob={submittedJob} onReuseQuick={reuseQuickPpt} onContentChange={handlePresentationContentChange} onOpenModelSettings={handleOpenModelSettings} /> : null}
-          {props.documentReviewService && conversationId ? <DocumentReviewPanel service={props.documentReviewService} conversationId={conversationId} attachments={reviewAttachments} onContentChange={handleReviewContentChange} /> : null}
         </ChatThread>
         <ChatComposer
           {...props}
@@ -416,8 +426,11 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           attachmentInput={attachmentInput}
           quickPresentation={quickPresentation}
           pendingAttachments={pendingAttachments}
+          visionAttachmentIds={attachments.visionAttachmentIds}
+          attachmentBusy={attachmentBusy}
+          restoringDraft={attachments.restoringDraft}
+          removingAttachmentId={removingAttachmentId}
           previewUrls={previewUrls}
-          uploadingPreview={uploadingPreview}
           onPreviewAttachment={setExpandedPreview}
           onRemovePendingAttachment={attachments.removePendingAttachment}
           hasConversationContent={hasConversationContent}
@@ -425,7 +438,15 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           hasClarification={Boolean(clarification)}
           webSearchActive={webSearchActive}
           modelFeedback={hasConversationContent ? null : modelFeedback}
-          notices={<ChatComposerStatus {...props} clarification={clarification} webSearchActive={webSearchActive} />}
+          notices={<>{attachments.draftRecovery}<ChatComposerStatus
+            key={waiting ? `${props.currentConversationId}:${lastMessage.id}` : undefined}
+            {...props} waitingForUser={waiting && props.waitingForUser} clarification={clarification} webSearchActive={webSearchActive}
+            onRefineQuestion={(text, reselect) => {
+              const current = getText();
+              if (current !== text && !current.endsWith(`\n${text}`)) setText(current ? `${current}\n${text}` : text);
+              props.chatInputRef.current?.focus();
+              if (reselect) attachmentInput.attachmentInputRef.current?.click();
+            }} /></>}
           onOpenThreadSearch={() => setThreadSearchOpen((open) => !open)}
           onOpenShortcuts={() => setShortcutHelpOpen(true)}
           attachmentPreview={expandedPreview ? (
@@ -437,17 +458,23 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
               gallery={gallery}
               onNavigate={setExpandedPreview}
               transferActions={expandedPreview.origin !== "generated" ? attachmentTransferActions ?? undefined : undefined}
+              libraryFooter={props.documentReviewService && conversationId && expandedPreview.kind === "document" ? (
+                <DocumentReviewPanel service={props.documentReviewService} conversationId={conversationId} attachment={expandedPreview} />
+              ) : undefined}
               onClose={() => setExpandedPreview(null)}
             />
           ) : null}
         />
         <ConversationHistoryPanel
           conversations={props.conversations}
+          runStatuses={props.conversationRunStatuses}
+          draftConversationIds={props.draftConversationIds}
           currentConversationId={conversationId}
           busy={props.conversationBusy}
           open={conversationListOpen}
           onClose={closeConversationList}
           onSelect={props.onSelectConversation}
+          onPrefetch={props.onPrefetchConversation}
           onCreate={props.onCreateConversation}
           onRename={props.onRenameConversation}
           onArchive={props.onArchiveConversation}
@@ -486,7 +513,7 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
           })),
           ...(active?.items ?? []).map(t => ({ label: "切换标签 · " + t.title, run: () => openWorkbench(t) }))
         ]} />}
-      {enabled && active && <ChatWorkbench onCommands={() => setCommands(true)} key={scope} scope={scope} item={active.item} items={active.items} visible={!!showDesk}
+      {enabled && active && <ChatWorkbench onCommands={openCommands} key={scope} scope={scope} item={active.item} items={active.items} visible={!!showDesk}
         onDismiss={id => {
           setClosed({ scope, tabs: [active.items.find(t => t.id === id)!, ...recent.slice(0, 7)] });
           const index = active.items.findIndex(tab => tab.id === id);
@@ -506,12 +533,12 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
       />
       {resultSelection ? <ResultDialog key={resultSelection.messageId} {...resultSelection} services={props} onClose={() => setResultSelection(null)} /> : null}
       </ResultActionsContext.Provider>
-      </AttachmentActionsContext.Provider>
       </AttachmentThumbnailContext.Provider>
       </AssetOriginalContext.Provider>
       </ProposalGalleryContext.Provider>
       </LatestGeneratedImageContext.Provider>
       </AttachmentPreviewContext.Provider>
+      </ConversationFiles.Provider>
       </DeleteTurnContext.Provider>
       </QuoteSelectionContext.Provider>
       </ReadingScope.Provider>
@@ -523,8 +550,16 @@ function ChatWorkspaceContent({ attachments, webSearchActive, ...props }: ChatWo
   );
 }
 
+/** 渲染当前会话，自动续写的断点只用于请求，保留原消息供重试。 */
 export function ChatWorkspace(props: ChatWorkspaceProps) {
+  const messages = useMemo(() => props.messages.map(message =>
+    message.role === "user" && message.content.startsWith(continuationPrefix)
+      ? { ...message, content: "继续写" } : message), [props.messages]);
   const attachments = useConversationAttachments(props);
+  const attachmentInput = useComposerAttachments({
+    ...props, pendingAttachments: attachments.pendingAttachments, onUpload: attachments.uploadAttachment,
+    attachmentBusy: props.attachmentBusy || attachments.restoringDraft || Boolean(attachments.removingAttachmentId),
+  });
   const webSearchActive = props.webSearchAvailable !== false && props.webSearchEnabled === true;
   const convertMessage = useCallback((message: ChatMessage): ThreadMessageLike => ({
     id: String(message.id),
@@ -535,12 +570,12 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
   }), []);
 
   const runtime = useExternalStoreRuntime({
-    messages: props.messages,
+    messages,
     convertMessage,
     isRunning: props.chatBusy,
     isDisabled: !props.currentConversationId,
     onNew: async (message) => {
-      if (props.draftFiles?.length) return;
+      if (attachmentInput.sendBlocked) return;
       const content = textFromAppendMessage(message);
       if (content) {
         const sent = await props.onSend(
@@ -560,15 +595,17 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
       if (content && Number.isSafeInteger(sourceId)) await props.onEdit(sourceId, content);
     },
     onReload: async (parentId) => {
-      const userMessageId = Number(parentId);
-      if (Number.isSafeInteger(userMessageId)) await props.onRegenerate(userMessageId);
+      // 原附件重试后前一条可能是失败回答，重新生成仍定位到同一轮提问。
+      const index = props.messages.findIndex(item => item.id === Number(parentId));
+      const question = props.messages.slice(0, index + 1).reverse().find(item => item.role === "user");
+      if (question) await props.onRegenerate(question.id);
     },
     onCancel: props.onStop
   });
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <ChatWorkspaceContent {...props} attachments={attachments} webSearchActive={webSearchActive} />
+      <ChatWorkspaceContent {...props} messages={messages} attachmentInput={attachmentInput} attachments={attachments} webSearchActive={webSearchActive} />
     </AssistantRuntimeProvider>
   );
 }

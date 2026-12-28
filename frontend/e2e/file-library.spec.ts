@@ -45,6 +45,35 @@ async function mockLibrary(page: Page, theme: "light" | "dark") {
   });
 }
 
+test.describe("touch file controls", () => {
+  test.use({ hasTouch: true, viewport: { width: 375, height: 667 } });
+
+  test("tap the selection margin, open row actions and filter without leaving the viewport", async ({ page }) => {
+    await mockLibrary(page, "light");
+    await page.goto("/#/files");
+    const checkbox = page.getByRole("checkbox", { name: "选择 会议纪要.md" });
+    const label = checkbox.locator("..");
+    await expect(label).toHaveCSS("width", "44px");
+    await label.tap({ position: { x: 4, y: 4 } });
+    await expect(checkbox).toBeChecked();
+    const preview = page.getByRole("complementary", { name: "文件快速预览" });
+    await expect(preview).toBeHidden();
+    await page.getByRole("button", { name: "取消选择" }).tap();
+    await page.getByRole("button", { name: "操作 会议纪要.md" }).tap();
+    const actions = page.getByRole("dialog", { name: "操作 会议纪要.md" });
+    await expect(actions).toBeInViewport({ ratio: 1 });
+    await actions.getByRole("button", { name: "快速预览" }).tap();
+    await expect(preview).toHaveCSS("top", "0px");
+    await preview.getByRole("button", { name: "关闭快速预览" }).tap();
+    await page.getByRole("button", { name: "文件更多选项" }).tap();
+    await page.getByRole("button", { name: "搜索与筛选" }).tap();
+    await page.getByRole("button", { name: "筛选", exact: true }).tap();
+    await page.getByRole("combobox", { name: "筛选来源" }).selectOption("note");
+    await page.getByRole("button", { name: "关闭筛选" }).tap();
+    await expect(page.getByRole("table", { name: "文件列表" }).locator("tbody tr")).toHaveCount(1);
+  });
+});
+
 for (const { width, theme } of [
   { width: 1440, theme: "light" },
   { width: 1440, theme: "dark" },

@@ -39,12 +39,19 @@
 .global-search footer { padding: 12px 22px; gap: 5px; font-size: 12px; border-top: 1px solid var(--color-border); }
 .global-search footer span { margin-left: auto; }
 .global-search kbd { display: inline-grid; place-items: center; min-width: 18px; height: 20px; padding: 0 3px; font: inherit; border: 1px solid var(--color-border); border-radius: 5px; }
+:root[data-keyboard-open] .global-search-backdrop + .ui-dialog-viewport { padding-block: 0; }
+:root[data-keyboard-open] .global-search { max-height: var(--keyboard-viewport); }
 @media (max-width: 540px) {
-  .global-search { max-height: 84dvh; border-radius: 16px; }
-  .global-search-backdrop + .ui-dialog-viewport { padding-top: 8dvh; }
+  .global-search { border-radius: 16px 16px 0 0; max-height: min(88dvh, var(--keyboard-viewport, 100dvh)); }
+  .global-search-backdrop + .ui-dialog-viewport { align-items: end; padding: 0; }
+  .global-search header { padding: 4px 8px 4px 16px; }
+  .global-search .command-list { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
   .global-search .command-field { margin-inline: 10px; padding-left: 9px; gap: 6px; }
-  .global-search .command-field input { font-size: 16px; }
   .command-list .command-option { min-height: 46px; }
+}
+@media (max-width: 820px), (pointer: coarse) {
+  .global-search header button { width: 44px; height: 44px; }
+  .global-search .command-field :is(input, select) { min-height: 44px; font-size: 16px; }
   .global-search > footer:last-child { display: none; }
 }
 @media (prefers-reduced-motion: no-preference) {

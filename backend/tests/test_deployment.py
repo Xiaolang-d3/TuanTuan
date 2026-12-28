@@ -332,12 +332,30 @@ def test_integrity_and_activation_failures_require_manual_retry(tmp_path, monkey
         calls.append(phase)
         raise error
 
-    monkeypatch.setattr(deployment, phase if phase == "prepare" else "activate", fail)
+    clock = iter([1, 3, 8])
+    monkeypatch.setattr(deployment, "time", SimpleNamespace(monotonic=clock.__next__, time=lambda: 1000))
+    monkeypatch.setattr(deployment, phase, fail)
     with pytest.raises(type(error)):
         deployment.once(tmp_path)
-    assert "retry_at" not in deployment.read_json(tmp_path / "last-failure.json")
+    failure = deployment.read_json(tmp_path / "last-failure.json")
+    assert "retry_at" not in failure
+    assert failure["phase"] == phase
+    assert failure["total_seconds"] == (2 if phase == "prepare" else 7)
+    assert failure["phase_seconds"] == (2 if phase == "prepare" else 5)
     deployment.once(tmp_path)
     assert calls == [phase]
+
+
+def test_deployment_reports_prepare_and_activation_time(tmp_path, monkeypatch, capsys):
+    deployment.write_json(tmp_path / "config.json", {"enabled": True})
+    monkeypatch.setattr(deployment, "deploy_lock", lambda _: nullcontext(True))
+    monkeypatch.setattr(deployment, "recover", lambda *_: None)
+    monkeypatch.setattr(deployment, "latest_revision", lambda: NEW)
+    monkeypatch.setattr(deployment, "prepare", lambda *_: tmp_path)
+    monkeypatch.setattr(deployment, "activate", lambda *_: None)
+    monkeypatch.setattr(deployment, "time", SimpleNamespace(monotonic=iter([1, 3.5, 7]).__next__))
+    deployment.once(tmp_path)
+    assert "prepare=2.500s activate=3.500s total=6.000s" in capsys.readouterr().out
 
 
 def test_smoke_environment_never_inherits_operator_credentials(tmp_path, monkeypatch):

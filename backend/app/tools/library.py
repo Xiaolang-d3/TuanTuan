@@ -127,9 +127,13 @@ class GetLibraryContextTool:
 
     @tool_error_boundary("读取知识库失败")
     async def execute(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
+        """校验空参数和本轮权限，在工作线程读取并返回受限的资料上下文。"""
         EmptyArguments.model_validate(arguments)
         if not context.library_read_allowed:
             return ToolResult(ok=True, status="done", data={"evidence": [], "sources": [], "confirmed_facts": [], "disabled": True}, message="本轮未授权读取资料库，可单独读取当前对话附件")
+        return await asyncio.to_thread(self._execute_sync, context)
+
+    def _execute_sync(self, context: ToolContext) -> ToolResult:
         project_sources = project_source_ids(context.conversation_id, self._db_path)
         data = model_context(self._db_path, source_ids=project_sources)
         return ToolResult(ok=True, status="done", data=bounded_evidence_data(data.get("evidence", []), data), message="已读取知识库；引用仅使用返回的 citation_id")
@@ -156,7 +160,7 @@ class SearchLibraryTool:
         settings = get_agent_settings(self._db_path)
         library_allowed = (attachment_scope is None and context.library_read_allowed
                            and settings["library_memory_enabled"] and settings["knowledge_memory_enabled"])
-        from ..attachments.service import ATTACHMENT_SOURCE_TYPE
+        from ..attachments.service import ATTACHMENT_SOURCE_TYPE, attachment_alias
         from ..library.evidence import _resolve
         targets = payload.targets
         project_sources = project_source_ids(context.conversation_id, self._db_path)
@@ -215,7 +219,10 @@ class SearchLibraryTool:
             allow_unversioned=attachment_scope is None and payload.targets is None,
         )
         excerpts = [
-            {"id": item["id"], "source_id": item["source_id"], "title": item.get("title") or "资料",
+            {"id": item["id"], "source_id": item["source_id"],
+             # 旧索引仍可能保留原文件名，不能直接透传给模型。
+             "title": attachment_alias(str(item["source_id"])) if item.get("source_type") == ATTACHMENT_SOURCE_TYPE
+                      else item.get("title") or "资料",
              "content": str(item.get("content") or "")}
             for item in matches
         ]

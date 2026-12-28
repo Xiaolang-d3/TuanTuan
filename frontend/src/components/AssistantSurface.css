@@ -51,7 +51,7 @@
 .assistant-popup .research-panel-backdrop { display: none; }
 .assistant-page .chat-workspace { --chat-column: 760px; }
 @media (max-width: 600px) {
-  .chat-dock.assistant-popup { inset: 62px 8px calc(8px + env(safe-area-inset-bottom)) 8px; width: auto; height: auto; border-radius: 16px; }
+  .chat-dock.assistant-popup { inset: 58px 8px calc(8px + env(safe-area-inset-bottom)) 8px; width: auto; height: auto; border-radius: 16px; }
   .assistant-surface > .chat-dock-header { padding: 10px 14px; min-height: 58px; }
   .assistant-controls button { width: 40px; height: 40px; }
   .assistant-surface .chat-workspace .chat-composer .composer-input textarea { font-size: 16px !important; }

@@ -106,9 +106,7 @@
   background: #d2d2d2;
   background-clip: padding-box;
 }
-.message-attachments { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
-.message-attachments span { display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px; border: 1px solid #e5e5e5; border-radius: 7px; color: #6b6b6b; background: #f9f9f9; font-size: 13px; }
-.message-attachments em { color: #5f5f5f; font-style: normal; font-weight: 700; }
+.message-attachments { display: flex; flex-wrap: wrap; gap: 8px; }
 .message-attachments button { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 8px; border: 1px solid var(--color-border); border-radius: 8px; color: var(--color-text-secondary); background: var(--color-surface); font: inherit; font-size: 12px; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .message-attachments button:hover { color: var(--color-brand-strong); background: var(--color-brand-soft); }
 .message-attachments button:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }

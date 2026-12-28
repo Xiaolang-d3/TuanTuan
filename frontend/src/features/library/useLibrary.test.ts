@@ -92,8 +92,23 @@ it("creates, edits, retracts and merges knowledge items in place", async () => {
   const created = { id: 31, category: "knowledge", statement: "每周复盘一次", status: "confirmed" as const };
   fetchJson.mockResolvedValueOnce(created);
   await act(() => result.current.createKnowledgeItem({ statement: "每周复盘一次", status: "confirmed" }));
+  expect(fetchJson).toHaveBeenCalledWith("/library/facts", expect.objectContaining({
+    method: "POST",
+    body: JSON.stringify({ statement: "每周复盘一次", status: "confirmed", restore_existing: true })
+  }));
   expect(result.current.confirmedKnowledge).toEqual([created]);
   expect(setNoticeMessage).toHaveBeenCalledWith("已新增知识条目");
+
+  setNoticeMessage.mockClear();
+  const setErrorMessage = vi.fn();
+  const errorHook = renderHook(() => useLibrary({
+    fetchJson: fetchJson as unknown as ReturnType<typeof createApiClient>, apiBase: "/api", accessToken: "test-token",
+    setErrorMessage, setNoticeMessage
+  }));
+  fetchJson.mockResolvedValueOnce({ ...created, id: 35, status: "retracted" });
+  await act(() => errorHook.result.current.createKnowledgeItem({ statement: "已撤回条目", status: "confirmed" }));
+  expect(setNoticeMessage).not.toHaveBeenCalled();
+  expect(setErrorMessage).toHaveBeenCalledWith(expect.stringContaining("已撤回"));
 
   const updated = { ...created, statement: "每周五复盘一次" };
   fetchJson.mockResolvedValueOnce(updated);

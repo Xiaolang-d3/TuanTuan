@@ -49,7 +49,6 @@
 .skill-preview-files { margin: 0; padding-left: 18px; max-height: 150px; overflow: auto; color: var(--color-text-secondary); font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
 @media (max-width: 620px) {
   .skill-search-form { gap: 8px; }
-  .skill-search-field input { font-size: 12px; }
   .skill-repository form { flex-direction: column; align-items: stretch; }
   .skill-repository label { flex-basis: auto; }
   .skill-discovery .extension-row { gap: 10px; }
@@ -220,9 +219,11 @@ button.extension-row-content { cursor: pointer; }
   .extensions-heading p { font-size: 12px; }
   .extensions-heading > .extension-button { padding: 8px 10px; font-size: 12px; flex-shrink: 0; }
   .extension-preview-notice { padding: 12px; margin-bottom: 17px; }
-  .extension-tab-bar { align-items: stretch; flex-direction: column; gap: 6px; }
+  .extension-tab-bar { flex-wrap: wrap; gap: 6px; }
   .extension-search { max-width: none; padding-bottom: 8px; }
-  .extension-tabs { gap: 25px; }
+  .extension-tabs { gap: 14px; max-width: 100%; overflow-x: auto; }
+  .extension-tabs > button { flex-shrink: 0; gap: 4px; }
+  .extension-tabs > button[aria-selected="true"]::after { bottom: 0; }
   .extension-row { gap: 11px; padding: 18px 0; flex-wrap: wrap; }
   .extension-row-icon { width: 39px; height: 39px; border-radius: 9px; align-self: flex-start; }
   .extension-row-content { flex-basis: calc(100% - 51px); }
@@ -323,8 +324,26 @@ button.extension-row-content { cursor: pointer; }
 .extension-file-drop { min-height: 100px; padding: 18px; }
 
 @media (max-width: 620px) {
-  .extension-storage-label { font-size: 11px; }
-  .extension-tab-bar { flex-direction: row; align-items: center; }
+  .extension-storage-label { margin-left: auto; padding-block: 6px; font-size: 11px; }
+  .extension-overlay { padding: 12px; }
+  .extension-dialog { max-height: calc(100dvh - 24px); }
+  .extension-dialog-header { padding-block: 8px; }
+  .extension-actions, .extension-row-actions { flex-wrap: wrap; }
+  .extension-switch::before {
+    content: "";
+    position: absolute;
+    inset: 50% auto auto 50%;
+    width: var(--touch-target, 44px);
+    height: var(--touch-target, 44px);
+    transform: translate(-50%, -50%);
+  }
+  .extension-icon-button { width: var(--touch-target, 44px); height: var(--touch-target, 44px); }
+  .extension-button, .extension-button.compact, .extension-text-button,
+  .skill-view-switch button, .skill-search-suggestions button { min-height: var(--touch-target, 44px); }
+  :is(.extension-search, .skill-search-field, .skill-repository, .extension-form) :is(input:not([type="checkbox"], [type="file"], [type="radio"]), select, textarea) {
+    min-height: var(--touch-target, 44px);
+    font-size: 16px;
+  }
   .extension-catalog-toolbar { flex-wrap: wrap; gap: 16px; margin: 20px 0; }
   .extension-catalog-toolbar .extension-search { width: 100%; padding: 0 12px; }
   .extension-list-caption { font-size: 11px; align-items: flex-start; }
@@ -340,12 +359,11 @@ button.extension-row-content { cursor: pointer; }
   .skill-discovery-intro h2 { font-size: 23px; }
   .skill-discovery-intro p { font-size: 13px; }
   .skill-search-field { padding: 0 11px; }
-  .skill-search-field input { font-size: 13px; padding: 14px 0; }
+  .skill-search-field input { padding: 12px 0; }
   .skill-search-form > .extension-button { padding: 10px 13px; }
   .skill-search-form > .extension-button > svg { display: none; }
   .skill-search-suggestions { gap: 7px; }
   .skill-search-suggestions > span { flex-basis: 100%; margin-bottom: 2px; }
-  .skill-search-suggestions button { min-height: 36px; }
   .skill-results-heading { align-items: flex-start; }
   .skill-results-heading > span { font-size: 11px; text-align: right; }
   .skill-results .extension-row { grid-template-columns: 32px minmax(0, 1fr) auto; gap: 8px 11px; }
@@ -353,7 +371,7 @@ button.extension-row-content { cursor: pointer; }
   .skill-results .extension-row-content { grid-column: 2; grid-row: 1; }
   .skill-results .extension-row-content strong { font-size: 13px; }
   .skill-results .extension-row-description { font-size: 12px; }
-  .skill-results .extension-button { grid-column: 3; grid-row: 1; min-width: 64px; min-height: 40px; }
+  .skill-results .extension-button { grid-column: 3; grid-row: 1; min-width: 64px; }
   .skill-results .extension-button > svg:last-child:not(:first-child) { display: none; }
   .skill-install-count { grid-column: 2; grid-row: 2; justify-content: flex-start; margin: 0; font-size: 11px; }
   .extension-dialog-footer { flex-direction: column; align-items: stretch; gap: 12px; padding: 14px 17px; }
@@ -368,4 +386,11 @@ button.extension-row-content { cursor: pointer; }
   .extension-source-option { min-height: 70px; }
   .extension-file-drop { flex-direction: column; justify-content: center; }
 }
+@media (max-width: 820px) and (max-height: 480px) {
+  .extension-dialog-with-footer { display: block; }
+  .extension-dialog-body { overflow: visible; }
+}
 .presentation-confirmation-frame { display: block; width: 100%; min-height: 640px; border: 0; background: var(--color-surface); }
+
+.composer-image-issue { margin: 6px 8px; font-size: 12px; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.composer-image-issue :is(a, button) { margin-left: 8px; background: none; border: 0; padding: 0; font: inherit; color: var(--color-brand-strong); text-decoration: underline; cursor: pointer; }

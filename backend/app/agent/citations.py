@@ -277,7 +277,7 @@ def repair_messages(goal: str, user_request: str, draft: str, cards: list[dict],
             "只在剩余事实均有证据支持、引用已修正时设置 verified=true；无需修改时返回 verified=true 和空 patches。"
             "无法完成核对时返回 verified=false 和空 patches，不得猜测、编造网址或输出改写后的正文。"
         )),
-        AgentMessage(role="user", content=json.dumps(payload, ensure_ascii=False)),
+        AgentMessage(role="user", content=json.dumps(payload, ensure_ascii=False), payload={"citation_repair": True}),
     ]
 
 

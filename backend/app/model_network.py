@@ -140,6 +140,8 @@ class PublicModelTransport(httpx.AsyncHTTPTransport):
             "openai" if path.endswith("/chat/completions") else
             "responses" if path.endswith("/responses") else
             "images" if path.endswith(("/images/generations", "/images/edits")) else
+            "openai_videos" if path.endswith("/videos") else
+            "gemini_veo" if path.endswith(":predictLongRunning") else
             "anthropic" if path.endswith("/messages") else
             "gemini" if path.endswith((":generateContent", ":streamGenerateContent")) else
             "ollama" if path.endswith("/api/chat") else ""

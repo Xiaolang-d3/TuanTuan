@@ -3,13 +3,13 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSP
 import { createPortal } from "react-dom";
 import type { ChatWorkspaceProps, ServiceModelCatalog } from "./types";
 import { ComposerModelParameters, type ComposerModelSettings } from "./ComposerModelParameters";
-import { modelCategories, type ModelCategory } from "./model-categories";
+import { modelCategories } from "./model-categories";
 import { placeModelMenu, modelMenuWidth } from "./model-menu-position";
 import { quickModelKeys, recentModelKey, type RecentModel } from "./recent-models";
 import { compactModelLabel } from "./model-display";
 
-type ModelProfileOption = { id: string; model_name: string; connection_name: string; connection_id?: string; capabilities?: Record<string, unknown> | null };
-type ModelOption = { id?: string; model_name: string; categories: ModelCategory[]; savedOnly: boolean };
+type ModelProfileOption = NonNullable<ChatWorkspaceProps["modelProfiles"]>[number];
+type ModelOption = { id?: string; model_name: string; savedOnly: boolean };
 
 type Props = {
   configured: boolean;
@@ -67,12 +67,13 @@ export function ComposerModelPicker(props: Props) {
     return services.map(service => {
       const returned = new Set(service.models);
       const entries = new Map((service.entries ?? []).map(entry => [entry.id, entry]));
-      const models = Array.from(new Set([...returned, ...(service.savedOnly ?? [])])).map((name): ModelOption => {
+      const models = Array.from(new Set([...returned, ...(service.savedOnly ?? [])])).flatMap((name): ModelOption[] => {
         const profile = profilesByConnection.get(service.connection_id)?.get(name);
         const entry = entries.get(name);
         const overridden = ["chat", "image_generation", "video_generation"].some(key => ["supported", "unsupported"].includes(String(profile?.capabilities?.[key])));
-        return { id: profile?.id, model_name: name, savedOnly: !returned.has(name), categories: entry?.output_types.length && !overridden ? entry.output_types : modelCategories(name, service.model_protocol, profile?.capabilities) };
-      }).filter(model => model.categories.includes("chat"));
+        const categories = profile?.supported_purposes ?? (entry?.output_types.length && !overridden ? entry.output_types : modelCategories(name, service.model_protocol, profile?.capabilities));
+        return categories.includes("chat") ? [{ id: profile?.id, model_name: name, savedOnly: !returned.has(name) }] : [];
+      });
       return { service, models };
     }).filter(group => group.models.length || group.service.busy || group.service.error || group.service.source === "cache" || (!group.service.source && !group.service.models.length && group.service.savedOnly !== undefined));
   }, [services, props.profiles, props.selectedProfileId]);

@@ -21,7 +21,7 @@ it.each([
 it("部分结果保留核实入口，不把引用展示为商品推荐", () => {
   const source = { title: "型号 A", url: "https://item.jd.com/123.html" };
   render(<QuickReplyContext.Provider value={{ draft: vi.fn(), send: vi.fn(), busy: false }}>
-    <WebAnswerLinks links={citedWebLinks(`[来源](<${source.url}>)`, [source])} partial last onOpen={vi.fn()} />
+    <WebAnswerLinks links={citedWebLinks(`[来源](<${source.url}>)`, [source])} partial last />
   </QuickReplyContext.Provider>);
   expect(screen.queryByRole("link")).toBeNull();
   expect(screen.getByRole("button", { name: "继续核实" })).toBeVisible();

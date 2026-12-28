@@ -109,49 +109,23 @@ test("SettingsPage 支持吸底脏状态提示、保存并发送测试告警与�
   screen.getByText("测试通过");
 });
 
-test("ModelsPage 支持切换到备用降级路由 Tab 并维护有序备用模型", async () => {
-  const catalog = {
-    connections: [{ id: "c1", name: "OpenAI", model_base_url: "https://api.openai.com/v1", model_protocol: "openai", enabled: true, revision: 1, api_key_configured: true }],
-    profiles: [
-      { id: "p1", connection_id: "c1", model_name: "gpt-4.1", name: "gpt-4.1", enabled: true, revision: 1, supported_purposes: ["chat"], output_types: ["chat"] },
-      { id: "p2", connection_id: "c1", model_name: "gpt-4.1-mini", name: "gpt-4.1-mini", enabled: true, revision: 1, supported_purposes: ["chat"], output_types: ["chat"] },
-    ],
-    default_profile_id: null,
-    purpose_defaults: { chat: "p1", image: null, vision: null },
-    purpose_version: 1,
-  };
-  const fallback = {
-    enabled: false,
-    fallback_profile_ids: [],
-    context_window_profile_ids: [],
-    content_policy_profile_ids: [],
-    retry_policy: { timeout: 0, rate_limit: 0, server_error: 0 },
-    allowed_fails: 3,
-    cooldown_seconds: 60,
-    revision: 0,
-  };
-  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    if (url.endsWith("/admin/model/catalog")) return Response.json(catalog);
-    if (url.includes("/admin/model/health")) return Response.json({});
-    if (url.endsWith("/admin/model/fallbacks") && init?.method === "PUT") {
-      const body = JSON.parse(String(init.body));
-      return Response.json({ ...fallback, ...body, revision: 1 });
+test("ModelsPage 保留平台默认模型，移除备用路由入口", async () => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input).endsWith("/admin/model/catalog")) {
+      return Response.json({
+        connections: [], profiles: [],
+        purpose_defaults: { chat: null, image: null, vision: null },
+        purpose_version: 1,
+      });
     }
-    if (url.endsWith("/admin/model/fallbacks")) return Response.json(fallback);
     return Response.json({});
   });
   vi.stubGlobal("fetch", fetchMock);
 
   render(<ModelsPage />);
   await screen.findByText("平台默认模型");
-  fireEvent.click(screen.getByRole("tab", { name: "备用降级路由" }));
-  await screen.findByText(/启用平台故障自动降级/);
-
-  fireEvent.click(screen.getByLabelText("启用平台故障自动降级"));
-  fireEvent.change(screen.getByLabelText("添加通用备用模型"), { target: { value: "p2" } });
-  fireEvent.click(screen.getByRole("button", { name: "保存备用路由" }));
-  await screen.findAllByText("平台备用路由配置已保存");
+  expect(screen.queryByRole("tab", { name: "备用降级路由" })).toBeNull();
+  expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/admin/model/fallbacks"))).toBe(false);
 });
 
 test("SystemPage 审计检索不触发存储扫描，支持独立重新扫描与清理", async () => {

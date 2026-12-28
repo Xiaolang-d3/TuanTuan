@@ -14,7 +14,7 @@ export function usePageMemory(scope: string) {
       try {
         const entries: [string, unknown][] = JSON.parse(stored);
         return new Map(entries.filter(([name, value]) => {
-          if (typeof name !== "string" || name === "works.snapshot") return false;
+          if (typeof name !== "string" || name.startsWith("works.snapshot")) return false;
           if (name === "recent.chat") return Array.isArray(value) && value.every(Number.isInteger);
           if (/^desk\.(order|pinned|source)\./.test(name) && !name.endsWith(".scroll")) return Array.isArray(value);
           if (name.startsWith("chat.count.")) return typeof value === "number" && value > 0 && Number.isSafeInteger(value);
@@ -28,7 +28,7 @@ export function usePageMemory(scope: string) {
   }, [key]);
   useLayoutEffect(() => {
     function save() {
-      const entries = Array.from(memory).filter(([id]) => id !== "works.snapshot" && !id.startsWith("live."));
+      const entries = Array.from(memory).filter(([id]) => !id.startsWith("works.snapshot") && !id.startsWith("live."));
       if (!entries.length) return removeStorageItem(key, "sessionStorage");
       if (!writeStorageItem(key, JSON.stringify(entries), "sessionStorage")) {
         // 超大工作台副本不挤掉轻量布局；正文草稿仍由原有存储负责。

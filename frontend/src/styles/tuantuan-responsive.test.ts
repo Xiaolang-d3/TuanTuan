@@ -1,3 +1,4 @@
+// @vitest-environment node
 // The application tsconfig is browser-only, while Vitest provides these Node APIs at runtime.
 // @ts-expect-error Node types are intentionally not part of the production frontend.
 import { readFileSync } from "node:fs";
@@ -10,6 +11,14 @@ const tuantuanStyles = ["src/styles/tuantuan.css", "src/features/chat/styles-the
   .map((path) => readFileSync(resolve(workingDirectory, path), "utf8")).join("\n");
 const settingsStyles = readFileSync(
   resolve(workingDirectory, "src/features/settings/settings-workspace.css"),
+  "utf8"
+);
+const fileLibraryStyles = readFileSync(
+  resolve(workingDirectory, "src/features/library/file-library.css"),
+  "utf8"
+);
+const assistantSurfaceStyles = readFileSync(
+  resolve(workingDirectory, "src/components/AssistantSurface.css"),
   "utf8"
 );
 
@@ -56,14 +65,20 @@ describe("responsive application shell styles", () => {
     expect(mobileStyles).not.toMatch(/^\s*\.app-topbar\s*\{[^}]*display:\s*none/m);
   });
 
-  it("sizes page and chat content from the fixed mobile navigation only", () => {
+  it("reserves a top navigation safe area and uses the visual viewport for chat", () => {
     const tabletStyles = mediaBlocks(tuantuanStyles, "(max-width: 820px)").join("\n");
     const phoneStyles = mediaBlocks(tuantuanStyles, "(max-width: 600px)").join("\n");
 
+    expect(tabletStyles).toContain("--mobile-nav-height: 62px");
+    expect(phoneStyles).toContain("--mobile-nav-height: 58px");
+    expect(tabletStyles).toContain("scroll-padding-top: var(--mobile-nav-height)");
+    expect(tabletStyles).toContain("inset: 0 0 auto");
     expect(tabletStyles).toContain("margin-top: 62px");
-    expect(tabletStyles).toContain("height: calc(100dvh - 62px)");
     expect(phoneStyles).toContain("margin-top: 58px");
-    expect(phoneStyles).toContain("height: calc(100dvh - 58px)");
+    expect(tabletStyles).toContain("calc(var(--chat-visible-height, 100dvh) - 62px)");
+    expect(phoneStyles).toContain("calc(var(--chat-visible-height, 100dvh) - 58px)");
+    expect(tabletStyles).toContain(":root[data-keyboard-open]");
+    expect(tabletStyles).toContain("--chat-visible-height: var(--keyboard-viewport, 100dvh)");
   });
 
   it("uses shared desktop spacing for settings and drops it with the mobile top bar", () => {
@@ -72,5 +87,18 @@ describe("responsive application shell styles", () => {
 
     expect(settingsWorkspace).toContain("padding: var(--space-5) 0 var(--space-10)");
     expect(mobileSettings).toContain(".settings-workspace { padding-top: 0; }");
+  });
+
+  it("aligns the file preview with the phone navigation height", () => {
+    const phonePreview = mediaBlocks(fileLibraryStyles, "(max-width: 600px)").join("\n");
+
+    expect(phonePreview).toContain("inset: 58px 0 0 auto");
+    expect(phonePreview).toContain("height: calc(100dvh - 58px - env(safe-area-inset-bottom))");
+  });
+
+  it("aligns the assistant popup with the phone navigation height", () => {
+    const phoneAssistant = mediaBlocks(assistantSurfaceStyles, "(max-width: 600px)").join("\n");
+
+    expect(phoneAssistant).toContain("inset: 58px 8px calc(8px + env(safe-area-inset-bottom)) 8px");
   });
 });

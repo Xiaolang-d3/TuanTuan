@@ -28,7 +28,14 @@ from app.main import app
 from app.models import ModelProviderRegistry
 from app.search_options import WebSearchOptions
 from app.tools import ToolRegistry
-from app.chat.execution import _active_chat_runs, _chat_run_key, cancel_current_agent_task
+from app.chat.execution import (
+    _active_chat_runs,
+    _active_run_hubs,
+    _chat_run_key,
+    cancel_current_agent_task,
+    is_chat_running,
+    stream_run_events,
+)
 from app.chat.service import save_chat_message, with_attachment_context
 from api_client import create_authenticated_client
 
@@ -42,6 +49,7 @@ class ChatStreamingApiTest(unittest.TestCase):
         self.client = create_authenticated_client(app)
 
     def tearDown(self) -> None:
+        _active_run_hubs.clear()
         self.client.close()
         db.DB_PATH = self.original_db_path
         self.temp_dir.cleanup()
@@ -129,7 +137,7 @@ class ChatStreamingApiTest(unittest.TestCase):
                 yield AgentStreamEvent(type="completed", result=AgentRunResult(
                     content="已收到第二页", provider="test", platform="manual", rounds=1))
         self.with_runtime(Runtime(), lambda: self.run_ag_ui(cid, "个人项目", "attachment-restored", forwarded={"webSearch": False}))
-        self.assertEqual(captured[0].messages[0].content, full)
+        self.assertEqual(captured[0].messages[0].content, full.replace("source.txt", f"文档-{attachment['id'][:8]}"))
         self.assertIn("第二页项目", captured[0].messages[0].content)
 
     def test_ag_ui_rejects_invalid_search_contract_values_with_422(self) -> None:
@@ -175,6 +183,160 @@ class ChatStreamingApiTest(unittest.TestCase):
         self.with_runtime(Runtime(), lambda: self.run_ag_ui(cid, "继续核对", "context-4", forwarded={"contextOptions": options}))
         self.assertIn("较早" * 200, [item.content for item in seen[-1]["history"]])
 
+    def test_context_preview_matches_next_history_without_writing(self) -> None:
+        from app.chat.contracts import ContextOptions
+        from app.chat.service import agent_history
+
+        cid = create_conversation("压缩预览")["id"]
+        hidden = save_chat_message("user", "去掉这个问题", conversation_id=cid)
+        save_chat_message("assistant", "去掉这条回答" * 40, conversation_id=cid)
+        pinned = save_chat_message("user", "保留" * 130, conversation_id=cid)
+        save_chat_message("assistant", "固定回答" * 60, conversation_id=cid)
+        question = save_chat_message("user", "问题" * 100, conversation_id=cid)
+        answer = save_chat_message("assistant", "回答" * 120, conversation_id=cid)
+        save_chat_message("user", "最近" * 110, conversation_id=cid)
+        with db.connect() as conn:
+            conn.execute("UPDATE conversations SET summary='去掉旧摘要' WHERE id=?", (cid,))
+        original = self.client.get(f"/chat/messages?conversation_id={cid}").json()
+        options = ContextOptions(excluded_turns=[hidden["id"]], pinned_turns=[hidden["id"], pinned["id"]])
+        response = self.client.post("/chat/context/preview", json={
+            "conversation_id": cid, "context_options": options.model_dump(),
+        })
+        self.assertEqual(response.status_code, 200)
+        preview = response.json()
+        self.assertEqual(self.client.get(f"/chat/messages?conversation_id={cid}").json(), original)
+        self.assertNotIn("去掉", response.text)
+        self.assertIn("用户目标：最近", preview["summary"])
+        self.assertIn("Agent结论：固定回答", preview["summary"])
+        self.assertEqual(preview["changes"], [
+            {"message_id": row["id"], "role": row["role"], "before": row["content"],
+             "after": row["content"][:180] + "…（已压缩）"} for row in (question, answer)
+        ])
+        current = save_chat_message("user", "继续", conversation_id=cid)
+        for compact, key in [(False, "before_chars"), (True, "after_chars")]:
+            options.compact = compact
+            history = agent_history(cid, current["id"], options=options)
+            self.assertEqual(preview[key], sum(len(item.content) for item in history))
+
+    def test_context_preview_counts_selected_documents_without_copying_them_into_summary(self) -> None:
+        cid = create_conversation("文档预览")["id"]
+        uploaded = self.client.post("/attachments", data={"conversation_id": str(cid), "kind": "document"},
+                                    files={"file": ("source.txt", "仅附件可见".encode(), "text/plain")}).json()
+        attachment = self.client.post(f"/attachments/{uploaded['id']}/parse").json()
+        question = save_chat_message("user", "看附件", {"attachments": [{"id": attachment["id"]}]}, cid)
+        save_chat_message("user", "继续", conversation_id=cid)
+        payload = {"conversation_id": cid, "context_options": {"compact": True}, "content": "继续看附件"}
+        preview = self.client.post("/chat/context/preview", json=payload).json()
+        self.assertEqual(preview["changes"], [])
+        self.assertGreater(preview["after_chars"], len(question["content"] + "继续"))
+        self.assertEqual(preview["summary"], "用户目标：看附件\n用户目标：继续")
+        draft = self.client.post("/attachments", data={"conversation_id": str(cid), "kind": "document"},
+                                 files={"file": ("new.txt", b"new", "text/plain")}).json()
+        for override in [{"content": "忽略附件"}, {"context_options": {"excluded_attachments": [attachment["id"]]}},
+                         {"attachment_ids": [draft["id"]], "content": "分析新材料"}]:
+            result = self.client.post("/chat/context/preview", json={**payload, **override}).json()
+            self.assertEqual(result["after_chars"], len(question["content"] + "继续"))
+
+    def test_context_preview_limits_summary_to_complete_recent_lines(self) -> None:
+        cid = create_conversation("长摘要")["id"]
+        pinned = save_chat_message("user", "固定" * 120, conversation_id=cid)
+        save_chat_message("assistant", "固定回复" * 60, conversation_id=cid)
+        for index in range(12):
+            save_chat_message("user", f"问题{index} " + "字" * 180, conversation_id=cid)
+        payload = {"conversation_id": cid, "context_options": {"pinned_turns": [pinned["id"]]}}
+        preview = self.client.post("/chat/context/preview", json=payload).json()
+        self.assertLessEqual(len(preview["summary"]), 2400)
+        self.assertTrue(preview["summary"].startswith("用户目标："))
+        self.assertIn("问题11 ", preview["summary"])
+        self.assertEqual(len(preview["changes"]), 11)
+        with patch("app.chat.service.get_agent_settings", return_value={"conversation_memory_enabled": False}):
+            disabled = self.client.post("/chat/context/preview", json=payload)
+        self.assertEqual(disabled.json(), {**disabled.json(), "before_chars": 0, "after_chars": 0, "changes": [], "summary": ""})
+        self.assertIn("已关闭", str(disabled.json()["warnings"]))
+
+    def test_excluded_reply_at_window_edge_does_not_join_older_pin(self):
+        from app.chat.contracts import ContextOptions
+        from app.chat.service import agent_history
+
+        cid = create_conversation("窗口边界")["id"]
+        pin = save_chat_message("user", "固定", conversation_id=cid)
+        save_chat_message("assistant", "固定的回答", conversation_id=cid)
+        hidden = save_chat_message("user", "排除", conversation_id=cid)
+        save_chat_message("assistant", "不能带入的回答", conversation_id=cid)
+        save_chat_message("user", "最近一轮", conversation_id=cid)
+        options = ContextOptions(pinned_turns=[pin["id"]], excluded_turns=[hidden["id"]])
+        settings = {"conversation_memory_enabled": True, "context_message_limit": 2, "summary_enabled": False}
+        with patch("app.chat.service.get_agent_settings", return_value=settings):
+            preview = self.client.post("/chat/context/preview", json={
+                "conversation_id": cid, "context_options": options.model_dump(),
+            }).json()
+            current = save_chat_message("user", "继续", conversation_id=cid)
+            history = agent_history(cid, current["id"], options=options)
+        self.assertEqual([m.content for m in history], ["固定", "固定的回答", "最近一轮"])
+        self.assertNotIn("不能带入", preview["summary"])
+        self.assertEqual(preview["before_chars"], sum(len(m.content) for m in history))
+
+    def test_snapshot_includes_boundary_without_restoring_later_messages(self):
+        from app.chat.contracts import ContextOptions
+        from app.chat.service import agent_history
+
+        cid = create_conversation("任务节点")["id"]
+        save_chat_message("user", "原始需求", conversation_id=cid)
+        node = save_chat_message("assistant", "第一版", conversation_id=cid)
+        later = save_chat_message("user", "后来的修改", conversation_id=cid)
+        options = ContextOptions(history_until=node["id"], snapshot_summary="节点备注", pinned_turns=[later["id"]])
+        with db.connect() as conn:
+            conn.execute("UPDATE conversations SET summary='未来摘要' WHERE id=?", (cid,))
+        current = save_chat_message("user", "继续", conversation_id=cid)
+        history = agent_history(cid, current["id"], options=options)
+        self.assertEqual([m.role for m in history], ["assistant", "user", "assistant"])
+        self.assertEqual([m.content for m in history[1:]], ["原始需求", "第一版"])
+        self.assertIn("节点备注", history[0].content)
+        self.assertNotIn("未来摘要", str(history))
+        payload = {"conversation_id": cid, "context_options": options.model_dump(), "content": "继续"}
+        preview = self.client.post("/chat/context/preview", json=payload).json()
+        self.assertEqual(preview["before_chars"], sum(len(m.content) for m in history))
+        self.assertNotIn("后来的修改", str(preview))
+        self.assertGreater(preview["estimated_tokens"], 0)
+        self.assertTrue(preview["warnings"])
+        self.client.post(f"/conversations/{cid}/context/reset")
+        cleared = self.client.post("/chat/context/preview", json=payload).json()
+        self.assertEqual(cleared["before_chars"], 0)
+        self.assertTrue(cleared["warnings"])
+
+    def test_auto_preview_agrees_with_execution_and_keeps_pinned_and_latest(self):
+        from app.chat.contracts import ContextOptions
+        from app.chat.service import agent_history
+
+        cid = create_conversation("自动精简")["id"]
+        keep = save_chat_message("user", "固定", conversation_id=cid)
+        save_chat_message("user", "无关内容" * 500, conversation_id=cid)
+        save_chat_message("assistant", "旧回答", conversation_id=cid)
+        save_chat_message("user", "最近的问题", conversation_id=cid)
+        options = ContextOptions(auto_compact=True, pinned_turns=[keep["id"]])
+        payload = {"conversation_id": cid, "context_options": options.model_dump(), "content": "继续写报告"}
+        with patch("app.chat.service.resolve_limit", return_value=100):
+            preview = self.client.post("/chat/context/preview", json=payload).json()
+            current = save_chat_message("user", payload["content"], conversation_id=cid)
+            history = agent_history(cid, current["id"], options=options)
+        self.assertEqual([m.content for m in history], ["固定", "最近的问题"])
+        self.assertEqual(preview["before_chars"], sum(len(m.content) for m in history))
+        self.assertEqual(preview["context_limit"], 100)
+        self.assertTrue(any(not i["included"] and "自动" in i["reason"] for i in preview["items"]))
+
+    def test_context_preview_respects_cutoff_and_validates_inputs(self) -> None:
+        cid = create_conversation("预览边界")["id"]
+        old = save_chat_message("user", "清空前", conversation_id=cid)
+        self.client.post(f"/conversations/{cid}/context/reset")
+        payload = {"conversation_id": cid, "context_options": {"pinned_turns": [old["id"]]}}
+        result = self.client.post("/chat/context/preview", json=payload)
+        self.assertEqual(result.json(), {**result.json(), "before_chars": 0, "after_chars": 0, "changes": [], "summary": ""})
+        self.assertTrue(result.json()["warnings"])
+        missing = self.client.post("/chat/context/preview", json={**payload, "conversation_id": cid + 999})
+        self.assertEqual(missing.status_code, 404)
+        invalid = self.client.post("/chat/context/preview", json={**payload, "context_options": {"compact": "true"}})
+        self.assertEqual(invalid.status_code, 422)
+
     def test_history_skips_only_the_excluded_document(self) -> None:
         from unittest.mock import patch
         from app.chat.service import _history_message
@@ -182,7 +344,7 @@ class ChatStreamingApiTest(unittest.TestCase):
         row = {"role": "user", "content": "对比文件",
                "payload_json": '{"attachments":[{"id":"file-a"},{"id":"file-b"}]}'}
         with patch("app.library.document_context.attachment_document_context",
-                   return_value=("", [], [], ["file-b"])) as resolve:
+                   return_value=("", [], [], ["file-b"], False)) as resolve:
             result = _history_message(row, 1, frozenset({"file-a"}))
         resolve.assert_called_once_with(1, [{"id": "file-b"}])
         self.assertEqual(result.payload["document_attachment_ids"], ["file-b"])
@@ -833,6 +995,70 @@ class ChatStreamingApiTest(unittest.TestCase):
         })
         self.assertEqual(response.headers.get("access-control-allow-origin"), "http://127.0.0.1:4173")
 
+    def test_run_events_endpoint_replays_after_last_event_id_and_returns_404_when_missing(self) -> None:
+        missing = self.client.get("/agent/runs/nonexistent-run/events")
+        self.assertEqual(missing.status_code, 404)
+
+        class ReplayRuntime(AgentRuntime):
+            async def run(self, user_content, *, event_callback, **kwargs):
+                await event_callback(AgentStreamEvent(type="text_delta", delta="重放内容"))
+                return AgentRunResult(content="重放内容", provider="manual", platform="manual", rounds=1, status="done")
+
+        conversation_id = self.client.post("/conversations", json={"title": "SSE 重放"}).json()["id"]
+        run_id = "replay-api-run"
+        runtime = ReplayRuntime(ModelProviderRegistry(), ToolRegistry(), "test", "manual", 2, run_store=AgentRunStore())
+        all_events = self.with_runtime(runtime, lambda: self.run_ag_ui(conversation_id, "你好", run_id))
+        self.assertGreater(len(all_events), 3)
+
+        with self.client.stream(
+            "GET",
+            f"/agent/runs/{run_id}/events",
+            headers={"Last-Event-ID": "1"},
+        ) as replay:
+            self.assertEqual(replay.status_code, 200)
+            lines = list(replay.iter_lines())
+        replayed_ids = [int(line[4:]) for line in lines if line.startswith("id: ")]
+        replayed_events = [json.loads(line[6:]) for line in lines if line.startswith("data: ")]
+        self.assertTrue(replayed_ids)
+        self.assertTrue(all(seq > 1 for seq in replayed_ids))
+        self.assertGreater(len(all_events), len(replayed_events))
+        self.assertEqual(replayed_events, all_events[-len(replayed_events):])
+        self.assertTrue(any(event["type"] == "TEXT_MESSAGE_CONTENT" and event["delta"] == "重放内容" for event in replayed_events))
+
+    def test_list_chat_messages_supports_cursor_pagination_and_preserves_legacy_list(self) -> None:
+        conversation_id = self.client.post("/conversations", json={"title": "分页测试"}).json()["id"]
+        saved_ids = [
+            save_chat_message("user" if idx % 2 == 0 else "assistant", f"第{idx + 1}条消息", conversation_id=conversation_id)["id"]
+            for idx in range(5)
+        ]
+
+        legacy = self.client.get("/chat/messages", params={"conversation_id": conversation_id})
+        self.assertEqual(legacy.status_code, 200)
+        self.assertIsInstance(legacy.json(), list)
+        self.assertEqual([item["id"] for item in legacy.json()], saved_ids)
+
+        page1 = self.client.get("/chat/messages", params={"conversation_id": conversation_id, "paged": 1, "limit": 2}).json()
+        self.assertEqual([item["id"] for item in page1["messages"]], saved_ids[-2:])
+        self.assertTrue(page1["has_more"])
+        self.assertEqual(page1["remaining_count"], 3)
+        self.assertEqual(page1["next_before_id"], saved_ids[-2])
+
+        page2 = self.client.get("/chat/messages", params={
+            "conversation_id": conversation_id, "paged": 1, "limit": 2, "before_id": page1["next_before_id"],
+        }).json()
+        self.assertEqual([item["id"] for item in page2["messages"]], saved_ids[1:3])
+        self.assertTrue(page2["has_more"])
+        self.assertEqual(page2["remaining_count"], 1)
+        self.assertEqual(page2["next_before_id"], saved_ids[1])
+
+        page3 = self.client.get("/chat/messages", params={
+            "conversation_id": conversation_id, "paged": 1, "limit": 2, "before_id": page2["next_before_id"],
+        }).json()
+        self.assertEqual([item["id"] for item in page3["messages"]], saved_ids[:1])
+        self.assertFalse(page3["has_more"])
+        self.assertEqual(page3["remaining_count"], 0)
+        self.assertIsNone(page3["next_before_id"])
+
 
 class ChatCancellationTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
@@ -846,6 +1072,7 @@ class ChatCancellationTest(unittest.IsolatedAsyncioTestCase):
             task.cancel()
         await asyncio.gather(*_active_chat_runs.values(), return_exceptions=True)
         _active_chat_runs.clear()
+        _active_run_hubs.clear()
         db.DB_PATH = self.original_db_path
         self.temp_dir.cleanup()
 
@@ -867,10 +1094,10 @@ class ChatCancellationTest(unittest.IsolatedAsyncioTestCase):
 
         store = AgentRunStore()
         runtime = PausedRuntime(ModelProviderRegistry(), ToolRegistry(), "test", "manual", 2, run_store=store)
-        for explicit_stop in (True, False):
-            with self.subTest(explicit_stop=explicit_stop):
+        for explicit_stop, checkpoint in ((True, False), (False, False), (False, True)):
+            with self.subTest(explicit_stop=explicit_stop, checkpoint=checkpoint):
                 conversation_id = create_conversation("流式中断")['id']
-                run_id = f"stream-stop-{explicit_stop}"
+                run_id = f"stream-stop-{explicit_stop}-{checkpoint}"
                 disconnected = asyncio.Event()
 
                 async def receive():
@@ -879,11 +1106,16 @@ class ChatCancellationTest(unittest.IsolatedAsyncioTestCase):
 
                 async def send(message):
                     body = message.get("body", b"")
-                    if not body.startswith(b"data: ") or json.loads(body[6:])["type"] != "TEXT_MESSAGE_CONTENT":
+                    data_line = next((line for line in body.splitlines() if line.startswith(b"data: ")), None)
+                    if data_line is None or json.loads(data_line[6:])["type"] != "TEXT_MESSAGE_CONTENT":
                         return
                     if explicit_stop:
                         await cancel_current_agent_task(conversation_id)
                         return
+                    if checkpoint:
+                        store.checkpoint(run_id, AgentRunSnapshot(route_kind="chat", needs_plan=False, resume_mode="checkpoint"))
+                        # 内层运行时可能先于外层流处理器标记中断。
+                        store.interrupt_run(run_id)
                     disconnected.set()
 
                 request = RunAgentInput.model_validate({
@@ -895,7 +1127,20 @@ class ChatCancellationTest(unittest.IsolatedAsyncioTestCase):
                         ChatMessageIn(content="你好", conversation_id=conversation_id), ag_ui_input=request,
                     )
                     await asyncio.wait_for(stream({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send), timeout=5)
+                if not explicit_stop:
+                    worker = _active_chat_runs.get(_chat_run_key(conversation_id))
+                    self.assertIsNotNone(worker)
+                    worker.cancel()
+                    await asyncio.gather(worker, return_exceptions=True)
                 run = store.get_run(run_id)
+                if checkpoint:
+                    summary = main_module.current_durable_agent_run(conversation_id)["run"]
+                    self.assertEqual(summary["status"], "interrupted")
+                    self.assertTrue(summary["can_resume"])
+                    self.assertEqual(summary.get("partial_content"), "已经显示的正文")
+                    self.assertTrue(store.claim_interrupted_run(run_id, conversation_id))
+                    self.assertNotIn("partial_content", main_module.current_durable_agent_run(conversation_id)["run"])
+                    continue
                 expected = "cancelled" if explicit_stop else "failed"
                 self.assertEqual(run["status"], expected)
                 self.assertEqual(run["result"].status, expected)
@@ -906,6 +1151,111 @@ class ChatCancellationTest(unittest.IsolatedAsyncioTestCase):
                 with db.connect() as connection:
                     message = connection.execute("SELECT content FROM chat_messages WHERE id = ?", (run["assistant_message_id"],)).fetchone()
                 self.assertEqual(message["content"], run["result"].content)
+
+    async def test_detached_run_continues_across_disconnect_and_replays_events(self) -> None:
+        proceed = asyncio.Event()
+
+        class ResumableRuntime(AgentRuntime):
+            async def run(self, user_content, *, event_callback, **kwargs):
+                await event_callback(AgentStreamEvent(type="text_delta", delta="第一段"))
+                await proceed.wait()
+                await event_callback(AgentStreamEvent(type="text_delta", delta="第二段"))
+                return AgentRunResult(
+                    content="第一段第二段",
+                    provider="manual",
+                    platform="manual",
+                    rounds=1,
+                    status="done",
+                )
+
+        store = AgentRunStore()
+        runtime = ResumableRuntime(ModelProviderRegistry(), ToolRegistry(), "test", "manual", 2, run_store=store)
+        conversation_id = create_conversation("断线重连")["id"]
+        run_id = "detached-replay-run"
+        disconnected = asyncio.Event()
+        first_seq = 0
+
+        async def receive_first():
+            await disconnected.wait()
+            return {"type": "http.disconnect"}
+
+        async def send_first(message):
+            nonlocal first_seq
+            body = message.get("body", b"")
+            lines = body.decode("utf-8", errors="ignore").splitlines()
+            id_line = next((line for line in lines if line.startswith("id: ")), None)
+            data_line = next((line for line in lines if line.startswith("data: ")), None)
+            if id_line and data_line and json.loads(data_line[6:])["type"] == "TEXT_MESSAGE_CONTENT":
+                first_seq = int(id_line[4:])
+                disconnected.set()
+
+        request = RunAgentInput.model_validate({
+            "threadId": str(conversation_id), "runId": run_id, "state": {},
+            "messages": [], "tools": [], "context": [], "forwardedProps": {},
+        })
+        with patch.object(main_module, "get_agent_runtime", return_value=runtime):
+            stream = await main_module.stream_chat_response(
+                ChatMessageIn(content="你好", conversation_id=conversation_id), ag_ui_input=request,
+            )
+            await asyncio.wait_for(stream({"type": "http", "asgi": {"spec_version": "2.3"}}, receive_first, send_first), timeout=5)
+
+        self.assertGreater(first_seq, 0)
+        self.assertTrue(is_chat_running(conversation_id))
+
+        replayed: list[dict] = []
+
+        async def receive_second():
+            await asyncio.Future()
+
+        async def send_second(message):
+            body = message.get("body", b"")
+            for line in body.decode("utf-8", errors="ignore").splitlines():
+                if line.startswith("data: "):
+                    replayed.append(json.loads(line[6:]))
+
+        replay_response = stream_run_events(run_id, after_seq=first_seq)
+        proceed.set()
+        await asyncio.wait_for(
+            replay_response({"type": "http", "asgi": {"spec_version": "2.3"}}, receive_second, send_second),
+            timeout=5,
+        )
+
+        deltas = [item["delta"] for item in replayed if item["type"] == "TEXT_MESSAGE_CONTENT"]
+        self.assertEqual(deltas, ["第二段"])
+        terminal = next(item for item in replayed if item["type"] == "STATE_SNAPSHOT")
+        self.assertEqual(terminal["snapshot"]["tuantuan"]["assistantMessage"]["content"], "第一段第二段")
+        self.assertFalse(is_chat_running(conversation_id))
+
+    async def test_run_event_hub_evicts_oldest_events_on_overflow_and_returns_410(self) -> None:
+        from fastapi import HTTPException
+        from app.chat.execution import _RunEventHub, _active_run_hubs
+
+        conversation_id = create_conversation("缓冲淘汰")["id"]
+        run_id = "hub-overflow-run"
+        request = RunAgentInput.model_validate({
+            "threadId": str(conversation_id), "runId": run_id, "state": {},
+            "messages": [], "tools": [], "context": [], "forwardedProps": {},
+        })
+        hub = _RunEventHub(run_id=run_id, conversation_id=conversation_id, ag_ui_input=request)
+        _active_run_hubs[(0, run_id)] = hub
+
+        for idx in range(2050):
+            hub.put_nowait(("text_delta", {"delta": f"d{idx}"}))
+
+        self.assertTrue(hub.evicted)
+        self.assertGreater(hub.min_seq, 1)
+        self.assertLessEqual(len(hub.events), 2000)
+
+        with self.assertRaises(HTTPException) as exc_info:
+            stream_run_events(run_id, after_seq=1)
+        self.assertEqual(exc_info.exception.status_code, 410)
+
+        resumed = stream_run_events(run_id, after_seq=hub.min_seq - 1)
+        hub.put_nowait(None)
+        chunks: list[str] = []
+        async for chunk in resumed.body_iterator:
+            chunks.append(chunk if isinstance(chunk, str) else chunk.decode("utf-8"))
+        self.assertTrue(any(f"id: {hub.min_seq}\n" in chunk for chunk in chunks))
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,41 +1,17 @@
-.web-answer-links, .web-answer-products {
+.web-answer-products {
   width: 100%;
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
   overflow-wrap: anywhere;
 }
-.web-answer-links {
-  margin-top: 14px;
-  padding: 4px 14px;
-  border: 1px solid var(--color-border);
-  border-radius: 14px;
-  background: var(--color-surface);
-  font-size: 14px;
-}
-.web-answer-link, .web-answer-meta, .web-product-links, .web-product-links a,
+.web-product-links, .web-product-links a,
 .web-follow-ups, .web-compare summary, .web-compare summary > span {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.web-answer-link + .web-answer-link { border-top: 1px solid var(--color-border); }
-.web-answer-link a { flex: 1; min-width: 0; padding: 7px 0; color: var(--color-text); text-decoration: none; font-size: 13px; }
-.web-answer-meta, .web-follow-ups, .web-product-links { flex-wrap: wrap; }
-.web-answer-meta { margin-bottom: 2px; gap: 4px 8px; color: var(--color-text-muted); font-size: 12px; }
-.web-answer-link strong { font-weight: 550; line-height: 1.55; }
-.web-answer-link strong svg { vertical-align: middle; }
-.web-answer-link .ui-button { min-height: 34px; white-space: nowrap; }
-.web-source-preview {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  margin: 0 0 10px;
-  color: var(--color-text-secondary);
-  font-size: 13px;
-  line-height: 1.6;
-}
+.web-follow-ups, .web-product-links { flex-wrap: wrap; }
 .web-answer-products { margin-top: 6px; }
 .web-product-links a {
   min-width: 0;
@@ -81,7 +57,7 @@
 }
 /* 正文已提供逐项对比，就不重复展示商品页摘录。 */
 .message-result:has(.web-compare-grounded) + .web-answer-products .web-compare-excerpts { display: none; }
-.web-answer-links a:hover, .web-product-links a:hover, .web-compare summary:hover { text-decoration: underline; text-underline-offset: 3px; }
-.web-answer-links :focus-visible, .web-product-links :focus-visible, .web-follow-ups button:focus-visible, .web-compare summary:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
+.web-product-links a:hover, .web-compare summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+.web-product-links :focus-visible, .web-follow-ups button:focus-visible, .web-compare summary:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
 .web-follow-ups { margin-top: 10px; }
 .web-follow-ups button, .web-product-links button { min-height: 36px; }

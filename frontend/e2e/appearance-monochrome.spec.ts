@@ -5,6 +5,51 @@ import { expect, test, type Page } from "./test-fixtures";
 const evidenceDir = resolve(import.meta.dirname, "../../output/playwright/monochrome");
 test.beforeEach(async () => { await mkdir(evidenceDir, { recursive: true }); });
 
+test("mobile navigation stays below the composer and yields to the desktop sidebar", async ({ page }) => {
+  await mockWorkspace(page, "dark");
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/#/chat/1");
+  const mobile = page.getByRole("navigation", { name: "移动端主导航" });
+  const input = page.getByRole("textbox", { name: "输入消息" });
+  await expect(input).toBeVisible();
+  for (const width of [320, 375, 390, 430, 768, 820]) {
+    await page.setViewportSize({ width, height: 720 });
+    await expect(mobile.getByRole("link")).toHaveCount(5);
+    const nav = (await mobile.boundingBox())!;
+    expect(nav.y).toBeGreaterThan(640);
+    for (const link of await mobile.getByRole("link").all()) {
+      await expect(link).toBeInViewport({ ratio: 1 });
+      const box = (await link.boundingBox())!;
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    }
+    await expect.poll(() => input.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(nav.y);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
+  await page.setViewportSize({ width: 390, height: 720 });
+  await input.focus();
+  // Chromium 桌面模式不会弹出软键盘，模拟可视区域缩小及恢复。
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Object.defineProperty(viewport, "height", { configurable: true, value: 400 });
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  await expect(mobile).toBeHidden();
+  await expect.poll(() => input.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(400);
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Reflect.deleteProperty(viewport, "height");
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  await expect(mobile).toBeVisible();
+  await expect.poll(() => input.evaluate(el => el.getBoundingClientRect().bottom)).toBeGreaterThan(400);
+  for (const width of [1024, 1440]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(mobile).toBeHidden();
+    await expect(page.getByRole("navigation", { name: "主导航", exact: true })).toBeVisible();
+    await expect(input).toBeInViewport();
+  }
+});
+
 async function mockWorkspace(page: Page, theme: "light" | "dark", signedIn = true) {
   await page.addInitScript(({ theme, signedIn }) => {
     if (!localStorage.getItem("tuantuan-theme")) localStorage.setItem("tuantuan-theme", theme);
@@ -36,6 +81,7 @@ async function mockWorkspace(page: Page, theme: "light" | "dark", signedIn = tru
     if (path === "/library") return route.fulfill({ json: { profile: { name: "主题预览", privacy_mode: "redacted" }, facts: [], sources: [] } });
     if (path === "/agent/capabilities") return route.fulfill({ json: { configured: true, active_model_provider: "openai_compatible", active_model_name: "mock-model", tools: [], model_providers: [], platforms: [] } });
     if (path === "/image-studio/options") return route.fulfill({ json: { default_profile_id: null, models: [] } });
+    if (path === "/works") return route.fulfill({ json: { items: [], total: 0, has_more: false, counts: { image: 0, presentation: 0, trash: 0 } } });
     if (path === "/image-studio/works" || path === "/works/final") return route.fulfill({ json: { items: [] } });
     if (path === "/image-studio/history") return route.fulfill({ json: { items: [], has_more: false } });
     if (path === "/projects") return route.fulfill({ json: { items: [] } });
@@ -91,10 +137,10 @@ test("sidebar selection uses the theme tint in expanded, collapsed and narrow na
   const works = nav.getByRole("link", { name: "我的作品" });
   const dashboard = nav.getByRole("link", { name: "工作台" });
   await expect(works).toHaveAttribute("aria-current", "page");
-  await expect(works).toHaveCSS("background-color", "rgb(237, 237, 237)");
+  await expect.poll(() => nav.evaluate(el => getComputedStyle(el, '::before').backgroundColor)).toBe("rgb(237, 237, 237)");
   await expect(works).toHaveCSS("color", "rgb(10, 10, 10)");
   await expect(works).toHaveCSS("box-shadow", "none");
-  await expect(works.locator("span")).toHaveCSS("font-weight", "750");
+  await expect(works.locator("span")).toHaveCSS("font-weight", "650");
   await dashboard.hover();
   await expect(dashboard).toHaveCSS("background-color", "rgb(244, 244, 244)");
   await page.mouse.move(250, 100);
@@ -102,9 +148,9 @@ test("sidebar selection uses the theme tint in expanded, collapsed and narrow na
 
   await page.getByRole("button", { name: "收起侧边栏" }).click();
   await expect(works.locator("span")).toBeHidden();
-  await expect(works).toHaveCSS("background-color", "rgb(237, 237, 237)");
+  await expect.poll(() => nav.evaluate(el => getComputedStyle(el, '::before').backgroundColor)).toBe("rgb(237, 237, 237)");
   await page.getByRole("button", { name: /点击切换到深色/ }).click();
-  await expect(works).toHaveCSS("background-color", "rgb(46, 46, 46)");
+  await expect.poll(() => nav.evaluate(el => getComputedStyle(el, '::before').backgroundColor)).toBe("rgb(46, 46, 46)");
   await expect(works).toHaveCSS("color", "rgb(255, 255, 255)");
   await page.locator(".context-navigation").screenshot({ path: resolve(evidenceDir, "sidebar-selection-dark-collapsed.png"), animations: "disabled" });
 

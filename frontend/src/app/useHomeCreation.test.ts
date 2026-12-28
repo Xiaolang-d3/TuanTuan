@@ -74,6 +74,19 @@ it.each([false, true])("首页联网选择 %s 随首条消息交接，且在切�
   expect(options.selectNewConversationWebSearch.mock.invocationCallOrder[0]).toBeLessThan(options.selectConversation.mock.invocationCallOrder[0]);
 });
 
+it("首页只修改搜索条件也会保存，并按点击时的条件交接首条消息", async () => {
+  const search = { version: 1, enabled: true, strategy: "required", topic: "auto", source_preference: "none", time_range: "day", include_domains: ["example.org"] } as const;
+  sessionStorage.setItem("tuantuan-home-draft:a", JSON.stringify({ webSearch: true, webSearchOptions: search }));
+  const { result, options } = setup();
+  expect(result.current.preferences.webSearchOptions).toEqual(search);
+  const updated = { ...search, time_range: "year" as const, include_domains: ["example.net"] };
+  act(() => result.current.updateForm(form => ({ ...form, webSearchOptions: updated })));
+  expect(JSON.parse(sessionStorage.getItem("tuantuan-home-draft:a")!).webSearchOptions).toEqual(updated);
+  act(() => result.current.openCreationWorkspace("查找资料"));
+  await waitFor(() => expect(options.selectNewConversationWebSearch).toHaveBeenCalledWith(11, true, updated));
+  expect(result.current.autoSendDraft?.webSearchOptions).toEqual(updated);
+});
+
 it("附件草稿同样沿用联网选择", async () => {
   const { result, options, conversation } = setup();
   act(() => {
@@ -195,4 +208,13 @@ it("draft-only updates preserve the parent render and flush before switching acc
   options.creationScope = "a";
   rerender();
   expect(result.current.form.draft).toBe("未失焦的最新草稿");
+});
+
+it("直接发送视觉作品时使用生图技能，不沿用文字模型或覆盖原草稿", async () => {
+  const { result, options, fetchJson } = setup();
+  act(() => result.current.updateForm(form => ({ ...form, draft: "原稿", skillId: "weekly", modelProfileId: "chat" })));
+  act(() => result.current.openCreationWorkspace("为一款轻冒险游戏做一组 3D 道具展示。", "imagegen"));
+  await waitFor(() => expect(options.selectNewConversationSkill).toHaveBeenCalledWith(11, "imagegen"));
+  expect(JSON.parse(fetchJson.mock.calls[0][1].body)).toEqual({ title: "新对话", kernel: "tuantuan" });
+  expect(result.current.form).toMatchObject({ draft: "原稿", skillId: "weekly" });
 });

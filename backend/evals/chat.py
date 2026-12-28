@@ -180,7 +180,11 @@ async def _events(cid: int, run_id: str, prompt: str, forwarded: dict, boundary:
     started = perf_counter()
     async with asyncio.timeout(15):
         async for part in response.body_iterator:
-            event = json.loads(part.removeprefix("data: "))
+            chunk = part.decode("utf-8") if isinstance(part, bytes) else part
+            data_lines = [line[5:].lstrip(" ") for line in chunk.splitlines() if line.startswith("data:")]
+            if not data_lines:
+                continue
+            event = json.loads("\n".join(data_lines))
             events.append(event)
             if (event.get("type") == "TEXT_MESSAGE_CONTENT" and event.get("delta")
                     and boundary.trace["first_response_ms"] is None):

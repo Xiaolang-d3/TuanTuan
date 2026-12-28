@@ -70,5 +70,55 @@ def test_records_join_sources_with_stable_pages_and_safe_fields(accounts):
     assert result.json()["items"] == [{**image_record, "status": "done", "thumbnail_asset_id": "first-preview"}]
     assert "private-path" not in result.text
     assert other.get("/creation-records").json() == {"items": [], "has_more": False}
-    for params in ({"kind": "video"}, {"kind": "document"}, {"limit": 51}, {"offset": -1}):
+    for params in ({"kind": "audio"}, {"kind": "document"}, {"limit": 51}, {"offset": -1}):
         assert owner.get("/creation-records", params=params).status_code == 422
+
+
+def test_video_records_are_private_and_link_to_the_same_task_across_views(accounts):
+    owner, other, _ = accounts
+    user_id = owner.get("/auth/me").json()["user"]["id"]
+    with use_workspace(user_id), db.connect() as conn:
+        conn.executemany(
+            "INSERT INTO video_studio_tasks (id, request_hash, mode, prompt, profile_id, status, upstream_job_id, thumbnail_path) "
+            "VALUES (?, '', 'text_to_video', ?, 'private-model', ?, ?, ?)",
+            [("clip", "Aurora 海岸", "done", "", "private-path"), ("orphan", "雪山", "running", "", ""),
+             ("pending", "星空", "queued", "private-upstream", "")],
+        )
+    records = owner.get("/creation-records?kind=video").json()["items"]
+    assert owner.get("/creation-records").json()["items"] == records
+    assert other.get("/creation-records?kind=video").json()["items"] == []
+    assert {r["id"]: r["status"] for r in records} == {"clip": "done", "orphan": "uncertain", "pending": "queued"}
+    clip = next(r for r in records if r["id"] == "clip")
+    assert (clip["kind"], clip["title"], clip["thumbnail_asset_id"]) == ("video", "Aurora 海岸", "clip")
+    search = owner.get("/search?q=aurora&kind=video")
+    hit, = search.json()["items"]
+    assert (hit["kind"], hit["id"]) == ("video", "clip")
+    assert owner.get("/search?q=aurora").json()["items"] == [hit]
+    assert other.get("/search?q=aurora").json()["items"] == []
+    assert owner.get("/search?q=雪山").json()["items"][0]["status"] == "uncertain"
+    tasks = owner.get("/task-center")
+    items = tasks.json()["items"]
+    assert {t["id"]: t["status"] for t in items} == {"clip": "completed", "orphan": "outcome_unknown", "pending": "queued"}
+    assert all(t["source"] == {"kind": "video", "id": t["id"]} and t["title"] == "视频生成" for t in items)
+    for response in (tasks, search):
+        assert "Aurora" not in response.text and "private-" not in response.text
+
+    project = owner.post("/projects", json={"name": "短片"}).json()
+    path = f"/projects/{project['id']}"
+    payload = {"kind": "video", "source_id": "clip"}
+    assert owner.post(path + "/items", json={**payload, "kind": "presentation"}).status_code == 404
+    assert owner.post(path + "/items", json=payload).status_code == 201
+    assert owner.get(path).json()["items"] == [{**payload, "title": clip["title"], "conversation_id": None}]
+    with use_workspace(user_id), db.connect() as conn:
+        conn.execute("INSERT INTO work_item_states(work_key, custom_title) VALUES ('video_task:clip', '短片新名')")
+    assert owner.get("/search?q=短片新名").json()["items"][0]["title"] == "短片新名"
+    assert owner.get(path).json()["items"][0]["title"] == "短片新名"
+    with use_workspace(user_id), db.connect() as conn:
+        conn.execute("UPDATE work_item_states SET trashed_at=CURRENT_TIMESTAMP WHERE work_key='video_task:clip'")
+    assert owner.get("/search?q=aurora").json()["items"] == []
+    assert owner.get(path).json()["items"] == []
+    with use_workspace(user_id), db.connect() as conn:
+        conn.execute("UPDATE work_item_states SET trashed_at=NULL WHERE work_key='video_task:clip'")
+    assert owner.delete(path + "/items/video/clip").status_code == 204
+    assert owner.get(path).json()["items"] == []
+    assert owner.get("/creation-records?kind=video").json()["items"] == records

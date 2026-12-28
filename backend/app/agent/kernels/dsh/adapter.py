@@ -10,6 +10,7 @@ from typing import Any, AsyncIterator
 from uuid import uuid4
 
 from ....domain import AgentMessage, AgentRunResult, AgentRunSnapshot, AgentStreamEvent, ToolError, ToolEvent
+from ....search_options import WebSearchOptions
 from ..base import KernelRuntime, KernelUnavailable
 from .approvals import (
     answers_from_reply,
@@ -136,7 +137,7 @@ class DshKernelRuntime:
         image_urls: list[str] | None = None,
         routing_content: str | None = None,
         web_search_mode: str = "auto",
-        web_search_options: Any = None,
+        web_search_options: WebSearchOptions | None = None,
         resume: AgentRunSnapshot | None = None,
         run_id: str | None = None,
         model_selection: dict[str, Any] | None = None,
@@ -144,10 +145,19 @@ class DshKernelRuntime:
         local_evidence: list[dict[str, Any]] | None = None,
         document_targets: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[AgentStreamEvent]:
+        """按会话流式执行任务，无法满足强制联网时在启动会话前返回错误事件。"""
         conversation_key = int(conversation_id or 0)
         provider = str(model_selection.get("profile_id") or "dsh") if model_selection else "dsh"
         selection = dict(model_selection or {})
         yield AgentStreamEvent(type="run_started")
+        options = web_search_options or (resume.web_search_options if resume else None)
+        if options and options.enabled and options.strategy == "required":
+            message = "DeepSeek Harness 内核不支持强制联网，本轮信息未核实。请切换到团团内核后重试。"
+            yield AgentStreamEvent(type="error", result=AgentRunResult(
+                content=message, provider=provider, platform="dsh", rounds=0, model_selection=selection,
+                status="failed", error=ToolError(code="dsh_required_search_unsupported", message=message),
+            ))
+            return
         session: DshSession | None = None
         try:
             if resume is not None:

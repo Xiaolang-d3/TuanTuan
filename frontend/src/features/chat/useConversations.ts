@@ -35,7 +35,9 @@ export function useConversations({ fetchJson, setActiveView, setErrorMessage, se
     return next;
   }
 
-  async function createNewConversation({ onlyIfUnchanged = false }: { onlyIfUnchanged?: boolean } = {}) {
+  async function createNewConversation({ onlyIfUnchanged = false, beforeActivate }: {
+    onlyIfUnchanged?: boolean; beforeActivate?: (id: number) => void;
+  } = {}) {
     if (conversationBusy) return;
     const originalSelection = selectedConversation.current;
     const canActivate = () => clientRef.current === fetchJson && (!onlyIfUnchanged || selectedConversation.current === originalSelection);
@@ -49,6 +51,8 @@ export function useConversations({ fetchJson, setActiveView, setErrorMessage, se
       if (!canActivate()) return;
       await refreshConversations();
       if (!canActivate()) return;
+      // 在新会话挂载输入框前写入摘要草稿，不复制源会话或自动发送。
+      beforeActivate?.(created.id);
       setCurrentConversationId(created.id);
       setActiveView("chat");
       setNoticeMessage("已新建对话");
@@ -100,7 +104,7 @@ export function useConversations({ fetchJson, setActiveView, setErrorMessage, se
     }
   }
 
-  async function removeConversation(conversation: Conversation) {
+  async function removeConversation(conversation: Conversation): Promise<boolean> {
     setConversationBusy(true);
     try {
       const result = await fetchJson<{ next_conversation: Conversation }>(`/conversations/${conversation.id}`, { method: "DELETE" });
@@ -111,8 +115,10 @@ export function useConversations({ fetchJson, setActiveView, setErrorMessage, se
       }
       setConversationDialog(null);
       setNoticeMessage("已删除");
+      return true;
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "删除对话失败");
+      return false;
     } finally {
       setConversationBusy(false);
     }

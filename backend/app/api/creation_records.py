@@ -6,9 +6,10 @@ from pydantic import BaseModel
 
 from ..chat.studio_generate import current_task_id
 from ..db import connect
+from ..video_studio.service import register_video_status
 
 router = APIRouter()
-CreationKind = Literal["chat", "image", "presentation"]
+CreationKind = Literal["chat", "image", "video", "presentation"]
 
 
 class CreationRecord(BaseModel):
@@ -61,6 +62,13 @@ _SOURCES = {
         FROM image_studio_tasks t
         WHERE t.status <> 'done' OR EXISTS (SELECT 1 FROM chat_image_assets a WHERE a.operation_id = t.id)
     """,
+    "video": f"""
+        SELECT 'video' AS kind, t.id, COALESCE(NULLIF(substr(trim(t.prompt), 1, 120), ''), '视频创作') AS title,
+               strftime('{_UTC}', t.updated_at) AS updated_at, NULL AS conversation_id,
+               video_status(t.id, t.status, t.upstream_job_id <> '') AS status,
+               CASE WHEN t.status = 'done' AND t.thumbnail_path <> '' THEN t.id END AS thumbnail_asset_id
+        FROM video_studio_tasks t
+    """,
     "presentation": f"""
         SELECT 'presentation' AS kind, j.id,
                COALESCE(NULLIF(substr(trim(json_extract(j.request_json, '$.topic')), 1, 120), ''), '演示文稿') AS title,
@@ -90,6 +98,8 @@ def creation_records_index(
     query = " UNION ALL ".join(sources.values()) + " ORDER BY updated_at DESC, kind, id DESC LIMIT ? OFFSET ?"
     # SQLite's parameter binding accepts only signed 64-bit integers.
     with connect() as conn:
+        if "video" in sources:
+            register_video_status(conn)
         rows = conn.execute(query, (*params, limit + 1, min(offset, 2**63 - 1))).fetchall()
     return CreationPage(
         items=[CreationRecord(**dict(row)) for row in rows[:limit]],

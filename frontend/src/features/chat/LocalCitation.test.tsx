@@ -2,10 +2,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import { Dialog, DialogContent, DialogTitle } from "../../components/ui/Dialog";
 import { MarkdownContent } from "./ChatMarkdown";
-import { LocalCitationContext } from "./LocalCitation";
+import { LocalCitation, LocalCitationContext } from "./LocalCitation";
 import type { LocalEvidence, LocalSourcePreview } from "./local-evidence";
 
-vi.mock("../library/PdfReader", () => ({ default: ({ initialPage }: { initialPage?: number }) => <div>PDF 第 {initialPage} 页</div> }));
+vi.mock("../library/PdfReader", () => ({ default: ({ initialPage, excerpt }: { initialPage?: number; excerpt?: string }) => <div data-excerpt={excerpt}>PDF 第 {initialPage} 页</div> }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 const evidence: LocalEvidence = {
@@ -82,6 +82,7 @@ it("opens the cited historical PDF page and restores focus inside the parent dia
   const trigger = getCitation();
   fireEvent.click(trigger);
   expect(await screen.findByText("PDF 第 3 页")).toBeVisible();
+  expect(screen.getByText("PDF 第 3 页")).toHaveAttribute("data-excerpt", evidence.excerpt);
   expect(screen.getByText(/来源已有更新/)).toBeVisible();
   const close = screen.getByRole("button", { name: "关闭来源" });
   await waitFor(() => expect(close).toHaveFocus());
@@ -90,6 +91,36 @@ it("opens the cited historical PDF page and restores focus inside the parent dia
   expect(screen.getByRole("dialog", { name: "聊天成果" })).toBeVisible();
   expect(screen.queryByRole("dialog", { name: evidence.title })).not.toBeInTheDocument();
   expect(closeParent).not.toHaveBeenCalled();
+});
+
+it.each(["docx_paragraph", "docx_table", "text_range"] as const)("marks only the matching %s range and preserves whitespace", async kind => {
+  const locator = { kind, paragraph: 2, table: 1 };
+  const text = "📝前文 第三\n 页事实 结尾";
+  const loadPreview = vi.fn().mockResolvedValue({ ...textPreview, locator, text });
+  render(<LocalCitation evidence={{ ...evidence, locator }} loaders={{ loadPreview, loadOriginal: vi.fn() }} />);
+  fireEvent.click(screen.getByRole("button", { name: /核对来源/ }));
+  const mark = await screen.findByRole("mark");
+  expect(mark.textContent).toBe("第三\n 页事实");
+  expect(mark.closest("pre")?.textContent).toBe(text);
+  expect(screen.getByRole("region", { name: "来源正文" })).toHaveAttribute("tabindex", "0");
+});
+
+it.each(["第三页事实，第三页事实", "不同的文字"])("leaves ambiguous or absent excerpts unmarked in %s", async text => {
+  render(citationMarkdown(marker, vi.fn().mockResolvedValue({ ...textPreview, text })));
+  fireEvent.click(getCitation());
+  expect(await screen.findByText(text, { selector: "pre" })).toBeVisible();
+  expect(screen.queryByRole("mark")).toBeNull();
+  expect(screen.getByText(/无法唯一定位/)).toBeVisible();
+});
+
+it("does not claim a PDF page when the locator is missing", async () => {
+  const loadOriginal = vi.fn();
+  const loadPreview = vi.fn().mockResolvedValue({ ...preview, locator: { kind: "pdf_page" } });
+  render(citationMarkdown(marker, loadPreview, loadOriginal));
+  fireEvent.click(getCitation());
+  expect(await screen.findByText(/缺少引用页码/)).toBeVisible();
+  expect(loadOriginal).not.toHaveBeenCalled();
+  expect(screen.getByRole("mark")).toHaveTextContent(evidence.excerpt);
 });
 
 it("keeps the excerpt readable when the original is unavailable", async () => {
@@ -104,6 +135,7 @@ it("reports inaccessible references and allows retry without a model call", asyn
   render(citationMarkdown(marker, load));
   fireEvent.click(getCitation());
   expect(await screen.findByRole("alert")).toHaveTextContent("资料已移入回收站");
+  expect(screen.getByText(evidence.excerpt, { selector: "blockquote" })).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
   expect(await screen.findByText("第三页事实", { selector: "mark" })).toBeVisible();
   expect(load).toHaveBeenCalledTimes(2);

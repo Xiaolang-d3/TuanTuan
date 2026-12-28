@@ -7,8 +7,9 @@ import pytest
 from app import db
 from app.agent.resume_policy import clarification_context
 from app.attachments.service import AttachmentStore, create_attachment, parse_attachment, delete_attachment
-from app.chat.conversations import create_conversation
-from app.chat.service import agent_history, restore_snapshot_attachment_text, save_chat_message, with_attachment_context
+from app.chat.contracts import ContextPreviewIn
+from app.chat.conversations import create_conversation, reset_conversation_context
+from app.chat.service import ContextOptions, agent_history, preview_context, restore_snapshot_attachment_text, save_chat_message, with_attachment_context
 from app.domain import AgentClarification, AgentMessage, AgentRunSnapshot, ModelResponse
 from test_agent_runtime import ScriptedModel, runtime_for
 
@@ -24,7 +25,7 @@ def uploaded(tmp_path, monkeypatch):
     attachment = create_attachment(cid, "document", "resume.txt", text.encode(), store=store)
     attachment = parse_attachment(attachment["id"], store=store)
     row = save_chat_message("user", "帮我分析这份简历", {"attachments": [{"id": attachment["id"]}]}, cid)
-    full = with_attachment_context(row["content"], f"[脱敏资料：resume.txt]\n{attachment['redacted_text']}")
+    full = with_attachment_context(row["content"], f"[脱敏资料：文档-{attachment['id'][:8]}]\n{attachment['redacted_text']}")
     return cid, attachment, full, store, path
 
 
@@ -63,6 +64,80 @@ def test_ordinary_history_rehydrates_only_redacted_document_text(uploaded):
     assert match.content == full
     assert match.payload["document_attachment_ids"] == [attachment["id"]]
     assert "private-original-not-for-model" not in str(history)
+
+
+def test_short_document_and_continuous_followups_need_only_one_model_call(uploaded):
+    from app.tools.library import SearchLibraryTool
+    from app.tools.read_library_source import ReadLibrarySourceTool
+
+    cid, _, _, _, _ = uploaded
+    targets = agent_history(cid, 9999)[0].payload["document_targets"]
+    for index, question in enumerate(("看一下我的简历", "项目经历怎么优化", "第二段怎么改", "你好", "回到刚刚的简历")):
+        history = []
+        if index:
+            current = save_chat_message("user", question, conversation_id=cid)
+            history = agent_history(cid, current["id"])
+        model = ScriptedModel([ModelResponse(content="好的。")])
+        result = asyncio.run(runtime_for(model, SearchLibraryTool(), ReadLibrarySourceTool()).run(
+            question, conversation_id=cid, history=history, document_targets=targets if not index else [],
+        ))
+        assert len(model.requests) == 1, question
+        assert result.status == "done", result.error
+        request = model.requests[0]
+        assert not request.tools
+        assert ("第二页末尾。" in request.model_dump_json()) == (question != "你好")
+        assert (targets[0]["source_revision"] in request.model_dump_json()) == (question != "你好")
+        save_chat_message("assistant", result.content, conversation_id=cid)
+
+
+def test_direct_answer_preserves_explicit_attachment_scope(uploaded):
+    from app.tools.read_library_source import ReadLibrarySourceTool
+
+    cid, _, _, _, _ = uploaded
+    targets = agent_history(cid, 9999)[0].payload["document_targets"]
+    model = ScriptedModel([ModelResponse(content="建议在项目经历中注明个人贡献。")])
+    result = asyncio.run(runtime_for(model, ReadLibrarySourceTool()).run(
+        "只用附件，看看我的简历", conversation_id=cid, document_targets=targets,
+    ))
+    assert result.status == "done", result.error
+    assert len(model.requests) == 1
+    assert result.events[0].data["allowed_tools"] == []
+    assert any(m.payload.get("evidence") for m in model.requests[0].messages)
+
+
+@pytest.mark.parametrize("mode", ["incomplete", "audit", "multiple"])
+def test_short_document_does_not_bypass_read_plan(uploaded, mode):
+    from app.tools.read_library_source import ReadLibrarySourceTool
+
+    cid, _, _, store, path = uploaded
+    targets = agent_history(cid, 9999)[0].payload["document_targets"]
+    if mode == "incomplete":
+        with db.connect(path) as conn:
+            conn.execute("UPDATE document_source_versions SET complete=0 WHERE revision=?", (targets[0]["source_revision"],))
+    if mode == "multiple":
+        from app.library.source_versions import source_state
+
+        second = create_attachment(cid, "document", "next.txt", b"other material", store=store)
+        parse_attachment(second["id"], store=store)
+        targets.append({"source_kind": "attachment", "attachment_id": second["id"],
+                        "source_revision": source_state("attachment", second["id"])["source_revision"]})
+    question = "逐条核对简历并引用原文" if mode == "audit" else "看一下我的简历"
+    from app.models import ModelProviderError
+
+    model = ScriptedModel([ModelResponse(content='{"kind":"conversation","sources":[]}'),
+                           ModelProviderError("invalid_request", "规划阶段停止", retryable=False)])
+    result = asyncio.run(runtime_for(model, ReadLibrarySourceTool()).run(question, conversation_id=cid, document_targets=targets))
+    assert result.events[0].data["allowed_tools"] == ["read_library_source"]
+    assert model.requests[1].messages[-1].content.startswith("为下面的工作任务生成")
+
+
+@pytest.mark.parametrize("question", ["你好", "北京天气怎么样", "解释一下二分查找", "不看附件，聊聊北京天气"])
+def test_unrelated_request_skips_history_document_resolution(uploaded, question, monkeypatch):
+    cid, _, _, _, _ = uploaded
+    current = save_chat_message("user", question, conversation_id=cid)
+    monkeypatch.setattr("app.library.document_context.get_attachment", lambda *args, **kwargs: pytest.fail("不应读取旧附件"))
+    history = agent_history(cid, current["id"])
+    assert all(not m.payload.get("document_targets") for m in history)
 
 
 def test_repairs_old_snapshot_from_an_exact_prefix_without_mutating_audit(uploaded):
@@ -135,3 +210,50 @@ def test_resume_model_request_receives_the_entire_second_page(uploaded):
         assert any("第二页末尾。" in m.content for m in execution.messages)
         assert all(not m.payload.get("image_urls") for m in execution.messages)
     asyncio.run(scenario())
+
+
+def test_invalid_history_until_keeps_messages_after_context_reset(uploaded):
+    cid, _, _, _, _ = uploaded
+    stale = save_chat_message("user", "清空前提问", conversation_id=cid)
+    save_chat_message("assistant", "清空前回答", conversation_id=cid)
+    reset_conversation_context(cid)
+    kept_user = save_chat_message("user", "重置后新问题", conversation_id=cid)
+    save_chat_message("assistant", "重置后新回答", conversation_id=cid)
+    current = save_chat_message("user", "继续追问", conversation_id=cid)
+
+    options = ContextOptions(history_until=stale["id"], snapshot_summary="过期节点摘要")
+    preview = preview_context(ContextPreviewIn(conversation_id=cid, content="继续追问", context_options=options))
+    assert "快照节点已失效，已跳过节点摘要。" in preview.warnings
+    assert kept_user["id"]  # 重置后消息仍在有效上下文窗口内
+    history = agent_history(cid, current["id"], options=options)
+    assert [m.content for m in history] == ["重置后新问题", "重置后新回答"]
+
+
+def test_image_only_turn_does_not_mask_preceding_document_attachment(uploaded):
+    cid, attachment, full, _, _ = uploaded
+    save_chat_message("assistant", "已初步阅读简历。", conversation_id=cid)
+    save_chat_message("user", "看下这张配图", {"attachments": [{"kind": "image", "id": "img-only-1"}]}, cid)
+    save_chat_message("assistant", "已查看图片。", conversation_id=cid)
+    current = save_chat_message("user", "回到刚刚的简历", conversation_id=cid)
+
+    history = agent_history(cid, current["id"])
+    doc_turns = [m for m in history if m.payload.get("document_attachment_ids") == [attachment["id"]]]
+    assert len(doc_turns) == 1
+    assert doc_turns[0].content == full
+
+
+def test_malformed_attachment_payload_does_not_crash_history(uploaded):
+    cid, _, _, _, path = uploaded
+    with db.connect(path) as conn:
+        conn.execute(
+            "INSERT INTO chat_messages (conversation_id, role, content, payload_json) VALUES (?, 'user', ?, ?)",
+            (cid, "坏格式JSON", '{"attachments": [broken'),
+        )
+        conn.execute(
+            "INSERT INTO chat_messages (conversation_id, role, content, payload_json) VALUES (?, 'user', ?, ?)",
+            (cid, "非列表附件", '{"attachments": "not-a-list"}'),
+        )
+    current = save_chat_message("user", "你好", conversation_id=cid)
+    history = agent_history(cid, current["id"])
+    assert any(m.content == "坏格式JSON" for m in history)
+    assert any(m.content == "非列表附件" for m in history)

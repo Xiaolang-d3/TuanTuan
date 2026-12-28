@@ -1,14 +1,25 @@
 import { useCallback, useRef, useState, useSyncExternalStore } from "react";
+import type { WebSearchOptions } from "./types";
+import { defaultWebSearchOptions, readWebSearchOptions } from "./webSearchOptions";
 import { writeStorageItem } from "../../storage";
 
 type Account = { id?: number; email: string };
 
+const off = defaultWebSearchOptions();
+
+function restore(value: string | null): WebSearchOptions {
+  if (value === "true") return { ...off, enabled: true, strategy: "auto" };
+  if (!value || value === "false") return off;
+  try { return readWebSearchOptions(JSON.parse(value)); } catch { return off; }
+}
+
+/** 按服务地址、账号和会话保存联网条件，返回当前选择及开关与条件更新方法。 */
 export function useConversationWebSearch(apiBase: string, user: Account, conversationId: number | null) {
   const storageKey = (id: number | null) => id === null ? null : `tuantuan-conversation-web-search:${JSON.stringify([
     apiBase, user.id ?? user.email.toLowerCase(), id,
   ])}`;
   const key = storageKey(conversationId);
-  const cacheRef = useRef(new Map<string, boolean>());
+  const cacheRef = useRef(new Map<string, WebSearchOptions>());
   const [, setRevision] = useState(0);
   const subscribe = useCallback((notify: () => void) => {
     function onStorage(event: StorageEvent) {
@@ -20,30 +31,34 @@ export function useConversationWebSearch(apiBase: string, user: Account, convers
       }
       cacheRef.current.delete(event.key);
       if (!key || event.key !== key) return;
-      if (event.newValue !== null) cacheRef.current.set(key, event.newValue === "true");
+      if (event.newValue !== null) cacheRef.current.set(key, restore(event.newValue));
       notify();
     }
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, [key]);
   function getSnapshot() {
-    if (!key) return false;
+    if (!key) return off;
     const cached = cacheRef.current.get(key);
     if (cached !== undefined) return cached;
-    let initial = false;
-    try { initial = window.localStorage.getItem(key) === "true"; } catch { initial = false; }
+    let initial = off;
+    try { initial = restore(window.localStorage.getItem(key)); } catch { initial = off; }
     cacheRef.current.set(key, initial);
     return initial;
   }
-  const enabled = useSyncExternalStore(subscribe, getSnapshot, () => false);
+  const options = useSyncExternalStore(subscribe, getSnapshot, () => off);
 
-  function setEnabled(next: boolean, targetConversationId = conversationId) {
+  function setOptions(next: WebSearchOptions, targetConversationId = conversationId) {
     const targetKey = storageKey(targetConversationId);
     if (!targetKey) return;
-    writeStorageItem(targetKey, String(next));
+    writeStorageItem(targetKey, JSON.stringify(next));
     cacheRef.current.set(targetKey, next);
     setRevision((revision) => revision + 1);
   }
 
-  return { enabled, setEnabled };
+  function setEnabled(enabled: boolean, targetConversationId = conversationId) {
+    setOptions({ ...(targetConversationId === conversationId ? options : off), enabled }, targetConversationId);
+  }
+
+  return { enabled: options.enabled, options, setEnabled, setOptions };
 }

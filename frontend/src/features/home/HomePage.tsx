@@ -33,7 +33,7 @@ type HomePageProps = {
   onOpenLibrarySource: (id: number) => void;
   onOpenSkill?: (skillId: string) => void;
   weixinLive?: { connected: boolean; unread_count: number } | null;
-  creationEntry?: (workspace: ReactNode) => ReactNode;
+  creationEntry?: ReactNode;
 };
 
 function greetingPrefix(date: Date) { return date.getHours() < 12 ? "早上好" : date.getHours() < 18 ? "下午好" : "晚上好"; }
@@ -68,7 +68,8 @@ function matchesSearchQuery(needle: string, fields: Array<string | null | undefi
 }
 
 export function HomePage({ fetchJson, active = true, accountName, accountKey, onAnalyze, onLibraryChanged, onOpenTask, onOpenTaskCenter, onOpenLibrarySource, onOpenSkill, weixinLive, creationEntry }: HomePageProps) {
-  const { feed, loading, error, refreshing, notice, setNotice, refresh, savePreferences, setItemState, generateDigest, regenerateCuration } = useHomeFeed(fetchJson, active);
+  const [newsOpen, setNewsOpen] = useState(false);
+  const { feed, loading, error, refreshing, notice, setNotice, refresh, savePreferences, setItemState, generateDigest, regenerateCuration } = useHomeFeed(fetchJson, active && (!creationEntry || newsOpen));
   const { workspace, loading: workspaceLoading, error: workspaceError, refresh: refreshWorkspace } = useHomeWorkspace(fetchJson, active);
   const [now, setNow] = useState(() => new Date());
   const minuteRef = useRef(Math.floor(now.getTime() / 60_000));
@@ -403,6 +404,9 @@ export function HomePage({ fetchJson, active = true, accountName, accountKey, on
       <span className="home-creation-greeting">
         {greetingPrefix(now)}，{accountName.trim() || "欢迎回来"} · {now.toLocaleDateString("zh-CN", { month: "long", day: "numeric" })} {now.toLocaleDateString("zh-CN", { weekday: "long" })}
       </span>
+      <button type="button" className="home-signal-pill" onClick={() => setNewsOpen(open => !open)}>
+        {newsOpen ? "返回创作" : "资讯"}
+      </button>
       {hasActionSignals && (
         <div className="home-creation-signals">
           {pendingJobs.length > 0 && (
@@ -428,30 +432,6 @@ export function HomePage({ fetchJson, active = true, accountName, accountKey, on
       )}
     </div>
   ) : null;
-
-  const workspaceSection = (
-    <div className="home-overview">
-      {hasCreationEntry && (
-        <div className="home-overview-head">
-          <h2 className="home-overview-title">继续工作</h2>
-          <div className="home-overview-actions">
-            <button
-              className={`home-icon-btn${workspaceLoading ? " home-spin" : ""}`}
-              type="button"
-              disabled={workspaceLoading}
-              aria-label="刷新工作区"
-              title="刷新工作区"
-              onClick={() => { void refreshWorkspace(); }}
-            >
-              <RefreshCw size={15} />
-            </button>
-            {modeSwitch}
-          </div>
-        </div>
-      )}
-      <HomeWorkspaceBar condensed={compact} workspace={workspace} loading={workspaceLoading} error={workspaceError} now={now} onRefresh={() => { void refreshWorkspace(); }} onOpenTask={onOpenTask} onOpenTaskCenter={onOpenTaskCenter} onOpenLibrarySource={onOpenLibrarySource} weixinLive={weixinLive} />
-    </div>
-  );
 
   const updatesSection = (
     <div className="home-updates-section">
@@ -484,8 +464,8 @@ export function HomePage({ fetchJson, active = true, accountName, accountKey, on
     </header>}
     {creationEntry ? <>
       {creationContext}
-      {creationEntry(workspaceSection)}
-      <HomeNewsSummary
+      <div hidden={newsOpen}>{creationEntry}</div>
+      {newsOpen && <HomeNewsSummary
         articles={summaryNews}
         loading={moduleLoading("news", eligibleNews.length)}
         unavailable={Boolean(error) && !feed}
@@ -498,8 +478,8 @@ export function HomePage({ fetchJson, active = true, accountName, accountKey, on
         cardActions={cardActions}
       >
         {infoTabsSection}
-      </HomeNewsSummary>
-      {updatesSection}
+      </HomeNewsSummary>}
+      {newsOpen && updatesSection}
     </> : <>
       {infoStatus}
       <div className="home-overview">

@@ -10,6 +10,55 @@ function image(id: string, name: string) {
   return { id, origin: "generated" as const, kind: "image" as const, original_filename: name, parse_status: "parsed" as const, width: 740, height: 480 };
 }
 
+test.describe("touch video workspace", () => {
+  test.use({ hasTouch: true });
+
+  test("video parameters and generation stay reachable on a phone and tablet", async ({ page }) => {
+    await page.addInitScript(() => sessionStorage.setItem("tuantuan-auth-token", "image-workspace-fixture"));
+    await seedFirstRunDone(page, "e2e@local.test");
+    await page.route(`${origin}/**`, async route => {
+      const request = route.request();
+      if (!["fetch", "xhr"].includes(request.resourceType())) return route.continue();
+      const path = new URL(request.url()).pathname.replace(/^\/api(?=\/)/, "");
+      if (path === "/auth/me") return route.fulfill({ json: { user: { id: 1, email: "e2e@local.test", display_name: "测试用户", has_avatar: false } } });
+      if (path === "/system/database-status") return route.fulfill({ json: { status: "ready" } });
+      if (path === "/video-studio/history") return route.fulfill({ json: { items: [], has_more: false } });
+      if (path === "/agent/model-connections") return route.fulfill({ json: {
+        connections: [{ id: "c", name: "服务", enabled: true }],
+        profiles: [{ id: "v", connection_id: "c", enabled: true, model_name: "视频模型", supported_purposes: ["video"],
+          video_options: { source: "manual", sizeFormat: "resolution", modes: ["text_to_video", "image_to_video"],
+            aspectRatios: ["16:9", "9:16"], durations: [4, 8], resolutions: ["720p"], supportsAudio: true } }],
+      } });
+      if (path === "/agent/model-selection/preview") return route.fulfill({ json: { eligible: true, profile_id: "v" } });
+      return route.fulfill({ status: 404, json: { detail: "Fixture route not needed" } });
+    });
+    await page.setViewportSize({ width: 360, height: 640 });
+    await page.goto(`${origin}/#/video`);
+    await expect(page.getByLabel("视频模型", { exact: true })).toHaveValue("v");
+    await page.getByRole("tab", { name: "图生视频" }).tap();
+    const prompt = page.getByRole("textbox", { name: "视频画面描述" });
+    await expect(prompt).not.toHaveAttribute("placeholder", /Ctrl/);
+    await prompt.fill("雨后街景");
+    const params = page.getByRole("button", { name: "调整视频参数" });
+    for (const width of [360, 1024]) {
+      await page.setViewportSize({ width, height: 640 });
+      await params.tap();
+      const sheet = page.getByRole("dialog", { name: "视频生成参数" });
+      const duration = sheet.getByRole("button", { name: "8s" });
+      await duration.tap();
+      await expect.poll(() => duration.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+      await sheet.getByLabel("移动端随机种子").fill("42");
+      await expect(sheet.getByRole("button", { name: "完成" })).toBeInViewport();
+      await sheet.getByRole("button", { name: "完成" }).tap();
+      await expect(params).toContainText("8s");
+      await expect(prompt).toHaveValue("雨后街景");
+      const submit = page.getByRole("button", { name: "生成视频", exact: true });
+      await submit.scrollIntoViewIfNeeded();
+      await expect(submit).toBeInViewport({ ratio: 1 });
+    }
+  });
+});
+
 test("unconfigured image workspace guides users to image model settings", async ({ page }) => {
   const output = resolve("..", "tmp", "image-workspace");
   await mkdir(output, { recursive: true });
@@ -149,6 +198,15 @@ test("image workspace makes three drafts, restores settings, edits and archives 
   await expect(workspace.getByText(/本次使用/)).toHaveCount(0);
   await model.selectOption({ label: "横图模型" });
   await size.selectOption("1536x1024");
+  for (const width of [360, 820]) {
+    await page.setViewportSize({ width, height: 844 });
+    for (const control of [model, size, workspace.getByRole("button", { name: "生成图片", exact: true })]) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+      await expect.poll(() => control.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+    }
+    await expect(prompt).toHaveCSS("font-size", "16px");
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
   const prompts = ["夏日音乐节海报·第一稿", "夏日音乐节海报·第二稿", "夏日音乐节海报·第三稿"];
   for (const text of prompts) {
     await prompt.fill(text);

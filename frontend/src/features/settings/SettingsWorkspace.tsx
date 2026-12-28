@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import { WebSearchSettingsDialog } from "../../components/WebSearchSettingsDialog";
+import type { WebSearchSettings } from "../chat/types";
 import {
   ArrowLeft,
   Blocks,
@@ -50,6 +52,7 @@ export function SettingsWorkspace({ page, children, onBack }: WorkspaceProps) {
 }
 
 type OverviewProps = {
+  webSearchSettings: WebSearchSettings;
   onOpen: (page: Exclude<SettingsPage, "overview">) => void;
   accountEmail?: string;
   accountName?: string;
@@ -57,7 +60,9 @@ type OverviewProps = {
   apiKeyConfigured?: boolean;
 };
 
+/** 展示设置入口，联网条件在概览页直接编辑。 */
 export function SettingsOverview({
+  webSearchSettings,
   onOpen,
   accountEmail,
   accountName,
@@ -103,6 +108,7 @@ export function SettingsOverview({
           </span>
           <ChevronRight size={17} aria-hidden="true" />
         </button>
+        <WebSearchSettingsDialog settings={webSearchSettings} />
         <button className="settings-entry-card" type="button" onClick={() => onOpen("agent")}>
           <span className="settings-entry-icon"><Bot size={20} aria-hidden="true" /></span>
           <span className="settings-entry-copy"><span className="settings-entry-title"><strong>智能体设置</strong></span><span className="settings-entry-primary">默认执行内核与 Agent 执行记录</span></span>

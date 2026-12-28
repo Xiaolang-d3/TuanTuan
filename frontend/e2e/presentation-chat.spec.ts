@@ -86,8 +86,9 @@ for (const quick of [true, false]) test(quick ? "hosted chat PPT sends from the 
   });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/#/chat/1", { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "技能", exact: true }).click();
-  await page.getByRole("button", { name: "PPT Master", exact: true }).click();
+  const chatInput = page.getByRole("textbox", { name: "输入消息" });
+  await chatInput.fill("/");
+  await page.getByRole("listbox", { name: "快捷指令" }).getByRole("option", { name: /PPT Master/ }).click();
   const form = page.getByRole("form", { name: "PPT 制作要求" });
   if (quick) {
     await expect(form).toHaveCount(0);

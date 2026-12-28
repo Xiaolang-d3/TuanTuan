@@ -53,9 +53,10 @@ def propose_knowledge(
     excerpt: str = "",
     locator: str = "",
     source_kind: str = "agent_proposal",
+    restore_existing: bool = False,
     db_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """创建待确认或直接确认的知识条目；重复条目保留已撤回状态并支持待确认晋升。"""
+    """创建待确认或直接确认的知识条目；默认保留已撤回状态，显式恢复时可重新确认。"""
     normalized_category = " ".join(category.split())[:50]
     if not normalized_category:
         raise ValueError("知识类别不能为空")
@@ -109,14 +110,18 @@ def propose_knowledge(
             ).fetchone()
         if existing is not None:
             item_id = int(existing["id"])
-            if existing["status"] == "pending" and status == "confirmed":
+            can_restore = restore_existing and existing["status"] in ("retracted", "disputed")
+            if status == "confirmed" and (existing["status"] == "pending" or can_restore):
                 conn.execute(
                     """
                     UPDATE library_knowledge
-                    SET status = 'confirmed', reviewed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                    SET status = 'confirmed',
+                        sensitivity = CASE WHEN ? THEN ? ELSE sensitivity END,
+                        reviewed_at = CURRENT_TIMESTAMP,
+                        updated_at = CURRENT_TIMESTAMP
                     WHERE id = ?
                     """,
-                    (item_id,),
+                    (can_restore, sensitivity, item_id),
                 )
                 _touch_revision(conn)
         if item_id is None:

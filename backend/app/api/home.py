@@ -21,6 +21,7 @@ router = APIRouter()
 
 _JOB_LABELS = {
     "document.review": "文档评审",
+    "library.source_backfill": "资料正文提取",
     "ppt.": "PPT 制作",
 }
 
@@ -66,11 +67,15 @@ def _workspace_jobs(context: ExtensionContext) -> HomeWorkspaceJobs:
     def load():
         running = [
             _job_brief(job)
-            for job in job_service.repository.list_briefs_by_status(context, "running", limit=_WORKSPACE_JOBS_LIMIT)
+            for job in job_service.repository.list_briefs_by_status(
+                context, "running", limit=_WORKSPACE_JOBS_LIMIT, exclude_kinds=("document.export",),
+            )
         ]
         pending = [
             _job_brief(job)
-            for job in job_service.repository.list_briefs_by_status(context, "waiting_user", limit=_WORKSPACE_JOBS_LIMIT)
+            for job in job_service.repository.list_briefs_by_status(
+                context, "waiting_user", limit=_WORKSPACE_JOBS_LIMIT, exclude_kinds=("document.export",),
+            )
         ]
         return {"running": running, "pending_confirmations": pending}
 

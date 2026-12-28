@@ -1,8 +1,18 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "./features/chat/types";
 import { interruptedRunRetryDraft, type DurableAgentRunSummary } from "./durable-agent-run";
 
 describe("interruptedRunRetryDraft", () => {
+  it("保留任务绑定的联网条件，取消或运行时禁止重放", () => {
+    const search = { version: 1, enabled: true, topic: "news", source_preference: "none", strategy: "required", time_range: "week", include_domains: ["example.org"] } as const;
+    const run: DurableAgentRunSummary = { run_id: "bound", user_message_id: 7, status: "interrupted", can_resume: true, web_search_options: { ...search, include_domains: [...search.include_domains] } };
+    const messages: ChatMessage[] = [{ id: 7, role: "user", content: "查询", created_at: "2026-09-05" }];
+    expect(interruptedRunRetryDraft(run, messages)).toMatchObject({ webSearch: true, webSearchOptions: search });
+    expect(interruptedRunRetryDraft({ ...run, cancel_requested: true }, messages)).toBeNull();
+    expect(interruptedRunRetryDraft({ ...run, status: "running" }, messages)).toBeNull();
+  });
+
   it("restores the bound user message and its request options", () => {
     const run: DurableAgentRunSummary = {
       run_id: "run-recover-1",

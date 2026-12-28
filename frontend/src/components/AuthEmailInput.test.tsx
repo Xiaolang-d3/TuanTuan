@@ -113,4 +113,26 @@ describe("AuthEmailInput", () => {
       expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     }
   });
+
+  it("clears typed email via the clear button while keeping focus and Tab order", async () => {
+    render(<EmailForm />);
+    const input = screen.getByLabelText("邮箱");
+    expect(screen.queryByRole("button", { name: "清除邮箱" })).not.toBeInTheDocument();
+
+    typeEmail(input, "reader@qq");
+    await screen.findByRole("listbox");
+    const clearWhileOpen = screen.getByLabelText("清除邮箱");
+    expect(clearWhileOpen).toHaveAttribute("tabindex", "-1");
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("listbox")).not.toBeInTheDocument());
+    const clearButton = screen.getByRole("button", { name: "清除邮箱" });
+    expect(clearButton).toHaveAttribute("tabindex", "-1");
+
+    fireEvent.click(clearButton);
+    expect(input).toHaveValue("");
+    expect(input).toHaveFocus();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "清除邮箱" })).not.toBeInTheDocument();
+  });
 });

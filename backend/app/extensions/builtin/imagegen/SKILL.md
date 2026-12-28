@@ -1,6 +1,6 @@
 ---
 name: 生图与改图
-description: 生成新图、参考一张图生成新图，或修改一张原图。图片就绪后检查主体、构图和画面文字。
+description: 生成新图、参考一张图生成新图，或修改一张原图。按需检查成图。
 disable-model-invocation: true
 ---
 
@@ -8,6 +8,6 @@ disable-model-invocation: true
 
 提交时保留用户指定的主体、构图及限制。画面上的文字须逐字保留。编辑时明确要改的内容及必须保留的细节。生成任务未确认结果时沿用原任务回执。
 
-成品就绪后，用视觉模型打开实际图片，检查主体、构图及画面文字。检查发现差异或无法确认时，在交付中说明具体情况。
+成品就绪后直接交付。只有用户明确要求时才用视觉模型检查主体、构图及画面文字。单独检查上一张图时不重新生成。检查发现差异或无法确认时，在交付中说明具体情况。
 
 流程参考 [OpenAI imagegen](https://github.com/openai/skills/blob/main/skills/.system/imagegen/SKILL.md)。

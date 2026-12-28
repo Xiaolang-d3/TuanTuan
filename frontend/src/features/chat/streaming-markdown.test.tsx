@@ -38,3 +38,13 @@ it("万字前缀保持封口块和扫描位置，较长回写重建快照", () =
   const rewritten = state.source.replace("文", "新") + "结尾";
   expect(scanMarkdown(rewritten, state)).toEqual(scanMarkdown(rewritten));
 });
+
+it("围栏代码块与正文行内的冒号方括号不会触发整篇退化", () => {
+  const codeBlock = "开头\n\n```json\n{\"items\": [1]: 2}\n```\n\n正文 arr[0]: 1\n\n结尾";
+  let state = scanMarkdown("");
+  for (const char of codeBlock) {
+    state = scanMarkdown(state.source + char, state);
+  }
+  expect(state.whole).toBe(false);
+  expect(state.stable.length).toBeGreaterThanOrEqual(2);
+});

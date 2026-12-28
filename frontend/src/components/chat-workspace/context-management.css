@@ -1,0 +1,58 @@
+.ctx-settings .context-source-search input,
+.ctx-other select {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+}
+
+.ctx-settings .ctx-row,
+.ctx-batch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ctx-batch { margin-bottom: 8px; }
+.ctx-batch .ui-button { flex: 1 0 auto; padding-inline: 6px; }
+.ctx-turn label { min-width: 0; }
+.ctx-turn label span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.ctx-other { margin-bottom: 8px; }
+.ctx-other select {
+  display: block;
+  margin-bottom: 8px;
+  padding-inline: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  background: var(--color-surface-subtle);
+  font: inherit;
+  text-overflow: ellipsis;
+}
+
+.ctx-other :is(select, .ctx-turn-preview):focus-visible {
+  outline: 2px solid var(--focus-color);
+  outline-offset: 1px;
+}
+
+.ctx-turn-preview {
+  max-height: min(180px, 32dvh);
+  overflow: auto;
+  margin-block: 8px;
+  padding-inline: 10px;
+  border-left: 2px solid var(--color-border-strong);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ctx-other .ctx-turn-preview p { margin-block: 4px 8px; }
+
+@media (pointer: coarse), (max-width: 480px) {
+  .ctx-settings .context-source-search input,
+  .ctx-other select { min-height: 44px; font-size: 16px; }
+}

@@ -126,7 +126,7 @@ def test_explicit_database_attachment_projection_and_strict_citations(evidence_d
     message = AgentMessage(role="user", content="Read source", payload={"document_targets": [target.model_dump(exclude_none=True)]})
 
     projected, = bounded_document_messages([message], 1, db_path=evidence_db, max_characters=None, library_read_allowed=False)
-    assert projected.content.endswith(ATTACHMENT_PREFIX + "[脱敏资料：source.txt]\nAttachment fact")
+    assert projected.content.endswith(ATTACHMENT_PREFIX + f"[脱敏资料：文档-{attachment['id'][:8]}]\nAttachment fact")
     card, = projected.payload["evidence"]
     result = AgentRunResult(content=f"[[cite:{card['citation_id']}]]", provider="test", platform="local", rounds=0)
 

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { efficientFrontier, makeAxis, placeLabels, type ChartPoint } from "./benchmark-chart";
 import type { HomeModelBenchmark } from "./types";

@@ -6,8 +6,8 @@ from fastapi import BackgroundTasks, File, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from ..api.schemas import (
     AccountUpdateIn, EmailBindConfirmIn, EmailBindRequestIn, EmailOtpAddressIn, EmailOtpCodeIn, EmailOtpEnableIn,
-    EmailOtpLoginIn, LoginIn, PasswordChangeIn, PasswordResetConfirmIn, PasswordResetTokenIn, PasswordSetIn,
-    RegisterIn,
+    EmailOtpLoginIn, EmailOtpLoginRequestIn, LoginIn, PasswordChangeIn, PasswordResetConfirmIn, PasswordResetTokenIn,
+    PasswordSetIn, RegisterIn,
 )
 from ..auth import (
     QQ_ACCOUNT_SUFFIX,
@@ -39,6 +39,7 @@ from ..auth import (
     set_initial_password,
     update_account,
 )
+from ..captcha import issue_captcha, verify_captcha
 from ..client_ip import resolve_client_ip
 from ..email_otp import confirm_email_otp_enrollment, create_enrollment_ticket, email_otp_available, is_email_otp_enabled
 from ..web_session import (
@@ -54,7 +55,19 @@ router = APIRouter()
 @router.get("/auth/config")
 def get_auth_config() -> dict[str, Any]:
     """返回登录页可用的认证方式和初始化状态。"""
-    return {**public_auth_config(), "email_otp_available": email_otp_available()}
+    otp_available = email_otp_available()
+    return {
+        **public_auth_config(),
+        "email_otp_available": otp_available,
+        "email_otp_captcha_required": otp_available,
+    }
+
+
+@router.get("/auth/captcha")
+def get_captcha(request: Request, response: Response) -> dict[str, Any]:
+    """签发登录邮箱验证码前校验用的一次性图形验证码。"""
+    response.headers["Cache-Control"] = "no-store"
+    return issue_captcha(resolve_client_ip(request))
 
 
 def _session_response(
@@ -105,10 +118,12 @@ def _require_email_otp() -> None:
 
 @router.post("/auth/email-otp/login/request")
 async def send_email_login_code(
-    payload: EmailOtpAddressIn, request: Request, background_tasks: BackgroundTasks,
+    payload: EmailOtpLoginRequestIn, request: Request, background_tasks: BackgroundTasks,
 ) -> dict[str, bool]:
-    """请求登录验证码。先返回统一结果，再查询账号并发信。"""
+    """校验图形验证码并请求邮箱登录验证码。先返回统一结果，再查询账号并发信。"""
     _require_email_otp()
+    if not verify_captcha(payload.captcha_id, payload.captcha_code):
+        raise HTTPException(400, "图形验证码错误或已过期，请刷新后重试")
     # 查询账户和 SMTP 发信都放在响应之后，避免耗时泄露账号状态。
     background_tasks.add_task(request_email_login_code, payload.email, resolve_client_ip(request))
     return {"ok": True}

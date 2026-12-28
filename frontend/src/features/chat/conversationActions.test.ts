@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { conversationMarkdown, quoteForComposer } from "./conversationActions";
 import type { ChatMessage } from "./types";

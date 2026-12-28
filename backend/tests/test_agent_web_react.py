@@ -218,6 +218,9 @@ def test_recovery_reuses_checkpointed_decision_and_sends_only_the_follow_up(monk
     resumed_model = ScriptedModel([web_evidence_ready(QUOTES[1], "W2"), ModelResponse(content="已核实。[[web:W2]]"),
                                    FINAL_EVIDENCE_VERIFIED])
     result = asyncio.run(runtime_for(resumed_model, search).run(GOAL, resume=snapshot))
+    searches = [event for event in result.events if event.tool_name == "search_public_web"]
+    assert searches[-1].data["step_id"] == result.plan.steps[1].id
+    assert [step.status for step in result.plan.steps] == ["done", "done"]
     assert result.status == "done" and "https://example.com/source-2" in result.content
     assert search.queries == [FIRST_QUERY, FOLLOW_UP]
     assert len(resumed_model.requests) == 3
@@ -235,10 +238,10 @@ def test_two_revisions_keep_verified_alpha_and_stop_after_four_queries(beta_veri
          "title": query, "search_query": query}
         for i, (name, query) in enumerate(zip(("alpha", "beta"), queries[:2], strict=True))
     ]}
-    decisions = [{"action": action, "step_id": target, "tool": "search_public_web",
+    # 首轮两条独立检索并行执行，共用一次复核。
+    decisions = [{"action": "replan", "step_id": target, "tool": "search_public_web",
                   "arguments": {"query": query}, "gap": f"待核实 {target}"}
-                 for action, target, query in zip(("continue", "replan", "replan"),
-                                                  ("beta", "alpha", "beta"), queries[1:], strict=True)]
+                 for target, query in zip(("alpha", "beta"), queries[2:], strict=True)]
     decisions[-1]["support"] = [{"criterion": 1, "source_id": "W3", "quote": quotes[2]}]
     # 第四轮只给新增的依据，已通过复核的 Alpha 仍应保留。
     decisions.append({"action": "deliver", "support": [{"criterion": 2, "source_id": "W4", "quote": quotes[3]}]}

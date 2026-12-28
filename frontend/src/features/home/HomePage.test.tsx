@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PageMemory } from "../../app/pageMemory";
 import { HomePage } from "./HomePage";
@@ -7,7 +7,7 @@ import { formatPublished } from "./HomeFeedCards";
 import { homeInboxItems } from "./home-metrics";
 import type { FetchJson, HomeArticle, HomeDigest, HomeFeedResponse, HomeRepository, HomeWorkspaceResponse } from "./types";
 
-const renderEntry = (workspace: ReactNode) => <><button type="button">开始创作</button>{workspace}</>;
+const entryButton = <button type="button">开始创作</button>;
 const fixtureArticle = (index: number, overrides: Partial<HomeArticle> = {}): HomeArticle => ({ id: `article-${index}`, title: `测试 Agent 更新 ${index}`, summary: `测试摘要 ${index}，只用于确定性 UI 测试。`, url: `https://example.test/news/${index}`, source: "测试官方源", published_at: "2026-10-08T01:00:00Z", category: index % 2 ? "agent" : "mcp", tags: [index % 2 ? "Agent" : "MCP"], image_url: null, ...overrides });
 const fixtureRepository = (index: number, overrides: Partial<HomeRepository> = {}): HomeRepository => ({ id: `repository-${index}`, owner: `owner${index}`, name: `repo${index}`, description: `测试项目用途 ${index}`, url: `https://github.com/owner${index}/repo${index}`, language: "TypeScript", stars: 100 + index, period_stars: 10 + index, forks: null, rank: index * 2, tags: [index % 2 ? "Agent" : "评测"], ...overrides });
 const fixtureDigest = (overrides: Partial<HomeDigest> = {}): HomeDigest => ({ status: "ready", profile_id: "p1", model_name: "digest-model", generated_at: "2026-10-08T02:00:00Z", date: "2026-10-08", error: "", overview: "今日总览内容。", sections: [{ key: "news", label: "AI / Agent 动态", points: [{ text: "要点一", url: "https://example.test/news/1" }, { text: "要点二", url: null }] }], ...overrides });
@@ -68,7 +68,7 @@ describe("home-metrics", () => {
 });
 
 describe("HomePage with a creation entry", () => {
-  it("shows only the three newest eligible model updates below creation, independently of full-feed filters", async () => {
+  it("shows only the three newest eligible model updates in the news view, independently of full-feed filters", async () => {
     const initial = fixtureFeed();
     initial.preferences.topics = ["Agent"];
     initial.item_states["article-5"] = { bookmarked: false, hidden: true };
@@ -82,10 +82,13 @@ describe("HomePage with a creation entry", () => {
       fixtureArticle(11, { category: "release", published_at: "2026-10-05T01:00:00Z" })
     ];
     const page = setup(initial);
-    render(<HomePage {...page} creationEntry={renderEntry} />);
+    render(<HomePage {...page} creationEntry={entryButton} />);
     const entry = screen.getByRole("button", { name: "开始创作" });
+    expect(entry).toBeVisible();
+    expect(screen.queryByRole("region", { name: "最新资讯" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "资讯" }));
     const news = screen.getByRole("region", { name: "最新资讯" });
-    expect(entry.compareDocumentPosition(news) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(entry).not.toBeVisible();
     const summary = within(await within(news).findByRole("list"));
     const summaryTitles = () => summary.getAllByRole("heading", { level: 3 }).map((title) => title.textContent);
     const expected = ["测试 Agent 更新 7", "测试 Agent 更新 3", "测试 Agent 更新 11"];
@@ -124,7 +127,8 @@ describe("HomePage with a creation entry", () => {
 
   it("reuses bookmark, analyze, hide and undo state across the summary and full feed", async () => {
     const page = setup();
-    render(<HomePage {...page} creationEntry={renderEntry} />);
+    render(<HomePage {...page} creationEntry={entryButton} />);
+    fireEvent.click(screen.getByRole("button", { name: "资讯" }));
     const news = screen.getByRole("region", { name: "最新资讯" });
     const summary = within(await within(news).findByRole("list"));
     fireEvent.click(summary.getByRole("button", { name: "收藏：测试 Agent 更新 1" }));
@@ -156,32 +160,37 @@ describe("HomePage with a creation entry", () => {
       if (path === "/home/feed") throw new Error("资讯连接失败");
       return page.fetchJson(path, options);
     };
-    render(<HomePage {...page} fetchJson={fetchJson} creationEntry={workspace => <><CreationEntry />{workspace}</>} />);
-    const news = screen.getByRole("region", { name: "最新资讯" });
-    expect(await within(news).findByRole("alert")).toHaveTextContent("资讯连接失败");
+    render(<HomePage {...page} fetchJson={fetchJson} creationEntry={<CreationEntry />} />);
     const draft = screen.getByRole("textbox", { name: "创作草稿" });
     fireEvent.change(draft, { target: { value: "不要丢失创作内容" } });
+    fireEvent.click(screen.getByRole("button", { name: "资讯" }));
+    const news = screen.getByRole("region", { name: "最新资讯" });
+    expect(await within(news).findByRole("alert")).toHaveTextContent("资讯连接失败");
     fireEvent.click(within(news).getByRole("button", { name: "重试" }));
     expect(await within(news).findByRole("link", { name: "测试 Agent 更新 1" })).toBeVisible();
     expect(within(news).queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "返回创作" }));
+    expect(draft).toBeVisible();
     expect(draft).toHaveValue("不要丢失创作内容");
     expect(page.request).toHaveBeenCalledWith("/home/feed/refresh", expect.objectContaining({ method: "POST" }));
   });
 
-  it("places continue-working workspace above news, exposes AI brief and quick analyze, filters across modules, restores hidden items, and reuses cached snapshots on remount", async () => {
+  it("separates creation from news without the continue-working panel, exposes AI brief and quick analyze, filters across modules, restores hidden items, and reuses cached snapshots on remount", async () => {
     const initial = fixtureFeed();
     initial.digest = fixtureDigest({ overview: "今日模型推理成本显著下降。" });
     initial.item_states["article-2"] = { bookmarked: false, hidden: true };
     const page = setup(initial);
-    const view = render(<HomePage {...page} creationEntry={renderEntry} />);
+    const view = render(<HomePage {...page} creationEntry={entryButton} />);
 
     const entry = screen.getByRole("button", { name: "开始创作" });
-    const workspaceHeading = await screen.findByRole("heading", { name: "继续工作" });
-    const news = screen.getByRole("region", { name: "最新资讯" });
-    expect(entry.compareDocumentPosition(workspaceHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(workspaceHeading.compareDocumentPosition(news) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "资讯" }));
+    const news = await screen.findByRole("region", { name: "最新资讯" });
+    expect(entry).not.toBeVisible();
+    expect(screen.queryByRole("heading", { name: "继续工作" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "简洁" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "信息" })).not.toBeInTheDocument();
 
-    const brief = within(news).getByLabelText("今日 AI 日报");
+    const brief = await within(news).findByLabelText("今日 AI 日报");
     expect(brief).toHaveTextContent("今日模型推理成本显著下降。");
     fireEvent.click(within(brief).getByRole("button", { name: "AI 深聊" }));
     expect(page.onAnalyze).toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringContaining("今日 AI 日报") }));
@@ -205,12 +214,13 @@ describe("HomePage with a creation entry", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
 
     view.unmount();
-    render(<HomePage {...page} creationEntry={renderEntry} />);
+    render(<HomePage {...page} creationEntry={entryButton} />);
+    fireEvent.click(screen.getByRole("button", { name: "资讯" }));
     expect(screen.getByRole("link", { name: "测试 Agent 更新 1" })).toBeVisible();
     expect(screen.queryByRole("status", { name: "工作区加载中" })).not.toBeInTheDocument();
   });
 
-  it("shows personalized greeting with actionable workspace signals, manual refresh, and zero-config AI news summary", async () => {
+  it("shows personalized greeting with actionable workspace signals and zero-config AI news summary", async () => {
     const initial = fixtureFeed();
     const workspace = fixtureWorkspace();
     workspace.jobs.pending_confirmations = [{ id: "job-9", kind: "document.review", display_title: "方案评审", status: "waiting_user", created_at: "2026-10-08T01:00:00Z" }];
@@ -220,7 +230,7 @@ describe("HomePage with a creation entry", () => {
       if (path === "/home/workspace") return structuredClone(workspace);
       return page.fetchJson(path, options);
     }) as unknown as FetchJson;
-    render(<HomePage {...page} fetchJson={customFetch} weixinLive={{ connected: true, unread_count: 2 }} creationEntry={renderEntry} />);
+    render(<HomePage {...page} fetchJson={customFetch} weixinLive={{ connected: true, unread_count: 2 }} creationEntry={entryButton} />);
 
     const contextBar = await screen.findByLabelText("工作台状态");
     expect(contextBar).toHaveTextContent("早上好，测试开发者");
@@ -230,10 +240,9 @@ describe("HomePage with a creation entry", () => {
     expect(page.onOpenTaskCenter).toHaveBeenCalledOnce();
     expect(within(contextBar).getByRole("link", { name: "微信未读 2" })).toHaveAttribute("href", "#/settings/channels");
 
-    const beforeRefresh = vi.mocked(customFetch).mock.calls.filter(([path]) => path === "/home/workspace").length;
-    fireEvent.click(screen.getByRole("button", { name: "刷新工作区" }));
-    await waitFor(() => expect(vi.mocked(customFetch).mock.calls.filter(([path]) => path === "/home/workspace").length).toBeGreaterThan(beforeRefresh));
+    expect(screen.queryByRole("button", { name: "刷新工作区" })).not.toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("button", { name: "资讯" }));
     const news = screen.getByRole("region", { name: "最新资讯" });
     fireEvent.click(within(news).getByRole("button", { name: "AI 总结今日动态" }));
     expect(page.onAnalyze).toHaveBeenCalledWith(expect.objectContaining({
@@ -251,11 +260,12 @@ describe("HomePage with a creation entry", () => {
     initial.item_states[initial.news[0].id] = { bookmarked: true, hidden: false };
     initial.item_states[initial.news[1].id] = { bookmarked: true, hidden: false };
     const page = setup(initial);
-    render(<HomePage {...page} creationEntry={renderEntry} />);
+    render(<HomePage {...page} creationEntry={entryButton} />);
 
     const contextBar = await screen.findByLabelText("工作台状态");
     expect(contextBar).toHaveTextContent("10月8日 星期四");
 
+    fireEvent.click(screen.getByRole("button", { name: "资讯" }));
     const news = screen.getByRole("region", { name: "最新资讯" });
     const bookmarkBtn = within(news).getByRole("button", { name: "查看收藏" });
     expect(bookmarkBtn).toHaveAttribute("title", "查看收藏（2）");

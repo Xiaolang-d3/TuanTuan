@@ -136,3 +136,25 @@ def test_container_names_are_fenced_by_attempt_so_old_cleanup_cannot_kill_replac
             assert old.name != new.name and calls[-1][-1] == old.name and not new.stopped
             await new.stop()
     asyncio.run(scenario())
+
+
+def test_workspace_files_supports_long_windows_paths_and_returns_logical_path(tmp_path):
+    deep_root = (
+        tmp_path
+        / ("seg_" + "a" * 50)
+        / ("seg_" + "b" * 50)
+        / ("seg_" + "c" * 50)
+        / ("seg_" + "d" * 50)
+    )
+    files = WorkspaceFiles(deep_root)
+    rel = f"confirmed/{'f' * 32}/{'m' * 64}.json"
+    assert len(str(deep_root / rel)) > 265
+
+    payload = b'{"ok": true}'
+    files.write(rel, payload)
+    assert files.read(rel) == payload
+    resolved_logical = files.path(rel)
+    assert not str(resolved_logical).startswith("\\\\?\\")
+    assert resolved_logical.relative_to(files.root).as_posix() == rel
+    with pytest.raises(ValueError):
+        files.path("../escape.txt")

@@ -4,8 +4,12 @@ import asyncio
 import json
 import threading
 from collections import OrderedDict
+from calendar import monthrange
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, ClassVar
+from urllib.parse import urlsplit
 from weakref import WeakKeyDictionary
 
 import httpx
@@ -22,6 +26,25 @@ _shared_clients: WeakKeyDictionary[asyncio.AbstractEventLoop, OrderedDict[tuple[
 
 def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
+
+
+def _within_range(value: str, start: datetime, end: datetime) -> bool:
+    # Tavily 的普通网页和新闻分别可能返回 ISO 或 RFC 2822 时间。
+    try:
+        published = datetime.fromisoformat(value) if value[:1].isdigit() else parsedate_to_datetime(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if published.tzinfo is None:
+        published = published.replace(tzinfo=timezone.utc)
+    return start <= published <= end
+
+
+def _matches_domain(url: str, domains: tuple[str, ...]) -> bool:
+    try:
+        host = (urlsplit(url).hostname or "").encode("idna").decode("ascii").removesuffix(".")
+    except ValueError:
+        return False
+    return any(host == domain or host.endswith("." + domain) for domain in domains)
 
 
 async def aclose_shared_clients() -> None:
@@ -75,7 +98,11 @@ class TavilySearchClient:
         }
         if request.topic != "auto":
             parameters["topic"] = request.topic
-        if request.source_preference == "technical":
+        if request.time_range:
+            parameters.update(time_range=request.time_range, filter_by_published_date=True, include_published_date=True)
+        if request.include_domains:
+            parameters.update(include_domains=list(request.include_domains), include_domains_mode="restrict")
+        elif request.source_preference == "technical":
             parameters["include_domains"] = list(TECHNICAL_DOMAINS)
             parameters["include_domains_mode"] = "prefer"
         payload = await self._request("/search", parameters)
@@ -94,7 +121,17 @@ class TavilySearchClient:
             }
             for item in raw_results
             if isinstance(item, dict)
+            and (not request.include_domains or _matches_domain(_text(item.get("url")), request.include_domains))
         ]
+        # 在解析 DNS 和提取正文前复核日期，月末和闰日按目标月份最后一天截断。
+        if request.time_range:
+            now = datetime.now(timezone.utc)
+            start = now - timedelta(days=1 if request.time_range == "day" else 7)
+            if request.time_range in {"month", "year"}:
+                months = 1 if request.time_range == "month" else 12
+                year, month = divmod(now.year * 12 + now.month - 1 - months, 12)
+                start = now.replace(year=year, month=month + 1, day=min(now.day, monthrange(year, month + 1)[1]))
+            candidates = [item for item in candidates if _within_range(item["published_at"], start, now)]
         public_urls = await filter_public_source_urls(item["url"] for item in candidates if item["url"])
         self._verified_urls.update(public_urls)
         sources: list[dict[str, Any]] = []

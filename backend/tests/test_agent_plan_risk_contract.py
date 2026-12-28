@@ -101,3 +101,32 @@ def test_plan_risks_survive_persisted_checkpoints_and_results(tmp_path: Path) ->
     result = store.load_result("risk-contract")
     assert result is not None and result.plan is not None
     assert [step.risk for step in result.plan.steps] == expected
+
+
+def test_event_stream_emits_keepalive_ping_when_idle() -> None:
+    import asyncio
+
+    from ag_ui.core import RunAgentInput
+    from app.chat.ag_ui import event_stream
+    from app.domain import AgentRunResult
+
+    result = AgentRunResult(content="Done", provider="test", platform="test", rounds=1)
+
+    async def collect():
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def produce():
+            await asyncio.sleep(0.05)
+            await queue.put(("completed", {
+                "user_message": {"id": 1},
+                "assistant_message": {"id": 2, "payload": {"agent": result.model_dump(mode="json")}},
+            }))
+            await queue.put(None)
+
+        worker = asyncio.create_task(produce())
+        request = RunAgentInput(thread_id="thread", run_id="run", state={}, messages=[], tools=[], context=[], forwarded_props={})
+        return [chunk async for chunk in event_stream(queue, worker, request, "text/event-stream", heartbeat_seconds=0.015)]
+
+    chunks = asyncio.run(collect())
+    assert ": ping\n\n" in chunks
+    assert any("STATE_SNAPSHOT" in chunk for chunk in chunks)

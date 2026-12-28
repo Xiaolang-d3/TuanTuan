@@ -184,4 +184,13 @@ describe("HomeWorkspaceBar", () => {
     expect(link).toHaveAttribute("title", "代码性能优化 — 首屏加载与并发优化");
     expect(within(link).getByText("6 条")).toBeInTheDocument();
   });
+
+  it("parses timezone-less SQLite UTC timestamps as UTC", () => {
+    const workspace = fixtureWorkspace();
+    workspace.conversations.items = [
+      { id: 2, title: "UTC 时间解析", last_message_at: "2026-10-08 03:55:00", task_status: "active", message_count: 1, summary: "" },
+    ];
+    view({ workspace, now: new Date("2026-10-08T04:00:00Z") });
+    expect(screen.getByText("5 分钟前")).toBeInTheDocument();
+  });
 });

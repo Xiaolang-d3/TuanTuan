@@ -63,13 +63,22 @@ class JobRepository:
         with connect() as conn:
             return [decode(row) for row in conn.execute("SELECT * FROM background_jobs ORDER BY created_at DESC, id DESC LIMIT 100")]
 
-    def list_briefs_by_status(self, context: ExtensionContext, status: str, *, limit: int = 5) -> list[dict]:
-        """按状态返回轻量任务摘要，避免首页聚合解码全部大 JSON 字段。"""
+    def list_briefs_by_status(
+        self, context: ExtensionContext, status: str, *, limit: int = 5, exclude_kinds: tuple[str, ...] = (),
+    ) -> list[dict]:
+        """按状态返回轻量任务摘要，支持排除无需展示的任务类型并避免解码大 JSON 字段。"""
         context.check_workspace()
+        clauses = ["status=?"]
+        params: list[object] = [status]
+        if exclude_kinds:
+            placeholders = ",".join("?" for _ in exclude_kinds)
+            clauses.append(f"kind NOT IN ({placeholders})")
+            params.extend(exclude_kinds)
+        params.append(limit)
         with connect() as conn:
             rows = conn.execute(
-                "SELECT id, kind, status, request_json, created_at FROM background_jobs WHERE status=? ORDER BY created_at DESC, id DESC LIMIT ?",
-                (status, limit),
+                f"SELECT id, kind, status, request_json, created_at FROM background_jobs WHERE {' AND '.join(clauses)} ORDER BY created_at DESC, id DESC LIMIT ?",
+                params,
             ).fetchall()
         return [
             {

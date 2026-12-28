@@ -58,7 +58,7 @@ describe("public product entry", () => {
     expect(screen.getByRole("list", { name: "产品特点" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "登录 / 注册" })).toHaveAttribute("href", "#/home");
     expect(screen.queryByLabelText("邮箱")).not.toBeInTheDocument();
-    expect(document.title).toBe("产品介绍｜团团");
+    expect(document.title).toBe("产品介绍｜TuanTuan");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -71,7 +71,7 @@ describe("public product entry", () => {
     expect(screen.getByRole("heading", { name: "隐私政策" })).toHaveFocus();
     expect(screen.getByRole("heading", { name: "第三方服务" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "返回登录" })).toHaveAttribute("href", "#/home");
-    expect(document.title).toBe("隐私政策｜团团");
+    expect(document.title).toBe("隐私政策｜TuanTuan");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

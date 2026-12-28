@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Archive, ArrowLeft, Download, Pencil, RotateCcw } from "lucide-react";
 import type { StudioPreview, StudioTask } from "./imageStudioApi";
-import { StudioDialog, StudioOriginal, useStudioBlob } from "./StudioMedia";
+import { StudioDialog, StudioGallery, StudioOriginal, useStudioBlob } from "./StudioMedia";
 import { StudioModelPicker, useStudioModelPreview } from "./StudioModelPicker";
 import { downloadBlob } from "../chat/result-files";
 import type { ChatAttachment } from "../chat/types";
@@ -40,6 +40,37 @@ export function StudioTaskDetail({api,task,issue,editInitially,canEdit,busy,arch
   const focused = !!onStartEdit;
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { if (focused) heading.current?.focus({preventScroll:true}); }, [focused]);
+  const details = <><h3>{sourceId?"修改要求":"画面描述"}</h3><p className="studio-prompt-text">{task.prompt}</p>
+      <dl><dt>图片模型</dt><dd>{task.model_name || "未记录"}</dd>
+       {task.service_name && <><dt>模型服务</dt><dd>{task.service_name}</dd></>}
+       {task.selection_reason && <><dt>选择依据</dt><dd>{task.selection_reason}</dd></>}
+       <dt>请求画幅</dt><dd>{task.size?sizeText(task.size):"未记录"}</dd>
+      {asset&&<><dt>实际尺寸</dt><dd>{asset.width&&asset.height?`${asset.width} × ${asset.height}`:"未记录"}</dd></>}</dl></>;
+  const comparison = <>{sourceId&&<button onClick={()=>setCompare(v=>!v)}>{compare?"返回当前版本":"与原图对比"}</button>}</>;
+  const editAction = <button className="studio-primary" disabled={!canEdit} onClick={() => onStartEdit ? onStartEdit(task) : setEditing(true)}><Pencil size={15} />编辑图片</button>;
+  const reuseAction = <button onClick={() => onReuse(task)}><RotateCcw size={15} />复用描述生图</button>;
+  const downloadAction = <button title="下载原图" aria-label="下载原图" disabled={!image.file} onClick={() => { if (image.file) downloadBlob(image.file.blob, asset.original_filename); }}><Download size={15} /><span>下载原图</span></button>;
+  const archiveAction = asset && <>{archived.has(asset.id) ? <button onClick={onWorks}>已归档 · 查看作品</button> : <button onClick={() => void save()} disabled={saving}><Archive size={15} />{saving ? "正在归档…" : "归档到我的作品"}</button>}</>;
+
+  if (!focused && !editing && asset && task.status === "done") {
+    return <StudioGallery title="图片详情" label={compare ? "来源原图" : statusText[task.status]}
+      image={<StudioOriginal image={compare ? source : image} name={compare ? "来源原图" : asset.original_filename} />}
+      items={task.assets.map(item => ({ id: item.id, load: api.thumbnail }))}
+      index={task.assets.indexOf(asset)} onSelect={next => { setIndex(next); setCompare(false); setError(""); }}
+      onClose={close}
+      tools={!compare && downloadAction}
+      actions={compare ? comparison : <>{editAction}{reuseAction}</>}>
+      {details}
+      <div className="studio-gallery-links">
+        {!compare && <>{comparison}{archiveAction}</>}
+        {task.conversation_id != null && <button onClick={() => onConversation(task.conversation_id!)}>查看所属对话</button>}
+      </div>
+      {!canEdit && !compare && <p className="studio-muted">请在模型设置中配置支持图片编辑的模型。</p>}
+      {task.error && <p role="alert">{task.error}</p>}
+      {issue && issue !== task.error && <p role="alert">{issue}</p>}
+      {error && <p role="alert">{error}</p>}
+    </StudioGallery>;
+  }
   const content = <>
     {editing&&asset?<div className="studio-edit"><figure><StudioOriginal name={`原图：${asset.original_filename}`} image={image}/><figcaption>原图 · {asset.original_filename}</figcaption></figure>
       <form onSubmit={async event => {
@@ -63,23 +94,18 @@ export function StudioTaskDetail({api,task,issue,editInitially,canEdit,busy,arch
       {focused && task.status === "running" && !issue && <div className="studio-generation-animation" aria-hidden="true"><span className="studio-dot-matrix"/></div>}
       {asset&&<div><StudioOriginal image={compare?source:image} name={compare?"来源原图":asset.original_filename}/>
         {task.assets.length>1&&<div className="studio-actions" aria-label="选择本轮图片">{task.assets.map((a,i)=><button key={a.id} aria-pressed={i===index} onClick={()=>{setIndex(i);setCompare(false);}}>第 {i+1} 张</button>)}</div>}
-        {sourceId&&<button onClick={()=>setCompare(v=>!v)}>{compare?"返回当前版本":"与原图对比"}</button>}</div>}
+        {comparison}</div>}
       <div className="studio-detail-info"><span className={`studio-state ${task.status}`}>{statusText[task.status]}</span>
-      <h3>{sourceId?"修改要求":"画面描述"}</h3><p className="studio-prompt-text">{task.prompt}</p>
-      <dl><dt>图片模型</dt><dd>{task.model_name || "未记录"}</dd>
-       {task.service_name && <><dt>模型服务</dt><dd>{task.service_name}</dd></>}
-       {task.selection_reason && <><dt>选择依据</dt><dd>{task.selection_reason}</dd></>}
-       <dt>请求画幅</dt><dd>{task.size?sizeText(task.size):"未记录"}</dd>
-      {asset&&<><dt>实际尺寸</dt><dd>{asset.width&&asset.height?`${asset.width} × ${asset.height}`:"未记录"}</dd></>}</dl>
+      {details}
       {task.status==="uncertain"&&<p role="status">暂未确认生成结果，请先{onQuery ? "查询任务状态" : "核对服务记录"}。不会自动重新提交。</p>}{task.error&&<p role="alert">{task.error}</p>}
       <div className="studio-actions">
         {!compare && <>
-          {asset && <button className="studio-primary" disabled={!canEdit} onClick={() => onStartEdit ? onStartEdit(task) : setEditing(true)}><Pencil size={15} />编辑图片</button>}
-          <button onClick={() => onReuse(task)}><RotateCcw size={15} />复用描述生图</button>
+          {asset && editAction}
+          {reuseAction}
           {asset && <>
             {!canEdit && <span className="studio-muted">请在模型设置中配置支持图片编辑的模型。</span>}
-            <button disabled={!image.file} onClick={() => { if (image.file) downloadBlob(image.file.blob, asset.original_filename); }}><Download size={15} />下载原图</button>
-            {archived.has(asset.id) ? <button onClick={onWorks}>已归档 · 查看作品</button> : <button onClick={() => void save()} disabled={saving}><Archive size={15} />{saving ? "正在归档…" : "归档到我的作品"}</button>}
+            {downloadAction}
+            {archiveAction}
           </>}
         </>}
         {task.conversation_id != null && <button onClick={() => onConversation(task.conversation_id!)}>查看所属对话</button>}

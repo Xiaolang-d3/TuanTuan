@@ -1,7 +1,10 @@
+import type { WebSearchOptions } from "../features/chat/types";
+
 export type CreationForm = {
   scope: string;
   draft: string;
   webSearch: boolean;
+  webSearchOptions?: WebSearchOptions;
   modelProfileId: string | null;
   skillId: string | null;
 };
@@ -10,8 +13,8 @@ type Preferences = Omit<CreationForm, "draft">;
 const SAVE_DELAY = 250;
 const SAVE_MAX_WAIT = 1500;
 
-function preferencesOf({ scope, webSearch, modelProfileId, skillId }: CreationForm): Preferences {
-  return { scope, webSearch, modelProfileId, skillId };
+function preferencesOf({ scope, webSearch, webSearchOptions, modelProfileId, skillId }: CreationForm): Preferences {
+  return { scope, webSearch, webSearchOptions, modelProfileId, skillId };
 }
 
 /** Per-account in-memory draft; only preferences invalidate the app shell. */
@@ -40,7 +43,7 @@ export function createHomeDraftStore(initial: CreationForm, persist: (form: Crea
   function update(reducer: (current: CreationForm) => CreationForm) {
     const next = reducer(form);
     if (next.scope !== initial.scope) return;
-    const preferencesChanged = next.webSearch !== form.webSearch || next.modelProfileId !== form.modelProfileId || next.skillId !== form.skillId;
+    const preferencesChanged = next.webSearch !== form.webSearch || next.webSearchOptions !== form.webSearchOptions || next.modelProfileId !== form.modelProfileId || next.skillId !== form.skillId;
     if (!preferencesChanged && next.draft === form.draft) return;
     form = { ...next };
     if (preferencesChanged) preferences = preferencesOf(form);

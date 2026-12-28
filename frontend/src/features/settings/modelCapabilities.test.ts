@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ProfileCapabilityReport } from "../../types";
 import { formatContextTokens, formatUsd, reasoningEffortHint } from "./modelCapabilities";

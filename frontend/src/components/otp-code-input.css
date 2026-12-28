@@ -16,23 +16,25 @@
   align-items: center;
   justify-content: center;
   height: var(--auth-control-height, 44px);
-  border: 1.5px solid var(--auth-field-edge, var(--color-border, #d8d8d8));
-  border-radius: 10px;
+  border: 1px solid var(--auth-field-edge, var(--color-border, #d8d8d8));
+  border-radius: var(--auth-control-radius, 12px);
   background: var(--auth-field-background, var(--color-surface, #fff));
   color: var(--auth-field-text, var(--color-text, #222));
   font-size: 18px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
 }
 
 .otp-code-slot.is-active {
   border-color: var(--auth-accent, var(--color-brand, #2563eb));
+  background: var(--auth-field-focus-bg, var(--auth-field-background, var(--color-surface, #fff)));
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--auth-accent, var(--color-brand, #2563eb)) 16%, transparent);
 }
 
 .otp-code-slot.is-invalid {
-  border-color: #b42318;
+  border-color: var(--color-danger, #b42318);
+  background: var(--color-danger-soft, transparent);
 }
 
 .otp-code-caret {

@@ -55,6 +55,13 @@ for (const theme of ["light", "dark"]) {
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await checkLayout(page, size.width);
 
+      if (size.width < 768) {
+        for (const name of ["切换到注册", "显示密码"]) {
+          const bounds = (await page.getByRole("button", { name }).boundingBox())!;
+          expect(bounds.width).toBeGreaterThanOrEqual(44);
+          expect(bounds.height).toBeGreaterThanOrEqual(44);
+        }
+      }
       const qq = page.getByRole("button", { name: "使用 QQ 登录" });
       await expect(qq).toBeEnabled();
       await expect(qq).toHaveText("QQ 登录");

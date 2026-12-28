@@ -535,6 +535,45 @@ def delete_source(source_id: int, db_path: str | Path | None = None) -> bool:
     return True
 
 
+def context_sources(
+    db_path: str | Path | None, source_ids: set[int] | None, *, budget: int, per_source: int,
+) -> tuple[list[dict], dict[int, str], bool]:
+    """按授权范围和字数预算返回来源目录、各来源的可见摘录及截断标志。"""
+    if source_ids == set():
+        return [], {}, False
+    scope = "" if source_ids is None else " AND s.id IN (SELECT value FROM json_each(?))"
+    with connect(db_path) as conn:
+        # 目录与正文共用读快照，避免两次查询之间资料版本或隐私设置变化。
+        conn.execute("BEGIN")
+        sources = [dict(row) for row in conn.execute("""
+            SELECT s.id, s.title, s.privacy_mode, v.current_revision AS source_revision
+            FROM library_sources s LEFT JOIN document_source_state v
+                ON v.source_kind = 'library' AND v.source_key = CAST(s.id AS TEXT)
+            WHERE s.enabled = 1 AND s.parse_status = 'ready'
+                AND coalesce(json_extract(s.metadata_json, '$.organization.trashed_at'), '') = ''
+            """ + scope + " ORDER BY s.updated_at DESC, s.id DESC",
+            () if source_ids is None else (json_dump(sorted(source_ids)),),
+        )]
+        # 让 SQLite 按已排序的 ID 数组逐条查主键，避免将大段正文放入排序临时表。
+        bodies = conn.execute("""
+            SELECT s.id, length(s.content) > ? AS truncated,
+                   CASE WHEN s.privacy_mode = 'original' THEN s.content ELSE s.redacted_content END AS body
+            FROM json_each(?) ids CROSS JOIN library_sources s ON s.id = ids.value
+        """, (per_source, json_dump([source["id"] for source in sources])))
+        excerpts = {}
+        truncated = False
+        for row in bodies:
+            truncated = truncated or bool(row["truncated"])
+            excerpt = row["body"].strip()[:min(per_source, budget)]
+            if not excerpt:
+                continue
+            excerpts[row["id"]] = excerpt
+            budget -= len(excerpt)
+            if budget == 0:
+                break
+    return sources, excerpts, truncated or budget == 0
+
+
 def enabled_source_details(db_path: str | Path | None = None, *, source_ids: set[int] | None = None) -> list[dict[str, Any]]:
     if source_ids is not None and not source_ids:
         return []

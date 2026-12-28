@@ -85,6 +85,15 @@ def compact_web_data(data: dict[str, Any]) -> dict[str, Any]:
                 value = str(source[key] or "")
                 compact[key] = value[:limit]
                 trimmed |= len(value) > limit
+        # 摘要仅用于定位，展示内容必须逐字来自原文，避免长页面只截到导航栏。
+        if compact.get("content"):
+            body = source["content"]
+            limit = source_limits["content"]
+            start = body.find(compact.get("snippet", "").strip())
+            if len(body) <= limit:
+                compact["evidence_excerpt"] = body
+            elif start >= 0:
+                compact["evidence_excerpt"] = body[start:start + limit]
         sources.append(compact)
     retained = {item["url"] for item in sources}
     evidence = [dict(item) for item in data["evidence"] if item["url"] in retained]
@@ -142,6 +151,7 @@ class SearchPublicWebTool:
         self._client = client
 
     async def execute(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
+        """按本轮授权和限定范围搜索，返回公开来源、证据或搜索错误。"""
         try:
             payload = SearchPublicWebArguments.model_validate(arguments)
         except ValidationError as exc:
@@ -194,6 +204,8 @@ class SearchPublicWebTool:
             topic=options.topic,
             source_preference=options.source_preference,
             task_category=payload.category,
+            time_range=options.time_range,
+            include_domains=options.include_domains,
         )
         cache_key = (
             provider,
@@ -202,9 +214,13 @@ class SearchPublicWebTool:
             request.topic,
             request.source_preference,
             request.task_category,
+            request.time_range,
+            request.include_domains,
             request.count,
         )
-        if (cached := _get_cached_search_result(cache_key)) is not None:
+        # 强制检索需实际发起请求，滚动时间窗口也不能复用过期边界上的结果。
+        cacheable = options.strategy == "auto" and not request.time_range
+        if cacheable and (cached := _get_cached_search_result(cache_key)) is not None:
             return cached
         try:
             response = await client.search(request)
@@ -233,7 +249,11 @@ class SearchPublicWebTool:
 
         sources = deduplicate_sources(response.sources)
         if not sources:
-            message = "没有找到可安全读取的公开网页，请换一个更具体的搜索问题"
+            message = (
+                "没有符合本轮时间或站点筛选条件的可核验公开来源，请调整筛选条件"
+                if request.time_range or request.include_domains
+                else "没有找到可安全读取的公开网页，请换一个更具体的搜索问题"
+            )
             return ToolResult(
                 ok=False,
                 status="failed",
@@ -261,7 +281,12 @@ class SearchPublicWebTool:
             "provider": response.provider,
             "category": payload.category,
             "search_mode": options.source_preference if options.source_preference != "none" else "general",
-            "search_metadata": response.model_dump(exclude={"sources"}),
+            "search_metadata": {
+                **response.model_dump(exclude={"sources"}),
+                "strategy": options.strategy,
+                "time_range": request.time_range,
+                "include_domains": list(request.include_domains),
+            },
             "sources": sources,
             "source_count": len(sources),
             "evidence": evidence,
@@ -283,7 +308,8 @@ class SearchPublicWebTool:
                               error=ToolError(code="web_evidence_not_found", message=message))
         result = ToolResult(
             ok=True, status="done", data=data,
-            message=f"已找到 {data['source_count']} 条公开来源，可基于来源回答",
+            message=f"检索完成，找到 {data['source_count']} 条公开来源",
         )
-        _store_cached_search_result(cache_key, result)
+        if cacheable:
+            _store_cached_search_result(cache_key, result)
         return result

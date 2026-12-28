@@ -121,6 +121,8 @@
     margin-left: 0;
   }
   .settings-workspace { padding-top: 0; }
+  .settings-breadcrumb { margin-bottom: 6px; }
+  .settings-breadcrumb button { min-height: var(--touch-target, 44px); }
 }
 
 @media (max-width: 520px) {

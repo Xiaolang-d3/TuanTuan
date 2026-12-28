@@ -25,10 +25,23 @@ def client(tmp_path, monkeypatch):
     authenticated.close()
 
 
-def create(client, name, key):
+def test_vision_test_reports_current_probe_separately_from_user_override(client, monkeypatch):
+    _, _, profile = create(client, "gateway", "synthetic-key", "gpt-4.1")
+    path = f"/agent/model-profiles/{profile['id']}/capabilities"
+    assert client.put(path, json={"overrides": {"vision": "supported"}}).status_code == 200
+    provider = SimpleNamespace(probe_vision=AsyncMock(side_effect=[{"status": "unsupported"}, TimeoutError()]))
+    monkeypatch.setattr(model, "_provider_for", lambda *args: provider)
+    rejected = client.post(f"{path}/probe").json()
+    assert rejected["probe_status"] == "unsupported"
+    timeout = client.post(f"{path}/probe").json()
+    assert timeout["probe_status"] == "unknown"
+    assert timeout["probe_error_code"] == "request_timeout"
+
+
+def create(client, name, key, model_name="shared-model-name"):
     response = client.post("/agent/model-connections", json={
         "name": name, "model_base_url": f"https://{name}.example.test/v1",
-        "model_protocol": "openai", "api_key": key, "model_name": "shared-model-name",
+        "model_protocol": "openai", "api_key": key, "model_name": model_name,
     })
     assert response.status_code == 200, response.text
     catalog = response.json()
@@ -37,6 +50,33 @@ def create(client, name, key):
     assert "api_key" not in connection and "secret_ref" not in connection
     assert key not in response.text
     return catalog, connection, profile
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_chat_test_pins_exact_profile_and_preserves_provider_error(client, monkeypatch, failed):
+    from app.domain import ModelResponse
+
+    create(client, "other", "other-fake", "gpt-4.1")
+    _, connection, profile = create(client, "chosen", "chosen-fake", "gpt-4.1")
+    generate = AsyncMock(return_value=ModelResponse(content="hello"))
+    if failed:
+        generate.side_effect = model.ModelProviderError("service_unavailable", "503 chosen-fake")
+    factory = Mock(return_value=SimpleNamespace(generate=generate))
+    monkeypatch.setattr(model, "_provider_for", factory)
+    path = f"/agent/model-profiles/{profile['id']}/test-chat"
+    assert client.post(path, json={"message": " "}).status_code == 422
+    response = client.post(path, json={"message": "hi"})
+    assert response.status_code == 200, response.text
+    assert "chosen-fake" not in response.text
+    result = response.json()
+    assert result["model"] == profile["model_name"]
+    assert result["connection_id"] == connection["id"]
+    assert result["stage"] == "model_test"
+    factory.assert_called_once()
+    assert factory.call_args.args[0]["profile_id"] == profile["id"]
+    generate.assert_awaited_once()
+    assert generate.await_args.args[0].messages[0].content == "hi"
+    assert result["error_code"] == "service_unavailable" if failed else result["reply"] == "hello"
 
 
 def test_reveal_connection_key_is_explicit_and_not_cached(client):
@@ -198,6 +238,40 @@ def test_routing_policy_api_checks_versions_and_effective_execution_model(client
     assert unavailable.status_code == 400 and "停用" in unavailable.json()["detail"]
 
 
+def test_video_options_follow_discovery_until_overridden(client, monkeypatch):
+    from app.agent.model_purposes import resolve_purpose_connection
+    from app.models.catalog_discovery import DiscoveredModels, normalize_catalog
+
+    _, connection, profile = create(client, "video", "synthetic-key", "sora-2")
+    entries = normalize_catalog([
+        {"id": "sora-2", "kind": "video", "video_options": {"durations": [4, 8]}},
+        {"id": "bad", "kind": "video", "video_options": {"durations": [-1]}},
+    ])
+    assert "video_options" not in entries[1]
+    provider = SimpleNamespace(name="openai", models_url="https://video.example.test/v1/models",
+                               list_models=AsyncMock(return_value=DiscoveredModels(entries)))
+    monkeypatch.setattr(model, "build_model_provider", lambda **kwargs: provider)
+    discovery = client.post(f"/agent/model-connections/{connection['id']}/discover")
+    assert discovery.status_code == 200, discovery.text
+    catalog = client.get("/agent/model-connections").json()
+    saved = next(item for item in catalog["profiles"] if item["id"] == profile["id"])
+    assert saved["discovery"]["video_options"] == {"durations": [4, 8]}
+    assert saved["video_options"]["durations"] == [4, 8]
+    path = f"/agent/model-profiles/{profile['id']}"
+    invalid = client.patch(path, json={"expected_revision": saved["revision"], "parameters": {"video": {"durations": [-1]}}})
+    assert invalid.status_code == 400
+    for video in ({"durations": [8]}, None):
+        response = client.patch(path, json={"expected_revision": saved["revision"], "parameters": {"temperature": 0, "video": video}})
+        assert response.status_code == 200, response.text
+        saved = next(item for item in response.json()["profiles"] if item["id"] == profile["id"])
+        assert saved["parameters"].get("video") == video
+        assert saved["video_options"]["durations"] == ([8] if video else [4, 8])
+        assert saved["video_options"]["source"] == ("manual" if video else "provider")
+        runtime = resolve_purpose_connection("video", profile_id=profile["id"])
+        assert runtime["video_options"] == saved["video_options"]
+        assert runtime["parameters"] == {"temperature": 0}
+
+
 def test_connection_directory_without_placeholder_profile(client, monkeypatch):
     response = client.post('/agent/model-connections', json={
         'name': 'shared-service', 'model_base_url': 'https://shared.example.test/v1',
@@ -247,3 +321,32 @@ def test_fresh_workspace_has_no_seeded_connections_or_models(client, monkeypatch
     assert len(saved.json()['connections']) == 1
     assert saved.json()['profiles'] == []
     assert not saved.json()['default_profile_id']
+
+
+def test_create_conversation_validates_and_binds_model_profile(client, monkeypatch):
+    _catalog, _connection, profile = create(client, "home-model", "synthetic-home-key")
+    created = client.post("/conversations", json={
+        "title": "首页选模型",
+        "model_profile_id": profile["id"],
+    })
+    assert created.status_code == 200, created.text
+    assert created.json()["model_profile_id"] == profile["id"]
+
+    listed = client.get("/conversations").json()
+    matched = next(item for item in listed if item["id"] == created.json()["id"])
+    assert matched["model_profile_id"] == profile["id"]
+
+    missing = client.post("/conversations", json={"title": "不存在模型", "model_profile_id": "missing-profile"})
+    assert missing.status_code == 400 and "停用" in missing.json()["detail"]
+
+    monkeypatch.setattr("app.api.conversations.is_kernel_available", lambda _kernel: True)
+    dsh_mismatch = client.post("/conversations", json={
+        "title": "内核不匹配",
+        "kernel": "dsh",
+        "model_profile_id": profile["id"],
+    })
+    assert dsh_mismatch.status_code == 400 and "DeepSeek" in dsh_mismatch.json()["detail"]
+
+    client.patch(f"/agent/model-profiles/{profile['id']}", json={"enabled": False, "expected_revision": profile["revision"]})
+    disabled = client.post("/conversations", json={"title": "已停用模型", "model_profile_id": profile["id"]})
+    assert disabled.status_code == 400 and "停用" in disabled.json()["detail"]

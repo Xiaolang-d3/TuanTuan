@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, db, email_otp
+from app import auth, captcha, db, email_otp
 from app.config import get_settings
 from app.main import app
 
@@ -40,9 +40,11 @@ def otp(tmp_path, monkeypatch):
         if state.fail:
             raise smtplib.SMTPServerDisconnected("test failure")
 
+    captcha.reset_captcha_store()
     monkeypatch.setattr(email_otp, "_now", lambda: state.now)
     monkeypatch.setattr(email_otp, "_send_email", send)
     yield state
+    captcha.reset_captcha_store()
     get_settings.cache_clear()
 
 
@@ -61,7 +63,12 @@ def _enable(client, otp, headers):
 
 
 def _request(client, email=EMAIL):
-    response = client.post(f"{PREFIX}/login/request", json={"email": email})
+    challenge = client.get("/auth/captcha").raise_for_status().json()
+    code = captcha._CHALLENGES[challenge["captcha_id"]][0]
+    response = client.post(
+        f"{PREFIX}/login/request",
+        json={"email": email, "captcha_id": challenge["captcha_id"], "captcha_code": code},
+    )
     assert response.headers["cache-control"] == "no-store"
     assert response.raise_for_status().json() == {"ok": True}
 

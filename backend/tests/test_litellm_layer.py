@@ -1,6 +1,7 @@
 """Supply-chain posture, backend flag, capabilities, migration and API for the LiteLLM layer."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
@@ -240,27 +241,10 @@ def test_model_layer_endpoint_reports_backend(client):
     assert body["offline_cost_map"] is True
 
 
-def test_fallback_policy_api_round_trip_and_validation(client):
-    primary = _profile(client, "primary", "gpt-4o")
-    backup = _profile(client, "backup", "claude-sonnet-4-5", "anthropic")
-    initial = client.get("/agent/model-fallbacks").json()
-    assert initial["enabled"] is False and initial["revision"] == 0
-    saved = client.put("/agent/model-fallbacks", json={
-        "expected_revision": 0, "enabled": True, "fallback_profile_ids": [backup["id"]],
-        "context_window_profile_ids": [backup["id"]], "retry_policy": {"timeout": 1, "rate_limit": 2, "server_error": 1},
-        "allowed_fails": 2, "cooldown_seconds": 30,
-    })
-    assert saved.status_code == 200, saved.text
-    policy = saved.json()
-    assert policy["revision"] == 1 and policy["fallback_profile_ids"] == [backup["id"]]
-    assert policy["retry_policy"] == {"timeout": 1, "rate_limit": 2, "server_error": 1}
-    stale = client.put("/agent/model-fallbacks", json={"expected_revision": 0, "enabled": False})
-    assert stale.status_code == 409
-    unknown = client.put("/agent/model-fallbacks", json={"fallback_profile_ids": ["nope"]})
-    assert unknown.status_code == 400
-    too_many_retries = client.put("/agent/model-fallbacks", json={"retry_policy": {"timeout": 9}})
-    assert too_many_retries.status_code == 422
-    assert primary["id"] != backup["id"]
+def test_fallback_policy_api_is_retired(client):
+    assert client.get("/agent/model-fallbacks").status_code == 404
+    # 构建 Web 后，前端的 GET 兜底路由会对旧地址的 PUT 返回 405。
+    assert client.put("/agent/model-fallbacks", json={"enabled": True}).status_code in {404, 405}
 
 
 def test_capability_report_and_overrides(client):
@@ -279,24 +263,48 @@ def test_capability_report_and_overrides(client):
     assert bad.status_code == 422
 
 
-def test_runtime_uses_router_only_when_fallbacks_configured(client):
-    from app.agent.bootstrap import get_agent_runtime, reload_agent_components
-    from app.models.litellm_router import RoutedModelProvider
+def test_bound_model_failure_ignores_saved_backup_and_keeps_diagnostics(client):
+    from app.agent.model_routing import save_fallback_policy
+    from fake_llm_server import FakeLLMServer
 
-    primary = _profile(client, "primary", "gpt-4o")
-    backup = _profile(client, "backup", "claude-sonnet-4-5", "anthropic")
-    reload_agent_components()
+    with FakeLLMServer() as server:
+        profiles = {}
+        for name in ("primary", "backup"):
+            response = client.post("/agent/model-connections", json={
+                "name": name, "model_base_url": f"{server.url}/{name}/v1", "model_protocol": "openai",
+                "api_key": "synthetic-test-key", "model_name": f"gpt-{name}",
+            })
+            assert response.status_code == 200, response.text
+            profiles[name] = next(profile for profile in response.json()["profiles"] if profile["model_name"] == f"gpt-{name}")
+        save_fallback_policy({"enabled": True, "fallback_profile_ids": [profiles["backup"]["id"]]})
+        server.errors["/primary/"] = (503, {"error": {"message": "overloaded"}})
 
-    def model_of(runtime):
-        model = runtime._models.get(runtime._model_provider)
-        while hasattr(model, "_provider") and not isinstance(model, RoutedModelProvider):
-            model = model._provider
-        return model
+        conversation = client.post("/conversations", json={"title": "模型故障"}).json()
+        response = client.post("/ag-ui", json={
+            "threadId": str(conversation["id"]), "runId": "test-bound-failure", "state": {},
+            "messages": [{"id": "user-failure", "role": "user", "content": "你好"}],
+            "tools": [], "context": [], "forwardedProps": {"modelProfileId": profiles["primary"]["id"]},
+        })
 
-    assert not isinstance(model_of(get_agent_runtime(primary["id"])), RoutedModelProvider)
-    client.put("/agent/model-fallbacks", json={"enabled": True, "fallback_profile_ids": [backup["id"]]})
-    routed = model_of(get_agent_runtime(primary["id"]))
-    assert isinstance(routed, RoutedModelProvider)
-    assert [target.profile_id for target in routed._fallbacks["general"]] == [backup["id"]]
-    client.put("/agent/model-fallbacks", json={"enabled": False})
-    assert not isinstance(model_of(get_agent_runtime(primary["id"])), RoutedModelProvider)
+        assert response.status_code == 200, response.text
+        events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+        assert events[-1]["type"] == "RUN_ERROR"
+        assert events[-1]["code"] == "service_unavailable"
+        failure = next(
+            event["value"] for event in events if event.get("name") == "tuantuan.agent_event"
+            and event["value"]["status"] == "failed" and event["value"]["tool_name"] == "agent_run_state"
+        )
+        assert failure["data"] == {
+            "model_name": "gpt-primary", "profile_id": profiles["primary"]["id"],
+            "connection_id": profiles["primary"]["connection_id"], "stage": "execute", "code": "service_unavailable",
+        }
+        assert [entry["path"] for entry in server.requests] == ["/primary/v1/chat/completions"]
+        with db.connect() as conn:
+            rows = conn.execute(
+                "SELECT profile_id, connection_id, model_name, stage, error_code "
+                "FROM model_service_events WHERE run_id = ?",
+                ("test-bound-failure",),
+            ).fetchall()
+        assert [tuple(row) for row in rows] == [(
+            profiles["primary"]["id"], profiles["primary"]["connection_id"], "gpt-primary", "execute", "service_unavailable",
+        )]

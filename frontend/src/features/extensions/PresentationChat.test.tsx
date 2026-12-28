@@ -172,7 +172,7 @@ it("keeps a failed PPT-only restoration visible so the user can retry", async ()
   const content = vi.fn();
   render(<PresentationChat service={service as unknown as PresentationService} conversationId={1} request={0} onContentChange={content} onOpenModelSettings={vi.fn()} />);
   await screen.findByRole("button", { name: "重新读取任务" });
-  expect(content).toHaveBeenLastCalledWith(1, true);
+  await waitFor(() => expect(content).toHaveBeenLastCalledWith(1, true));
 });
 
 it("does not treat requested pages as the confirmed production total", async () => {

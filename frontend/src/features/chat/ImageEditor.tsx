@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
-import { Eraser, MessageSquarePlus, PenLine, Scissors, Scaling, Undo2, WandSparkles, RotateCw, FlipHorizontal, LoaderCircle, Download, X } from "lucide-react";
+import { Hand, Eraser, MessageSquarePlus, PenLine, Scissors, Scaling, Undo2, WandSparkles, RotateCw, FlipHorizontal, LoaderCircle, Download, X } from "lucide-react";
 import type { ChatAttachment } from "./types";
 import "./image-editor.css";
 
@@ -20,11 +20,14 @@ const tools = [
   { id: "resize", name: "调整大小", Icon: Scaling },
 ] as const;
 
-export function ImageEditor({ attachment, url, onImageLoad, onEdit, onNavigate, onDownload, loadError, onReload, navigation, onSubmitted }: {
+/** 在独立工作台或带缩放画布的图片预览中编辑图片。 */
+export function ImageEditor({ attachment, url, preview, onImageLoad, onEdit, onNavigate, onDownload, loadError, onReload, onSubmitted }: {
   attachment: ChatAttachment; url: string; onEdit: EditGeneratedImage;
+  preview?: { width: number | null; wrap: (canvas: ReactNode) => ReactNode };
   onImageLoad?: (image: HTMLImageElement) => void;
-  onNavigate: (asset: ChatAttachment) => void; onDownload?: () => void; loadError?: string; onReload?: () => void; navigation?: ReactNode; onSubmitted?: () => void;
+  onNavigate: (asset: ChatAttachment) => void; onDownload?: () => void; loadError?: string; onReload?: () => void; onSubmitted?: () => void;
 }) {
+  const [pan, setPan] = useState(false);
   const [tool, setTool] = useState<Tool | null>(null);
   const [strokes, setStrokes] = useState<ImageEditStroke[]>([]);
   const [comments, setComments] = useState<ImageEditComment[]>([]);
@@ -97,17 +100,22 @@ export function ImageEditor({ attachment, url, onImageLoad, onEdit, onNavigate, 
     } catch (reason) { if (mounted.current) setError(reason instanceof Error ? reason.message : "编辑失败，请检查模型是否支持图片编辑"); }
     finally { if (mounted.current) setBusy(false); }
   }
-  return <div className="image-editor" aria-label="图片编辑器" onKeyDown={event => { if (event.key !== "Tab" && event.key !== "Escape") event.stopPropagation(); }}>
+  // 图片和标注共用同一缩放尺寸，笔迹坐标始终相对于原图。
+  const drawingTool = tool === "mark" || tool === "comment" || tool === "erase";
+  const canvas = (
+    <div className="image-editor-canvas" style={{ aspectRatio: `${naturalWidth} / ${naturalHeight}`, width: preview?.width ?? undefined, maxWidth: preview?.width ? "none" : `min(1200px, calc(max(120px, 100dvh - ${tool ? 340 : 112}px) * ${naturalWidth / naturalHeight}))` }}>
+      {url ? <img src={url} alt="正在编辑的图片" draggable={false} onLoad={event => onImageLoad?.(event.currentTarget)} /> : <div className="image-editor-load">{loadError ? <><p role="alert">{loadError}</p><button type="button" onClick={onReload}>重新加载</button></> : <p role="status">正在加载图片…</p>}</div>}
+      <svg role="img" aria-label="涂抹选区或点击添加位置评论" onDoubleClick={event => event.stopPropagation()} style={{ pointerEvents: drawingTool && !pan ? "auto" : "none" }} viewBox={`0 0 ${naturalWidth} ${naturalHeight}`} onPointerDown={event => { event.stopPropagation(); begin(event); }} onPointerMove={move} onPointerUp={() => { drawing.current = null; }} onPointerCancel={() => { drawing.current = null; }}>
+        {tool && tool !== "resize" && tool !== "background" ? strokes.map((stroke, index) => <polyline key={index} points={stroke.points.map(p => `${p.x * naturalWidth},${p.y * naturalHeight}`).join(" ")} fill="none" stroke="#a78bfa" strokeOpacity=".6" strokeWidth={stroke.width * naturalWidth} strokeLinecap="round" strokeLinejoin="round" />) : null}
+        {tool && tool !== "resize" && tool !== "background" ? strokes.filter(stroke => stroke.points.length === 1).map((stroke, index) => <circle key={`dot-${index}`} cx={stroke.points[0].x * naturalWidth} cy={stroke.points[0].y * naturalHeight} r={stroke.width * naturalWidth / 2} fill="#a78bfa" fillOpacity=".6" />) : null}
+        {tool && tool !== "resize" && tool !== "background" ? comments.map((comment, index) => <g key={index} transform={`translate(${comment.x * naturalWidth},${comment.y * naturalHeight})`}><circle r={naturalWidth * .018} fill="#7c3aed" stroke="white" strokeWidth={naturalWidth * .002} /><text fill="white" textAnchor="middle" dominantBaseline="central" fontSize={naturalWidth * .023}>{index + 1}</text></g>) : null}
+      </svg>
+    </div>
+  );
+  return <div className="image-editor" aria-label="图片编辑器" onKeyDown={event => { if (!preview && event.key !== "Tab" && event.key !== "Escape") event.stopPropagation(); }}>
 
       <div className="image-editor-stage">
-        <div className="image-editor-canvas" style={{ aspectRatio: `${naturalWidth} / ${naturalHeight}`, maxWidth: `min(1200px, calc(max(120px, 100dvh - ${tool ? 340 : 112}px) * ${naturalWidth / naturalHeight}))` }}>
-          {url ? <img src={url} alt="正在编辑的图片" draggable={false} onLoad={event => onImageLoad?.(event.currentTarget)} /> : <div className="image-editor-load">{loadError ? <><p role="alert">{loadError}</p><button type="button" onClick={onReload}>重新加载</button></> : <p role="status">正在加载图片…</p>}</div>}
-          <svg role="img" aria-label="涂抹选区或点击添加位置评论" style={{ pointerEvents: tool ? "auto" : "none" }} viewBox={`0 0 ${naturalWidth} ${naturalHeight}`} onPointerDown={begin} onPointerMove={move} onPointerUp={() => { drawing.current = null; }} onPointerCancel={() => { drawing.current = null; }}>
-            {tool && tool !== "resize" && tool !== "background" ? strokes.map((stroke, index) => <polyline key={index} points={stroke.points.map(p => `${p.x * naturalWidth},${p.y * naturalHeight}`).join(" ")} fill="none" stroke="#a78bfa" strokeOpacity=".6" strokeWidth={stroke.width * naturalWidth} strokeLinecap="round" strokeLinejoin="round" />) : null}
-            {tool && tool !== "resize" && tool !== "background" ? strokes.filter(stroke => stroke.points.length === 1).map((stroke, index) => <circle key={`dot-${index}`} cx={stroke.points[0].x * naturalWidth} cy={stroke.points[0].y * naturalHeight} r={stroke.width * naturalWidth / 2} fill="#a78bfa" fillOpacity=".6" />) : null}
-            {tool && tool !== "resize" && tool !== "background" ? comments.map((comment, index) => <g key={index} transform={`translate(${comment.x * naturalWidth},${comment.y * naturalHeight})`}><circle r={naturalWidth * .018} fill="#7c3aed" stroke="white" strokeWidth={naturalWidth * .002} /><text fill="white" textAnchor="middle" dominantBaseline="central" fontSize={naturalWidth * .023}>{index + 1}</text></g>) : null}
-          </svg>
-        </div>
+        {preview ? preview.wrap(canvas) : canvas}
         {versions.length > 1 ? <nav className="image-editor-versions" aria-label="图片版本">{versions.map((asset, index) => <button type="button" key={asset.id} disabled={busy} aria-current={asset.id === attachment.id ? "true" : undefined} onClick={() => onNavigate(asset)}>{index === 0 ? "原图" : `版本 ${index}`}</button>)}</nav> : null}
       </div>
       {tool ? <div className={`image-editor-options is-${tool}`} aria-label={`${tools.find(item => item.id === tool)?.name}选项`}>
@@ -130,8 +138,8 @@ export function ImageEditor({ attachment, url, onImageLoad, onEdit, onNavigate, 
         {error ? <p role="alert">{error}</p> : null}{notice ? <p role="status">{notice}</p> : null}
       </div> : null}
     <div className="image-editor-tools" role="toolbar" aria-label="图片设计工具">
-      {navigation}
-      {tools.map(({ id, name, Icon }) => <button key={id} type="button" disabled={busy || !url || !!loadError} aria-pressed={tool === id} onClick={() => { setTool(current => current === id ? null : id); setError(""); setNotice(""); }}><Icon size={16} /><span>{name}</span></button>)}
+      {preview && <button type="button" title="拖动画布" aria-label="拖动画布" aria-pressed={pan} disabled={!url} onClick={() => setPan(value => !value)}><Hand size={16} /><span>拖动</span></button>}
+      {tools.map(({ id, name, Icon }) => <button key={id} type="button" disabled={busy || !url || !!loadError} aria-pressed={!pan && tool === id} onClick={() => { setPan(false); setTool(current => !pan && current === id ? null : id); setError(""); setNotice(""); }}><Icon size={16} /><span>{name}</span></button>)}
       {onDownload ? <button type="button" disabled={!url || !!loadError} aria-label="下载原文件" title="下载图片" onClick={onDownload}><Download size={16} /><span className="image-editor-download-label">下载</span></button> : null}
     </div>
   </div>;

@@ -247,6 +247,40 @@ def test_runtime_calls_three_roles_and_records_actual_stage(catalog, monkeypatch
         asyncio.run(restored.run("继续", model_selection=forged))
 
 
+@pytest.mark.parametrize("stage", ["classify", "execute"])
+def test_unavailable_bound_model_ends_stream_with_original_error_and_model_identity(catalog, monkeypatch, stage):
+    path, profiles = catalog
+    save_routing_policy({"roles": policy_for(profiles)["roles"], "expected_version": 1}, path)
+    calls = []
+
+    class UnavailableProvider:
+        name = "openai"
+
+        def __init__(self, model):
+            self.model = model
+
+        async def generate(self, request):
+            calls.append(self.model)
+            raise ModelProviderError("service_unavailable", "模型服务暂时不可用", retryable=True)
+
+    monkeypatch.setattr(bootstrap, "build_model_provider", lambda **kwargs: UnavailableProvider(kwargs["model"]))
+
+    async def collect():
+        return [event async for event in bootstrap.get_agent_runtime().run_stream("你好", run_id="bound-model-unavailable")]
+
+    with patch("app.agent.runtime.should_classify_kind", return_value=stage == "classify"):
+        events = asyncio.run(collect())
+
+    assert calls == [stage]
+    assert events[-1].result.error.code == "service_unavailable"
+    failure = next(event.event for event in events if event.event is not None and event.event.status == "failed"
+                   and event.event.tool_name == "agent_run_state")
+    assert failure.data == {
+        "stage": stage, "model_name": stage, "profile_id": profiles[stage]["profile_id"],
+        "connection_id": profiles[stage]["connection_id"], "code": "service_unavailable",
+    }
+
+
 def test_stage_provider_keeps_detected_protocol_reasoning_and_prices(catalog, monkeypatch):
     _, profiles = catalog
     connection = deepcopy(profiles["default"])

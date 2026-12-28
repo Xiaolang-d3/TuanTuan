@@ -135,11 +135,16 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
     const fact = await fetchJson<LibraryKnowledgeItem>("/library/facts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input)
+      body: JSON.stringify({ ...input, restore_existing: true })
     });
     reviewRevision.current += 1;
     syncKnowledgeItem(fact);
-    setNoticeMessage("已新增知识条目");
+    if (fact.status === "confirmed" || fact.status === "pending") {
+      setNoticeMessage("已新增知识条目");
+      return fact;
+    }
+    const labels: Record<string, string> = { disputed: "已否决", retracted: "已撤回", superseded: "已合并" };
+    setErrorMessage(`该条目当前为「${labels[fact.status] || fact.status}」状态，未加入列表`);
     return fact;
   }
 

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { Schema } from "@tiptap/pm/model";
 import { align, compareBlocks, mergeChanges, sourceRange } from "./editChanges";

@@ -1,12 +1,13 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApiClient } from "../../api/client";
 import { appRouteHash, parseAppHash } from "../../routing";
 import { ExtensionPreviewProvider } from "../extensions/ExtensionPreviewContext";
 import { ExtensionsPage } from "../extensions/ExtensionsPage";
 import { TaskCenter } from "./TaskCenter";
+import { Feedback } from "../../components/ui/Feedback";
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 const uncertain = {
   kind: "image", id: "receipt", title: "图片生成", status: "outcome_unknown",
@@ -105,5 +106,95 @@ describe("TaskCenter", () => {
     expect(panel.getByRole("status")).toHaveTextContent("正在读取");
     expect(panel.queryByText("图片生成")).not.toBeInTheDocument();
     expect(await panel.findByText("当前没有任务状态通知。")).toBeVisible();
+  });
+
+  it("routes awaiting_confirmation tasks with a chat source back to the source workflow", async () => {
+    const onOpenConfirmation = vi.fn();
+    const onOpenSource = vi.fn();
+    const fetchJson = vi.fn().mockResolvedValue({
+      items: [{
+        kind: "ppt.generate",
+        id: "job-ppt-1",
+        title: "PPT 制作",
+        status: "awaiting_confirmation",
+        source: { kind: "chat", id: "42" },
+        notification_key: "ppt.generate:job-ppt-1:awaiting_confirmation",
+        updated_at: "2026-09-22T08:00:00Z",
+      }],
+      has_more: false,
+    });
+    render(
+      <TaskCenter
+        view="tasks"
+        fetchJson={fetchJson}
+        onOpenConfirmation={onOpenConfirmation}
+        onOpenSource={onOpenSource}
+        onClose={vi.fn()}
+        onChange={vi.fn()}
+      />
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "处理确认：PPT 制作" }));
+    expect(onOpenSource).toHaveBeenCalledExactlyOnceWith({ kind: "chat", id: "42" });
+    expect(onOpenConfirmation).not.toHaveBeenCalled();
+  });
+
+  it("routes watched tasks transitioning to awaiting_confirmation with a source back to source", async () => {
+    vi.useFakeTimers();
+    const onOpenConfirmation = vi.fn();
+    const onOpenSource = vi.fn();
+    const update = vi.fn();
+    const close = vi.fn();
+    const feedbackManager = { add: vi.fn(), update, close } as never;
+    const fetchJson = vi.fn()
+      .mockResolvedValueOnce({
+        items: [{
+          kind: "ppt.generate",
+          id: "job-ppt-2",
+          title: "PPT 制作",
+          status: "running",
+          source: { kind: "chat", id: "99" },
+          notification_key: "ppt.generate:job-ppt-2:running",
+          updated_at: "2026-09-22T08:00:00Z",
+        }],
+        has_more: false,
+      })
+      .mockResolvedValueOnce({
+        items: [{
+          kind: "ppt.generate",
+          id: "job-ppt-2",
+          title: "PPT 制作",
+          status: "awaiting_confirmation",
+          source: { kind: "chat", id: "99" },
+          notification_key: "ppt.generate:job-ppt-2:awaiting_confirmation",
+          updated_at: "2026-09-22T08:01:00Z",
+        }],
+        has_more: false,
+      });
+
+    render(
+      <Feedback.Provider value={feedbackManager}>
+        <TaskCenter
+          view="tasks"
+          fetchJson={fetchJson}
+          onOpenConfirmation={onOpenConfirmation}
+          onOpenSource={onOpenSource}
+          onClose={vi.fn()}
+          onChange={vi.fn()}
+        />
+      </Feedback.Provider>
+    );
+
+    await act(async () => { await Promise.resolve(); });
+    fireEvent.click(screen.getByRole("button", { name: "关注进度" }));
+    const toastConfig = (feedbackManager as unknown as { add: ReturnType<typeof vi.fn> }).add.mock.calls[0][0];
+    render(<Feedback.Provider value={feedbackManager}>{toastConfig.title}</Feedback.Provider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(update).toHaveBeenCalledTimes(1);
+    const updated = update.mock.calls[0][1];
+    expect(updated.actionProps.children).toBe("处理确认");
+    updated.actionProps.onClick();
+    expect(close).toHaveBeenCalledWith("watch:ppt.generate:job-ppt-2");
+    expect(onOpenSource).toHaveBeenCalledExactlyOnceWith({ kind: "chat", id: "99" });
+    expect(onOpenConfirmation).not.toHaveBeenCalled();
   });
 });

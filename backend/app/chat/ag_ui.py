@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, Callable
 from ag_ui.core import (
     CustomEvent,
     ReasoningEndEvent,
@@ -29,20 +29,26 @@ from ..observability.first_token import FirstTokenTiming
 
 
 async def event_stream(queue, worker, ag_ui_input: RunAgentInput, accept: str | None,
-                       *, timing: FirstTokenTiming | None = None):
-    """编码 AG-UI 事件，提供计时时在首个正文或无正文终态前发送一次。"""
+                       *, timing: FirstTokenTiming | None = None, heartbeat_seconds: float | None = 15.0,
+                       detach_on_disconnect: bool = False, on_close: Callable[[], None] | None = None,
+                       initial_text_started: bool = False):
+    """编码 AG-UI 事件，提供计时时在首个正文或无正文终态前发送一次，并在空闲时发送 SSE 心跳保活。"""
     encoder = EventEncoder(accept=accept)
     thread_id = ag_ui_input.thread_id
     run_id = ag_ui_input.run_id
     message_generation = 0
     assistant_message_id = f"{run_id}:assistant:{message_generation}"
-    text_started = False
+    text_started = initial_text_started
     started_tool_calls: set[str] = set()
     reasoning_generation = 0
     reasoning_message_id: str | None = None
+    current_seq: int | None = None
 
     def encode(event: Any) -> str:
-        return encoder.encode(event)
+        chunk = encoder.encode(event)
+        if current_seq is not None and chunk.startswith("data: "):
+            return f"id: {current_seq}\n{chunk}"
+        return chunk
 
     def start_text_message() -> str | None:
         nonlocal text_started
@@ -63,12 +69,29 @@ async def event_stream(queue, worker, ag_ui_input: RunAgentInput, accept: str | 
 
     try:
         while True:
-            item = await queue.get()
+            if heartbeat_seconds is not None and heartbeat_seconds > 0:
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=heartbeat_seconds)
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
+                    continue
+            else:
+                item = await queue.get()
             if item is None:
+                current_seq = None
                 for chunk in close_reasoning():
                     yield chunk
                 break
-            event_name, data = item
+            if isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], int):
+                current_seq, payload = item
+            else:
+                current_seq, payload = None, item
+            if payload is None:
+                current_seq = None
+                for chunk in close_reasoning():
+                    yield chunk
+                break
+            event_name, data = payload
             if event_name == "reasoning_delta":
                 delta = data.get("delta", "")
                 if not delta:
@@ -208,6 +231,8 @@ async def event_stream(queue, worker, ag_ui_input: RunAgentInput, accept: str | 
                         },
                     ))
     finally:
-        if not worker.done():
+        if on_close is not None:
+            on_close()
+        if not detach_on_disconnect and worker is not None and not worker.done():
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)

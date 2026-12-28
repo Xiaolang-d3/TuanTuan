@@ -21,6 +21,12 @@ const openMenu = () => fireEvent.click(screen.getByRole("button", { name: /切�
 afterEach(cleanup);
 
 describe("ComposerModelPicker", () => {
+  it("uses saved executable purposes before guessing from the name", () => {
+    setup({ profiles: [profiles[0], { ...profiles[1], supported_purposes: ["video"] }] });
+    openMenu();
+    expect(screen.getByRole("option", { name: "gpt-5.5" })).toBeVisible();
+    expect(screen.queryByRole("option", { name: "claude-x" })).not.toBeInTheDocument();
+  });
   it("keeps cached models selectable when legacy metadata has no output types", () => {
     setup({ serviceModels: { connection_id: "service-a", connection_name: "主连接", revision: 1, models: ["gpt-5.5"], entries: [{ id: "gpt-5.5", output_types: [], output_types_source: "unknown" }], source: "cache", busy: false, error: "" } });
     openMenu();

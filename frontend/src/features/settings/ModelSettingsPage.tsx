@@ -4,6 +4,7 @@ import { ActionButton } from "../../components/ui/ActionButton";
 import type { createApiClient } from "../../api/client";
 import type { AgentSettings, ModelCapabilityFlag, ModelCapabilityReport, ModelServiceMonitor } from "../../types";
 import { CAPABILITY_SOURCE_LABELS, formatContextTokens, formatUsd } from "./modelCapabilities";
+import { modelCategories } from "../chat/model-categories";
 import { connectionProtocolLabel } from "./protocolLabels";
 import "./model-settings.css";
 import { ModelSettingsDialog } from "./ModelSettingsDialog";
@@ -302,7 +303,7 @@ export function ModelSettingsPage({
         <div className="model-purpose-list">
           <div><strong>聊天与工作</strong><span>{savedSettings.model_name && resolvedProtocol(savedSettings.model_name, savedSettings.model_protocol, savedSettings.model_base_url) !== "images" ? `默认配置：${savedSettings.model_name}` : "自动选择已启用的聊天模型"}</span></div>
           <div><strong>图片生成</strong><span>{savedSettings.model_name && resolvedProtocol(savedSettings.model_name, savedSettings.model_protocol, savedSettings.model_base_url) === "images" ? `默认配置：${savedSettings.model_name}` : "自动选择可用的图片模型"}</span></div>
-          <div><strong>视频生成</strong><span>暂未接入</span></div>
+          <div><strong>视频生成</strong><span>{savedSettings.model_name && modelCategories(savedSettings.model_name, savedSettings.model_protocol).includes("video") ? `默认配置：${savedSettings.model_name}` : "自动选择可用的视频模型"}</span></div>
         </div>
         <p>实际模型由系统路由和高级设置共同决定，尚不支持分别设置聊天与图片默认模型。可在服务连接中管理模型。</p>
       </section>

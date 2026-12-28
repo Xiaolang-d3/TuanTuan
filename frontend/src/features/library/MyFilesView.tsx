@@ -25,6 +25,7 @@ import {
   Upload,
   X
 } from "lucide-react";
+import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { Feedback } from "../../components/ui/Feedback";
 import { useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type {
@@ -204,6 +205,9 @@ export function MyFilesView(props: MyFilesViewProps) {
   const [lastFile, setLastFile] = usePageState<number | null>("files.last", null);
   const lastRow = useRef<HTMLElement | null>(null);
   const previewPane = useRef<HTMLDivElement>(null);
+  const previewPanel = useRef<HTMLElement>(null);
+  const previewOpener = useRef<HTMLElement | null>(null);
+  const [previewOverlay, setPreviewOverlay] = useState(() => typeof window !== "undefined" && window.innerWidth <= 1100);
   useEffect(() => {
     if (preview && previewPane.current) previewPane.current.scrollTop = Number(memory?.get("files.position." + preview.id) ?? 0);
   }, [memory, preview?.id, full]);
@@ -362,11 +366,16 @@ export function MyFilesView(props: MyFilesViewProps) {
       }
       return;
     }
+    const source = sources.find((item) => item.id === id);
+    const active = document.activeElement;
+    if (!source?.mime_type.startsWith("image/") && active instanceof HTMLElement && !previewPanel.current?.contains(active)) {
+      previewOpener.current = active;
+    }
     const sequence = ++request.current;
     setLoading(true);
     setPreview(null);
     setPreviewId(id);
-    setFull(complete && !sources.find((item) => item.id === id)?.mime_type.startsWith("image/"));
+    setFull(complete && !source?.mime_type.startsWith("image/"));
     setMode("original");
     setMenu(null);
     setError("");
@@ -542,6 +551,40 @@ export function MyFilesView(props: MyFilesViewProps) {
     preview?.mime_type.startsWith("image/") ||
       sources.find((item) => item.id === previewId)?.mime_type.startsWith("image/")
   );
+  const previewOpen = !full && !imagePreview && Boolean(preview || loading);
+  const modalPreviewOpen = previewOpen && previewOverlay;
+
+  useEffect(() => {
+    if (!previewOpen) return;
+    const update = () => setPreviewOverlay(window.innerWidth <= 1100);
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [previewOpen]);
+
+  useEffect(() => {
+    if (!modalPreviewOpen) return;
+    const panel = previewPanel.current;
+    if (!panel) return;
+    const inerted = Array.from(panel.parentElement?.children ?? []).filter(
+      (element): element is HTMLElement => element !== panel && element instanceof HTMLElement && !element.hasAttribute("inert")
+    );
+    for (const element of inerted) element.setAttribute("inert", "");
+    panel.querySelector<HTMLElement>(".fl-viewer-header button, .fl-empty button")?.focus({ preventScroll: true });
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      for (const element of inerted) element.removeAttribute("inert");
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [loading, modalPreviewOpen, preview]);
+
+  useEffect(() => {
+    if (preview || loading) return;
+    const opener = previewOpener.current;
+    previewOpener.current = null;
+    opener?.isConnected && opener.focus({ preventScroll: true });
+  }, [loading, preview]);
 
   const viewer = preview && (
     <>
@@ -1080,18 +1123,20 @@ export function MyFilesView(props: MyFilesViewProps) {
                         <thead>
                           <tr>
                             <th className="fl-check">
-                              <input
-                                type="checkbox"
-                                aria-label="选择当前全部文件"
-                                checked={items.every((source) => selectedIds.has(source.id))}
-                                onChange={(event) =>
-                                  setSelected((current) =>
-                                    event.target.checked
-                                      ? [...new Set([...current, ...items.map((source) => source.id)])]
-                                      : current.filter((id) => !items.some((source) => source.id === id))
-                                  )
-                                }
-                              />
+                              <label>
+                                <input
+                                  type="checkbox"
+                                  aria-label="选择当前全部文件"
+                                  checked={items.every((source) => selectedIds.has(source.id))}
+                                  onChange={(event) =>
+                                    setSelected((current) =>
+                                      event.target.checked
+                                        ? [...new Set([...current, ...items.map((source) => source.id)])]
+                                        : current.filter((id) => !items.some((source) => source.id === id))
+                                    )
+                                  }
+                                />
+                              </label>
                             </th>
                             <th>名称</th>
                             <th className="fl-size">大小</th>
@@ -1131,12 +1176,14 @@ export function MyFilesView(props: MyFilesViewProps) {
                                 onClick={(event) => event.stopPropagation()}
                                 onDoubleClick={(event) => event.stopPropagation()}
                               >
-                                <input
-                                  type="checkbox"
-                                  aria-label={`选择 ${source.title}`}
-                                  checked={selectedIds.has(source.id)}
-                                  onChange={() => select(source.id, true)}
-                                />
+                                <label>
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`选择 ${source.title}`}
+                                    checked={selectedIds.has(source.id)}
+                                    onChange={() => select(source.id, true)}
+                                  />
+                                </label>
                               </td>
                               <td>
                                 <div className="fl-filename">
@@ -1193,18 +1240,20 @@ export function MyFilesView(props: MyFilesViewProps) {
                                     <RotateCcw size={17} />
                                   </button>
                                 ) : (
-                                  <div className="fl-menu-wrap">
-                                    <button
-                                      type="button"
-                                      className="fl-icon-button"
-                                      aria-label={`操作 ${source.title}`}
-                                      aria-expanded={menu === source.id}
-                                      onClick={() => setMenu(menu === source.id ? null : source.id)}
-                                    >
+                                  <Popover.Root
+                                    open={menu === source.id}
+                                    onOpenChange={(open) => setMenu(open ? source.id : null)}
+                                  >
+                                    <Popover.Trigger type="button" className="fl-icon-button" aria-label={`操作 ${source.title}`}>
                                       <MoreHorizontal size={20} />
-                                    </button>
+                                    </Popover.Trigger>
                                     {menu === source.id && (
-                                      <div className="fl-menu">
+                                      <PopoverContent
+                                        container={libraryRef}
+                                        align="end"
+                                        className="fl-menu fl-row-menu"
+                                        aria-label={`操作 ${source.title}`}
+                                      >
                                         {[
                                           "快速预览",
                                           "完整打开",
@@ -1240,9 +1289,9 @@ export function MyFilesView(props: MyFilesViewProps) {
                                             {label}
                                           </button>
                                         ))}
-                                      </div>
+                                      </PopoverContent>
                                     )}
-                                  </div>
+                                  </Popover.Root>
                                 )}
                               </td>
                             </tr>
@@ -1282,7 +1331,33 @@ export function MyFilesView(props: MyFilesViewProps) {
             )}
           </section>
           {!imagePreview && (preview || loading) ? (
-            <aside className="fl-preview" aria-label="文件快速预览">
+            <>
+              {modalPreviewOpen ? <div className="fl-preview-backdrop" aria-hidden="true" onClick={closePreview} /> : null}
+              <aside
+                ref={previewPanel}
+                className="fl-preview"
+                role={modalPreviewOpen ? "dialog" : "complementary"}
+                aria-modal={modalPreviewOpen ? "true" : undefined}
+                aria-label="文件快速预览"
+                onKeyDown={(event) => {
+                  if (event.key !== "Tab" || !modalPreviewOpen) return;
+                  const focusable = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLElement>(
+                      'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'
+                    )
+                  );
+                  if (!focusable.length) return;
+                  const first = focusable[0];
+                  const last = focusable[focusable.length - 1];
+                  if (event.shiftKey && document.activeElement === first) {
+                    event.preventDefault();
+                    last.focus();
+                  } else if (!event.shiftKey && document.activeElement === last) {
+                    event.preventDefault();
+                    first.focus();
+                  }
+                }}
+              >
               {preview ? (
                 viewer
               ) : (
@@ -1294,6 +1369,7 @@ export function MyFilesView(props: MyFilesViewProps) {
                 </div>
               )}
             </aside>
+            </>
           ) : null}
         </div>
       )}

@@ -137,7 +137,7 @@
 .app-shell.has-chat-dock.developer-home-shell { background: var(--home-bg); }
 .app-shell.has-chat-dock.developer-home-shell .home-content { margin-right: 0; width: auto; min-height: 100dvh; padding: 24px 32px 48px; background: var(--home-bg); }
 @media (max-width: 1360px) { .app-shell.has-chat-dock.developer-home-shell .home-content { padding-inline: 24px; } }
-@media (max-width: 820px) { .app-shell.has-chat-dock.developer-home-shell .home-content { min-height: calc(100dvh - 62px); padding: 24px 16px 32px; } }
+@media (max-width: 820px) { .app-shell.has-chat-dock.developer-home-shell .home-content { min-height: calc(100dvh - var(--mobile-nav-height, 0px)); padding: max(12px, env(safe-area-inset-top)) 16px 32px; } }
 
 /* Workspace bar, product updates and info tabs follow the home palette. */
 .home-creation-greeting { color: var(--home-text-3); }

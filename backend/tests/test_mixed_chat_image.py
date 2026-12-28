@@ -99,12 +99,12 @@ def mixed_agent(tmp_path, monkeypatch, request):
     image_model.stream.assert_not_called()
 
 
-async def _stream(agent, prompt=TEXT_FIRST, **kwargs):
+async def _stream(agent, prompt=TEXT_FIRST, *, expected_terminal="completed", **kwargs):
     events = [event async for event in agent.runtime.run_stream(
         prompt, conversation_id=agent.conversation_id, run_id=RUN_ID,
         model_selection=kwargs.pop("model_selection", agent.selection), **kwargs,
     )]
-    assert events[-1].type == "completed", events[-1].result
+    assert events[-1].type == expected_terminal, events[-1].result
     return events[-1].result, events
 
 
@@ -287,8 +287,10 @@ def test_forged_fresh_mixed_selection_keeps_text_but_cannot_submit_an_image(mixe
 def test_mixed_run_does_not_generate_an_image_when_text_fails(mixed_agent):
     agent = mixed_agent
     agent.text_model.generate.side_effect = ModelProviderError("text_rejected", "文字模型不可用")
-    result, _ = asyncio.run(_stream(agent, IMAGE_FIRST))
+    result, _ = asyncio.run(_stream(agent, IMAGE_FIRST, expected_terminal="error"))
 
+    agent.text_model.generate.assert_awaited_once()
+    assert result.content == "文字模型不可用"
     assert result.status == "failed"
     assert result.error and result.error.code == "text_rejected"
     assert _image_ledger() == ([], [])

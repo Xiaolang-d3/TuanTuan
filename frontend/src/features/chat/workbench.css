@@ -2,8 +2,7 @@
 .assistant-page .chat-workspace:has(> .desk[data-overlay="true"]:not([hidden])) > .chat-main { display: none; }
 .chat-workspace .chat-session-header .chat-session-tool.desk-toggle[aria-expanded="true"] { color: var(--reading-accent); background: var(--reading-soft); }
 @container conversation (max-width: 520px) {
-  .assistant-page .chat-workspace .chat-main .chat-session-header .chat-session-tool > span,
-  .chat-workspace .composer-tools-bar .extension-skill-picker .composer-tool > span { display: none; }
+  .assistant-page .chat-workspace .chat-main .chat-session-header .chat-session-tool > span { display: none; }
   .assistant-page .chat-workspace .chat-main .chat-session-header .chat-session-tool { min-width: 30px; padding-inline: 6px; }
 }
 

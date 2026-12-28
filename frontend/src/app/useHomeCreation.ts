@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createHomeDraftStore, type CreationForm } from "./homeDraftStore";
 import type { createApiClient } from "../api/client";
-import type { ChatComposerDraft } from "../features/chat/types";
+import { readWebSearchOptions } from "../features/chat/webSearchOptions";
+import type { ChatComposerDraft, WebSearchOptions } from "../features/chat/types";
 import { MAX_CREATION_DRAFT_LENGTH } from "../features/home/CreationEntry";
 import type { HomeReadableItem } from "../features/home/types";
 import { createHomeAnalysisConversation, homeAnalysisDraft } from "../features/home/analysis-draft";
@@ -25,6 +26,7 @@ type ConversationHandoff = {
   files?: File[];
   autoSend?: boolean;
   webSearch?: boolean;
+  webSearchOptions?: WebSearchOptions;
   fromHome?: boolean;
   modelProfileId?: string | null;
   onOpened?: () => void;
@@ -38,7 +40,8 @@ function restoreCreationForm(scope: string): CreationForm {
     const legacy = saved?.drafts?.[saved?.mode === "chat" ? "chat" : "images"] || saved?.drafts?.chat || saved?.drafts?.images;
     const draft = typeof saved?.draft === "string" ? saved.draft : legacy;
     if (typeof draft === "string") form.draft = draft.slice(0, MAX_CREATION_DRAFT_LENGTH);
-    form.webSearch = saved?.webSearch === true;
+    if (saved?.webSearchOptions !== undefined) form.webSearchOptions = readWebSearchOptions(saved.webSearchOptions);
+    form.webSearch = saved?.webSearch === true && form.webSearchOptions?.enabled !== false;
     if (typeof saved?.modelProfileId === "string" && saved.modelProfileId.length <= 120) form.modelProfileId = saved.modelProfileId || null;
     if (typeof saved?.skillId === "string" && saved.skillId.length <= 120) form.skillId = saved.skillId || null;
   } catch { /* Invalid saved drafts are ignored. */ }
@@ -55,7 +58,7 @@ type Options = Pick<ReturnType<typeof useWorkspaceConversations>,
     databaseReady: boolean;
     chatBusy: boolean;
     webSearchAvailable: boolean;
-    selectNewConversationWebSearch: (conversationId: number, enabled: boolean) => void;
+    selectNewConversationWebSearch: (conversationId: number, enabled: boolean, options?: WebSearchOptions) => void;
     clearChatMessages: () => void;
     selectNewConversationSkill: (conversationId: number, skillId: string) => void;
     setErrorMessage: (message: string) => void;
@@ -75,7 +78,7 @@ export function useHomeCreation({
 }: Options) {
   const draftStore = useMemo(() => createHomeDraftStore(restoreCreationForm(creationScope), form => writeStorageItem(
     `tuantuan-home-draft:${form.scope}`, JSON.stringify({
-      draft: form.draft, webSearch: form.webSearch, modelProfileId: form.modelProfileId, skillId: form.skillId,
+      draft: form.draft, webSearch: form.webSearch, webSearchOptions: form.webSearchOptions, modelProfileId: form.modelProfileId, skillId: form.skillId,
     }), "sessionStorage"
   )), [creationScope]);
   useLayoutEffect(() => draftStore.attach(), [draftStore]);
@@ -86,7 +89,7 @@ export function useHomeCreation({
   useEffect(() => {
     writeStorageItem(`tuantuan-home-conversations:${creationScope}`, JSON.stringify(homeConversationIds), "sessionStorage");
   }, [creationScope, homeConversationIds]);
-  const [homeComposerDraft, setHomeComposerDraft] = useState<(ChatComposerDraft & { scope: string; autoSend?: boolean; webSearch?: boolean }) | null>(null);
+  const [homeComposerDraft, setHomeComposerDraft] = useState<(ChatComposerDraft & { scope: string; autoSend?: boolean; webSearch?: boolean; webSearchOptions?: WebSearchOptions }) | null>(null);
   const [homeFiles, setHomeFiles] = useState<{ scope: string; files: File[] } | null>(null);
   const [conversationFiles, setConversationFiles] = useState<{ scope: string; drafts: Map<number, File[]> } | null>(null);
   const activeHomeFiles = homeFiles?.scope === creationScope ? homeFiles.files : EMPTY_HOME_FILES;
@@ -119,7 +122,7 @@ export function useHomeCreation({
     setConversationBusy(false);
   }, [fetchJson, userEmail, setConversationBusy]);
 
-  async function openHomeConversation(create: (signal: AbortSignal) => Promise<Conversation>, content: string, notice: string, { skillId, ownerSignal, files, autoSend, webSearch, fromHome, onOpened }: ConversationHandoff = {}) {
+  async function openHomeConversation(create: (signal: AbortSignal) => Promise<Conversation>, content: string, notice: string, { skillId, ownerSignal, files, autoSend, webSearch, webSearchOptions, fromHome, onOpened }: ConversationHandoff = {}) {
     if (ownerSignal?.aborted) return;
     if (openingConversationRef.current || conversationBusy || chatBusy) {
       throw new Error("请等待当前对话操作完成后再打开新的工作区");
@@ -151,14 +154,15 @@ export function useHomeCreation({
         content,
         // 工作台直接发送：会话打开后由 App 在消息加载完成时发出，而不是填入输入框。
         autoSend: Boolean(autoSend && !files?.length),
-        webSearch,
+        webSearch, webSearchOptions,
       } : null);
       if (files?.length) {
         setConversationDraftFiles(created.id, files);
         setHomeFiles(previous => previous?.scope === creationScope && previous.files === files ? null : previous);
       }
       if (skillId) selectNewConversationSkill(created.id, skillId);
-      if (webSearch !== undefined) selectNewConversationWebSearch(created.id, webSearch);
+      if (webSearchOptions) selectNewConversationWebSearch(created.id, webSearchOptions.enabled, webSearchOptions);
+      if (!webSearchOptions && webSearch !== undefined) selectNewConversationWebSearch(created.id, webSearch);
       if (fromHome) setHomeConversations(previous => ({ scope: creationScope,
         ids: [...(previous.scope === creationScope ? previous.ids : homeConversationIds).filter(id => id !== created.id), created.id].slice(-100),
       }));
@@ -175,9 +179,10 @@ export function useHomeCreation({
     await openHomeConversation(signal => createHomeAnalysisConversation(fetchJson, item, signal), homeAnalysisDraft(item), "资讯分析草稿已准备，编辑后发送");
   }
 
-  function openNewChatDraft(content: string, notice: string, skillId?: string, files?: File[], handoff?: Pick<ConversationHandoff, "autoSend" | "webSearch" | "fromHome" | "modelProfileId" | "onOpened">) {
+  function openNewChatDraft(content: string, notice: string, skillId?: string, files?: File[], handoff?: Pick<ConversationHandoff, "autoSend" | "webSearch" | "webSearchOptions" | "fromHome" | "modelProfileId" | "onOpened">) {
     return openHomeConversation(signal => fetchJson<Conversation>("/conversations", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: "新对话",
+        ...(skillId === "imagegen" ? { kernel: "tuantuan" } : {}),
         ...(handoff?.modelProfileId !== undefined ? { model_profile_id: handoff.modelProfileId } : {}),
       }), signal,
     }), content, notice, { skillId, files, ...handoff });
@@ -187,19 +192,22 @@ export function useHomeCreation({
    * 工作台发送：对话与生图共用同一入口，统一进入新对话，由团团判断是否生成图片。
    * @param content 输入框内容。
    */
-  function openCreationWorkspace(content: string) {
+  function openCreationWorkspace(content: string, skillOverride?: string | null) {
     if (!databaseReady) return;
     draftStore.flush();
     // 有附件时仍需在对话中上传后再发送；纯文字直接发送，避免二次确认。
     const sendNow = Boolean(content.trim()) && !activeHomeFiles.length;
     if (sendNow) void import("@ag-ui/client").catch(() => {});
     const notice = sendNow ? "" : activeHomeFiles.length ? "对话草稿已准备，编辑后发送" : "已新建对话";
-    const chosenSkillId = draftStore.getSnapshot().skillId;
+    const snapshot = draftStore.getSnapshot();
+    const chosenSkillId = skillOverride === undefined ? snapshot.skillId : skillOverride;
+    const webSearch = webSearchAvailable && snapshot.webSearch;
     void openNewChatDraft(content, notice, chosenSkillId ?? undefined, activeHomeFiles, {
       autoSend: sendNow,
       fromHome: true,
-      modelProfileId: draftStore.getSnapshot().modelProfileId ?? undefined,
-      webSearch: webSearchAvailable && draftStore.getSnapshot().webSearch,
+      modelProfileId: chosenSkillId === "imagegen" ? undefined : snapshot.modelProfileId ?? undefined,
+      webSearch,
+      webSearchOptions: snapshot.webSearchOptions && { ...snapshot.webSearchOptions, enabled: webSearch },
       onOpened: () => {
         if (sendNow) clearCreationDraft(content);
         if (chosenSkillId) updateCreationForm(form => form.skillId === chosenSkillId ? { ...form, skillId: null } : form);

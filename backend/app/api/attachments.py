@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response, JSONResponse
@@ -74,14 +74,28 @@ async def attachments_upload(
     conversation_id: int = Form(...),
     kind: Literal["image", "document"] = Form(...),
     file: UploadFile = File(...),
+    auto_parse: Annotated[bool, Form()] = False,
+    parse_mode: Annotated[str, Form()] = "fast",
 ) -> dict[str, Any]:
     try:
-        attachment = await asyncio.to_thread(create_attachment,
-            conversation_id,
-            kind,
-            (file.filename or "attachment").strip(),
-            await file.read(MAX_BYTES[kind] + 1),
-        )
+        filename = (file.filename or "attachment").strip()
+        raw_bytes = await file.read(MAX_BYTES[kind] + 1)
+
+        def _create_and_maybe_parse() -> dict[str, Any]:
+            attachment = create_attachment(conversation_id, kind, filename, raw_bytes)
+            if not auto_parse:
+                return attachment
+            try:
+                parse_attachment(attachment["id"], mode=parse_mode)
+                return get_attachment_metadata(attachment["id"])
+            except Exception:
+                try:
+                    delete_attachment(attachment["id"])
+                except Exception:
+                    pass
+                raise
+
+        attachment = await asyncio.to_thread(_create_and_maybe_parse)
     except ValueError as exc:
         status_code = 404 if str(exc) == "对话不存在" else 422
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc

@@ -50,4 +50,14 @@ describe("useModelCatalog", () => {
     expect(result.current.catalog.default_profile_id).toBe("current-profile");
     expect(result.current.error).toContain("此连接已更新");
   });
+  it("normalizes missing model_base_url on readonly platform connections to empty string", async () => {
+    const withPlatform = {
+      ...catalog,
+      connections: [{ id: "platform:shared", name: "平台服务", model_protocol: "openai", enabled: true, revision: 1, scope: "platform" }],
+    } as unknown as ModelCatalog;
+    const client = vi.fn().mockResolvedValueOnce(withPlatform);
+    const { result } = renderHook(() => useModelCatalog({ fetchJson: client as unknown as ReturnType<typeof createApiClient>, scope: "session", enabled: true }));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.catalog.connections[0].model_base_url).toBe("");
+  });
 });

@@ -1,4 +1,5 @@
 import { Autocomplete } from "@base-ui/react/autocomplete";
+import { X } from "lucide-react";
 import { useEffect, useState, type RefObject } from "react";
 
 const commonEmailDomains = [
@@ -69,6 +70,22 @@ export function AuthEmailInput({ value, registering, disabled, error, inputRef, 
           }}
         />
         <label className="auth-floating-label" htmlFor="auth-email">邮箱</label>
+        {value && !disabled ? (
+          <button
+            type="button"
+            className="auth-clear-input"
+            tabIndex={-1}
+            aria-label="清除邮箱"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              onChange("");
+              setOpen(false);
+              inputRef.current?.focus();
+            }}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        ) : null}
         <Autocomplete.Portal>
           <Autocomplete.Positioner className="auth-email-positioner" sideOffset={5} align="start" collisionPadding={8}>
             <Autocomplete.Popup className="auth-email-suggestions">

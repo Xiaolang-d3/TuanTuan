@@ -1,6 +1,6 @@
 import { ThreadPrimitive } from "@assistant-ui/react";
 import { ArrowDown } from "lucide-react";
-import { useCallback, type ComponentProps, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { DeferHistory } from "../../features/chat/ChatMarkdown";
 import { ChatTurn, EditMessageComposer, RunProcess } from "../../features/chat/MessagePresentation";
 import type { ChatWorkspaceProps } from "../../features/chat/types";
@@ -11,7 +11,7 @@ import { ChatOutlineNav } from "./ChatOutlineNav";
 import { ChatThreadSearchBar } from "./ChatThreadSearchBar";
 
 type ChatThreadProps = Pick<ChatWorkspaceProps,
-  "chatBusy" | "chatEndRef" | "density" | "hiddenMessageCount" | "imageProposals" | "messages" | "onLoadMore" | "taskCancelBusy"
+  "chatBusy" | "chatEndRef" | "density" | "hiddenMessageCount" | "imageProposals" | "messages" | "onLoadAllHistory" | "onLoadMore" | "taskCancelBusy"
 > & {
   onFollowUp: ((text: string) => void) | null;
   conversationId: ChatWorkspaceProps["currentConversationId"];
@@ -20,11 +20,40 @@ type ChatThreadProps = Pick<ChatWorkspaceProps,
   searchOpen: boolean;
   commandsOpen?: boolean;
   onCloseSearch: () => void;
+  revealMessageId?: number | null;
+  onRevealedMessage?: () => void;
   children: ReactNode;
 };
 
 /** 展示会话消息、运行过程和滚动控件，并在消息后的同一滚动区域嵌入扩展内容。 */
 export function ChatThread({ scrolling, modelFeedback, children, ...props }: ChatThreadProps) {
+  const revealedIdRef = useRef<number | null>(null);
+  const scrollingRef = useRef(scrolling);
+  scrollingRef.current = scrolling;
+  const onRevealedRef = useRef(props.onRevealedMessage);
+  onRevealedRef.current = props.onRevealedMessage;
+  const hasRevealTarget = Boolean(props.revealMessageId && props.messages.some((message) => message.id === props.revealMessageId));
+  useEffect(() => {
+    const targetId = props.revealMessageId;
+    if (!targetId) {
+      revealedIdRef.current = null;
+      return;
+    }
+    if (!hasRevealTarget || revealedIdRef.current === targetId) return;
+    const frame = window.requestAnimationFrame(() => {
+      revealedIdRef.current = targetId;
+      scrollingRef.current.reveal(targetId, (row) => {
+        row.scrollIntoView?.({ block: "center" });
+        scrollingRef.current.onScroll();
+        row.classList.remove("is-search-target");
+        void row.offsetWidth;
+        row.classList.add("is-search-target");
+        window.setTimeout(() => row.classList.remove("is-search-target"), 2400);
+      });
+      onRevealedRef.current?.();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [props.revealMessageId, hasRevealTarget]);
   // 运行时切换会话时可能仍在展示上一批消息，只允许当前会话末条回答写入草稿。
   const last = props.messages.at(-1);
   const suggestionId = !props.chatBusy && last?.role === "assistant" && last.id > 0 &&
@@ -88,6 +117,8 @@ export function ChatThread({ scrolling, modelFeedback, children, ...props }: Cha
           contentRef={scrolling.contentRef}
           messageCount={props.messages.length}
           messages={virtual ? props.messages : undefined}
+          hiddenCount={props.hiddenMessageCount}
+          onLoadAll={props.onLoadAllHistory}
           reveal={scrolling.reveal}
           onClose={props.onCloseSearch}
         />

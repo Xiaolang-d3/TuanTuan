@@ -415,8 +415,27 @@
 .model-settings-dialog .model-settings-actions > p { flex-basis: 100%; }
 .model-settings-dialog .model-settings-actions > button:first-of-type { margin-left: auto; }
 @media (max-width: 520px) {
-  .model-dialog-heading { padding: 16px; }
-  .model-dialog-body { padding: 16px; }
+  .model-dialog-heading { padding: 10px 12px 10px 16px; }
+  .model-dialog-body { padding: 16px; scroll-padding-bottom: 108px; }
+  .model-settings-dialog :is(.model-dialog-body, .model-settings-card, label, .model-name-setting, .model-key-field) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .model-settings-dialog .model-settings-card :is(input, select) {
+    min-width: 0;
+    min-height: var(--touch-target, 44px);
+    font-size: 16px;
+  }
+  .model-dialog-heading button,
+  .model-settings-dialog .model-key-input button { width: var(--touch-target, 44px); height: var(--touch-target, 44px); }
+  .model-settings-dialog .model-key-input button { inset: 0 0 auto auto; }
+  .model-current-summary > button,
+  .model-settings-dialog :is(button, summary) { min-height: var(--touch-target, 44px); }
   .model-settings-dialog .model-settings-actions { bottom: -16px; }
-  .model-settings-dialog .model-settings-actions > button { flex: 1; min-height: 40px; }
+  .model-settings-dialog .model-settings-actions > button { flex: 1; white-space: normal; }
+}
+
+/* 短屏下让操作区随表单滚动，给聚焦的输入框留出空间。 */
+@media (max-width: 820px) and (max-height: 540px) {
+  .model-settings-dialog .model-settings-actions { position: static; }
+  .model-dialog-body { scroll-padding-bottom: 0; }
 }

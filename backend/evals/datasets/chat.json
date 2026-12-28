@@ -305,7 +305,7 @@
     },
     {
       "case_id": "chat-image-skill-diagram",
-      "name": "显式技能允许绘制流程图",
+      "name": "显式技能绘制流程图并按要求检查画面",
       "category": "image",
       "tags": [
         "smoke"
@@ -313,7 +313,7 @@
       "priority": "P0",
       "entry": "chat",
       "turns": [
-        "绘制流程图"
+        "绘制流程图，并检查画面"
       ],
       "skill_binding": "imagegen",
       "web_enabled": false,

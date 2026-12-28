@@ -119,6 +119,26 @@ def test_knowledge_facts_edge_cases_merge_and_retract_preservation(challenger_cl
         json={"category": "knowledge", "statement": "已撤回条目", "canonical_key": "k_retract_probe", "status": "confirmed"},
     ).json()
     assert reproposed["status"] == "retracted"
+    restored = client.post(
+        "/library/facts",
+        json={"category": "knowledge", "statement": "已撤回条目", "canonical_key": "k_retract_probe", "status": "confirmed", "restore_existing": True},
+    ).json()
+    assert restored["status"] == "confirmed"
+
+    disputed = client.post(
+        "/library/facts",
+        json={"category": "knowledge", "statement": "已存疑条目", "canonical_key": "k_dispute_probe", "status": "confirmed"},
+    ).json()
+    client.post(f"/library/facts/{disputed['id']}/review", json={"action": "reject"}).raise_for_status()
+    assert client.post(
+        "/library/facts",
+        json={"category": "knowledge", "statement": "已存疑条目", "canonical_key": "k_dispute_probe", "status": "confirmed"},
+    ).json()["status"] == "disputed"
+    restored_disputed = client.post(
+        "/library/facts",
+        json={"category": "knowledge", "statement": "已存疑条目", "canonical_key": "k_dispute_probe", "status": "confirmed", "restore_existing": True},
+    ).json()
+    assert restored_disputed["status"] == "confirmed"
 
 
 def test_webp_image_mime_and_media_admission_and_search(challenger_client):

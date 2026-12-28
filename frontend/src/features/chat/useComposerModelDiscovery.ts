@@ -19,7 +19,7 @@ function catalogEntries(values: ModelCatalogEntry[] | undefined, models: string[
     owned_by: typeof value.owned_by === "string" ? value.owned_by : undefined,
     input_types: Array.isArray(value.input_types) ? value.input_types.filter(kind => ["text", "image", "audio", "video"].includes(kind)) : undefined,
     output_types: Array.isArray(value.output_types) ? value.output_types.filter(kind => ["chat", "image", "video"].includes(kind)) : [],
-    output_types_source: ["provider", "configured", "inferred", "unknown"].includes(value.output_types_source) ? value.output_types_source : "unknown",
+    output_types_source: ["provider", "database", "configured", "inferred", "unknown"].includes(value.output_types_source) ? value.output_types_source : "unknown",
     context_window: typeof value.context_window === "number" ? value.context_window : undefined,
     max_output_tokens: typeof value.max_output_tokens === "number" ? value.max_output_tokens : undefined
   }));

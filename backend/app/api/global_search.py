@@ -14,6 +14,7 @@ from ..branding import DATABASE_NAME
 from ..chat.studio_generate import current_task_id
 from ..privacy import scan_and_redact
 from ..redaction import redact_secrets
+from ..video_studio.service import register_video_status
 from ..workspace import snapshot_workspace
 
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -35,7 +36,7 @@ class _SearchRoute(APIRoute):
 
 router = APIRouter(tags=["global search"], route_class=_SearchRoute)
 SearchKind = Literal[
-    "chat", "image", "presentation", "project", "image_work", "final_work", "knowledge"
+    "chat", "image", "video", "presentation", "project", "image_work", "final_work", "knowledge"
 ]
 
 
@@ -111,26 +112,53 @@ _SOURCES = {
                     WHEN t.status = 'running' AND t.id IS NOT :current_image THEN 'uncertain'
                     ELSE t.status END
         FROM image_studio_tasks t
-        WHERE (t.status <> 'done' OR EXISTS (SELECT 1 FROM chat_image_assets a WHERE a.operation_id = t.id))
+        WHERE (t.status <> 'done' OR EXISTS (
+            SELECT 1 FROM chat_image_assets a
+            LEFT JOIN image_studio_works iw ON iw.asset_id = a.id
+            LEFT JOIN work_item_states ws_a ON ws_a.work_key = 'image_asset:' || a.id
+            LEFT JOIN work_item_states ws_w ON ws_w.work_key = 'image_work:' || iw.id
+            WHERE a.operation_id = t.id
+              AND (ws_a.work_key IS NULL OR (ws_a.trashed_at IS NULL AND ws_a.purged_at IS NULL))
+              AND (ws_w.work_key IS NULL OR (ws_w.trashed_at IS NULL AND ws_w.purged_at IS NULL))
+        ))
           AND keyword_match(t.prompt, :needle)
     """,
+    "video": f"""
+        SELECT 'video', t.id, COALESCE(NULLIF(ws.custom_title, ''), '视频创作'), strftime('{_UTC}', t.updated_at),
+               NULL, video_status(t.id, t.status, t.upstream_job_id <> '')
+        FROM video_studio_tasks t
+        LEFT JOIN work_item_states ws ON ws.work_key = 'video_task:' || t.id
+        WHERE ws.trashed_at IS NULL AND ws.purged_at IS NULL
+          AND (keyword_match(t.prompt, :needle) OR keyword_match(ws.custom_title, :needle))
+    """,
     "presentation": f"""
-        SELECT 'presentation', j.id, '演示文稿', strftime('{_UTC}', j.updated_at), {_PPT_CONVERSATION}, j.status
+        SELECT 'presentation', j.id, COALESCE(NULLIF(ws.custom_title, ''), '演示文稿'), strftime('{_UTC}', j.updated_at), {_PPT_CONVERSATION}, j.status
         FROM background_jobs j
-        WHERE j.kind IN ('ppt.generate', 'ppt.quick_generate') AND keyword_match({_PPT_TOPIC}, :needle)
+        LEFT JOIN work_item_states ws ON ws.work_key = 'presentation:' || j.id
+        WHERE j.kind IN ('ppt.generate', 'ppt.quick_generate')
+          AND (ws.work_key IS NULL OR (ws.trashed_at IS NULL AND ws.purged_at IS NULL))
+          AND (keyword_match({_PPT_TOPIC}, :needle) OR keyword_match(ws.custom_title, :needle))
     """,
     "project": f"""
         SELECT 'project', p.id, p.name, strftime('{_UTC}', p.updated_at), NULL, p.status
         FROM projects p WHERE keyword_match(p.name, :needle) OR keyword_match(p.description, :needle)
     """,
     "image_work": f"""
-        SELECT 'image_work', w.id, s.title, strftime('{_UTC}', w.created_at), NULL, NULL
-        FROM image_studio_works w JOIN library_sources s ON s.id = w.source_id
-        WHERE {_UNTRASHED} AND (keyword_match(s.title, :needle) OR keyword_match(s.original_filename, :needle))
+        SELECT 'image_work', w.id, COALESCE(NULLIF(ws.custom_title, ''), s.title), strftime('{_UTC}', w.created_at), NULL, NULL
+        FROM image_studio_works w
+        JOIN library_sources s ON s.id = w.source_id
+        LEFT JOIN work_item_states ws ON ws.work_key = 'image_work:' || w.id
+        WHERE {_UNTRASHED}
+          AND (ws.work_key IS NULL OR (ws.trashed_at IS NULL AND ws.purged_at IS NULL))
+          AND (keyword_match(COALESCE(NULLIF(ws.custom_title, ''), s.title), :needle) OR keyword_match(s.original_filename, :needle))
     """,
     "final_work": f"""
-        SELECT 'final_work', w.id, w.filename, strftime('{_UTC}', w.created_at), NULL, NULL
-        FROM final_works w WHERE w.kind = 'presentation' AND keyword_match(w.filename, :needle)
+        SELECT 'final_work', w.id, COALESCE(NULLIF(ws.custom_title, ''), w.filename), strftime('{_UTC}', w.created_at), NULL, NULL
+        FROM final_works w
+        LEFT JOIN work_item_states ws ON ws.work_key = 'final_work:' || w.id
+        WHERE w.kind = 'presentation'
+          AND (ws.work_key IS NULL OR (ws.trashed_at IS NULL AND ws.purged_at IS NULL))
+          AND keyword_match(COALESCE(NULLIF(ws.custom_title, ''), w.filename), :needle)
     """,
     "knowledge": f"""
         SELECT 'knowledge', CAST(s.id AS TEXT), s.title, strftime('{_UTC}', s.updated_at), NULL, NULL
@@ -144,7 +172,7 @@ _SOURCES = {
     """,
 }
 _FALLBACK_TITLES = {
-    "chat": "对话", "image": "图片创作", "presentation": "演示文稿",
+    "chat": "对话", "image": "图片创作", "video": "视频创作", "presentation": "演示文稿",
     "project": "项目", "image_work": "图片作品", "final_work": "定稿作品", "knowledge": "资料",
 }
 
@@ -174,6 +202,8 @@ def _search_workspace(root: Path, needle: str, kind: SearchKind | None, limit: i
     database_uri = (root.absolute() / DATABASE_NAME).as_uri() + "?mode=ro"
     with closing(sqlite3.connect(database_uri, uri=True, timeout=10)) as conn:
         conn.row_factory = sqlite3.Row
+        if "video" in sources:
+            register_video_status(conn)
         conn.create_function("keyword_match", 2, _matches, deterministic=True)
         conn.create_function("chat_title", 2, _chat_title, deterministic=True)
         rows = conn.execute(query, args).fetchall()

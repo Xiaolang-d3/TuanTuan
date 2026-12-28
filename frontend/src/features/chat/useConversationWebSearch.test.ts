@@ -8,6 +8,21 @@ const base = "/test-api";
 beforeEach(() => localStorage.clear());
 afterEach(cleanup);
 
+it("restores a legacy grant as smart and persists restrictions per conversation", () => {
+  localStorage.setItem(`tuantuan-conversation-web-search:${JSON.stringify([base, user.id, 1])}`, "true");
+  const { result, rerender, unmount } = renderHook((id: number) => useConversationWebSearch(base, user, id), { initialProps: 1 });
+  expect(result.current.options).toMatchObject({ enabled: true, strategy: "auto" });
+  const options = { ...result.current.options, strategy: "required" as const, time_range: "month" as const, include_domains: ["example.org"] };
+  act(() => result.current.setOptions(options));
+  rerender(2);
+  expect(result.current.enabled).toBe(false);
+  unmount();
+  const restored = renderHook(() => useConversationWebSearch(base, user, 1));
+  expect(restored.result.current.options).toEqual(options);
+  act(() => restored.result.current.setEnabled(false));
+  expect(restored.result.current.options.enabled).toBe(false);
+});
+
 it("isolates conversations, accounts and servers and restores a saved choice after remount", () => {
   const initialProps = { apiBase: base, account: user, id: 1 };
   const { result, rerender, unmount } = renderHook(({ apiBase, account, id }) => useConversationWebSearch(apiBase, account, id), { initialProps });

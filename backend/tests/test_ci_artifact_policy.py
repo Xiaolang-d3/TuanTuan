@@ -13,11 +13,21 @@ def workflow(name):
 def test_pull_requests_do_not_require_artifact_uploads_for_success():
     jobs = workflow("ci")["jobs"]
     frontend = jobs["frontend-unit"]["steps"]
-    assert any(step.get("run") == "npm run test" for step in frontend)
-    assert any(step.get("run") == "npm run build" for step in frontend)
-    build_artifact = next(step for step in frontend if step.get("name") == "Upload frontend dist")
+    build = jobs["frontend-build"]["steps"]
+    for steps, directory, command in [(frontend, "frontend", "npm run test"), (build, "frontend", "npm run build"),
+                                      (frontend, "admin", "npm run test"), (frontend, "admin", "npm run build")]:
+        commands = [s["run"].splitlines()[-1].strip() for s in steps if s.get("working-directory") == directory]
+        assert commands.index("npm ci") < commands.index(command)
+    cache = next(s for s in frontend if s.get("uses", "").startswith("actions/setup-node@"))
+    assert cache["with"]["cache-dependency-path"].splitlines() == ["frontend/package-lock.json", "admin/package-lock.json"]
+    build_artifact = next(step for step in build if step.get("name") == "Upload frontend dist")
     assert build_artifact["if"] == "github.event_name != 'pull_request'"
     assert build_artifact["with"]["name"] == "frontend-dist"
+    assert build_artifact["with"]["path"] == "frontend/dist"
+    admin = next(step for step in frontend if step.get("name") == "Upload admin console dist")
+    assert admin["if"] == build_artifact["if"]
+    assert admin["with"]["name"] == "admin-dist" and admin["with"]["path"] == "admin/dist"
+    assert admin["with"]["if-no-files-found"] == build_artifact["with"]["if-no-files-found"] == "error"
     assert int(build_artifact["with"]["retention-days"]) == 14
 
     backend = jobs["backend-tests"]["steps"]
@@ -29,7 +39,7 @@ def test_pull_requests_do_not_require_artifact_uploads_for_success():
 
 def test_candidate_build_artifact_is_still_used_for_acceptance_and_deployment():
     ci = workflow("ci")["jobs"]
-    frontend = next(step for step in ci["frontend-unit"]["steps"] if step.get("name") == "Upload frontend dist")
+    frontend = next(step for step in ci["frontend-build"]["steps"] if step.get("name") == "Upload frontend dist")
     acceptance = next(step for step in ci["frontend-e2e"]["steps"] if step.get("name") == "Restore frontend dist")
     cd = workflow("cd")["jobs"]["publish"]
     deployment = next(step for step in cd["steps"] if step.get("uses", "").startswith("actions/download-artifact@"))
@@ -38,3 +48,6 @@ def test_candidate_build_artifact_is_still_used_for_acceptance_and_deployment():
     assert frontend["with"]["name"] == acceptance["with"]["name"]
     assert frontend["with"]["name"] == deployment["with"]["name"] == publication["with"]["name"]
     assert deployment["with"]["run-id"] == "${{ github.event.workflow_run.id }}"
+    admin = next(s for s in cd["steps"] if s.get("with", {}).get("name") == "admin-dist")
+    assert admin["with"]["run-id"] == deployment["with"]["run-id"]
+    assert admin["with"]["path"] == "admin/dist"

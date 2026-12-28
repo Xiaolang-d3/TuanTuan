@@ -1,7 +1,10 @@
+import json
+
 import pytest
 
 from app.agent import settings
-from app.agent.context_manager import ContextBudget, compact_optional_messages
+from app.agent.citations import repair_messages
+from app.agent.context_manager import ContextBudget, compact_optional_messages, request_text_breakdown
 from app.agent.model_router import ModelRouter
 from app.domain import AgentMessage, ModelRequest, ToolDefinition
 from app.models import ModelProviderError
@@ -10,6 +13,39 @@ from app.models.openai_compatible import SYSTEM_PROMPT
 
 def optional(role, content, **payload):
     return AgentMessage(role=role, content=content, payload={"optional_history": True, **payload})
+
+
+def test_request_text_breakdown_counts_each_visible_part_once():
+    from app.library.document_context import ATTACHMENT_PREFIX
+
+    attachment = ATTACHMENT_PREFIX + "附件正文"
+    web = {"tool_name": "search_public_web", "sources": [{"excerpt": "网页内容"}]}
+    local = {"tool_name": "search_library", "evidence": [{"excerpt": "文档片段"}]}
+    call = {"id": "call-1", "name": "read", "arguments": {"id": 1}}
+    request = ModelRequest(messages=[
+        AgentMessage(role="user", content="旧问题" + attachment, payload={"pinned_history": True}),
+        AgentMessage(role="assistant", content="旧回答", payload={"pinned_history": True}),
+        AgentMessage(role="user", content="旧来源", payload={**web, "retained_evidence": True}),
+        AgentMessage(role="user", content="新问题" + attachment, payload={"image_urls": ["data:image/png;base64,AA"]}),
+        AgentMessage(role="assistant", content="中间文本", payload={"tool_calls": [call]}),
+        AgentMessage(role="tool", content="不计入的状态", payload=web),
+        AgentMessage(role="tool", content="不计入的状态", payload=local),
+        AgentMessage(role="system", content=""),
+    ], tools=[ToolDefinition(name="read", description="查询", input_schema={"type": "object"})])
+
+    assert request_text_breakdown(request) == {
+        "question": 3, "history": 6, "other": 4,
+        "documents": 2 * len(attachment) + len(json.dumps(local, ensure_ascii=False)),
+        "web": 3 + len(json.dumps(web, ensure_ascii=False)),
+        "tools": len('read查询{"type": "object"}') + len('read{"id": 1}'),
+    }
+
+
+def test_citation_repair_draft_is_not_the_user_question():
+    messages = repair_messages("查询公开资料", "继续", "包含来源的回答草稿", [])
+    assert request_text_breakdown(ModelRequest(messages=messages)) == {
+        "system": len(messages[0].content), "other": len(messages[1].content),
+    }
 
 
 def test_compaction_removes_oldest_whole_turn_only_as_needed():
@@ -98,6 +134,7 @@ def test_router_projects_only_on_dispatch_with_a_known_overflow(monkeypatch):
     assert resolved is provider
     assert projected.messages == [current] and projected.messages[0] is current
     assert projected.tools == tools and projected.parameters == request.parameters
+    assert "history" not in request_text_breakdown(projected)
     assert request.messages == [*historical, current]
     with pytest.raises(ModelProviderError, match="超过"):
         tight_router.select_for_call("execute", request)

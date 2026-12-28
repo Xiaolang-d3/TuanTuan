@@ -94,3 +94,41 @@ test("支持常驻手动添加模型与批量发布", async () => {
   fireEvent.click(screen.getByRole("button", { name: "添加" }));
   await screen.findByText("deepseek-r1");
 });
+
+test("编辑模型支持清空上下文上限与重置思考力度为默认", async () => {
+  const baseCatalog = {
+    connections: [{ id: "c1", name: "OpenAI", model_base_url: "https://api.openai.com/v1", model_protocol: "openai", enabled: true, revision: 1, api_key_configured: true }],
+    profiles: [{
+      id: "p1", connection_id: "c1", model_name: "gpt-5", name: "gpt-5", enabled: true, revision: 2,
+      supported_purposes: ["chat"], output_types: ["chat"], context_limit: 128000, reasoning_effort: "high",
+    }],
+    default_profile_id: null,
+    purpose_defaults: { chat: null, image: null, vision: null },
+    purpose_version: 1,
+  };
+  let patchedBody: Record<string, unknown> | null = null;
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/admin/model/catalog")) return Response.json(baseCatalog);
+    if (url.includes("/admin/model/health")) return Response.json({});
+    if (url.endsWith("/admin/model/profiles/p1") && init?.method === "PATCH") {
+      patchedBody = JSON.parse(String(init.body));
+      return Response.json({
+        ...baseCatalog,
+        profiles: [{ ...baseCatalog.profiles[0], context_limit: null, reasoning_effort: null, revision: 3 }],
+      });
+    }
+    return Response.json({});
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  render(<ModelsPage />);
+  fireEvent.click(await within(await screen.findByRole("table")).findByRole("button", { name: "编辑" }));
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.change(within(dialog).getByLabelText(/上下文长度/), { target: { value: "" } });
+  fireEvent.change(within(dialog).getByLabelText(/推理强度/), { target: { value: "" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+
+  await waitFor(() => expect(patchedBody).not.toBeNull());
+  expect(patchedBody).toMatchObject({ context_limit: null, reasoning_effort: null });
+});

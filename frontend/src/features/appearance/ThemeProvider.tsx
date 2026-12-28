@@ -17,7 +17,8 @@ function readTheme(): ThemePreference {
 function persistTheme(value: ThemePreference) {
   try { localStorage.setItem(THEME_STORAGE_KEY, value); } catch { /* The current window still updates when storage is unavailable. */ }
 }
-const ThemeContext = createContext<{
+/** 为独立预览提供与应用组件一致的主题状态和切换操作。 */
+export const ThemeContext = createContext<{
   preference: ThemePreference;
   resolved: ResolvedTheme;
   setPreference: (preference: ThemePreference) => void;

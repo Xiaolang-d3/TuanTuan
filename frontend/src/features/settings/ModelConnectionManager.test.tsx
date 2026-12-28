@@ -102,12 +102,13 @@ describe("ModelConnectionManager", async () => {
     expect(await screen.findByText(/请重启后端服务后重试/)).toBeInTheDocument();
     expect(screen.getByLabelText(/^连接 API Key/)).toHaveAttribute("type", "password");
   });
-  it("labels inferred output types and prevents selecting unimplemented video", async () => {
+  it("labels inferred output types and prevents selecting video as chat default", async () => {
     const fetchJson = vi.fn().mockResolvedValue({ models: ["gpt-image-2", "sora-2"] });
     render(<ModelConnectionManager {...props({ fetchJson, onEnsureProfile: vi.fn().mockResolvedValue("new") })} />);
     fireEvent.click(screen.getByRole("button", { name: /主连接/ }));
     await screen.findByRole("button", { name: "sora-2 设置" });
-    expect(screen.getByText(/分类参考：视频生成（暂未接入）/)).toBeInTheDocument();
+    expect(screen.getByText(/分类参考：视频生成/)).toBeInTheDocument();
+    expect(screen.queryByText(/暂未接入/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "sora-2 用于新对话" })).toBeDisabled();
     expect(screen.getByText(/分类参考：图片生成/)).toBeInTheDocument();
   });
