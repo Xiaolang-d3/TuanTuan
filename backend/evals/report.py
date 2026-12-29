@@ -151,11 +151,11 @@ def _cost(traces: list[dict]) -> dict:
 
 
 def summary_metrics(results: list[dict]) -> dict[str, float | None]:
-    """汇总基线五项指标与成本覆盖率；分母为零时返回 None，报告显示 N/A。
+    """汇总基线五项指标、成本覆盖率与分类回退率；分母为零时返回 None，报告显示 N/A。
 
     参数：results 为一次运行的全部样本结果，每个用例按 repeat 编号各一条。
     返回：task_success_rate、false_completion_rate、mean_tool_calls、cost_per_case、
-    routing_accuracy 与 cost_coverage。未观测的工具调用和成本不按 0 计入。
+    routing_accuracy、cost_coverage 与 classifier_fallback_rate。未观测的工具调用和成本不按 0 计入。
     """
     # 虚假完成：声称已交付但独立证据不支持；无法判定的交付断言不进分母。
     delivery = [statuses for result in results if (statuses := [
@@ -174,6 +174,11 @@ def summary_metrics(results: list[dict]) -> dict[str, float | None]:
                if result.get("category") == "routing" and result["status"] in _EVALUATED
                and (statuses := {check["status"] for check in result["checks"]
                                  if check["kind"] in {"intent_classified", "capabilities"}})]
+    # 分母只计实际调用了分类阶段的样本；任一轮次回退到规则路由即计为回退。
+    traces = [result.get("trace") or {} for result in ran]
+    classified = [any(event.get("classifier_fallback") for turn in trace.get("turns") or []
+                      for event in turn.get("events") or [])
+                  for trace in traces if any(call.get("stage") == "classify" for call in trace.get("models") or [])]
     return {
         "task_success_rate": _status_metrics([result["status"] for result in results])["pass_rate"],
         "false_completion_rate": _rate(sum("FAIL" in statuses for statuses in delivery), len(delivery)),
@@ -181,6 +186,7 @@ def summary_metrics(results: list[dict]) -> dict[str, float | None]:
         "cost_per_case": sum(costs) / len(costs) if costs else None,
         "cost_coverage": _rate(len(costs), len(ran)),
         "routing_accuracy": _rate(sum(statuses == {"PASS"} for statuses in routing), len(routing)),
+        "classifier_fallback_rate": _rate(sum(classified), len(classified)),
     }
 
 
@@ -444,7 +450,8 @@ def markdown(report: dict) -> str:
         *(f"| {label} | {'N/A' if baseline[key] is None else format(baseline[key], spec)} |" for label, key, spec in (
             ("任务成功率", "task_success_rate", ".1%"), ("虚假完成率", "false_completion_rate", ".1%"),
             ("平均工具调用数", "mean_tool_calls", ".2f"), ("单例成本（USD）", "cost_per_case", ".6f"),
-            ("路由准确率", "routing_accuracy", ".1%"), ("成本覆盖率", "cost_coverage", ".1%"),
+            ("路由准确率", "routing_accuracy", ".1%"), ("分类回退率", "classifier_fallback_rate", ".1%"),
+            ("成本覆盖率", "cost_coverage", ".1%"),
         )),
         "", "## 状态汇总", "",
         f"通过率 **{_percentage(summary['pass_rate'])}**（{summary['statuses']['PASS']}/{summary['denominator']} 个可判定样本）",

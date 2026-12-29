@@ -739,6 +739,8 @@ class AgentRuntime:
         memory_task: asyncio.Task[list[AgentMessage]] | None = None
         memory_filter = {"excluded_memories": excluded_memories} if excluded_memories else {}
         memory_messages: list[AgentMessage] = []
+        # 分类失败时沿用规则路由，记录原因以区分“判为普通对话”与“分类器不可用”。
+        classifier_fallback = ""
 
         async def load_memory() -> list[AgentMessage]:
             with measure_stage("memory_ms", parallel=needs_classify):
@@ -771,6 +773,8 @@ class AgentRuntime:
                         force=task_context is not None,
                     )
                     understanding = parse_task_understanding(classified)
+                    if understanding is None:
+                        classifier_fallback = "invalid_output"
                     if understanding is not None:
                         if understanding.image_request not in (None, "none"):
                             from ..chat.image_assets import image_text_signals
@@ -793,8 +797,10 @@ class AgentRuntime:
                             needs_public_web |= understanding.kind == "web_search"
                 except ModelProviderError:
                     raise
-                except Exception:
-                    pass
+                except Exception as exc:
+                    classifier_fallback = type(exc).__name__
+                    logger.warning("Task classification failed, using rule route (run_id=%s, err=%s)",
+                                   run_id, classifier_fallback)
             if force_web:
                 # 分类器可以选择关键词，但不能撤销本轮检索要求或替换原任务的本地工具。
                 route = replace(route, kind="web_search" if route.kind == "conversation" else route.kind,
@@ -826,7 +832,8 @@ class AgentRuntime:
                     tool_name="agent_thinking",
                     status="done",
                     message=("已根据最新答复重新分析目标与信息来源。" if task_context is not None else "") + route_summary(route),
-                    data={"route": route.kind, "allowed_tools": list(route.allowed_tools), "replanned_after_reply": task_context is not None},
+                    data={"route": route.kind, "allowed_tools": list(route.allowed_tools), "replanned_after_reply": task_context is not None,
+                          **({"classifier_fallback": classifier_fallback} if classifier_fallback else {})},
                 )
             ]
             unresolved_error: ToolError | None = None

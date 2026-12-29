@@ -249,7 +249,8 @@ def make_runtime(case: EvalCase, provider: ReplayProvider, *, tools: ToolRegistr
 
 
 _EVENT_FIELDS = ("stage", "route", "allowed_tools", "mode", "review_issue", "decision", "support", "retry_number",
-                 "idempotent_replay", "contract_version", "error_code", "code", "replanned_after_reply")
+                 "idempotent_replay", "contract_version", "error_code", "code", "replanned_after_reply",
+                 "classifier_fallback")
 
 
 def event_record(event) -> dict:
