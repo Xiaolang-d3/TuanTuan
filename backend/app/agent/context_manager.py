@@ -6,7 +6,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from ..domain import AgentMessage, ModelRequest
-from .egress_policy import SEARCH_TOOL_NAME
+from ..tooling import WEB_EVIDENCE_TOOLS
 from .research_context import reduce_old_web_excerpts
 from .web_react import LOCAL_READ_TOOLS
 
@@ -27,7 +27,7 @@ def request_text_breakdown(request: ModelRequest) -> dict[str, int]:
             # 工具回执发送 JSON，保留的历史证据则已嵌入正文，两者不能重复计入。
             text = json.dumps(payload, ensure_ascii=False) if message.role == "tool" else message.content
             tool_name = payload.get("tool_name")
-            if tool_name == SEARCH_TOOL_NAME:
+            if tool_name in WEB_EVIDENCE_TOOLS:
                 counts["web"] += len(text)
                 continue
             if tool_name in LOCAL_READ_TOOLS or (payload.get("retained_evidence") and payload.get("evidence")):

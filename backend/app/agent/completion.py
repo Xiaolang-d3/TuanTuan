@@ -6,7 +6,7 @@ from typing import Literal
 
 from ..domain import AgentMessage, AgentPlan, ToolEvent
 from ..domain.agent import CompletionCriterion, TaskContract, VerificationResult
-from ..tooling import TOOL_SPECS, ToolSpec
+from ..tooling import TOOL_SPECS, WEB_EVIDENCE_TOOLS, ToolSpec
 from .capability_resolver import TaskRoute, capability_group
 from .egress_policy import normalize_query
 from .orchestration import required_tools_for_route
@@ -200,9 +200,10 @@ def verify_contract(
                 references = tuple(done[name] for name in names if done[name])
         elif criterion.kind == "offline":
             method = "egress_policy"
-            searched = any(event.tool_name == "search_public_web" and event.round > contract.offline_after_round
+            # 任一外部读取（搜索或读取网页）发生在离线约束之后，都违反离线验收。
+            searched = any(event.tool_name in WEB_EVIDENCE_TOOLS and event.round > contract.offline_after_round
                            and event.status in {"done", "failed"} for event in events)
-            status = "unsatisfied" if searched or (not contract.offline_after_round and "search_public_web" in done) else "satisfied"
+            status = "unsatisfied" if searched or (not contract.offline_after_round and WEB_EVIDENCE_TOOLS & set(done)) else "satisfied"
         elif criterion.kind == "attachments":
             method = "authorized_source"
             required = set(contract.attachment_scope or ())

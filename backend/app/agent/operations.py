@@ -27,6 +27,7 @@ TOOL_LABELS = {
     "propose_library_knowledge": "提交待确认知识",
     "ask_user": "请求补充信息",
     "search_public_web": "公开网络搜索",
+    "fetch_url": "读取网页",
 }
 
 
