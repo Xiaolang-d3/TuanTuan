@@ -36,7 +36,7 @@ from ..domain import (
 )
 from ..domain.agent import BriefDeliveryState, CompletionCriterion, TaskContract, VerificationResult
 from ..models import ModelProviderError, ModelProviderRegistry
-from ..tooling import ToolSpec
+from ..tooling import WEB_EVIDENCE_TOOLS, ToolSpec
 from ..search_options import WebSearchOptions, legacy_web_search_mode, web_search_options_from_payload
 from ..tools import ToolContext, ToolRegistry
 from ..observability.first_token import current_timing, measure_stage
@@ -113,8 +113,6 @@ from .tool_executor import ToolExecutor
 
 
 StreamCallback = Callable[[AgentStreamEvent], Awaitable[None]]
-# 联网工具集合：联网关闭时一并移除；_web_source_urls 一并收集其来源供引用校验。
-WEB_RESEARCH_TOOLS = {"search_public_web", "fetch_url"}
 MAX_INVALID_ARGUMENT_RETRIES = 2
 CITATION_REPAIR_TIMEOUT_SECONDS = 30
 CITATION_REPAIR_MAX_OUTPUT_TOKENS = 3000
@@ -189,7 +187,7 @@ def _canonical_citation_url(value: str) -> str:
 def _web_source_urls(messages: list[AgentMessage]) -> set[str]:
     urls: set[str] = set()
     for message in messages:
-        if (message.role != "tool" and not message.payload.get("retained_evidence")) or message.payload.get("tool_name") not in WEB_RESEARCH_TOOLS:
+        if (message.role != "tool" and not message.payload.get("retained_evidence")) or message.payload.get("tool_name") not in WEB_EVIDENCE_TOOLS:
             continue
         for source in message.payload.get("sources", []):
             if isinstance(source, dict) and isinstance(source.get("url"), str):
@@ -245,7 +243,12 @@ def _requires_search(options: WebSearchOptions | None) -> bool:
 
 
 def _drop_web_from_route(route: TaskRoute) -> TaskRoute:
-    return _drop_tool_from_route(_drop_tool_from_route(route, SEARCH_TOOL_NAME), "fetch_url")
+    return TaskRoute(
+        kind=route.kind,
+        needs_plan=route.needs_plan,
+        allowed_tools=tuple(name for name in route.allowed_tools if name not in WEB_EVIDENCE_TOOLS),
+        required_tools=tuple(name for name in route.required_tools if name not in WEB_EVIDENCE_TOOLS),
+    )
 
 
 def _drop_tool_from_plan(plan: AgentPlan | None, route: TaskRoute) -> AgentPlan | None:
@@ -697,7 +700,7 @@ class AgentRuntime:
             return AgentRunResult(content=message, provider=self._model_provider, platform=selected_platform,
                                   rounds=0, status="failed", error=ToolError(code="web_search_unavailable", message=message))
         if web_forbidden or (options is not None and not options.enabled):
-            available_tools -= WEB_RESEARCH_TOOLS
+            available_tools -= WEB_EVIDENCE_TOOLS
         if attachment_scope is not None:
             available_tools -= LOCAL_READ_TOOLS
         tool_specs = {spec.name: spec for spec in self._tools.specs()}
@@ -818,7 +821,7 @@ class AgentRuntime:
                                                 db_path=self._document_db_path, max_characters=None)
             if web_forbidden or force_web:
                 history = [message for message in history if not (
-                    message.payload.get("retained_evidence") and message.payload.get("tool_name") == SEARCH_TOOL_NAME
+                    message.payload.get("retained_evidence") and message.payload.get("tool_name") in WEB_EVIDENCE_TOOLS
                 )]
             attachment_targets = [*document_targets, *document_targets_in_messages(history, conversation_id, db_path=self._document_db_path)]
             if attachment_targets and not direct_document:

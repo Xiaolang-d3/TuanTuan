@@ -11,6 +11,7 @@ from markdown_it import MarkdownIt
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..domain import AgentMessage, AgentPlan
+from ..tooling import WEB_EVIDENCE_TOOLS
 from .citations import canonical_url, evidence_cards, render_web_references
 from .progress import DeliveryValidation
 
@@ -41,7 +42,7 @@ def brief_source_messages(messages: list[AgentMessage]) -> list[AgentMessage]:
     start = next((i for i in range(len(messages) - 1, -1, -1)
                   if messages[i].role == "user" and messages[i].payload.get(BRIEF_START)), len(messages))
     return [message for message in messages[start + 1:]
-            if message.role == "tool" and message.payload.get("tool_name") == "search_public_web"
+            if message.role == "tool" and message.payload.get("tool_name") in WEB_EVIDENCE_TOOLS
             and message.payload.get("status") == "done"]
 
 
