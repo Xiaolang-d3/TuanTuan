@@ -9,12 +9,18 @@ from .image_assets import IMAGE_REPEAT_PREFIX, IMAGE_REPEAT_SUFFIX, image_genera
 from .studio_generate import confirmed_chat_proposal_prompt, retryable_chat_proposal_prompt
 
 
+_LEAD = r"^(?:(?:请|帮我|麻烦你|麻烦)\s*)*"
+# 明确指向上一次描述的整句引用，如“就按上面这段生成图片”；后面不能再跟新的画面内容。
+_DESCRIPTION_REFERENCE = (
+    r"就?(?:按|按照|用|沿用|使用)(?:刚才|上面|上一个|之前|前面)"
+    r"(?:的?(?:描述|提示词|要求)|这段(?:描述|文字|话|要求)?)"
+    r"再?(?:生成|画|绘制|出图)(?:一张|一次)?(?:图片|图像|图)?"
+)
 _REPEAT = re.compile(
-    r"^(?:(?:请|帮我|麻烦你|麻烦)\s*)*"
-    r"(?:(?:再|重新)(?:生成|画|绘制)(?:一张|一幅|一次|一个版本)?(?:图片|图像|图)?"
+    _LEAD + r"(?:(?:再|重新)(?:生成|画|绘制)(?:一张|一幅|一次|一个版本)?(?:图片|图像|图)?"
     r"|再来(?:一张|一幅)(?:图片|图像|图)?"
-    # 明确指向上一次描述的整句引用；后面不能再跟新的画面内容。
-    r"|(?:按|按照|用|沿用|使用)(?:刚才|上面|上一个|之前|前面)(?:的)?(?:描述|提示词|要求)(?:再)?(?:生成|画|绘制|出图)(?:一张|一次)?(?:图片|图像|图)?)\s*[。！!]?$")
+    r"|" + _DESCRIPTION_REFERENCE + r")\s*[。！!]?$")
+_DESCRIPTION = re.compile(_LEAD + _DESCRIPTION_REFERENCE + r"\s*[。！!]?$")
 # 以“换个/保持/类似”开头的整句改动，指向上一张图而不是一幅全新的画面。
 _RESTYLE = re.compile(r"^(?:(?:请|帮我|麻烦你|麻烦)\s*)*(?:换个|换一个|换种|保持|保留|沿用|维持)")
 _VARIATION = re.compile(
@@ -78,6 +84,11 @@ def resolve_image_followup(content: str, conversation_id: int, db_path=None, *, 
                         if not settings["conversation_memory_enabled"]:
                             return content
                         return f"{IMAGE_REPEAT_PREFIX}{pending['user_content']}{IMAGE_REPEAT_SUFFIX}"
+                    # 技能已授权出图：“按上面这段”指向上一轮用户写下的画面描述；“再来一张”仍只沿用上一张图。
+                    if image_skill and _DESCRIPTION.fullmatch(content.strip()) and not _REPEAT.fullmatch(user["content"].strip()):
+                        if not settings["conversation_memory_enabled"]:
+                            return content
+                        return f"{IMAGE_REPEAT_PREFIX}{user['content'].strip()}{IMAGE_REPEAT_SUFFIX}"
                     # Only an earlier rejected repeat can be skipped. A new
                     # proposal must have its own confirmed image before reuse.
                     if _REPEAT.fullmatch(user["content"].strip()):
