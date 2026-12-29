@@ -483,7 +483,7 @@ class MixedRunEgressTest(unittest.IsolatedAsyncioTestCase):
             ModelResponse(content="示例信息。[来源](https://example.com/source)"), evidence_review(),
         ])
         resumed = await runtime_for(model, CountingTool("get_library_context"), search).run(
-            APPROVE_OPTION_LABEL,
+            paused.snapshot.clarification.options[0].send,
             resume=paused.snapshot,
             web_search_options=WebSearchOptions(enabled=True),
         )
@@ -528,7 +528,7 @@ class MixedRunEgressTest(unittest.IsolatedAsyncioTestCase):
         search = CountingTool("search_public_web")
         model = ScriptedModel([ModelResponse(content="仅依据本地资料回答。")])
         await runtime_for(model, CountingTool("get_library_context"), search).run(
-            APPROVE_OPTION_LABEL, resume=paused.snapshot, web_search_options=WebSearchOptions(),
+            paused.snapshot.clarification.options[0].send, resume=paused.snapshot, web_search_options=WebSearchOptions(),
         )
         self.assertEqual(search.calls, 0)
 

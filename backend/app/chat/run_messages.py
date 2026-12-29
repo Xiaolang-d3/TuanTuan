@@ -8,7 +8,7 @@ from fastapi import HTTPException
 
 from ..agent.run_store import AgentRunStore
 from ..db import connect, row_to_dict
-from ..domain import AgentMessage, AgentRunResult
+from ..domain import AgentMessage, AgentRunResult, AgentRunSnapshot
 from ..search_options import WebSearchOptions
 from .contracts import ChatMessageIn, ContextOptions
 from .conversations import ensure_active_task, maybe_title_from_first_message
@@ -88,10 +88,11 @@ def prepare_run_messages(
     model_selection: dict[str, Any],
     route_kind: str = "",
     image_proposal: dict[str, Any] | None = None,
+    search_snapshot: AgentRunSnapshot | None = None,
     restore_history: bool = False,
     image_skill_request: dict[str, Any] | None = None,
 ) -> RunMessages:
-    """恢复已绑定的用户消息，或记录新一轮的消息并加载此前历史。"""
+    """恢复或记录本轮消息和历史。联网回复同时领取等待快照，重复领取返回 409。"""
     cached_execution = recovery.cached_execution
     recovered_user_message = recovery.recovered_user_message
     if cached_execution is not None or recovered_user_message is not None:
@@ -175,6 +176,11 @@ def prepare_run_messages(
                 route_kind=route_kind,
                 connection=conn,
             )
+            # start_run 已取得写锁，同一卡片的另一条回复不能在执行器启动前重复领取。
+            if search_snapshot is not None and not run_store.link_waiting_resume(
+                conversation_id, run_id, connection=conn, search_snapshot=search_snapshot,
+            ):
+                raise HTTPException(409, "联网确认卡已更新或已处理，请刷新后查看。")
             if retry_user:
                 run_store.bind_messages(run_id, user_message_id=retry_user["id"], connection=conn)
             user_message = retry_user or save_chat_message(

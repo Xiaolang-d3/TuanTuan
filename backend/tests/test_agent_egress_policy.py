@@ -11,6 +11,7 @@ from app.agent.egress_policy import (
     query_digest,
     resolve_egress_reply,
 )
+from app.domain import AgentClarification
 from app.tools import SearchPublicWebTool, ToolContext
 
 
@@ -31,6 +32,8 @@ def test_mixed_state_requires_exact_approval() -> None:
     assert state.allows("最新 AI 新闻")
     assert state.allows("  最新   AI 新闻 ")
     assert not state.allows("另一条查询")
+    state.approve(["最新 ai 新闻"])
+    assert state.approved_query("最新 AI 新闻") == "最新 ai 新闻"
 
 
 def test_hold_replaces_pending_and_approve_clears_it() -> None:
@@ -52,8 +55,15 @@ def test_revoke_stops_being_mixed_and_forgets_approvals() -> None:
     assert state.allows("查询")
 
 
-def test_resolve_reply_approve_label_approves_pending_exactly() -> None:
-    decision = resolve_egress_reply(APPROVE_OPTION_LABEL, ["待批查询"])
+def test_approval_requires_current_card_and_one_matching_query() -> None:
+    card = AgentClarification.model_validate(approval_payload("待批查询")["clarification"])
+    reply = card.options[0].send
+    other = AgentClarification.model_validate(approval_payload("待批查询")["clarification"])
+    assert not resolve_egress_reply(reply, ["待批查询"], other).approved_queries
+    assert not resolve_egress_reply(reply, ["其他查询"], card).approved_queries
+    assert not resolve_egress_reply(reply, ["待批查询", "其他查询"], card).approved_queries
+    assert not resolve_egress_reply(APPROVE_OPTION_LABEL, ["待批查询"], card).approved_queries
+    decision = resolve_egress_reply(reply, ["待批查询"], card)
     assert decision.approved_queries == ("待批查询",)
     assert not decision.declined
 
@@ -64,9 +74,12 @@ def test_resolve_reply_decline_label_revokes() -> None:
     assert decision.approved_queries == ()
 
 
-def test_resolve_reply_other_text_is_a_user_supplied_query() -> None:
-    decision = resolve_egress_reply("帮我查 2026 年光伏行业政策", ["待批查询"])
-    assert decision.approved_queries == ("帮我查 2026 年光伏行业政策",)
+def test_explicit_edit_proposes_a_query_without_approving_it() -> None:
+    assert not resolve_egress_reply("帮我查 2026 年光伏行业政策", ["待批查询"]).edited_query
+    decision = resolve_egress_reply("改为: 2026 年光伏行业政策 ", ["待批查询"])
+    assert decision.edited_query == "2026 年光伏行业政策"
+    assert decision.approved_queries == ()
+    assert resolve_egress_reply("改为：" + "字" * 500, ["旧查询"]).edited_query == "字" * 500
     assert not decision.declined
 
 

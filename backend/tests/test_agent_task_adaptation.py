@@ -7,7 +7,6 @@ import json
 import pytest
 
 from app.agent.capability_resolver import CapabilityRequest, resolve_capabilities
-from app.agent.egress_policy import APPROVE_OPTION_LABEL
 from app.agent.orchestration import refine_route_from_classifier, route_task, should_classify_kind
 from app.agent.plan_builder import plan_mode
 from app.agent.resume_policy import clarification_context, should_abandon_snapshot
@@ -193,10 +192,14 @@ def test_correction_replaces_old_tools_and_keeps_external_approval(reply):
         assert "必须围绕私人简历回答" not in str(model.requests)
         # Restoring the new web-only plan must not lose its inherited privacy boundary.
         model.responses.extend([web_call(call_id="approved"), web_call("另一条未批准查询", "not-approved")])
-        held = await runtime.run(APPROVE_OPTION_LABEL, resume=paused.snapshot)
+        approval = paused.snapshot.clarification.options[0].send
+        held = await runtime.run(approval, resume=paused.snapshot)
         assert held.status == "waiting_user" and search.calls == 1
         assert held.snapshot.pending_search_queries == ["另一条未批准查询"]
         assert held.snapshot.requires_query_approval
+        stale = await runtime.run(approval, resume=held.snapshot)
+        assert stale.status == "waiting_user" and search.calls == 1
+        assert stale.snapshot.pending_search_queries == ["另一条未批准查询"]
     asyncio.run(scenario())
 
 

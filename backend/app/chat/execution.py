@@ -440,6 +440,10 @@ def _resolve_skill_binding(
         or (payload.skill_id is None and resume_snapshot.skill_binding.get("auto_selected")))
     )):
         skill_binding = resume_snapshot.skill_binding
+    elif (resume_snapshot is not None and resume_snapshot.pending_search_queries
+          and (payload.skill_id or resume_snapshot.skill_binding)):
+        # 更换技能会丢弃等待快照，不能把确认回复交给新任务执行。
+        raise HTTPException(409, "请先处理联网确认或结束当前任务，再切换技能。")
     elif payload.skill_id or (resume_snapshot is None and current_user_id() is not None
                               and _PPT_CREATION_REQUEST.match(request)):
         from ..extensions.contracts import ExtensionContext
@@ -651,6 +655,7 @@ def _prepare_run(payload: ChatMessageIn, run_id: str, allow_chatgpt_subscription
         route_kind=("image_skill" if image_skill_request else _IMAGE_PROPOSAL_ROUTE if proposal_only
                     else "chat" if conversation_kernel == "tuantuan" else ""),
         image_proposal=image_proposal, image_skill_request=image_skill_request,
+        search_snapshot=resume_snapshot if resume_snapshot and resume_snapshot.pending_search_queries else None,
         restore_history=uses_runtime and pending_proposal and persisted_run.get("checkpoint") is None,
     )
     local_result = None
@@ -879,9 +884,8 @@ async def _execute_run(
         )
         runtime_finished = False
         result = None
-        if context.resume_snapshot is not None and (recovery.persisted_run is None or (
-            context.conversation_kernel == "dsh" and not context.dsh_waiting
-        )):
+        if (context.resume_snapshot is not None and not context.resume_snapshot.pending_search_queries
+                and (recovery.persisted_run is None or (context.conversation_kernel == "dsh" and not context.dsh_waiting))):
             run_store.link_waiting_resume(conversation_id, run_id)
         attachments = messages.user_message.get("payload", {}).get("attachments", [])
         local_evidence = [card for item in attachments for card in (item.get("evidence") or [])]
