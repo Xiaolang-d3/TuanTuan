@@ -15,6 +15,7 @@ import { AttachmentPreviewContext, AttachmentPreviewDialog } from "../features/c
 import { DocumentReviewPanel } from "../features/chat/DocumentReviewPanel";
 import { AssetOriginalContext, LatestGeneratedImageContext, ProposalGalleryContext } from "../features/chat/GeneratedImage";
 import { AttachmentThumbnailContext } from "../features/chat/HistoryAttachment";
+import { WorkspaceFileLoaderContext } from "../features/chat/WorkspaceFiles";
 import { clarificationQuestion, DeleteTurnContext, QuoteSelectionContext, ReadingScope, ResearchPanel, ResearchPanelActionsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
 import { QuickReplyContext } from "../features/chat/ChatMarkdown";
 import { ResultDialog } from "../features/chat/ResultDialog";
@@ -183,6 +184,15 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
       : undefined),
     [hasLoadAttachmentThumbnail]
   );
+  const onLoadWorkspaceFileRef = useRef(props.onLoadWorkspaceFile);
+  onLoadWorkspaceFileRef.current = props.onLoadWorkspaceFile;
+  const hasLoadWorkspaceFile = Boolean(props.onLoadWorkspaceFile);
+  const workspaceFileLoader = useMemo(
+    () => (hasLoadWorkspaceFile && conversationId
+      ? (path: string) => onLoadWorkspaceFileRef.current!(conversationId, path)
+      : null),
+    [hasLoadWorkspaceFile, conversationId]
+  );
   const hasLoadResults = Boolean(props.onLoadResults);
   const resultActions = useMemo(
     () => (hasLoadResults ? (messageId: number, selector?: string, saving?: boolean) => setResultSelection({ messageId, selector, saving }) : null),
@@ -333,6 +343,7 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
       <ProposalGalleryContext.Provider value={registerProposalGallery}>
       <AssetOriginalContext.Provider value={assetOriginalLoader}>
       <AttachmentThumbnailContext.Provider value={attachmentThumbnailLoader}>
+      <WorkspaceFileLoaderContext.Provider value={workspaceFileLoader}>
       <ResultActionsContext.Provider value={resultActions}>
       <QuickReplyContext.Provider value={quickReplyValue}>
       <WorkbenchContext.Provider value={enabled ? openWorkbench : null}>
@@ -533,6 +544,7 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
       />
       {resultSelection ? <ResultDialog key={resultSelection.messageId} {...resultSelection} services={props} onClose={() => setResultSelection(null)} /> : null}
       </ResultActionsContext.Provider>
+      </WorkspaceFileLoaderContext.Provider>
       </AttachmentThumbnailContext.Provider>
       </AssetOriginalContext.Provider>
       </ProposalGalleryContext.Provider>

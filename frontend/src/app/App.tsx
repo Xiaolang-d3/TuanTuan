@@ -489,6 +489,12 @@ export function App({
     if (!response.ok) throw new Error("缩略图读取失败");
     return response.blob();
   }, [apiBase, accessToken]);
+  const handleLoadWorkspaceFile = useCallback(async (conversationId: number, path: string) => {
+    const encoded = path.split("/").map(encodeURIComponent).join("/");
+    const response = await fetchWithTimeout(`${apiBase}/conversations/${conversationId}/files/${encoded}`, { headers: sessionHeaders(apiBase, accessToken), cache: "no-store" });
+    if (!response.ok) throw new Error("文件读取失败");
+    return response.blob();
+  }, [apiBase, accessToken]);
   const handleLoadResults = useCallback((messageId: number, signal?: AbortSignal) => (
     fetchJson<ArtifactManifest>(`/chat/messages/${messageId}/artifacts`, { signal })
   ), [fetchJson]);
@@ -1299,6 +1305,7 @@ export function App({
             imageProposals={chatImageProposals}
             onLoadAttachment={loadChatAttachment}
             onLoadAttachmentThumbnail={handleLoadAttachmentThumbnail}
+            onLoadWorkspaceFile={handleLoadWorkspaceFile}
             resultFolders={libraryFolders}
             onLoadResults={handleLoadResults}
             onSaveResult={async (messageId, request, signal) => {

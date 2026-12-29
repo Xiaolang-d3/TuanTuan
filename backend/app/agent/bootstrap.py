@@ -286,6 +286,9 @@ def _build_tool_registry(settings: Any) -> ToolRegistry:
     tools.register_handler(SearchLibraryTool())
     tools.register_handler(ReadLibrarySourceTool())
     tools.register_handler(ProposeLibraryKnowledgeTool())
+    from ..tools.files import file_tools
+    for handler in file_tools():
+        tools.register_handler(handler)
     if current_user_id() is not None:
         from ..extensions.contracts import ExtensionContext
         from ..extensions.skills import SkillService

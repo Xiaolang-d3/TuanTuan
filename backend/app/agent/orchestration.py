@@ -36,6 +36,11 @@ TOOL_POLICIES: dict[str, ToolSpec] = TOOL_SPECS
 INTERRUPT_TOOLS = frozenset({"ask_user", "load_skill"})
 
 
+# 对话文件工具只访问本对话的隔离目录，不读取私人资料也不外发，因此不经意图路由授权。
+# 规则与 INTERRUPT_TOOLS 相同：始终可见、不进入计划、不加入 allowed_tools。
+WORKSPACE_TOOLS = frozenset({"list_files", "read_file", "write_file", "edit_file"})
+
+
 ROUTE_LABELS = {
     "conversation": "日常问答",
     "library_search": "知识库问答",
@@ -178,6 +183,12 @@ def is_greeting(content: str) -> bool:
     return _GREETING.fullmatch(content.strip()) is not None
 
 
+def is_small_talk(content: str) -> bool:
+    """判断用户原文是否为空，或只是“你好”“谢谢”“再见”这类问候与寒暄。"""
+    normalized = (content or "").strip().lower().rstrip("!！?？。,. ")
+    return not normalized or normalized in SIMPLE_CONVERSATION_MESSAGES or is_greeting(normalized)
+
+
 def should_classify_kind(route: TaskRoute, content: str, *, has_context: bool = False) -> bool:
     """Understand open tasks and creation requests with unspecified sources."""
     if requests_writing_output(content) and route.kind in {"web_search", "library_search", "library_update"}:
@@ -189,8 +200,7 @@ def should_classify_kind(route: TaskRoute, content: str, *, has_context: bool = 
         return False
     if route.kind == "content_creation" and (requests_private_library(content) or requests_public_web(content)):
         return False
-    normalized = (content or "").strip().lower().rstrip("!！?？。,. ")
-    if not normalized or normalized in SIMPLE_CONVERSATION_MESSAGES or is_greeting(normalized):
+    if is_small_talk(content):
         return False
     if not has_context and route.kind == "conversation" and _is_unambiguous_direct_text(content):
         return False

@@ -370,6 +370,8 @@ export type ChatWorkspaceProps = ResultServices & {
   onEditGeneratedImage?: import("./ImageEditor").EditGeneratedImage;
   onLoadAttachment?: (attachment: ChatAttachment, signal?: AbortSignal) => Promise<{ file: Blob; parsedText?: string }>;
   onLoadAttachmentThumbnail?: (attachment: ChatAttachment, signal?: AbortSignal) => Promise<Blob>;
+  /** 下载智能体写入对话文件工作区的文件，path 为工作区内的相对路径。 */
+  onLoadWorkspaceFile?: (conversationId: number, path: string) => Promise<Blob>;
   onSaveAttachmentToFiles?: (attachment: ChatAttachment) => Promise<void>;
   onRemoveAttachment: (attachmentId: string) => Promise<void>;
   onAttachmentInvalid: (message: string) => void;
