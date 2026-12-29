@@ -193,6 +193,43 @@ afterEach(() => {
 });
 
 describe("VideoWorkspace", () => {
+  it("keeps hover silent but lets historical videos play audio regardless of generation settings", async () => {
+    vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: () => "blob:media", revokeObjectURL: vi.fn() }));
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    render(<VideoWorkspace api={makeFakeApi()} enabled onOpenSettings={vi.fn()} />);
+    const card = await screen.findByRole("button", { name: /查看 缓慢推镜/ });
+    fireEvent.mouseEnter(card.querySelector(".video-card-preview")!);
+    await waitFor(() => expect(card.querySelector("video")?.muted).toBe(true));
+    fireEvent.click(card);
+    const dialog = screen.getByRole("dialog", { name: "视频详情" });
+    await waitFor(() => expect(dialog.querySelector("video")?.muted).toBe(false));
+    const video = dialog.querySelector("video")!;
+    fireEvent.click(within(dialog).getByRole("button", { name: "静音" }));
+    expect(video.muted).toBe(true);
+    fireEvent.keyDown(within(dialog).getByLabelText("播放进度"), { key: "M" });
+    expect(video.muted).toBe(false);
+    Object.defineProperty(video, "audioTracks", { value: undefined });
+    Object.defineProperty(video, "webkitAudioDecodedByteCount", { value: 0, configurable: true });
+    fireEvent.loadedMetadata(video);
+    expect(within(dialog).getByText("未知")).toBeInTheDocument();
+    Object.defineProperty(video, "webkitAudioDecodedByteCount", { value: 32 });
+    fireEvent.timeUpdate(video);
+    expect(within(dialog).getByText("有音轨")).toBeInTheDocument();
+  });
+
+  it("allows manual playback when the browser blocks audible autoplay", async () => {
+    vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: () => "blob:media", revokeObjectURL: vi.fn() }));
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue()
+      .mockRejectedValueOnce(new DOMException("Autoplay blocked", "NotAllowedError"));
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    render(<VideoWorkspace api={makeFakeApi()} enabled onOpenSettings={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /查看 缓慢推镜/ }));
+    const dialog = screen.getByRole("dialog", { name: "视频详情" });
+    fireEvent.click(await within(dialog).findByRole("button", { name: "播放视频" }));
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(dialog.querySelector("video")?.muted).toBe(false);
+  });
+
   it("opens a linked task outside the first history page and handles a missing link", async () => {
     const api = makeFakeApi();
     const props = { api, enabled: true, onOpenSettings: vi.fn() };
@@ -384,6 +421,15 @@ describe("VideoWorkspace", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /查看 雨夜霓虹街道慢推镜头/ }));
     const dialog = screen.getByRole("dialog", { name: "视频详情" });
+    await waitFor(() => expect(dialog.querySelector("video")).toBeInTheDocument());
+    const video = dialog.querySelector("video")!;
+    const audioTracks = { length: 0 };
+    Object.defineProperty(video, "audioTracks", { value: audioTracks });
+    fireEvent.loadedMetadata(video);
+    expect(within(dialog).getByText("无音轨")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "静音" })).toBeEnabled();
+    audioTracks.length = 1;
+    fireEvent.loadedMetadata(video);
     expect(within(dialog).getByLabelText("音频波形时间轴")).toBeInTheDocument();
     const nextFrame = within(dialog).getByRole("button", { name: "下一帧" });
     expect(nextFrame).toHaveAttribute("aria-keyshortcuts", ".");

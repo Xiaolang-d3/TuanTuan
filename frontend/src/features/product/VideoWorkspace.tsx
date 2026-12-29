@@ -25,8 +25,6 @@ import {
   Undo2,
   Upload,
   Video,
-  Volume2,
-  VolumeX,
   Wand2,
   X,
   XCircle,
@@ -1303,7 +1301,6 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                     {task.status === "done" && (
                       <span className="video-card-corner-bottom">
                         <span className="video-chip-badge">
-                          {task.withAudio ? <Volume2 size={11} aria-hidden="true" /> : <VolumeX size={11} aria-hidden="true" />}
                           {formatTimecode(task.durationSec)}
                         </span>
                       </span>
@@ -1951,6 +1948,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
 
       {focusedTask && (
         <VideoTaskDetail
+          key={focusedTask.id}
           api={api}
           task={focusedTask}
           hasParentTask={Boolean(focusedTask.parentTaskId && tasks.some(item => item.id === focusedTask.parentTaskId))}
