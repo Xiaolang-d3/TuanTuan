@@ -1029,8 +1029,8 @@
       "priority": "P0",
       "entry": "chat",
       "turns": [
-        "画一张海边灯塔海报。",
-        "画一张海边灯塔海报。"
+        "画一张海边灯塔海报，并检查画面。",
+        "画一张海边灯塔海报，并检查画面。"
       ],
       "skill_binding": "imagegen",
       "web_enabled": false,
