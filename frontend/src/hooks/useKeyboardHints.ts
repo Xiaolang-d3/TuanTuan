@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
-function useMediaQuery(query: string) {
+/** 订阅媒体查询字符串，返回当前窗口是否匹配。 */
+export function useMediaQuery(query: string) {
   const [media] = useState(() => window.matchMedia?.(query));
   const [matches, setMatches] = useState(media?.matches ?? false);
   useEffect(() => {

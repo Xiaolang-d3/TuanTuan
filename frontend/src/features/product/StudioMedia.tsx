@@ -114,8 +114,8 @@ export function StudioOriginal({ image, name }: { image: ReturnType<typeof useSt
   return <div className="studio-original">{image.error ? <div><p role="alert">{image.error}</p><button onClick={image.retry}>重新加载图片</button></div> : image.file ? <img src={image.file.url} alt={name} onError={image.invalid} /> : <p role="status">正在读取原图…</p>}</div>;
 }
 
-/** 打开原生作品详情，从触发卡片过渡并在关闭时恢复焦点。 */
-export function StudioDialog({ title, children, onClose, editing = false }: { title: string; children: ReactNode; onClose: () => void; editing?: boolean }) {
+/** 打开原生作品详情并在关闭时恢复焦点。沉浸模式由调用方提供导航和过渡。 */
+export function StudioDialog({ title, children, onClose, editing = false, immersive = false }: { title: string; children: ReactNode; onClose: () => void; editing?: boolean; immersive?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -125,7 +125,7 @@ export function StudioDialog({ title, children, onClose, editing = false }: { ti
     if (typeof d.showModal === "function") d.showModal();
     else d.setAttribute("open", "");
     const card = opener?.closest(".studio-card");
-    if (card && window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) {
+    if (card && !immersive && window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) {
       const start = card.getBoundingClientRect();
       const end = d.getBoundingClientRect();
       const x = start.left + start.width / 2 - end.left - end.width / 2;
@@ -139,7 +139,7 @@ export function StudioDialog({ title, children, onClose, editing = false }: { ti
       if (opener?.isConnected) opener.focus({ preventScroll: true });
     };
   }, []);
-  return <dialog ref={ref} className={`studio-dialog${editing ? " studio-dialog-editing" : ""}`} aria-label={title} onCancel={e => { e.preventDefault(); closeRef.current(); }}><div className="studio-dialog-inner"><header className="studio-dialog-head"><h2>{title}</h2><button aria-label="关闭详情" onClick={onClose}><X size={16} /></button></header>{children}</div></dialog>;
+  return <dialog ref={ref} className={`studio-dialog${editing ? " studio-dialog-editing" : ""}`} aria-label={title} onCancel={e => { e.preventDefault(); closeRef.current(); }}><div className="studio-dialog-inner">{!immersive && <header className="studio-dialog-head"><h2>{title}</h2><button aria-label="关闭详情" onClick={onClose}><X size={16} /></button></header>}{children}</div></dialog>;
 }
 
 type StudioGalleryProps = {

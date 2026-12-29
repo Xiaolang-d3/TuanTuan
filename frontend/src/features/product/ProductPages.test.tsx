@@ -99,9 +99,15 @@ describe("product pages", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "打开 海报.png" }));
     const dlg = screen.getByRole("dialog", { name: "作品详情" });
-    await waitFor(() => expect(within(dlg).getByRole("button", { name: "下载原图" })).toBeEnabled());
+    expect(within(dlg).queryByRole("region", { name: "作品信息" })).not.toBeInTheDocument();
+    expect(within(dlg).queryByText("1024 × 768 像素")).not.toBeInTheDocument();
+    fireEvent.click(within(dlg).getByRole("button", { name: "作品信息" }));
     expect(within(dlg).getByText("1024 × 768 像素")).toBeVisible();
-    fireEvent.click(within(dlg).getByRole("button", { name: "下载原图" }));
+    fireEvent.click(within(dlg).getByRole("button", { name: "关闭面板" }));
+    fireEvent.click(within(dlg).getByRole("button", { name: "更多操作" }));
+    const download = within(dlg).getByRole("button", { name: "下载原图" });
+    await waitFor(() => expect(download).toBeEnabled());
+    fireEvent.click(download);
     expect(fetchFile).toHaveBeenCalledWith("/api/image-studio/works/work1/file", expect.objectContaining({ headers: { Authorization: "Bearer session" } }));
     expect(downloadBlob).toHaveBeenCalledWith(file, "海报.png");
   });
@@ -168,13 +174,15 @@ describe("product pages", () => {
     const onOpenRecord = vi.fn();
     render(<WorksPage apiBase="/api" accessToken="session" ready fetchJson={fetchJson as ReturnType<typeof createApiClient>} onOpenImages={vi.fn()} onOpenRecord={onOpenRecord} />);
 
-    fireEvent.click(screen.getByRole("button", { name: /演示文稿/ }));
-    expect(await screen.findByText("路演.pptx")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "PPT" }));
+    expect(await screen.findByRole("button", { name: "打开 路演.pptx" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "打开 月报" }));
     expect(onOpenRecord).toHaveBeenCalledWith({ kind: "presentation", id: "job1", conversation_id: 9 });
 
     fireEvent.click(screen.getByRole("button", { name: "打开 路演.pptx" }));
-    fireEvent.click(within(screen.getByRole("dialog", { name: "作品详情" })).getByRole("button", { name: "下载 PPTX" }));
+    const dlg = within(screen.getByRole("dialog", { name: "作品详情" }));
+    fireEvent.click(dlg.getByRole("button", { name: "更多操作" }));
+    fireEvent.click(dlg.getByRole("button", { name: "下载 PPTX" }));
     await waitFor(() => expect(downloadBlob).toHaveBeenCalledWith(file, "路演.pptx"));
     expect(fetchFile).toHaveBeenCalledExactlyOnceWith("/api/works/final/slides-work/file", expect.objectContaining({ headers: { Authorization: "Bearer session" } }));
   });
@@ -197,7 +205,7 @@ it("restores the recent gallery, revalidates expired entries and isolates sessio
   }
 
   const first = visit(memory);
-  await waitFor(() => expect(memory.has("works.snapshot.v2")).toBe(true));
+  await waitFor(() => expect(memory.has("works.snapshot.v3")).toBe(true));
   expect(fetchJson).toHaveBeenCalledTimes(1);
   first.unmount();
 
@@ -215,8 +223,8 @@ it("restores the recent gallery, revalidates expired entries and isolates sessio
   link.unmount();
 
   const newPage = visit(new Map());
-  expect(within(newPage.getByRole("group", { name: "作品类型" })).getByRole("button", { name: /图片/ })).toHaveAttribute("aria-pressed", "true");
-  await waitFor(() => expect(fetchJson).toHaveBeenCalled());
+  expect(within(newPage.getByRole("group", { name: "作品类型" })).getByRole("button", { name: "全部" })).toHaveAttribute("aria-pressed", "true");
+  await waitFor(() => expect(fetchJson).toHaveBeenLastCalledWith(expect.stringContaining("kind=all"), expect.anything()));
 });
 
 it("does not cache a failed response and supports an explicit retry", async () => {
@@ -228,8 +236,8 @@ it("does not cache a failed response and supports an explicit retry", async () =
     </PageMemory.Provider>,
   );
   await screen.findByRole("alert");
-  expect(memory.has("works.snapshot.v2")).toBe(false);
+  expect(memory.has("works.snapshot.v3")).toBe(false);
   fireEvent.click(screen.getByText("重新加载"));
-  await waitFor(() => expect(memory.has("works.snapshot.v2")).toBe(true));
+  await waitFor(() => expect(memory.has("works.snapshot.v3")).toBe(true));
   expect(fetchJson).toHaveBeenCalledTimes(2);
 });

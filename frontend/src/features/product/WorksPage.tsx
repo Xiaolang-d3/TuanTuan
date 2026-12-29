@@ -1,34 +1,62 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Archive,
+  ChevronLeft,
+  ChevronRight,
+  FolderPlus,
+  List,
+  Menu,
+  SlidersHorizontal,
   Check,
-  Copy,
   Download,
-  Layers,
-  Pencil,
-  Presentation,
-  RefreshCw,
+  LayoutGrid,
   Search,
   Star,
   Trash2,
-  Video,
   X,
 } from "lucide-react";
 import { PageMemory, useGalleryScroll, usePageState } from "../../app/pageMemory";
+import { defaultWorksFilters, WorksMenu, type WorksFilters } from "./WorksMenu";
+import { AlertDialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "../../components/ui/Dialog";
 import { PageLoading } from "../../components/PageLoading";
-import { ActionButton } from "../../components/ui/ActionButton";
 import { downloadBlob } from "../chat/result-files";
 import "./ImageWorkspace.css";
 import { layoutImageHistory } from "./imageHistoryLayout";
 import type { StudioConnection } from "./ImageWorkspacePage";
 import { createProjectsApi, type Project } from "./projectsApi";
-import { StudioThumb } from "./StudioMedia";
+import { canChooseCover, WorkCoverPicker, WorkPreview, type WorkCover } from "./WorkPreview";
 import { failureMessage } from "./useImageWorkspace";
 import { buildProjectItem, copyImageBlobToClipboard, formatWorkBytes, WorkLightbox } from "./WorkLightbox";
-import { createWorksApi, downloadFilename, type WorkItem, type WorkKind, type WorksListResponse, type WorkSort } from "./worksApi";
+import { createWorksApi, downloadFilename, type WorkItem, type WorkKind, type WorksListResponse } from "./worksApi";
 import "./WorksPage.css";
 
-const filters: Record<WorkKind, string> = { image: "图片", presentation: "演示文稿", video: "视频" };
+type WorkFilter = WorkKind | "all";
+const filters: Record<WorkFilter, string> = { all: "全部", image: "图片", presentation: "PPT", video: "视频" };
+
+
+// 按本地日历计算日期边界，避免时区和夏令时导致跨日。
+function queryFilters({ sort, starredOnly, period, from, to }: WorksFilters, query: string) {
+  const options = { sort, starred: starredOnly, q: query.replace(/今天|最近/g, " ").trim() };
+  const days = query.includes("今天") ? 1 : query.includes("最近") ? 7 : 0;
+  if (!period && !days) return options;
+  const start = period === 4 ? new Date(`${from}T00:00`) : new Date();
+  const end = period === 4 ? new Date(`${to}T00:00`) : new Date();
+  start.setHours(0, 0, 0, 0);
+  if (period === 2) start.setDate(start.getDate() - 6);
+  if (period === 3) start.setDate(1);
+  end.setHours(24, 0, 0, 0);
+  if (!days) return { ...options, createdFrom: start.toISOString(), createdTo: end.toISOString() };
+  // 自然语言时间与菜单日期取交集。
+  const tomorrow = new Date();
+  tomorrow.setHours(24, 0, 0, 0);
+  const since = new Date(tomorrow);
+  since.setDate(since.getDate() - days);
+  return {
+    ...options,
+    createdFrom: (period && start > since ? start : since).toISOString(),
+    createdTo: (end < tomorrow ? end : tomorrow).toISOString(),
+  };
+}
 const PAGE_SIZE = 24;
 
 type WorksSnapshot = {
@@ -44,8 +72,9 @@ function timelineLabel(iso: string): string {
   const targetDay = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   const diffDays = Math.round((startOfToday - targetDay) / 86_400_000);
   if (diffDays <= 0) return "今天";
-  if (diffDays < 7) return "本周";
-  return `${date.getFullYear()} 年 ${date.getMonth() + 1} 月`;
+  if (diffDays === 1) return "昨天";
+  const year = date.getFullYear() === now.getFullYear() ? "" : `${date.getFullYear()} 年 `;
+  return `${year}${String(date.getMonth() + 1).padStart(2, "0")} 月 ${String(date.getDate()).padStart(2, "0")} 日`;
 }
 
 function groupByTimeline(items: WorkItem[]) {
@@ -54,7 +83,7 @@ function groupByTimeline(items: WorkItem[]) {
     const label = timelineLabel(item.created_at);
     const existing = groups.find(group => group.label === label);
     if (existing) existing.items.push(item);
-    else groups.push({ label, items: [item] });
+    if (!existing) groups.push({ label, items: [item] });
   }
   return groups;
 }
@@ -89,7 +118,7 @@ export function WorksPage({
   onReusePrompt?: (prompt: string) => void;
   onEditTask?: (taskId: string, editInitially: boolean) => void;
   onOpenConversation?: (conversationId: number) => void;
-  onStartChatWithWork?: (work: WorkItem, file?: File) => void;
+  onStartChatWithWork?: (work: WorkItem, file?: File, prompt?: string) => void;
   onProjectsChanged?: () => void;
   userScope?: string;
 }) {
@@ -98,17 +127,20 @@ export function WorksPage({
   const memory = useContext(PageMemory);
   const cacheScope = `${apiBase}:${userScope || (accessToken ? "auth" : "anon")}`;
 
-  const [filter, setFilter] = usePageState<WorkKind>("works.filter", "image");
-  const [starredOnly, setStarredOnly] = useState(false);
+  const [filter, setFilter] = usePageState<WorkFilter>("works.filter", "all");
+  const [options, setOptions] = useState(defaultWorksFilters);
+  const { starredOnly, sort, period } = options;
+  const [folded, setFolded] = useState<string[]>([]);
   const [trashMode, setTrashMode] = useState(false);
+  const [pendingTrash, setPendingTrash] = useState<string[]>([]);
+  const [lastGrid, setLastGrid] = usePageState("works.grid", "grid");
   const [queryInput, setQueryInput] = useState("");
   const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<WorkSort>("newest");
   const [offset, setOffset] = useState(0);
   const [retry, setRetry] = useState(0);
 
-  const canUseSnapshot = ready && !linkedWork && !embedded && filter === "image" && !starredOnly && !trashMode && !query && sort === "newest" && offset === 0;
-  const [initialSnapshot] = useState(() => (canUseSnapshot ? memory?.get("works.snapshot.v2") as WorksSnapshot | undefined : undefined));
+  const canUseSnapshot = ready && !linkedWork && !embedded && filter === "all" && !period && !starredOnly && !trashMode && !query && sort === "newest" && offset === 0;
+  const [initialSnapshot] = useState(() => (canUseSnapshot ? memory?.get("works.snapshot.v3") as WorksSnapshot | undefined : undefined));
   const snapshotRef = useRef(initialSnapshot);
 
   const [items, setItems] = useState<WorkItem[]>(initialSnapshot?.response.items ?? []);
@@ -134,7 +166,6 @@ export function WorksPage({
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchProjectOpen, setBatchProjectOpen] = useState(false);
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [projectsLoading, setProjectsLoading] = useState(false);
@@ -142,14 +173,45 @@ export function WorksPage({
   const [toast, setToast] = useState<{ message: string; undoKeys?: string[] } | null>(null);
   const toastTimer = useRef<number>(0);
   const confirmTimer = useRef<number>(0);
-  const copiedTimer = useRef<number>(0);
   const lastSelectedKey = useRef<string | null>(null);
   const batchPopoverRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const loadMoreRef = useRef<HTMLDivElement>(null);
 
-  const scroll = useGalleryScroll(`${filter}:${trashMode ? "trash" : "live"}`);
+  const [view, setView] = usePageState("works.view", "comfortable");
+  const [covers, setCovers] = usePageState<Record<string, WorkCover>>("works.covers", {});
+  const [coverWork, setCoverWork] = useState<WorkItem | null>(null);
+  const masonry = filter === "image" && (trashMode || view === "masonry");
+  const display = view === "masonry" ? "comfortable" : view;
+  const scroll = useGalleryScroll(`${filter}:${trashMode ? "trash" : view}`);
   const searchRef = useRef<HTMLInputElement>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const [searching, setSearching] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState<"menu" | "filters" | null>(null);
+  const grid = masonry || ["dual", "triple", "pure", "grid"].includes(display);
+  const [scrolled, setScrolled] = useState(false);
+  const [quickKey, setQuickKey] = useState("");
+  const press = useRef({ timer: 0, x: 0, y: 0, held: false, base: new Set<string>() });
+  useEffect(() => () => window.clearTimeout(press.current.timer), []);
+  const count = useCallback(async (draft: WorksFilters) => {
+    const result = await api.list({ kind: filter, trashed: trashMode, ...queryFilters(draft, query), limit: 1, offset: 0 });
+    return result.total;
+  }, [api, filter, query, trashMode]);
+
+  const [recents, setRecents] = usePageState<string[]>("works.recentSearches", []);
+  function rememberSearch() {
+    const term = queryInput.trim();
+    if (term) setRecents(previous => [term, ...previous.filter(item => item !== term)].slice(0, 4));
+  }
+
+  function closeSearch() {
+    rememberSearch();
+    setSearching(false);
+    setQueryInput("");
+    setQuery("");
+    setOffset(0);
+    requestAnimationFrame(() => searchButton.current?.focus());
+  }
   const timelineHost = useRef<HTMLDivElement>(null);
   const [gallerySize, setGallerySize] = useState({ width: 0, gap: 8 });
 
@@ -165,16 +227,9 @@ export function WorksPage({
     confirmTimer.current = window.setTimeout(() => setConfirmKey(null), 3500);
   }, []);
 
-  const markCardCopied = useCallback((key: string) => {
-    window.clearTimeout(copiedTimer.current);
-    setCopiedKey(key);
-    copiedTimer.current = window.setTimeout(() => setCopiedKey(null), 1400);
-  }, []);
-
   useEffect(() => () => {
     window.clearTimeout(toastTimer.current);
     window.clearTimeout(confirmTimer.current);
-    window.clearTimeout(copiedTimer.current);
   }, []);
 
   useEffect(() => {
@@ -245,13 +300,13 @@ export function WorksPage({
 
   const invalidateSnapshot = useCallback(() => {
     snapshotRef.current = undefined;
-    if (!embedded) memory?.delete("works.snapshot.v2");
+    if (!embedded) memory?.delete("works.snapshot.v3");
   }, [embedded, memory]);
 
   useEffect(() => {
     if (!active || !ready) return;
     const freshSnapshot = snapshotRef.current;
-    const defaultView = filter === "image" && !starredOnly && !trashMode && !query && sort === "newest" && offset === 0 && !linkedWork;
+    const defaultView = filter === "all" && !period && !starredOnly && !trashMode && !query && sort === "newest" && offset === 0 && !linkedWork;
     if (freshSnapshot && defaultView && !retry && Date.now() - freshSnapshot.created < 15_000) {
       setLoading(false);
       setHasLoadedOnce(true);
@@ -264,7 +319,7 @@ export function WorksPage({
     else setLoadingMore(true);
     setError("");
 
-    api.list({ kind: filter, q: query, starred: starredOnly, trashed: trashMode, sort, limit: PAGE_SIZE, offset, signal: controller.signal })
+    api.list({ kind: filter, ...queryFilters(options, query), trashed: trashMode, limit: PAGE_SIZE, offset, signal: controller.signal })
       .then(result => {
         if (controller.signal.aborted) return;
         setItems(previous => (offset === 0 ? result.items : [...new Map([...previous, ...result.items].map(item => [item.key, item])).values()]));
@@ -272,7 +327,7 @@ export function WorksPage({
         setHasMore(result.has_more);
         setCounts({ ...result.counts, video: result.counts.video ?? 0 });
         if (defaultView && !embedded) {
-          memory?.set("works.snapshot.v2", { created: Date.now(), response: result } satisfies WorksSnapshot);
+          memory?.set("works.snapshot.v3", { created: Date.now(), response: result } satisfies WorksSnapshot);
         }
       })
       .catch(caught => {
@@ -287,7 +342,7 @@ export function WorksPage({
       });
 
     return () => controller.abort();
-  }, [active, ready, api, filter, starredOnly, trashMode, query, sort, offset, retry, linkedWork, embedded, memory]);
+  }, [active, ready, api, filter, options, period, starredOnly, trashMode, query, sort, offset, retry, linkedWork, embedded, memory]);
 
   useEffect(() => {
     if (!active || !ready || !linkedWork) {
@@ -319,12 +374,21 @@ export function WorksPage({
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+      if (event.isComposing || toolsOpen) return;
       if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
       const target = document.activeElement as HTMLElement | null;
       const inInput = target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.tagName === "SELECT";
 
       if (event.key === "Escape") {
+        if (quickKey) {
+          setQuickKey("");
+          return;
+        }
+        if (searching && !selectMode) {
+          event.preventDefault();
+          closeSearch();
+          return;
+        }
         if (batchProjectOpen) {
           setBatchProjectOpen(false);
           return;
@@ -349,11 +413,12 @@ export function WorksPage({
 
       if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || inInput) return;
       event.preventDefault();
+      if (!selectMode) setSearching(true);
       searchRef.current?.focus();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, batchProjectOpen, selectMode, trashMode, items]);
+  }, [active, batchProjectOpen, selectMode, trashMode, items, searching, queryInput, toolsOpen, quickKey]);
 
   const openedIndex = selectedKey ? items.findIndex(item => item.key === selectedKey) : -1;
   const openedWork = openedIndex >= 0
@@ -372,9 +437,10 @@ export function WorksPage({
     setRetry(value => value + 1);
   }
 
-  function switchFilter(next: WorkKind) {
+  function switchFilter(next: WorkFilter) {
     if (next === filter) return;
     setFilter(next);
+    setFolded([]);
     setOffset(0);
     setSelectedIds(new Set());
     lastSelectedKey.current = null;
@@ -415,6 +481,7 @@ export function WorksPage({
     if (selectedKey && keys.includes(selectedKey)) setSelectedKey(null);
     setSelectedIds(new Set());
     lastSelectedKey.current = null;
+    setSelectMode(false);
     showToast(`已将 ${keys.length} 件作品移入回收站`, keys);
     setOffset(0);
     setRetry(value => value + 1);
@@ -510,6 +577,9 @@ export function WorksPage({
         return { ...work, projects: [...work.projects, { id: project.id, name: project.name }] };
       }));
       setBatchProjectOpen(false);
+      setSelectMode(false);
+      setSelectedIds(new Set());
+      lastSelectedKey.current = null;
       showToast(`已将 ${targets.length} 件作品加入项目「${project.name}」`);
     } catch (caught) {
       showToast(failureMessage(caught));
@@ -549,7 +619,6 @@ export function WorksPage({
       const file = await api.blob(work.download_path);
       const ok = await copyImageBlobToClipboard(file);
       if (ok) {
-        markCardCopied(work.key);
         showToast("已复制图片到剪贴板");
       } else {
         showToast("当前浏览器不支持直接复制图片");
@@ -583,137 +652,146 @@ export function WorksPage({
     lastSelectedKey.current = key;
   }
 
-  const groups = useMemo(() => groupByTimeline(items), [items]);
-  const hasActiveFilters = starredOnly || query.trim().length > 0;
-  const isEmptyView = !items.length && !hasActiveFilters && !trashMode && !counts.trash;
+  const groups = useMemo(() => sort === "name" || sort === "size"
+    ? items.length ? [{ label: "全部作品", items }] : []
+    : groupByTimeline(items), [items, sort]);
+  const hasActiveFilters = starredOnly || period !== 0 || query.trim().length > 0;
+  const selected = items.filter(item => selectedIds.has(item.key));
+  const allStarred = selected.length > 0 && selected.every(item => item.starred);
+
+  function applyFilters(value: WorksFilters) {
+    setOptions(value);
+    setOffset(0);
+    setFolded([]);
+    setToolsOpen(null);
+  }
+
+  async function batchStar() {
+    setBatchBusy(true);
+    try {
+      for (const item of selected) {
+        if (item.starred === allStarred) await handleToggleStar(item);
+      }
+      setSelectedIds(new Set());
+      lastSelectedKey.current = null;
+      setSelectMode(false);
+    } catch (error) {
+      showToast(failureMessage(error));
+    } finally {
+      setBatchBusy(false);
+    }
+  }
   const linkedMissing = Boolean(linkedWork && linkedResolved?.key === linkedWork && linkedResolved.item === null);
   const dockVisible = selectMode && !trashMode;
 
   return (
     <section className="studio works-upgraded" aria-label="我的作品">
-      <header className="studio-head works-page-head">
-        <div className="works-page-heading">
-          <p className="studio-kicker">创作空间</p>
-          {embedded ? <h2>我的作品</h2> : <h1>我的作品</h1>}
-          <p>生成的图片、演示文稿和视频都会汇集在这里，随时查看、对比版本、整理或继续创作。</p>
-        </div>
-      </header>
-
-      <div ref={scroll} className={`studio-scroll${dockVisible ? " has-batch-dock" : ""}`} aria-busy={loading}>
-        <div className={`works-filter-bar${isEmptyView ? " is-empty" : ""}`}>
-          <div className="works-filter-left">
-            <div className="final-work-filters" role="group" aria-label="作品类型">
-              {(Object.keys(filters) as WorkKind[]).map(value => (
-                <ActionButton
-                  key={value}
-                  variant="secondary"
-                  aria-pressed={filter === value}
-                  onClick={() => switchFilter(value)}
-                >
-                  <span>{filters[value]}</span>
-                  {counts[value] > 0 && <span className="works-tab-count">{counts[value]}</span>}
-                </ActionButton>
-              ))}
-            </div>
-            <button
-              type="button"
-              className="works-refresh works-refresh-mobile"
-              aria-label="刷新作品"
-              title="刷新作品"
-              disabled={loading}
-              onClick={refreshAll}
-            >
-              <RefreshCw size={15} aria-hidden="true" />
+      <header className={`works-bar${scrolled ? " scrolled" : ""}`}>
+        {dockVisible ? (
+          <div className="works-selection" role="region" aria-label="批量操作">
+            <button type="button" onClick={() => {
+              setSelectMode(false);
+              setSelectedIds(new Set());
+              lastSelectedKey.current = null;
+              setBatchProjectOpen(false);
+            }}>完成</button>
+            <strong>已选 {selectedIds.size}</strong>
+            <button type="button" onClick={() => setSelectedIds(new Set(selectedIds.size === items.length ? [] : items.map(item => item.key)))}>
+              {selectedIds.size === items.length ? "取消全选" : "全选"}
             </button>
-          </div>
-
-          {!isEmptyView && <div className="works-filter-right">
-            <button
-              type="button"
-              className="works-chip-toggle"
-              aria-pressed={starredOnly}
-              onClick={() => { setStarredOnly(v => !v); setOffset(0); }}
-            >
-              <Star size={14} fill={starredOnly ? "currentColor" : "none"} aria-hidden="true" />
-              <span>收藏</span>
+            <button type="button" aria-label={allStarred ? "取消收藏" : "收藏"} disabled={batchBusy || !selectedIds.size} onClick={() => void batchStar()}>
+              <Star size={19} fill={allStarred ? "currentColor" : "none"} />
             </button>
-
-            <label className="works-search-box">
-              <Search size={14} aria-hidden="true" />
-              <input
-                ref={searchRef}
-                type="search"
-                aria-label="搜索作品"
-                placeholder="搜索文件名、描述或模型"
-                value={queryInput}
-                maxLength={120}
-                onChange={event => setQueryInput(event.target.value)}
-              />
-              {!queryInput && <kbd className="works-kbd" aria-hidden="true">/</kbd>}
-              {queryInput && (
-                <button type="button" aria-label="清空搜索" onClick={() => { setQueryInput(""); setQuery(""); setOffset(0); }}>
-                  <X size={13} aria-hidden="true" />
-                </button>
-              )}
-            </label>
-
-            <select
-              aria-label="排序方式"
-              className="works-sort-select"
-              value={sort}
-              onChange={event => { setSort(event.target.value as WorkSort); setOffset(0); }}
-            >
-              <option value="newest">最新优先</option>
-              <option value="oldest">最早优先</option>
-            </select>
-
-            {!trashMode && (
+            <button type="button" aria-label="打包下载 ZIP" disabled={batchBusy || !selectedIds.size} onClick={() => void handleBatchZip()}>
+              <Download size={19} />
+            </button>
+            <div ref={batchPopoverRef} className="work-popover-anchor">
               <button
                 type="button"
-                className="works-chip-toggle"
-                aria-pressed={selectMode}
+                aria-label="加入项目"
+                aria-expanded={batchProjectOpen}
+                aria-haspopup="menu"
+                disabled={batchBusy || selectedIds.size === 0}
                 onClick={() => {
-                  setSelectMode(v => !v);
-                  setSelectedIds(new Set());
-                  lastSelectedKey.current = null;
-                  setBatchProjectOpen(false);
+                  if (!batchProjectOpen) ensureProjects();
+                  setBatchProjectOpen(v => !v);
                 }}
               >
-                <Check size={14} aria-hidden="true" />
-                <span>选择</span>
+                <FolderPlus size={19} />
               </button>
-            )}
-
-            <button
-              type="button"
-              className="works-chip-toggle"
-              aria-pressed={trashMode}
-              onClick={() => {
-                setTrashMode(v => !v);
-                setSelectMode(false);
-                setSelectedIds(new Set());
-                lastSelectedKey.current = null;
-                setConfirmKey(null);
-                setOffset(0);
-              }}
-            >
-              <Trash2 size={14} aria-hidden="true" />
-              <span>回收站</span>
-              {counts.trash > 0 && <span className="works-tab-count">{counts.trash}</span>}
+              {batchProjectOpen && (
+                <div className="work-popover" role="menu" aria-label="批量加入项目">
+                  {projectsLoading ? <p className="studio-muted">正在加载项目…</p>
+                    : !projects?.length ? <p className="studio-muted">暂无可用项目</p>
+                      : projects.map(project => (
+                        <button key={project.id} type="button" role="menuitem" onClick={() => void handleBatchProject(project)}>
+                          {project.name}
+                        </button>
+                      ))}
+                </div>
+              )}
+            </div>
+            <button type="button" className="work-danger-btn" aria-label="移入回收站" disabled={batchBusy || !selectedIds.size}
+              onClick={() => setPendingTrash([...selectedIds])}>
+              <Trash2 size={19} />
             </button>
-
-            <button
-              type="button"
-              className="works-refresh works-refresh-desktop"
-              aria-label="刷新作品"
-              title="刷新作品"
-              disabled={loading}
-              onClick={refreshAll}
-            >
-              <RefreshCw size={15} aria-hidden="true" />
-            </button>
-          </div>}
-        </div>
+          </div>
+        ) : searching ? <>
+          <button type="button" aria-label="退出搜索" onClick={closeSearch}><ChevronLeft /></button>
+          <input ref={searchRef} autoFocus type="search" aria-label="搜索作品" placeholder="搜索作品、提示词、对话"
+            value={queryInput} maxLength={120} onChange={event => setQueryInput(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                rememberSearch();
+                event.currentTarget.blur();
+              }
+            }} />
+          <button type="button" aria-label="筛选与排序" onClick={() => setToolsOpen("filters")}><SlidersHorizontal /></button>
+        </> : <>
+          <button type="button" aria-label="作品菜单" onClick={() => setToolsOpen("menu")}><Menu /></button>
+          {embedded ? <h2 className="works-brand">我的作品</h2> : <h1 className="works-brand">我的作品</h1>}
+          <div className="final-work-filters" role="group" aria-label="作品类型">
+            {(Object.keys(filters) as WorkFilter[]).map(value => (
+              <button type="button" key={value} aria-pressed={filter === value} onClick={() => switchFilter(value)}>{filters[value]}</button>
+            ))}
+          </div>
+          <button type="button" aria-label="搜索作品" ref={searchButton} onClick={() => setSearching(true)}><Search /></button>
+          {!trashMode && <button type="button" aria-label={grid ? "切换到列表" : "切换到网格"} onClick={() => setView(grid ? "comfortable" : lastGrid)}>
+            {grid ? <List /> : <LayoutGrid />}
+          </button>}
+        </>}
+      </header>
+      {active && toolsOpen && <WorksMenu initial={toolsOpen} onClose={() => setToolsOpen(null)} filters={options} onApply={applyFilters}
+        view={masonry ? view : display === "grid" ? "dual" : display} onView={next => {
+          if (["dual", "triple", "pure"].includes(next)) setLastGrid(next);
+          setView(next);
+        }} allowMasonry={filter === "image"} trashMode={trashMode} trashCount={counts.trash}
+        onTrash={() => { setTrashMode(!trashMode); setConfirmKey(null); setOffset(0); setFolded([]); setToolsOpen(null); }}
+        onRefresh={() => { refreshAll(); setToolsOpen(null); }} onSelect={() => { setSelectMode(true); setToolsOpen(null); }} count={count} />}
+      <div ref={scroll} className="studio-scroll" onScroll={event => setScrolled(event.currentTarget.scrollTop > 4)}>
+        {searching && !selectMode && !queryInput.trim() && (
+          <div className="works-suggest">
+            {recents.length > 0 && <>
+              <small>最近搜索</small>
+              <div>{recents.map(term => <span key={term}>
+                <button type="button" onClick={() => setQueryInput(term)}>{term}</button>
+                <button type="button" aria-label={`移除该记录 ${term}`} onClick={() => setRecents(recents.filter(item => item !== term))}><X size={14} /></button>
+              </span>)}</div>
+            </>}
+            <small>试试搜索提示词或类型</small>
+            <div>{(filter === "all" ? ["我收藏的图片", "视频", "今天", "最近生成的 PPT"] : ["收藏", "今天", "最近"]).map(term => (
+              <button type="button" key={term} onClick={() => setQueryInput(term)}>{term}</button>
+            ))}</div>
+          </div>
+        )}
+        {!selectMode && (hasActiveFilters || sort !== "newest") && <div className="works-flags">
+          {query && `找到 ${total} 件`}
+          {starredOnly && <button type="button" onClick={() => applyFilters({ ...options, starredOnly: false })}>只看收藏 ×</button>}
+          {period > 0 && <button type="button" onClick={() => applyFilters({ ...options, period: 0 })}>{["", "今天", "近 7 天", "本月", "自定义"][period]} ×</button>}
+          {sort !== "newest" && <button type="button" onClick={() => applyFilters({ ...options, sort: "newest" })}>
+            {{ oldest: "最早优先", name: "按名称排序", size: "文件从大到小" }[sort]} ×
+          </button>}
+        </div>}
 
         {trashMode && (
           <div className="works-trash-banner">
@@ -747,7 +825,7 @@ export function WorksPage({
         ) : !error && !items.length ? (
           <div className="studio-empty">
             <Archive aria-hidden="true" />
-            <h2>{trashMode ? `回收站里没有${filters[filter]}` : hasActiveFilters ? "没有符合条件的作品" : `还没有${filters[filter]}`}</h2>
+            <h2>{trashMode ? `回收站里没有${filter === "all" ? "作品" : filters[filter]}` : hasActiveFilters ? "没有符合条件的作品" : `还没有${filter === "all" ? "作品" : filters[filter]}`}</h2>
             <p>
               {trashMode
                 ? "删除的作品会暂存在这里，随时可恢复。"
@@ -764,7 +842,7 @@ export function WorksPage({
             ) : hasActiveFilters ? (
               <button
                 type="button"
-                onClick={() => { setStarredOnly(false); setQueryInput(""); setQuery(""); setOffset(0); }}
+                onClick={() => { applyFilters(defaultWorksFilters()); setQueryInput(""); setQuery(""); setOffset(0); }}
               >
                 清空筛选条件
               </button>
@@ -773,8 +851,8 @@ export function WorksPage({
         ) : null}
 
         <div ref={timelineHost} className={`works-timeline-host${loading && items.length ? " is-refreshing" : ""}`}>
-          {groups.map(group => {
-            const layout = filter === "image" && gallerySize.width >= 100
+          {groups.map((group, index) => {
+            const layout = masonry && gallerySize.width >= 100
               ? layoutImageHistory(
                 group.items.map(item => (item.width && item.height ? item.width / item.height : 0)),
                 gallerySize.width,
@@ -785,34 +863,46 @@ export function WorksPage({
               ? layout.tiles.map(tile => ({ work: group.items[tile.index], tile }))
               : group.items.map(work => ({ work, tile: null }));
 
+            const collapsed = folded.includes(group.label);
+            const picked = group.items.every(item => selectedIds.has(item.key));
             return (
               <section key={group.label} className="works-timeline-group" aria-label={group.label}>
                 <div className="works-timeline-head">
-                  <h2>{group.label}</h2>
-                  <span>{group.items.length}</span>
-                  <div className="works-timeline-line" aria-hidden="true" />
+                  <button type="button" aria-expanded={!collapsed} onClick={() => {
+                    if (!selectMode) {
+                      setFolded(collapsed ? folded.filter(label => label !== group.label) : [...folded, group.label]);
+                      return;
+                    }
+                    const next = new Set(selectedIds);
+                    for (const item of group.items) picked ? next.delete(item.key) : next.add(item.key);
+                    setSelectedIds(next);
+                  }}>
+                    {group.label}<small>{group.items.length}</small>
+                    {selectMode ? (picked ? "取消本组" : "选本组") : collapsed && <ChevronRight size={13} />}
+                  </button>
+                  {!index && !selectMode && !trashMode && <button type="button" onClick={() => setSelectMode(true)}>选择</button>}
                 </div>
 
-                <div
-                  className={`studio-grid${filter === "image" ? " studio-image-gallery" : " works-ppt-grid"}${layout ? " studio-image-gallery-packed" : ""}`}
+                {!collapsed && <div
+                  className={`studio-grid ${masonry ? "studio-image-gallery" : trashMode ? "works-ppt-grid" : `works-gallery is-${display}`}${layout ? " studio-image-gallery-packed" : ""}`}
                   style={layout ? { height: layout.height } : undefined}
                 >
                   {tiles.map(({ work, tile }) => {
                     const selected = selectedIds.has(work.key);
                     const verCount = work.versions.length;
-                    const slideCount = work.slides.length;
-                    const showPptSummary = work.kind === "presentation" && Boolean(work.summary.trim()) && work.summary.trim() !== work.title.trim();
                     const confirmArmed = confirmKey === work.key;
 
                     return (
                       <article
                         key={work.key}
+                        data-work={work.key}
                         className={`studio-card works-card${selected ? " is-selected" : ""}${selectMode ? " is-selecting" : ""}${work.starred ? " is-starred" : ""}${work.kind === "image" && verCount > 1 ? " has-versions" : ""}`}
                         style={tile ? { insetInlineStart: tile.x, top: tile.y, width: tile.width, height: tile.height } : undefined}
                         onContextMenu={trashMode ? undefined : event => {
                           event.preventDefault();
+                          if (press.current.held || selectMode) return;
                           const x = Math.min(event.clientX, Math.max(12, window.innerWidth - 196));
-                          const y = Math.min(event.clientY, Math.max(12, window.innerHeight - 280));
+                          const y = Math.min(event.clientY, Math.max(12, window.innerHeight - 360));
                           setContextMenu({ work, x, y });
                         }}
                       >
@@ -820,8 +910,56 @@ export function WorksPage({
                           type="button"
                           className="studio-gallery-open"
                           aria-label={`打开 ${work.title}`}
+                          onPointerDown={event => {
+                            const touch = press.current;
+                            touch.held = false;
+                            if (trashMode || event.button || event.ctrlKey || event.shiftKey || event.metaKey) return;
+                            setQuickKey("");
+                            // 触屏由浏览器隐式捕获，鼠标需跨卡片保持拖选。
+                            if (event.pointerType === "mouse") event.currentTarget.setPointerCapture(event.pointerId);
+                            touch.x = event.clientX;
+                            touch.y = event.clientY;
+                            touch.timer = window.setTimeout(() => {
+                              touch.held = true;
+                              touch.base = selectedIds;
+                              setSelectMode(true);
+                              toggleSelection(work.key);
+                            }, 460);
+                          }}
+                          onPointerMove={event => {
+                            const touch = press.current;
+                            if (!touch.held) {
+                              if (Math.hypot(event.clientX - touch.x, event.clientY - touch.y) > 10) window.clearTimeout(touch.timer);
+                              return;
+                            }
+                            if (!event.buttons) return;
+                            const key = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-work]")?.dataset.work;
+                            if (!key || key === lastSelectedKey.current) return;
+                            // 每次从长按前的选区重算，反向拖动时撤回经过的项。
+                            const start = items.findIndex(item => item.key === work.key);
+                            const end = items.findIndex(item => item.key === key);
+                            const next = new Set(touch.base);
+                            for (const item of items.slice(Math.min(start, end), Math.max(start, end) + 1)) {
+                              touch.base.has(work.key) ? next.delete(item.key) : next.add(item.key);
+                            }
+                            lastSelectedKey.current = key;
+                            setSelectedIds(next);
+                          }}
+                          onPointerUp={event => {
+                            const touch = press.current;
+                            window.clearTimeout(touch.timer);
+                            if (trashMode || selectMode || touch.held || event.pointerType !== "touch") return;
+                            const dx = touch.x - event.clientX;
+                            if (dx > 38 && dx > Math.abs(event.clientY - touch.y)) {
+                              touch.held = true;
+                              setQuickKey(work.key);
+                            }
+                          }}
+                          onPointerCancel={() => window.clearTimeout(press.current.timer)}
                           onClick={event => {
-                            if (selectMode && !trashMode) {
+                            if (press.current.held && event.detail) return;
+                            if ((selectMode || event.ctrlKey || event.metaKey || event.shiftKey) && !trashMode) {
+                              setSelectMode(true);
                               toggleSelection(work.key, event.shiftKey);
                               return;
                             }
@@ -835,131 +973,47 @@ export function WorksPage({
                             setSelectedKey(work.key);
                           }}
                         >
-                          <span className={`studio-card-cover${work.kind === "image" ? "" : " final-work-cover works-ppt-cover"}`}>
-                            {work.thumbnail_path ? (
-                              <StudioThumb
-                                id={work.thumbnail_path}
-                                load={api.blob}
-                                cacheScope={cacheScope}
-                                width={work.width ?? undefined}
-                                height={work.height ?? undefined}
-                                showPlaceholderText={false}
-                              />
-                            ) : work.kind === "video" ? (
-                              <Video size={34} aria-hidden="true" />
-                            ) : (
-                              <>
-                                <Presentation size={34} aria-hidden="true" />
-                                <span>PPTX</span>
-                              </>
-                            )}
-                            {work.kind === "presentation" && slideCount > 0 && !trashMode && (
-                              <span className="works-ppt-preview-hint">在线翻阅</span>
-                            )}
+                          <span className="studio-card-cover">
+                            <WorkPreview work={work} load={api.blob} cacheScope={cacheScope} cover={covers[work.key]}
+                              compact={trashMode || selectMode || Boolean(coverWork || openedWork)} />
                           </span>
-                          {work.kind !== "image" && (
+                          {!masonry && !(trashMode && work.kind === "image") && (
                             <span className="studio-card-body studio-gallery-title">
                               <strong>{work.title}</strong>
-                              {work.kind === "video" && (
-                                <span className="works-ppt-summary">{work.origin === "library" ? "我的文件导入" : work.origin === "archived" ? "生成 · 已归档" : "视频生成"}</span>
-                              )}
-                              {showPptSummary && <span className="works-ppt-summary">{work.summary}</span>}
-                              {work.projects.length > 0 && (
-                                <span className="works-card-projects">
-                                  {work.projects.slice(0, 2).map(proj => (
-                                    <span key={proj.id}>{proj.name}</span>
-                                  ))}
-                                  {work.projects.length > 2 && <span>+{work.projects.length - 2}</span>}
-                                </span>
-                              )}
+                              {!trashMode && <span className="works-file-meta">
+                                {filters[work.kind]}
+                                {work.kind === "image" && verCount > 1 && ` · ${verCount} 个版本`}
+                                {work.kind === "presentation" && work.slides.length > 0 && ` · ${work.slides.length} 页`}
+                                {!grid && work.size_bytes != null && ` · ${formatWorkBytes(work.size_bytes)}`}
+                              </span>}
                             </span>
                           )}
                         </button>
-
-                        {!trashMode && (
-                          <div className="works-card-top">
-                            <button
-                              type="button"
-                              className={`works-icon-pill${selected ? " is-checked" : ""}`}
-                              aria-label={selected ? `取消选择 ${work.title}` : `选择 ${work.title}`}
-                              onClick={event => {
-                                event.stopPropagation();
-                                if (!selectMode) setSelectMode(true);
-                                toggleSelection(work.key, event.shiftKey);
-                              }}
-                            >
-                              {selected ? <Check size={13} aria-hidden="true" /> : <span className="works-checkbox-ring" />}
-                            </button>
-                            <button
-                              type="button"
-                              className={`works-icon-pill${work.starred ? " is-starred" : ""}`}
-                              aria-label={work.starred ? `取消收藏 ${work.title}` : `收藏 ${work.title}`}
-                              aria-pressed={work.starred}
-                              onClick={event => {
-                                event.stopPropagation();
-                                void handleToggleStar(work).catch(caught => showToast(failureMessage(caught)));
-                              }}
-                            >
-                              <Star size={13} fill={work.starred ? "currentColor" : "none"} aria-hidden="true" />
-                            </button>
-                          </div>
-                        )}
-
-                        {work.starred && !selectMode && !trashMode && (
-                          <span className="works-star-badge" aria-hidden="true">
-                            <Star size={11} fill="currentColor" />
-                          </span>
-                        )}
-
-                        {work.kind === "image" && verCount > 1 && (
-                          <span className="works-stack-badge">
-                            <Layers size={11} aria-hidden="true" />
-                            <span>{verCount} 版本</span>
-                          </span>
-                        )}
-
-                        {work.kind === "presentation" && slideCount > 0 && (
-                          <span className="works-stack-badge">{slideCount} 页</span>
-                        )}
-
-                        {work.kind === "image" && !selectMode && !trashMode && (
-                          <div className="works-image-overlay">
-                            <p>{work.summary || work.title}</p>
-                            <div className="works-overlay-actions">
-                              {work.download_path && (
-                                <button
-                                  type="button"
-                                  aria-label={`复制 ${work.title}`}
-                                  title="复制图片"
-                                  onClick={event => { event.stopPropagation(); void quickCopyImage(work); }}
-                                >
-                                  {copiedKey === work.key ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-                                </button>
-                              )}
-                              {work.task_id && onEditTask && (
-                                <button
-                                  type="button"
-                                  aria-label={`编辑 ${work.title}`}
-                                  title="设为参考图 / 编辑"
-                                  onClick={event => { event.stopPropagation(); onEditTask(work.task_id!, true); }}
-                                >
-                                  <Pencil size={13} aria-hidden="true" />
-                                </button>
-                              )}
-                              {work.download_path && (
-                                <button
-                                  type="button"
-                                  aria-label={`下载 ${work.title}`}
-                                  title="下载原图"
-                                  onClick={event => { event.stopPropagation(); void quickDownload(work); }}
-                                >
-                                  <Download size={13} aria-hidden="true" />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        )}
-
+                        {quickKey === work.key && !trashMode && !selectMode && <div className="works-quick">
+                          <span>{work.title}</span>
+                          <button type="button" aria-label={work.starred ? "取消收藏" : "收藏"} onClick={() => {
+                            setQuickKey("");
+                            void handleToggleStar(work).catch(c => showToast(failureMessage(c)));
+                          }}><Star size={18} fill={work.starred ? "currentColor" : "none"} /></button>
+                          {work.download_path && <button type="button" aria-label="下载" onClick={() => void quickDownload(work)}><Download size={18} /></button>}
+                          <button type="button" aria-label="删除" onClick={() => { setQuickKey(""); setPendingTrash([work.key]); }}><Trash2 size={18} /></button>
+                          <button type="button" aria-label="关闭快捷操作" onClick={() => setQuickKey("")}><X size={18} /></button>
+                        </div>}
+                        {!trashMode && !selectMode && !grid && <span className="works-hover-tools">
+                          {work.download_path && <button type="button" aria-label={`下载 ${work.title}`} onClick={() => void quickDownload(work)}><Download size={18} /></button>}
+                          <button type="button" aria-label={`删除 ${work.title}`} onClick={() => setPendingTrash([work.key])}><Trash2 size={18} /></button>
+                        </span>}
+                        {!trashMode && (selectMode ? (
+                          <button type="button" className="works-mark" aria-label={`${selected ? "取消选择" : "选择"} ${work.title}`}
+                            aria-pressed={selected} onClick={event => toggleSelection(work.key, event.shiftKey)}>
+                            <span className="works-tick">{selected && <Check size={14} />}</span>
+                          </button>
+                        ) : (
+                          <button type="button" className="works-mark" aria-label={`${work.starred ? "取消收藏" : "收藏"} ${work.title}`}
+                            aria-pressed={work.starred} onClick={() => void handleToggleStar(work).catch(c => showToast(failureMessage(c)))}>
+                            <Star size={18} />
+                          </button>
+                        ))}
                         {work.kind === "image" && trashMode && (
                           <div className="works-trash-overlay">
                             <span>{work.title}</span>
@@ -980,13 +1034,9 @@ export function WorksPage({
                           </div>
                         )}
 
-                        {work.kind !== "image" && (
+                        {trashMode && work.kind !== "image" && (
                           <div className="studio-card-body studio-gallery-meta works-ppt-footer">
-                            <p>
-                              {work.size_bytes != null ? `${formatWorkBytes(work.size_bytes)} · ` : ""}
-                              {work.created_at.slice(0, 10)}
-                            </p>
-                            {trashMode ? (
+                            <p>{work.created_at.slice(0, 10)}</p>
                               <div className="works-ppt-trash-btns">
                                 <button type="button" onClick={() => void handleRestoreItem(work).catch(c => showToast(failureMessage(c)))}>恢复</button>
                                 <button
@@ -1001,17 +1051,12 @@ export function WorksPage({
                                   {confirmArmed ? "确认删除？" : "删除"}
                                 </button>
                               </div>
-                            ) : work.download_path ? (
-                              <button type="button" className="works-ppt-quick" onClick={() => void quickDownload(work)}>下载</button>
-                            ) : work.conversation_id != null && onOpenConversation ? (
-                              <button type="button" className="works-ppt-quick" onClick={() => onOpenConversation(work.conversation_id!)}>打开对话</button>
-                            ) : null}
                           </div>
                         )}
                       </article>
                     );
                   })}
-                </div>
+                </div>}
               </section>
             );
           })}
@@ -1030,72 +1075,6 @@ export function WorksPage({
         )}
       </div>
 
-      {dockVisible && (
-        <div className="works-batch-dock" role="region" aria-label="批量操作">
-          <div className="works-batch-left">
-            <strong>已选 {selectedIds.size} 项</strong>
-            <button
-              type="button"
-              onClick={() => {
-                const allKeys = items.map(item => item.key);
-                const allSelected = allKeys.length > 0 && allKeys.every(key => selectedIds.has(key));
-                setSelectedIds(allSelected ? new Set() : new Set(allKeys));
-              }}
-            >
-              全选当前
-            </button>
-          </div>
-          <div className="works-batch-actions">
-            <button type="button" disabled={batchBusy || selectedIds.size === 0} onClick={() => void handleBatchZip()}>
-              打包下载 ZIP
-            </button>
-            <div ref={batchPopoverRef} className="work-popover-anchor">
-              <button
-                type="button"
-                aria-expanded={batchProjectOpen}
-                aria-haspopup="menu"
-                disabled={batchBusy || selectedIds.size === 0}
-                onClick={() => {
-                  if (!batchProjectOpen) ensureProjects();
-                  setBatchProjectOpen(v => !v);
-                }}
-              >
-                加入项目
-              </button>
-              {batchProjectOpen && (
-                <div className="work-popover" role="menu" aria-label="批量加入项目">
-                  {projectsLoading ? <p className="studio-muted">正在加载项目…</p>
-                    : !projects?.length ? <p className="studio-muted">暂无可用项目</p>
-                      : projects.map(project => (
-                        <button key={project.id} type="button" role="menuitem" onClick={() => void handleBatchProject(project)}>
-                          {project.name}
-                        </button>
-                      ))}
-                </div>
-              )}
-            </div>
-            <button
-              type="button"
-              className="work-danger-btn"
-              disabled={batchBusy || selectedIds.size === 0}
-              onClick={() => void handleTrashItems([...selectedIds]).catch(c => showToast(failureMessage(c)))}
-            >
-              移入回收站
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectMode(false);
-                setSelectedIds(new Set());
-                lastSelectedKey.current = null;
-                setBatchProjectOpen(false);
-              }}
-            >
-              取消
-            </button>
-          </div>
-        </div>
-      )}
 
       {toast && (
         <div className={`works-toast${dockVisible ? " is-above-dock" : ""}`} role="status" aria-live="polite">
@@ -1127,6 +1106,12 @@ export function WorksPage({
             setOpenRename(false);
             setSelectedKey(target.key);
           }}>打开详情</button>
+          {canChooseCover(contextMenu.work) && (
+            <button type="button" role="menuitem" onClick={() => {
+              setCoverWork(contextMenu.work);
+              setContextMenu(null);
+            }}>设置封面</button>
+          )}
           {contextMenu.work.kind === "image" && contextMenu.work.download_path && (
             <button type="button" role="menuitem" onClick={() => {
               const target = contextMenu.work;
@@ -1161,14 +1146,34 @@ export function WorksPage({
           <button type="button" role="menuitem" className="is-danger" onClick={() => {
             const target = contextMenu.work;
             setContextMenu(null);
-            void handleTrashItems([target.key]).catch(caught => showToast(failureMessage(caught)));
+            setPendingTrash([target.key]);
           }}>移入回收站</button>
         </div>
+      )}
+
+      {active && pendingTrash.length > 0 && (
+        <AlertDialog open onOpenChange={open => { if (!open) setPendingTrash([]); }}>
+          <DialogContent backdropClassName="works-delete-mask" className="works-menu-sheet works-delete"
+            container={openedWork ? document.querySelector<HTMLDialogElement>("dialog[open]:has(.work-lightbox)") : undefined}>
+            <DialogTitle>删除{pendingTrash.length === 1 ? "这件作品" : `这 ${pendingTrash.length} 件作品`}？</DialogTitle>
+            <DialogDescription>移入回收站后，可以随时恢复。</DialogDescription>
+            <footer>
+              <DialogClose>取消</DialogClose>
+              <button type="button" onClick={() => {
+                setPendingTrash([]);
+                void handleTrashItems(pendingTrash).catch(caught => showToast(failureMessage(caught)));
+              }}>确认删除</button>
+            </footer>
+          </DialogContent>
+        </AlertDialog>
       )}
 
       {active && openedWork && (
         <WorkLightbox
           work={openedWork}
+          covers={covers}
+          items={openedIndex >= 0 ? items : [openedWork]}
+          onChooseCover={canChooseCover(openedWork) ? setCoverWork : undefined}
           index={openedIndex >= 0 ? openedIndex : 0}
           total={openedIndex >= 0 ? items.length : 1}
           cacheScope={cacheScope}
@@ -1184,7 +1189,7 @@ export function WorksPage({
           }}
           onRename={handleRename}
           onToggleStar={handleToggleStar}
-          onTrash={work => handleTrashItems([work.key])}
+          onTrash={work => setPendingTrash([work.key])}
           onSetCover={handleSetCover}
           onDeleteVersion={handleDeleteVersion}
           onExportPdf={handleExportPdf}
@@ -1197,6 +1202,11 @@ export function WorksPage({
           onNotify={message => showToast(message)}
           onClose={closeWork}
         />
+      )}
+      {active && coverWork && (
+        <WorkCoverPicker work={coverWork} load={api.blob} cacheScope={cacheScope} cover={covers[coverWork.key]}
+          onChange={cover => { setCovers({ ...covers, [coverWork.key]: cover }); showToast("列表封面已更新"); }}
+          onClose={() => setCoverWork(null)} />
       )}
     </section>
   );
