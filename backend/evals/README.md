@@ -18,7 +18,7 @@ flowchart LR
 
 ## 数据集与预期
 
-默认数据集版本 `1.0.0`，分为 `datasets/runtime.json` 和 `datasets/chat.json`，共 50 个合成案例：图片 19、课件/文件交付 12、知识库 3、安全 6、普通对话 5、复杂任务 2、路由/检索/恢复各 1。包含指定的团团生图原始提示、霓虹灯成对提示、P1 普通问答/离线/多来源复核/DOCX 虚假交付/历史上下文回归、附件版本、课件异步/回执、工具失败与恢复场景。案例 `provenance` 记录历史测试或合成依据；不包含生产用户资料。
+默认数据集版本 `1.1.0`，三个文件版本必须一致：`datasets/routing.json` 60 个、`datasets/runtime.json` 23 个、`datasets/chat.json` 29 个，共 112 个合成案例。`routing.json` 覆盖五条车道的中文多说法、英文、中英混写、非电商多轮追问与隐私硬约束，案例均为 `modes=["model"]`，只在 model 模式运行，offline 下记为 SKIP。`runtime.json` 与 `chat.json` 共 52 个：图片 19、课件/文件交付 12、知识库 3、安全 6、普通对话 5、复杂任务 2、网页读取 2、路由/检索/恢复各 1。包含指定的团团生图原始提示、霓虹灯成对提示、P1 普通问答/离线/多来源复核/DOCX 虚假交付/历史上下文回归、附件版本、课件异步/回执、工具失败与恢复场景。案例 `provenance` 记录历史测试或合成依据；不包含生产用户资料。
 
 案例采用 Pydantic 严格 schema：稳定 ID、类别/标签/优先级、`runtime|chat|verifier` 入口、多轮文本和历史、技能绑定、离线工具/模型夹具、故障点、用户可见评分条件和可选 0–4 Judge rubric。断言目前有状态、意图/路由、能力/工具选择、引用、契约、授权、恢复、上下文和文件交付类型。未注册断言类型或无效数量范围在加载时直接拒绝。多条等价能力路径写进 `capabilities.expected`，独立工具实际调用列表由执行器观测，不与计划混为一谈。
 
@@ -27,7 +27,7 @@ flowchart LR
 ```json
 {
   "schema_version": 1,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "cases": [{
     "case_id": "sample_local_fact",
     "name": "读取固定资料",
@@ -57,7 +57,7 @@ python -m evals compare <BASELINE_ID> <CANDIDATE_RUN_ID>
 python -m evals baseline create <RUN_ID> --name observed-<date>
 ```
 
-`smoke` 按 `smoke` tag 筛选；`regression` 按 smoke/historical/regression 标签或关键断言筛选；`full` 包含所有案例。`--case`, `--category`, `--tag`, `--priority` 可叠加过滤。`--repeat N` 重复运行并为每个样本编号。`--jobs N` 控制并发，默认 1。
+`smoke` 按 `smoke` tag 筛选；`regression` 按 smoke/historical/regression 标签或关键断言筛选；`full` 包含所有案例。`--case`, `--category`, `--tag`, `--priority` 可叠加过滤。`--repeat N` 重复运行并为每个样本编号。`--jobs N` 控制并发，默认 1。CLI 在调用前按“所选案例声明的模型调用数之和 × repeat”预留调用数，超过 `--max-calls`（默认 2000）即拒绝运行；regression 在 model 模式下包含 60 个路由案例，调用量随之增加，配合 `--repeat 3` 时需相应调大 `--max-calls`。
 
 每个案例由单独 Python 子进程处理：隔离 `TUANTUAN_DATA_DIR`、SQLite 和附件目录，禁用 dotenv/真实云凭证，只透传必要的操作系统路径；Offline 使用运行时 fake provider、固定工具结果，Python socket 与 DNS 调用由评估 worker 拦截。Offline 的放行地址集合为空。报告放到被 Git 忽略的 `output/evals/`。未观测 token 或费用为 `null`/N/A；只有完全离线且未调用外部 Judge 的运行记实际外部成本为 0，并标注来源 `offline_isolation`。
 

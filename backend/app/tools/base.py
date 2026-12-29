@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Literal, Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..domain import ToolDefinition, ToolResult
 from ..registry import NamedRegistry
@@ -25,6 +25,10 @@ class ToolContext(BaseModel):
     web_search_options: WebSearchOptions | None = None
     require_external_query_approval: bool = False
     approved_external_queries: tuple[str, ...] = ()
+    # 用户原话与本轮搜索结果中的规范化网址；fetch_url 只能读取其中之一。
+    fetchable_urls: tuple[str, ...] = ()
+    # search_public_web 读取正文的篇数，由预算档位决定（阶段 1b）。
+    web_read_count: int = Field(default=4, ge=1, le=10)
 
 
 class ToolHandler(Protocol):

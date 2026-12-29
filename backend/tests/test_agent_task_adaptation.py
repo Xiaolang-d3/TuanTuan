@@ -95,6 +95,22 @@ def test_invalid_understanding_cannot_grant_tools(output):
     assert refine_route_from_classifier(route, TASK, set(TOOL_SPECS), ModelResponse(content=output)) == route
 
 
+@pytest.mark.parametrize(("classified", "expected"), [
+    (ModelResponse(content="不是 JSON"), "invalid_output"),
+    (ValueError("分类器异常"), "ValueError"),
+    (ModelResponse(content='{"kind":"conversation","sources":[]}'), None),
+])
+def test_classifier_fallback_is_recorded_on_route_event(classified, expected):
+    async def scenario():
+        search = CountingTool("search_public_web")
+        model = ScriptedModel([classified, ModelResponse(content="普通回答。")])
+        result = await runtime_for(model, search).run(TASK, web_search_options=WebSearchOptions(enabled=True))
+        assert result.status == "done" and search.calls == 0
+        assert result.events[0].data["route"] == "conversation"
+        assert result.events[0].data.get("classifier_fallback") == expected
+    asyncio.run(scenario())
+
+
 def test_research_plan_runs_public_search_without_reading_resume():
     async def scenario():
         private = CountingTool("get_library_context")

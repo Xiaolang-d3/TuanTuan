@@ -89,7 +89,8 @@ class ReplayProvider:
                         await asyncio.Event().wait()
                     raise ModelProviderError(f"model_{item.fault}", "合成模型故障", retryable=False)
                 payload = item.model_dump(exclude={"fault"})
-                cards = self.evidence.get(self.turn, [])
+                # 网页证据没有 citation_id，只有资料库证据参与占位符替换。
+                cards = [card for card in self.evidence.get(self.turn, []) if "citation_id" in card]
                 if cards and isinstance(payload.get("content"), str):
                     payload["content"] = payload["content"].replace("$EVIDENCE_ID", cards[-1]["citation_id"])
                     payload["content"] = payload["content"].replace("$EVIDENCE_QUOTE", cards[-1]["excerpt"])
@@ -212,6 +213,26 @@ class FixedTool:
         raise FixtureError("没有匹配工具调用的固定资料")
 
 
+class FixedFetchClient:
+    """替代搜索服务抓取网页正文，按 match.url 返回固定来源，离线不访问网络。"""
+
+    provider = "eval-fixture"
+
+    def __init__(self, replies: list[ToolFixture], faults: list[str]):
+        self.replies = list(replies)
+        self.faults = faults
+
+    async def enrich_sources(self, sources, *, concurrency):
+        """只有通过生产白名单与公网校验的网址才会到达这里。"""
+        url = sources[0]["url"]
+        for index, reply in enumerate(self.replies):
+            if reply.match.get("url") == url:
+                self.replies.pop(index)
+                return [{**sources[0], **item} for item in reply.data["sources"]], []
+        self.faults.append("fetch_url")
+        raise FixtureError("没有匹配网页读取的固定资料")
+
+
 class InterruptibleStore(AgentRunStore):
     """在真实回执落盘后注入一次确定性断流。"""
 
@@ -249,7 +270,8 @@ def make_runtime(case: EvalCase, provider: ReplayProvider, *, tools: ToolRegistr
 
 
 _EVENT_FIELDS = ("stage", "route", "allowed_tools", "mode", "review_issue", "decision", "support", "retry_number",
-                 "idempotent_replay", "contract_version", "error_code", "code", "replanned_after_reply")
+                 "idempotent_replay", "contract_version", "error_code", "code", "replanned_after_reply",
+                 "classifier_fallback")
 
 
 def event_record(event) -> dict:
@@ -310,6 +332,11 @@ async def run_runtime(case: EvalCase, provider: ReplayProvider, trace: dict) -> 
                                        privacy_mode="original", enabled=True)
             handler = GetLibraryContextTool()
             trace["observations"].setdefault("fixture_sources", []).append("versioned_local_library")
+        if name == "fetch_url":
+            # 白名单与公网校验走生产实现，只替换抓取正文的客户端。
+            from app.tools.fetch_url import FetchUrlTool
+
+            handler = FetchUrlTool(client=FixedFetchClient(replies, provider.faults))
         tools.register_handler(ObservedTool(handler, spec, provider, trace))
     options = WebSearchOptions(enabled=case.web_enabled)
     store = InterruptibleStore(case.fixtures.interrupt_after_receipt, trace) if case.fixtures.interrupt_after_receipt else AgentRunStore()

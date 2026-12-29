@@ -11,6 +11,7 @@ from markdown_it import MarkdownIt
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..domain import AgentMessage, ModelResponse
+from ..tooling import WEB_EVIDENCE_TOOLS
 
 # Inline Markdown destinations, including one balanced pair of parentheses.
 _LINK = re.compile(r"\[(?:\\.|[^\]\\])*\]\(\s*(?P<url><?https?://(?:\\.|[^\s()<>\\]|\([^\s()]*\))+>?)\s*\)")
@@ -224,7 +225,7 @@ def evidence_cards(messages: list[AgentMessage], draft: str) -> list[dict]:
     """Deduplicate compact evidence, prioritizing references already in the draft."""
     cards: dict[str, dict] = {}
     for message in messages:
-        if (message.role != "tool" and not message.payload.get("retained_evidence")) or message.payload.get("tool_name") != "search_public_web":
+        if (message.role != "tool" and not message.payload.get("retained_evidence")) or message.payload.get("tool_name") not in WEB_EVIDENCE_TOOLS:
             continue
         for item in [*message.payload.get("evidence", []), *message.payload.get("sources", [])]:
             if not isinstance(item, dict) or not isinstance(item.get("url"), str):
