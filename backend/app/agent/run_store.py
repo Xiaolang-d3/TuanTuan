@@ -489,19 +489,35 @@ class AgentRunStore:
             ).fetchone()
         return self.request_cancel(str(row["run_id"])) if row is not None else False
 
-    def link_waiting_resume(self, conversation_id: int, resumed_by_run_id: str) -> str | None:
-        with connect(self._db_path) as conn:
+    def link_waiting_resume(
+        self, conversation_id: int, resumed_by_run_id: str, *,
+        connection: sqlite3.Connection | None = None, search_snapshot: AgentRunSnapshot | None = None,
+    ) -> str | None:
+        """关联等待中的父运行并返回其编号。联网回复在写入事务中核对卡片，失效时返回 None。"""
+        with (connect(self._db_path) if connection is None else nullcontext(connection)) as conn:
             row = conn.execute(
                 """
-                SELECT run_id FROM agent_execution_runs
-                WHERE conversation_id = ? AND status = 'waiting_user'
+                SELECT run_id, checkpoint_json FROM agent_execution_runs
+                WHERE conversation_id = ? AND status = 'waiting_user' AND NOT cancel_requested
                   AND resumed_by_run_id IS NULL AND run_id != ?
-                ORDER BY updated_at DESC LIMIT 1
+                ORDER BY updated_at DESC, rowid DESC LIMIT 1
                 """,
                 (conversation_id, resumed_by_run_id),
             ).fetchone()
             if row is None:
                 return None
+            if search_snapshot is not None:
+                # 请求准备期间会话可能已被重置，父运行的历史检查点本身不能证明确认卡仍有效。
+                current = conn.execute(
+                    "SELECT snapshot_json FROM agent_run_snapshots WHERE conversation_id = ?", (conversation_id,),
+                ).fetchone()
+                if current is None:
+                    return None
+                for record, key in ((current, "snapshot"), (row, "checkpoint")):
+                    stored = self._decode_model(AgentRunSnapshot, _safe_row_to_dict(record).get(key))
+                    if (stored is None or stored.clarification != search_snapshot.clarification
+                            or stored.pending_search_queries != search_snapshot.pending_search_queries):
+                        return None
             parent_run_id = str(row["run_id"])
             conn.execute(
                 """

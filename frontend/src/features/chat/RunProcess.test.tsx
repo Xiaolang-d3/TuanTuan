@@ -20,6 +20,28 @@ afterEach(() => {
 });
 
 describe("ComposerClarification", () => {
+  it("requires a new choice when the same search is presented with a new confirmation", () => {
+    const onChoose = vi.fn();
+    const label = "允许发送这条查询";
+    const card = (send: string, busy = false) => <ComposerClarification
+      clarification={{ question: "是否发送“公开关键词”？", options: [{ id: "opt_1", label, send }], allowCustom: true }}
+      busy={busy} onChoose={onChoose} onCancel={vi.fn()} />;
+    const current = `${label}（确认单 002）`;
+    const view = render(card(`${label}（确认单 001）`));
+    fireEvent.click(screen.getByRole("radio", { name: label }));
+    view.rerender(card(current));
+    const proceed = screen.getByRole("button", { name: "继续" });
+    expect(proceed).toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: label }));
+    fireEvent.click(proceed);
+    view.rerender(card(current, true));
+    fireEvent.click(proceed);
+    expect(onChoose).toHaveBeenCalledExactlyOnceWith(current);
+    view.unmount();
+    render(card(current));
+    expect(screen.getByRole("button", { name: "继续" })).toBeDisabled();
+  });
+
   it("submits only a nonblank confirmed reply and resets choices for a different question", () => {
     const onChoose = vi.fn();
     const onCancel = vi.fn();

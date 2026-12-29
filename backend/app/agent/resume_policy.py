@@ -87,15 +87,11 @@ def should_abandon_snapshot(
     *,
     routing_text: str | None = None,
 ) -> bool:
-    if matches_clarification_option(text, snapshot):
+    # 待确认时，编辑内容或暂停用语不能绕过确认卡变成新的强制搜索。
+    if snapshot.pending_search_queries or matches_clarification_option(text, snapshot):
         return False
     if is_explicit_abandon(text):
         return True
-    if snapshot.pending_search_queries:
-        # The run is paused on an external-send confirmation. The reply is
-        # interpreted as approve/decline/custom query, never as a new topic;
-        # keyword routing must not hijack replies that merely mention 联网.
-        return False
     if snapshot.pending_tool_approval is not None:
         # The run is paused on a tool confirmation card. Any reply that is not
         # an explicit abandon stays on the card until it is answered.

@@ -6,7 +6,6 @@ import json
 
 import pytest
 
-from app.agent.egress_policy import APPROVE_OPTION_LABEL
 from app.domain import AgentMessage, AgentRunSnapshot, ModelResponse, ToolCall, ToolResult
 from app.search_options import WebSearchOptions
 from test_agent_runtime import CountingTool, ScriptedModel, runtime_for
@@ -239,7 +238,7 @@ def test_brief_search_repair_waits_for_query_approval_then_resumes_once():
         assert paused.snapshot.brief_delivery.repair == "tools"
         snapshot = AgentRunSnapshot.model_validate_json(paused.snapshot.model_dump_json())
         resumed = ScriptedModel([web_call(), ModelResponse(content=DRAFT), review()])
-        result = await runtime_for(resumed, local, search).run(APPROVE_OPTION_LABEL, resume=snapshot)
+        result = await runtime_for(resumed, local, search).run(snapshot.clarification.options[0].send, resume=snapshot)
         assert result.status == "done" and search.calls == 1 and local.calls == 1
         assert not resumed.requests[1].tools
     asyncio.run(scenario())
