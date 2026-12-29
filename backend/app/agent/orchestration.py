@@ -43,18 +43,16 @@ ROUTE_LABELS = {
     "web_search": "联网搜索",
 }
 
+# 只匹配整句寒暄，避免跳过“哈喽，帮我……”中的实际任务。
+_GREETING = re.compile(
+    r"(?:hi|hello|hey|hi there|hello there|你好|您好|早上好|下午好|晚上好|早安|午安|嗨|在吗|哈喽|哈啰|哈罗)"
+    r"[啊呀哇啦哦嘛]?[\s!！?？。，,.~～👋]*",
+    re.IGNORECASE,
+)
+
+
 SIMPLE_CONVERSATION_MESSAGES = frozenset(
     {
-        "hi",
-        "hello",
-        "hey",
-        "你好",
-        "您好",
-        "早上好",
-        "下午好",
-        "晚上好",
-        "嗨",
-        "在吗",
         "拜拜",
         "再见",
         "晚安",
@@ -62,13 +60,6 @@ SIMPLE_CONVERSATION_MESSAGES = frozenset(
         "感谢",
         "测试",
         "test",
-        "早安",
-        "午安",
-        "你好呀",
-        "您好呀",
-        "哈喽",
-        "hello there",
-        "hi there",
         "thanks",
         "thank you",
         "thx",
@@ -181,6 +172,11 @@ def route_task(
     )
 
 
+def is_greeting(content: str) -> bool:
+    """判断用户原文是否只有一句问候。"""
+    return _GREETING.fullmatch(content.strip()) is not None
+
+
 def should_classify_kind(route: TaskRoute, content: str, *, has_context: bool = False) -> bool:
     """Understand open tasks and creation requests with unspecified sources."""
     if requests_writing_output(content) and route.kind in {"web_search", "library_search", "library_update"}:
@@ -193,7 +189,7 @@ def should_classify_kind(route: TaskRoute, content: str, *, has_context: bool = 
     if route.kind == "content_creation" and (requests_private_library(content) or requests_public_web(content)):
         return False
     normalized = (content or "").strip().lower().rstrip("!！?？。,. ")
-    if not normalized or normalized in SIMPLE_CONVERSATION_MESSAGES:
+    if not normalized or normalized in SIMPLE_CONVERSATION_MESSAGES or is_greeting(normalized):
         return False
     if not has_context and route.kind == "conversation" and _is_unambiguous_direct_text(content):
         return False

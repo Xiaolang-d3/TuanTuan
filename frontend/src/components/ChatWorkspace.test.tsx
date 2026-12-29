@@ -3150,6 +3150,20 @@ const followUpAnswer = "产品方案\n\n~~~choices\n" + JSON.stringify({
   title: "接下来可以", items: ["估算开发成本", "比较落地方案", "估算开发成本"]
 }) + "\n~~~";
 
+it.each([
+  ["哈喽啊", "哈喽！我是团团 👋\n\n有什么可以帮你的吗？比如整理资料、写作辅助。"],
+  ["你好呀～👋", followUpAnswer],
+  ["Hi there!", followUpAnswer]
+])("纯问候「%s」不展示模板或模型生成的追问", (content, answer) => {
+  renderChat([{ ...message, content }, assistantMessage(answer)]);
+  expect(screen.queryByRole("region", { name: "接下来可以" })).toBeNull();
+});
+
+it("问候后带具体任务仍保留追问", () => {
+  renderChat([{ ...message, content: "哈喽啊，帮我比较两个产品方案" }, assistantMessage(followUpAnswer)]);
+  expect(screen.getByRole("button", { name: "比较落地方案" })).toBeVisible();
+});
+
 it("仅最新回答提供去重的追问，保留草稿且不自动发送", async () => {
   const chat = renderChat([message, assistantMessage(followUpAnswer), { ...message, id: 13 }, assistantMessage(followUpAnswer, 14)]);
   const input = screen.getByLabelText("输入消息");
