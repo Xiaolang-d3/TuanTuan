@@ -56,10 +56,16 @@ export function VideoParameterSettings({ options, disabled, onSave, onDirtyChang
       onSavingChange(false);
     }
   }
+  if (options.unavailableReason) return <section className="model-output-settings video-parameters" aria-label="视频参数">
+    <h4>视频参数 · 已停用</h4>
+    <p>{options.unavailableReason}</p>
+  </section>;
   if (options.fixedParameters) return <section className="model-output-settings video-parameters" aria-label="视频参数">
     <h4>视频参数 · 服务限定</h4>
     <p>{options.supportsReferenceVideo ? "参考视频 · 时长和画幅跟随源视频" :
       `${options.modes.map(mode => modes[mode]).join("、")} · ${options.aspectRatios.join("、")} · ${options.durations.join("、")} 秒`} · {options.resolutions.join("、").toUpperCase()}</p>
+    {options.imageAspectRatios && <p>图生画幅 · {options.imageAspectRatios.join("、")}</p>}
+    {options.followsFirstFrame && <p>图生画幅跟随首帧。</p>}
     <p>可用参数由服务商限定，请在视频工作台选择。</p>
   </section>;
   return <section className="model-output-settings video-parameters" aria-label="视频参数">

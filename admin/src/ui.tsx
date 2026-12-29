@@ -1,3 +1,5 @@
+import { AlertDialog } from "@base-ui/react/alert-dialog";
+import { Dialog } from "@base-ui/react/dialog";
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { DailyUsagePoint } from "./api";
 
@@ -21,10 +23,10 @@ const ICON_PATHS: Record<IconName, string> = {
 export function BrandMark() {
   return (
     <svg className="brand-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-      <rect width="28" height="28" rx="8" fill="#18181b" />
-      <circle cx="10.5" cy="12" r="2.2" fill="#ffffff" />
-      <circle cx="17.5" cy="12" r="2.2" fill="#ffffff" />
-      <path d="M9.5 17.5c1.3 1.6 3 2.3 4.5 2.3s3.2-.7 4.5-2.3" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" />
+      <rect width="28" height="28" rx="8" />
+      <circle cx="10.5" cy="12" r="2.2" />
+      <circle cx="17.5" cy="12" r="2.2" />
+      <path d="M9.5 17.5c1.3 1.6 3 2.3 4.5 2.3s3.2-.7 4.5-2.3" strokeWidth="2" strokeLinecap="round" />
     </svg>
   );
 }
@@ -78,25 +80,31 @@ export function Banner({ tone, message, onClose }: { tone: "error" | "success"; 
   return (
     <div className={`banner banner-${tone}`} role={tone === "error" ? "alert" : "status"}>
       <span>{message}</span>
-      {onClose && <button type="button" className="ghost small" onClick={onClose} aria-label="关闭提示">✕</button>}
+      {onClose && <button type="button" className="ghost small icon-btn" onClick={onClose} aria-label="关闭提示">✕</button>}
     </div>
   );
 }
 
-/** 右下角浮动 Toast 通知，解决长页面滚动后看不到反馈的问题。 */
+/**
+ * 浮动 Toast 通知：长页面滚动后仍可见。成功消息 4.2 秒后自动消失；
+ * 错误消息常驻到手动关闭，避免批量操作的失败明细还没读完就消失。
+ */
 export function Toast({ tone, message, onClose }: { tone: "error" | "success"; message: string; onClose: () => void }) {
+  // 页面每次渲染都会传入新的 onClose，用 ref 保存最新值，避免计时器被反复重置。
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
-    if (!message) return;
-    const timer = window.setTimeout(onClose, 4200);
+    if (!message || tone === "error") return;
+    const timer = window.setTimeout(() => closeRef.current(), 4200);
     return () => window.clearTimeout(timer);
-  }, [message, onClose]);
+  }, [message, tone]);
 
   if (!message) return null;
   return (
     <div className="toast-stack" role={tone === "error" ? "alert" : "status"}>
       <div className={`toast toast-${tone}`}>
         <span>{message}</span>
-        <button type="button" className="ghost small" onClick={onClose} aria-label="关闭通知">✕</button>
+        <button type="button" className="ghost small icon-btn" onClick={onClose} aria-label="关闭通知">✕</button>
       </div>
     </div>
   );
@@ -189,7 +197,7 @@ export function UsageTrendChart({ points }: { points: DailyUsagePoint[] }) {
   );
 }
 
-/** 无障碍确认对话框：锁定页面滚动、Escape 关闭并自动聚焦操作按钮。 */
+/** 确认对话框：基于 Base UI AlertDialog，焦点陷阱与归还由库负责，打开时聚焦“取消”，执行中不可关闭。 */
 export function ConfirmDialog({
   open,
   title,
@@ -210,35 +218,60 @@ export function ConfirmDialog({
   onCancel: () => void;
 }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    document.body.classList.add("modal-open");
-    cancelRef.current?.focus();
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) onCancel();
-    };
-    window.addEventListener("keydown", handleKey);
-    return () => {
-      document.body.classList.remove("modal-open");
-      window.removeEventListener("keydown", handleKey);
-    };
-  }, [open, busy, onCancel]);
-
-  if (!open) return null;
   return (
-    <div className="modal-backdrop" role="presentation" onClick={() => { if (!busy) onCancel(); }}>
-      <div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-dialog-title" onClick={(event) => event.stopPropagation()}>
-        <h3 id="confirm-dialog-title">{title}</h3>
-        <p className="muted">{description}</p>
-        <div className="row end">
-          <button ref={cancelRef} type="button" disabled={busy} onClick={onCancel}>取消</button>
-          <button type="button" className={danger ? "danger-solid" : "primary-inline"} disabled={busy} onClick={onConfirm}>
-            {busy ? "处理中…" : confirmText}
-          </button>
-        </div>
-      </div>
-    </div>
+    <AlertDialog.Root open={open} onOpenChange={(next) => { if (!next && !busy) onCancel(); }}>
+      <AlertDialog.Portal>
+        <AlertDialog.Backdrop className="overlay-backdrop" />
+        <AlertDialog.Viewport className="modal-viewport">
+          <AlertDialog.Popup className="modal-card" initialFocus={cancelRef}>
+            <AlertDialog.Title className="modal-title">{title}</AlertDialog.Title>
+            <AlertDialog.Description className="muted">{description}</AlertDialog.Description>
+            <div className="row end">
+              <button ref={cancelRef} type="button" disabled={busy} onClick={onCancel}>取消</button>
+              <button type="button" className={danger ? "danger-solid" : "primary-inline"} disabled={busy} onClick={onConfirm}>
+                {busy ? "处理中…" : confirmText}
+              </button>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Viewport>
+      </AlertDialog.Portal>
+    </AlertDialog.Root>
+  );
+}
+
+/** 居中模态弹窗：基于 Base UI Dialog，由库负责焦点陷阱、Escape 关闭与焦点归还。 */
+export function Modal({ open, title, wide = false, onClose, children }: { open: boolean; title: string; wide?: boolean; onClose: () => void; children: ReactNode }) {
+  return (
+    <Dialog.Root open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="overlay-backdrop" />
+        <Dialog.Viewport className="modal-viewport">
+          <Dialog.Popup className={wide ? "modal-card wide" : "modal-card"}>
+            <Dialog.Title className="modal-title">{title}</Dialog.Title>
+            {children}
+          </Dialog.Popup>
+        </Dialog.Viewport>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+/** 右侧详情抽屉：基于 Base UI Dialog，由库负责焦点陷阱、Escape 关闭与焦点归还。 */
+export function Drawer({ open, title, onClose, children }: { open: boolean; title: string; onClose: () => void; children: ReactNode }) {
+  return (
+    <Dialog.Root open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="overlay-backdrop" />
+        <Dialog.Popup className="drawer">
+          <div className="drawer-header">
+            <Dialog.Title className="drawer-title">{title}</Dialog.Title>
+            <span className="spacer" />
+            <Dialog.Close className="ghost small icon-btn" aria-label="关闭详情">✕</Dialog.Close>
+          </div>
+          <div className="drawer-body">{children}</div>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 
@@ -249,6 +282,11 @@ export function formatTime(value: string): string {
   const parsed = new Date(normalized);
   if (Number.isNaN(parsed.getTime())) return value;
   return parsed.toLocaleString("zh-CN", { hour12: false });
+}
+
+/** 将 Unix 秒级时间戳格式化为本地可读时间，空值显示为“-”。 */
+export function formatUnix(seconds: number | null): string {
+  return seconds ? new Date(seconds * 1000).toLocaleString("zh-CN", { hour12: false }) : "-";
 }
 
 /** 格式化字节数为可读容量字符串。 */

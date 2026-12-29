@@ -189,8 +189,6 @@ export function SettingsPage() {
 
   return (
     <div className="stack-column">
-      <Banner tone="error" message={error} onClose={() => setError("")} />
-      <Banner tone="success" message={notice} onClose={() => setNotice("")} />
       <Toast tone={error ? "error" : "success"} message={error || notice} onClose={() => { setError(""); setNotice(""); }} />
 
       <form className="stack-column" onSubmit={handleSubmit}>

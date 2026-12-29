@@ -86,7 +86,7 @@ test("用户页支持搜索、停用确认弹窗和解除登录锁定", async ()
   await waitFor(() => expect(screen.queryByText("登录锁定")).toBeNull());
 
   fireEvent.click(screen.getByRole("button", { name: "停用" }));
-  await screen.findByRole("dialog");
+  await screen.findByRole("alertdialog");
   fireEvent.click(screen.getByRole("button", { name: "确认执行" }));
   await screen.findByText("已停用");
 });

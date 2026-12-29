@@ -887,6 +887,47 @@ def query_usage_report(*, days: int = 30, start: str = "", end: str = "") -> dic
     }
 
 
+def query_user_usage(user_id: int, days: int = 30) -> dict[str, Any]:
+    """汇总单个用户今日平台模型用量（对照单用户每日上限）与近 days 天按模型的用量。"""
+    start_date, end_date = _resolve_date_range(days, "", "")
+    ensure_usage_backfilled()
+    policy = get_platform_policy()
+    with connect(platform_models.platform_db_path()) as conn:
+        today = conn.execute(
+            """SELECT COALESCE(SUM(calls), 0) AS calls,
+                      COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens
+               FROM platform_usage_daily WHERE day = ? AND user_id = ?""",
+            (_today_str(), user_id),
+        ).fetchone()
+        rows = [
+            {**dict(row), "cost_usd": round(float(row["cost_usd"]), 6) if row["cost_usd"] is not None else None}
+            for row in conn.execute(
+                """SELECT model_name,
+                          SUM(calls) AS calls,
+                          SUM(errors) AS errors,
+                          SUM(input_tokens) AS input_tokens,
+                          SUM(output_tokens) AS output_tokens,
+                          SUM(cost_usd) AS cost_usd
+                   FROM platform_usage_daily
+                   WHERE user_id = ? AND day >= ? AND day <= ?
+                   GROUP BY model_name
+                   ORDER BY calls DESC""",
+                (user_id, start_date, end_date),
+            )
+        ]
+    return {
+        "start_date": start_date,
+        "end_date": end_date,
+        "today": {
+            "calls": int(today["calls"]),
+            "tokens": int(today["tokens"]),
+            "call_limit": policy["user_daily_call_limit"],
+            "token_limit": policy["user_daily_token_limit"],
+        },
+        "rows": rows,
+    }
+
+
 def export_usage_csv(*, days: int = 30, start: str = "", end: str = "") -> str:
     report = query_usage_report(days=days, start=start, end=end)
     buf = io.StringIO()

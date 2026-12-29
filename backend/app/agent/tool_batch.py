@@ -19,7 +19,7 @@ from ..tools import ToolContext
 from .capability_resolver import user_urls
 from .web_react import LOCAL_READ_TOOLS, REVIEW_EVENTS
 from .egress_policy import SEARCH_TOOL_NAME, EgressState, normalize_query
-from .orchestration import INTERRUPT_TOOLS, tool_progress_message
+from .orchestration import INTERRUPT_TOOLS, WORKSPACE_TOOLS, tool_progress_message
 from .completion import task_observations
 from .plan_execution import accepts_call, dependency_plan, ready_steps
 from .progress import clarification_repair_reason
@@ -636,6 +636,10 @@ class ToolBatch:
         events = ctx.events
         messages = ctx.messages
         fingerprint = _tool_call_fingerprint(tool_call.name, tool_call.arguments)
+        # 文件内容会被同一运行中的写入改变，相同参数的读取或写入是新的操作，不能复用旧回执。
+        if tool_call.name in WORKSPACE_TOOLS:
+            fingerprint = _tool_call_fingerprint(tool_call.name, {**tool_call.arguments, "call_id": tool_call.id})
+            return fingerprint, False, None
         repeated = fingerprint in ctx.completed_tool_calls
         repeat_key = fingerprint
         if tool_call.name == SEARCH_TOOL_NAME:

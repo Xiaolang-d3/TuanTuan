@@ -166,7 +166,7 @@ test("SystemPage 审计检索不触发存储扫描，支持独立重新扫描与
   await waitFor(() => expect(calls.some((url) => url.endsWith("/admin/storage?refresh=true"))).toBe(true));
 
   fireEvent.click(screen.getByRole("button", { name: "清理超期数据" }));
-  await screen.findByRole("dialog");
+  await screen.findByRole("alertdialog");
   fireEvent.click(screen.getByRole("button", { name: "开始清理" }));
   await screen.findAllByText(/清理完成：清除模型事件 5 条/);
 

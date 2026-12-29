@@ -1,13 +1,7 @@
 import { useRef, useState } from "react";
 import { Crop, RotateCcw } from "lucide-react";
 import { StudioDialog } from "./StudioMedia";
-import type { VideoAspectRatio, VideoFrameRef } from "./videoStudioApi";
-
-function targetDimensions(ratio: VideoAspectRatio): { width: number; height: number } {
-  if (ratio === "9:16") return { width: 720, height: 1280 };
-  if (ratio === "1:1") return { width: 960, height: 960 };
-  return { width: 1280, height: 720 };
-}
+import { VIDEO_FRAME_SIZES, type VideoAspectRatio, type VideoFrameRef } from "./videoStudioApi";
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -37,7 +31,7 @@ export function VideoFrameCropDialog({
   const [offsetX, setOffsetX] = useState(0);
   const [offsetY, setOffsetY] = useState(0);
 
-  const dims = targetDimensions(targetAspectRatio);
+  const dims = VIDEO_FRAME_SIZES[targetAspectRatio];
 
   function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;

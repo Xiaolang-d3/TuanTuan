@@ -18,6 +18,7 @@ import { AttachmentReadings, ConversationFiles } from "./AttachmentReadings";
 import { AttachmentPreviewContext } from "./AttachmentPreviewDialog";
 import { ResultActionsContext } from "./result-types";
 import { AttachmentThumbnailContext, HistoryAttachment } from "./HistoryAttachment";
+import { WorkspaceFiles } from "./WorkspaceFiles";
 import { GeneratedImage, GeneratedImageActions, ProposalGalleryContext } from "./GeneratedImage";
 import { ImageGenerationProgress } from "./ImageGenerationProgress";
 import { copyMessageText, MessageCopyInProgressError } from "./messageCopy";
@@ -1290,6 +1291,7 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
             {imagePending ? <section className="message-image-output" aria-label="输出结果">{resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}<ImageGenerationProgress /></section> : assets.length ? <section className="message-image-output" aria-label="输出结果">{blocks.length ? blocks.map((block, index) => block.type === "image" ? imageBlock(block.asset_id) : <MarkdownContent key={`text-${index}`} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{block.text}</MarkdownContent>) : resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}{assets.filter(asset => !seenAssets.has(asset.id)).map(asset => imageBlock(asset.id))}</section> : <>
               {showAnswer ? <section className="message-result message-dialog" aria-label="输出结果"><MarkdownContent shopping={shopping} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent></section> : null}
             </>}
+            {!isActiveAssistant ? <WorkspaceFiles agent={agent} /> : null}
             {webAnswer && (
               <WebAnswerLinks links={answerLinks} partial={partialWebAnswer} last={state.isLast} />
             )}

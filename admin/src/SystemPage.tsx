@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AuditLogPage, CleanupResult, StorageStats, SystemInfo, downloadFile, request } from "./api";
-import { Banner, ConfirmDialog, EmptyState, Icon, LoadingBlock, MetricCard, StatusBadge, Toast, formatBytes, formatTime } from "./ui";
+import { ConfirmDialog, EmptyState, Icon, LoadingBlock, MetricCard, StatusBadge, Toast, formatBytes, formatTime } from "./ui";
 
 const ACTION_OPTIONS = [
   ["", "全部操作"],
@@ -21,7 +21,11 @@ const ACTION_OPTIONS = [
   ["user.role", "调整用户角色"],
   ["user.status", "修改账号状态"],
   ["user.revoke_sessions", "强制撤销会话"],
+  ["user.revoke_session", "下线单个会话"],
   ["user.unlock", "解除登录锁定"],
+  ["user.password_reset_token", "生成重置口令"],
+  ["invite.create", "创建邀请码"],
+  ["invite.revoke", "作废邀请码"],
 ] as const;
 
 const PAGE_SIZE = 20;
@@ -139,8 +143,6 @@ export function SystemPage() {
 
   return (
     <>
-      <Banner tone="error" message={error} onClose={() => setError("")} />
-      <Banner tone="success" message={notice} onClose={() => setNotice("")} />
       <Toast tone={error ? "error" : "success"} message={error || notice} onClose={() => { setError(""); setNotice(""); }} />
 
       <section className="panel">
@@ -260,6 +262,7 @@ export function SystemPage() {
           >
             {ACTION_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
+          <span className="date-range">
           <input type="date" aria-label="审计开始日期" value={startDate} onChange={(event) => {
             const next = event.target.value;
             setStartDate(next);
@@ -272,6 +275,7 @@ export function SystemPage() {
             setOffset(0);
             void loadAudit(actionFilter, 0, appliedQuery, startDate, next);
           }} />
+          </span>
         </div>
 
         {loading && !logs ? <LoadingBlock /> : !logs?.items.length ? (
