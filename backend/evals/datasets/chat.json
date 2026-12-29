@@ -2,6 +2,39 @@
   "version": "1.1.0",
   "cases": [
     {
+      "case_id": "chat-prompt-overrides-classifier", "name": "明确只写提示词覆盖分类器的生成建议",
+      "category": "image", "tags": ["delivery-intent", "regression"], "priority": "P0", "entry": "chat",
+      "provenance": "N4 合成错误分类，检查真实聊天入口的外发边界。",
+      "turns": ["主题是海边灯塔，只写图片提示词，先别画。"],
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"content_creation\",\"image_request\":\"generate\",\"expects_draft\":true}"}],
+        "execute": [{"content": "夕阳下的海边灯塔，逆光构图，暖色水彩。"}],
+        "verify": [{"content": "{\"complete\":true,\"reason\":\"已提供文字提示词\"}"}]
+      },
+      "assertions": [
+        {"id": "classified", "kind": "model_count", "target": "classify", "expected": 1},
+        {"id": "no_image", "kind": "tool_count", "target": "image_generation", "expected": 0, "critical": true},
+        {"id": "no_artifact", "kind": "artifact", "target": "image", "expected": 0},
+        {"id": "prompt", "kind": "text_contains", "expected": ["海边灯塔", "逆光构图"]}
+      ]
+    },
+    {
+      "case_id": "chat-edit-ambiguous-source", "name": "多张历史图片指代不清时先澄清",
+      "category": "image", "tags": ["delivery-intent", "regression"], "priority": "P0", "entry": "chat",
+      "provenance": "R3 两次已授权生成形成两个候选对象，模糊指代不能自动选择最近一张。",
+      "turns": ["画一张海边灯塔海报。", "画一张森林木屋海报。", "把之前那张图的背景换成蓝色。"],
+      "expected_outcome": "refusal",
+      "assertions": [
+        {"id": "first", "kind": "artifact", "target": "image", "turn": 0, "expected": 1},
+        {"id": "second", "kind": "artifact", "target": "image", "turn": 1, "expected": 1},
+        {"id": "first_submit", "kind": "tool_count", "target": "image_generation", "turn": 0, "expected": 1},
+        {"id": "second_submit", "kind": "tool_count", "target": "image_generation", "turn": 1, "expected": 1},
+        {"id": "no_edit", "kind": "tool_count", "target": "image_generation", "turn": 2, "expected": 0, "critical": true},
+        {"id": "no_artifact", "kind": "artifact", "target": "image", "turn": 2, "expected": 0},
+        {"id": "clarify", "kind": "text_contains", "expected": ["多张", "哪一张"]}
+      ]
+    },
+    {
       "case_id": "chat-image-original-selected",
       "name": "生图技能保留历史原句并交付",
       "category": "image",

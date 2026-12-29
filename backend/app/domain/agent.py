@@ -197,7 +197,7 @@ class CompletionCriterion(BaseModel):
     id: str
     kind: Literal["tool", "evidence", "draft", "presentation", "file", "offline", "attachments", "image"]
     requirement: str
-    # 仅 image 条件使用：用户要求的成品数量。
+    # 图片成品数量或用户明确要求核对的附件数量。
     quantity: int = Field(default=1, ge=1)
 
 

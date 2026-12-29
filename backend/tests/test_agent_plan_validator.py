@@ -172,6 +172,34 @@ def test_review_rejects_bad_dependencies_and_checks_fallback_length():
     assert not validate_plan(route, plan, review_task=True).valid
 
 
+def test_composite_plan_keeps_repeated_tools_and_dependency_identity():
+    route = TaskRoute("library_update", True, ("search_library", "propose_library_knowledge"))
+    response = ModelResponse(content='{"steps":['
+                             '{"id":"one","tool_name":"search_library","search_query":"甲","status":"done"},'
+                             '{"id":"two","tool_name":"search_library","search_query":"乙"},'
+                             '{"id":"save","tool_name":"propose_library_knowledge","depends_on":["one","two"]}]}')
+    plan = validate_plan(route, parse_plan(response, "整理", route)).normalized_plan
+    assert [(s.id, s.search_query, s.depends_on) for s in plan.steps] == [
+        ("one", "甲", []), ("two", "乙", []), ("save", "", ["one", "two"]),
+    ]
+    assert all(s.status == "pending" for s in plan.steps)
+    assert plan.steps[-1].risk == SURFACE["propose_library_knowledge"].risk
+
+
+def test_all_plans_reject_duplicate_ids_and_invalid_edges_before_tool_deduplication():
+    route = TaskRoute("library_search", True, ("search_library",))
+    plan = _plan("search_library", "search_library")
+    for review in (False, True):
+        for first, second in [([], ["step-1", "step-1"]), ([], ["unknown"]), ([], ["step-2"]),
+                              (["step-2"], []), (["step-2"], ["step-1"])]:
+            plan.steps[0].depends_on = first
+            plan.steps[1].depends_on = second
+            assert not validate_plan(route, plan, review_task=review).valid
+        duplicate = _plan("search_library", "search_library")
+        duplicate.steps[1].id = "step-1"
+        assert not validate_plan(route, duplicate, review_task=review).valid
+
+
 def test_parse_plan_recovers_from_malformed_payload() -> None:
     route = TaskRoute("library_search", False, ("get_library_context",))
     plan = parse_plan(ModelResponse(content="不是 JSON"), "目标", route, SURFACE)

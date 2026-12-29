@@ -1,4 +1,4 @@
-"""只读任务的就绪步骤、调用绑定和局部修订。"""
+"""按计划回执选择就绪步骤、绑定工具输入，并支持只读任务局部修订。"""
 from __future__ import annotations
 
 from collections.abc import Collection, Iterator
@@ -16,6 +16,12 @@ from .web_react import EvidenceDecision, LOCAL_READ_TOOLS, WEB_TOOL
 
 _READ = "read_library_source"
 _SEARCH = {"search_library", WEB_TOOL}
+
+
+def dependency_plan(plan: AgentPlan | None) -> bool:
+    """判断计划是否需要由普通工具批次执行依赖检查。复核任务已有专用调度路径。"""
+    return bool(plan and not (plan.review_task_evidence or plan.review_web_evidence)
+                and any(step.depends_on for step in plan.steps))
 
 
 def _target(data: dict) -> DocumentTarget | None:
@@ -48,27 +54,55 @@ def _read_inputs(step: AgentPlanStep, observations: list[AgentMessage]) -> Itera
                 yield target, None
 
 
+def _job_ids(step: AgentPlanStep, observations: list[AgentMessage]) -> Iterator[str]:
+    for message in observations:
+        data = message.payload
+        if (data["status"] == "done" and data.get("step_id") in step.depends_on
+                and data["tool_name"] in {"create_presentation", "get_presentation"}
+                and (job_id := data.get("job", {}).get("id"))):
+            yield job_id
+
+
 def ready_steps(plan: AgentPlan, observations: list[AgentMessage], allowed: Collection[str]) -> list[AgentPlanStep]:
     """按计划顺序返回获准、前置步骤有成功回执且已有必要输入的待办。"""
-    done = {step.id: step.tool_name for step in plan.steps if step.status == "done"}
+    done = {step.id: step.tool_name for step in plan.steps if step.status == "done" and step.tool_name in allowed}
     usable = {message.payload.get("step_id") for message in observations
-              if message.payload["status"] == "done"
+              if message.payload["status"] == "done" and not message.payload.get("disabled")
               and done.get(message.payload.get("step_id")) == message.payload["tool_name"]}
     return [step for step in plan.steps
             if step.status == "pending" and step.tool_name in allowed and set(step.depends_on) <= usable
-            and (step.tool_name != _READ or not step.depends_on or any(_read_inputs(step, observations)))]
+            and (step.tool_name != _READ or not step.depends_on or any(_read_inputs(step, observations)))
+            and (step.tool_name != "get_presentation" or not step.depends_on or any(_job_ids(step, observations)))]
 
 
 def accepts_call(step: AgentPlanStep, call: ToolCall, observations: list[AgentMessage]) -> bool:
     """检查就绪步骤与本次工具、计划查询或服务端返回的资料版本和游标是否匹配。"""
     if step.status != "pending" or call.name != step.tool_name:
         return False
+    if step.depends_on and call.name == "search_library":
+        # 限定来源时须携带上游版本，单独传 source_ids 会重新选取当前版本。
+        if call.arguments.get("source_ids") is not None:
+            return False
+        targets = call.arguments.get("targets")
+        if targets is not None:
+            available = [target for target, _ in _read_inputs(step, observations)]
+            if not isinstance(targets, list) or not targets or any(
+                not isinstance(item, dict) or _target(item) not in available for item in targets
+            ):
+                return False
     if call.name in _SEARCH:
         query = call.arguments.get("query")
         return (isinstance(query, str) and 0 < len(query.strip()) <= 500
                 and (not step.search_query or normalize_query(query) == normalize_query(step.search_query)))
+    if step.depends_on and call.name == "get_presentation":
+        return call.arguments.get("job_id") in _job_ids(step, observations)
+    if step.depends_on and call.name == "fetch_url":
+        return any(call.arguments.get("url") == source.get("url") for message in observations
+                   if message.payload["status"] == "done" and message.payload.get("step_id") in step.depends_on
+                   and message.payload["tool_name"] in {WEB_TOOL, "fetch_url"} for source in message.payload.get("sources", []))
     if call.name != _READ:
-        return call.name in LOCAL_READ_TOOLS
+        # 就绪选择已验证工具授权。无结构化依赖参数的工具仍由原有 schema 与审批机制检查。
+        return True
     target = _target(call.arguments)
     cursor = call.arguments.get("cursor")
     # 独立首读可来自用户直接指定的资料，最终访问权限仍由工具核对。

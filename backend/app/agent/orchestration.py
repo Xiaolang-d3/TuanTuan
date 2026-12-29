@@ -220,6 +220,7 @@ image_request 描述用户当前是否要求实际生成或修改图片，须结
 当 needs_planning=false 且只需单步公开搜索（public_web）或知识库检索（private_library）时，在 search_query 中填写可直接检索的简洁查询词；需要多步规划、存在歧义或无需检索时留空。
 公开事实查询即使只需一次搜索，也要在 success_criteria 分列用户明确要求的可独立核实项（至多 6 项），用可公开的简短关键词，尽量与 search_query 中的分词一致。时间和参与方式应分列，示例站点不等于限定站点，勿擅加要求。其他任务留空。
 当使用 public_web 时，给出 web_verify_mode：开放式推荐、选型对比、攻略、经验汇总、通用教程设为 "light"；明确要求核实查证、具体日期/价格数据/政策法规/财报/人物事件核对或 needs_planning=true 设为 "strict"。不需要 public_web 时留空或设为 "strict"。
+file_formats 只列本轮明确请求交付的文件格式（pdf、docx、xlsx、pptx），仅咨询、示例、否定、暂缓时留空数组。image_count 只在要求出图时填写正整数。下面的交付要求均以本轮纠正为准。
 用户要求实际起草、修改、提炼成简历条目、文案、文章等成果时，expects_draft=true；仅询问写法、提供材料的方式、一般知识或调研时为 false。已有写作目标后补充材料仍为 true，除非用户明确改了目标。
 用户消息：
 {content}"""
@@ -235,6 +236,8 @@ class TaskUnderstanding(BaseModel):
     success_criteria: list[str] = Field(default_factory=list, max_length=6)
     web_verify_mode: Literal["light", "strict"] | None = None
     expects_draft: bool | None = Field(default=None, strict=True)
+    file_formats: list[Literal['pdf', 'docx', 'xlsx', 'pptx']] | None = Field(default=None, max_length=4)
+    image_count: int | None = Field(default=None, ge=1, strict=True)
     # 缺省表示旧分类器未输出该字段。
     image_request: Literal["none", "generate", "edit", "regenerate"] | None = None
 
@@ -509,17 +512,19 @@ def parse_plan(
     raw_steps = payload.get("steps")
     if not isinstance(raw_steps, list):
         raw_steps = []
+    # 有依赖时不能跳过畸形步骤或提前按工具去重，否则后续步骤可能失去前置约束。
+    linked = any(isinstance(item, dict) and item.get("depends_on", []) != [] for item in raw_steps)
     for item in raw_steps:
         if not isinstance(item, dict):
-            if review_task:
+            if review_task or linked:
                 raise InvalidReviewPlan("计划步骤格式无效")
             continue
         tool_name = str(item.get("tool_name") or "").strip()
         if tool_name not in allowed:
+            if linked:
+                raise InvalidReviewPlan("计划包含未授权工具")
             if review_task:
                 return fallback_plan(goal, route, specs).model_copy(update={"success_criteria": criteria})
-            continue
-        if not review_task and tool_name in {step.tool_name for step in steps}:
             continue
         policy = specs.get(tool_name)
         if policy is None:
@@ -530,21 +535,21 @@ def parse_plan(
             query = ""
         try:
             step = AgentPlanStep(
-                id=str(item.get("id") or f"step-{len(steps) + 1}")[:80] if review_task else f"step-{len(steps) + 1}",
+                id=item.get("id", f"step-{len(steps) + 1}"),
                 criterion_id=item.get("criterion_id", "") if review_task else "",
                 expected_result=str(item.get("expected_result") or "")[:240] if review_task else "",
-                depends_on=item.get("depends_on", []) if review_task else [],
-                search_query=query if review_task and tool_name in {"search_public_web", "search_library"} else "",
+                depends_on=item.get("depends_on", []),
+                search_query=query if (review_task or linked) and tool_name in {"search_public_web", "search_library"} else "",
                 title=str(item.get("title") or policy.title)[:100],
                 tool_name=tool_name,
                 risk=policy.risk,
             )
         except ValidationError:
-            if review_task:
+            if review_task or linked:
                 raise InvalidReviewPlan("计划的步骤、查询或依赖无效") from None
             continue
         steps.append(step)
-    for tool_name in (() if review_task else required_tools_for_route(route)):
+    for tool_name in (() if review_task or linked else required_tools_for_route(route)):
         if tool_name not in allowed or tool_name in {step.tool_name for step in steps}:
             continue
         policy = specs.get(tool_name)

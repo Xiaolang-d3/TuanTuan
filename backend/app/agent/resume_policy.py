@@ -9,13 +9,13 @@ from ..domain import AgentClarification, AgentMessage, AgentRunSnapshot, ToolEve
 from ..tooling import WEB_EVIDENCE_TOOLS
 from .orchestration import detect_kind
 
+_TOPIC_SWITCHES = ("换个话题", "聊点别的")
 ABANDON_PHRASES = (
+    *_TOPIC_SWITCHES,
     "先别管",
-    "换个话题",
     "不要继续",
     "先不做",
     "不管这个了",
-    "聊点别的",
     "先别问",
 )
 
@@ -88,9 +88,12 @@ def should_abandon_snapshot(
     *,
     routing_text: str | None = None,
 ) -> bool:
-    # 待确认时，编辑内容或暂停用语不能绕过确认卡变成新的强制搜索。
-    if snapshot.pending_search_queries or matches_clarification_option(text, snapshot):
+    """根据用户回复、待确认快照和可选路由文本判断是否开始独立任务。"""
+    if matches_clarification_option(text, snapshot):
         return False
+    if snapshot.pending_search_queries:
+        # 只识别开头的明确换题指令，暂停和“改为：…”中的内容仍留在确认卡。
+        return text.lstrip().startswith(_TOPIC_SWITCHES)
     if is_explicit_abandon(text):
         return True
     if snapshot.pending_tool_approval is not None:
