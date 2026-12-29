@@ -1075,12 +1075,12 @@ export function App({
             navigateRoute({ section: "images", taskId });
           }}
           onOpenConversation={openImageConversation}
-          onStartChatWithWork={(work, file) => {
+          onStartChatWithWork={(work, file, instruction) => {
             const prompt = work.kind === "presentation"
               ? `请结合附带的演示文稿《${work.title}》，协助我进一步完善、提炼要点或撰写演讲稿：`
               : `请结合附带的图片作品《${work.title}》${work.summary ? `（描述：${work.summary}）` : ""}协助我：`;
             const notice = file ? "已附带作品文件开启新对话" : "已带入作品开启新对话";
-            void homeCreation.openNewChatDraft(prompt, notice, undefined, file ? [file] : undefined).catch(caught => {
+            void homeCreation.openNewChatDraft(instruction || prompt, notice, undefined, file ? [file] : undefined).catch(caught => {
               setErrorMessage(caught instanceof Error ? caught.message : "新建对话失败");
             });
           }}

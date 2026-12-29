@@ -6,7 +6,7 @@ from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from ..extensions.contracts import ExtensionContext
 from ..works_service import (
@@ -70,11 +70,17 @@ def works_list(
     starred: bool = False,
     trashed: bool = False,
     sort: SortOrder = "newest",
+    created_from: AwareDatetime | None = None,
+    created_to: AwareDatetime | None = None,
     limit: int = Query(24, ge=1, le=100),
     offset: int = Query(0, ge=0),
 ):
+    """返回筛选后的作品分页。创建时间范围为带时区的 ISO 时间，包含起点、排除终点。"""
     response.headers["Cache-Control"] = "no-store"
-    return list_works(kind=kind, q=q, starred=starred, trashed=trashed, sort=sort, limit=limit, offset=offset)
+    return list_works(
+        kind=kind, q=q, starred=starred, trashed=trashed, sort=sort,
+        created_from=created_from, created_to=created_to, limit=limit, offset=offset,
+    )
 
 
 @router.get("/item/{work_key}")

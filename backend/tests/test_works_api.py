@@ -150,6 +150,85 @@ def test_video_works_include_imports_and_keep_one_entry_after_archive(clients):
     assert owner.get("/works?kind=video").json()["total"] == 2
 
 
+def test_all_works_filter_and_paginate_one_timeline(clients):
+    owner, other, _ = clients
+    with use_workspace(1):
+        cid = create_conversation("全部作品")["id"]
+        _seed_image("poster", cid, prompt="日出海报", created_at="2026-12-16 09:00:00")
+        job_id, _, _ = _seed_ppt("季度汇报", cid, key="deck")
+        with db.connect() as conn:
+            conn.execute("UPDATE background_jobs SET updated_at='2026-12-16 08:00:00' WHERE id=?", (job_id,))
+            conn.execute(
+                "INSERT INTO video_studio_tasks(id,request_hash,mode,prompt,status,profile_id,video_path,created_at) "
+                "VALUES ('sun','hash','text_to_video','日出短片','done','test','sun.mp4','2026-12-16 10:00:00')"
+            )
+
+    assert [item["kind"] for item in owner.get("/works").json()["items"]] == ["image"]
+    response = owner.get("/works?kind=all&limit=2")
+    assert response.status_code == 200
+    first = response.json()
+    assert [item["kind"] for item in first["items"]] == ["video", "image"]
+    assert first["total"] == 3 and first["has_more"] is True
+    assert first["counts"] == {"image": 1, "presentation": 1, "video": 1, "trash": 0}
+    last = owner.get("/works?kind=all&limit=2&offset=2").json()
+    assert [item["kind"] for item in last["items"]] == ["presentation"]
+    assert last["has_more"] is False
+    assert other.get("/works?kind=all").json()["total"] == 0
+
+    found = owner.get("/works?kind=all&q=日出&sort=oldest").json()
+    assert [item["kind"] for item in found["items"]] == ["image", "video"]
+    assert owner.patch("/works/item/video_task:sun", json={"starred": True}).status_code == 200
+    assert [item["key"] for item in owner.get("/works?kind=all&starred=true").json()["items"]] == ["video_task:sun"]
+    for query, expected in [
+        ("关于日出 图片", ["image"]),
+        ("生成的视频", ["video"]),
+        ("作品 PPT", ["presentation"]),
+        ("演示文稿 季度", ["presentation"]),
+        ("收藏", ["video"]),
+        ("我收藏的日出", ["video"]),
+        ("已收藏 图片", []),
+        ("日出  TEST-IMG", ["image"]),
+    ]:
+        result = owner.get("/works", params={"kind": "all", "q": query}).json()
+        assert [item["kind"] for item in result["items"]] == expected, query
+
+    assert owner.patch("/works/item/video_task:sun", json={"trashed": True}).status_code == 200
+    assert owner.get("/works?kind=all").json()["total"] == 2
+    trash = owner.get("/works?kind=all&trashed=true").json()
+    assert [item["key"] for item in trash["items"]] == ["video_task:sun"]
+    assert trash["counts"]["trash"] == 1
+
+
+def test_works_sort_by_name_or_size_and_filter_by_local_time(clients):
+    owner, _, _ = clients
+    with use_workspace(1), db.connect() as conn:
+        conn.executemany(
+            "INSERT INTO video_studio_tasks "
+            "(id,request_hash,mode,prompt,status,profile_id,video_path,video_size_bytes,created_at) "
+            "VALUES (?, 'hash','text_to_video',?,'done','test','clip.mp4',?,?)",
+            [
+                ("a", "Zebra", 20, "2026-12-15 15:59:59.999"),
+                ("b", "apple", 10, "2026-12-15 16:00:00"),
+                ("c", "日出", 30, "2026-12-16 16:00:00"),
+            ],
+        )
+
+    by_name = owner.get("/works?kind=all&sort=name").json()
+    assert [item["title"] for item in by_name["items"]] == ["apple", "Zebra", "日出"]
+    by_size = owner.get("/works?kind=video&sort=size&limit=2").json()
+    assert [item["size_bytes"] for item in by_size["items"]] == [30, 20]
+
+    start = "2026-12-16T00:00:00+08:00"
+    end = "2026-12-17T00:00:00+08:00"
+    day = owner.get("/works", params={"kind": "all", "created_from": start, "created_to": end}).json()
+    assert [item["title"] for item in day["items"]] == ["apple"]
+    assert day["counts"]["video"] == day["total"] == 1
+    assert owner.get("/works", params={"kind": "all", "created_from": start}).json()["total"] == 2
+    assert owner.get("/works", params={"kind": "all", "created_to": end}).json()["total"] == 2
+    assert owner.get("/works?created_from=2026-12-16T00:00:00").status_code == 422
+    assert owner.get("/works?created_to=invalid").status_code == 422
+
+
 def test_works_lineage_slides_mutations_zip_and_isolation(clients):
     owner, other, anon = clients
     assert anon.get("/works").status_code == 401

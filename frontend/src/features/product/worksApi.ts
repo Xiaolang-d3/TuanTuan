@@ -3,7 +3,7 @@ import { sessionHeaders } from "../../api/sessionHeaders";
 import type { ProjectKind } from "./projectsApi";
 
 export type WorkKind = "image" | "presentation" | "video";
-export type WorkSort = "newest" | "oldest";
+export type WorkSort = "newest" | "oldest" | "name" | "size";
 
 export type WorkVersion = {
   key: string;
@@ -66,8 +66,11 @@ export type WorksListResponse = {
   counts: { image: number; presentation: number; video?: number; trash: number };
 };
 
+/** 作品列表查询，创建时间使用带时区的 ISO 时间，起点包含、终点不包含。 */
 export type WorksQuery = {
-  kind: WorkKind;
+  kind: WorkKind | "all";
+  createdFrom?: string;
+  createdTo?: string;
   q?: string;
   starred?: boolean;
   trashed?: boolean;
@@ -92,12 +95,14 @@ export function createWorksApi(
   });
 
   return {
-    list({ kind, q, starred, trashed, sort, limit, offset, signal }: WorksQuery) {
+    list({ kind, q, starred, trashed, sort, createdFrom, createdTo, limit, offset, signal }: WorksQuery) {
       const params = new URLSearchParams({ kind });
       if (q?.trim()) params.set("q", q.trim());
       if (starred) params.set("starred", "true");
       if (trashed) params.set("trashed", "true");
       if (sort) params.set("sort", sort);
+      if (createdFrom) params.set("created_from", createdFrom);
+      if (createdTo) params.set("created_to", createdTo);
       if (limit != null) params.set("limit", String(limit));
       if (offset != null) params.set("offset", String(offset));
       return request<WorksListResponse>(`/works?${params}`, { signal, cache: "no-store" });

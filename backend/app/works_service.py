@@ -21,8 +21,8 @@ from .extensions.contracts import ExtensionContext
 from .library.sources import get_source_file
 from .video_studio.service import video_file
 
-WorkKind = Literal["image", "presentation", "video"]
-SortOrder = Literal["newest", "oldest"]
+WorkKind = Literal["image", "presentation", "video", "all"]
+SortOrder = Literal["newest", "oldest", "name", "size"]
 
 MAX_BATCH_KEYS = 100
 MAX_ZIP_KEYS = 50
@@ -510,10 +510,12 @@ def _public_item(item: dict) -> dict:
     return {k: v for k, v in item.items() if not k.startswith("_")}
 
 
-def _matches_query(item: dict, needle: str) -> bool:
-    if not needle:
-        return True
+_KIND_LABELS = {"image": "图片", "presentation": "ppt 演示文稿", "video": "视频"}
+
+
+def _matches_query(item: dict, words: list[str]) -> bool:
     parts = [
+        _KIND_LABELS[item["kind"]],
         item["title"],
         item["filename"],
         item["summary"],
@@ -521,7 +523,8 @@ def _matches_query(item: dict, needle: str) -> bool:
         *(v["prompt"] for v in item["versions"]),
         *(p["name"] for p in item["projects"]),
     ]
-    return any(needle in part.lower() for part in parts if part)
+    target = " ".join(part for part in parts if part).lower()
+    return all(word in target for word in words)
 
 
 def list_works(
@@ -531,20 +534,35 @@ def list_works(
     starred: bool = False,
     trashed: bool = False,
     sort: SortOrder = "newest",
+    created_from: datetime | None = None,
+    created_to: datetime | None = None,
     limit: int = 24,
     offset: int = 0,
 ) -> dict:
-    """List works with unified filtering, counts, timeline sorting, and pagination."""
-    needle = q.strip().lower()
+    """按关键词、星标、回收站和创建时间 [created_from, created_to) 返回作品分页及分类计数。
+
+    kind 为 all 时跨类型统一排序分页，name 按标题升序，size 按字节数降序。
+    """
+    # 收藏词作为筛选条件，辅助词替换为空格以保留前后关键词的边界。
+    words = re.sub(r"我收藏的|已收藏|收藏|生成的|作品|关于", " ", q.lower()).split()
     with connect() as conn:
         all_items = _load_all_items(conn)
 
     trash_count = sum(1 for item in all_items if item["trashed_at"] is not None)
     pool = [item for item in all_items if (item["trashed_at"] is not None) == trashed]
-    if starred:
+    if starred or "收藏" in q:
         pool = [item for item in pool if item["starred"]]
-    if needle:
-        pool = [item for item in pool if _matches_query(item, needle)]
+    if words:
+        pool = [item for item in pool if _matches_query(item, words)]
+
+    if created_from or created_to:
+        # 不同来源的时间精度不一，按实际时刻比较，避免时区偏移和毫秒精度影响边界。
+        start = created_from or datetime.min.replace(tzinfo=timezone.utc)
+        end = created_to or datetime.max.replace(tzinfo=timezone.utc)
+        pool = [
+            item for item in pool
+            if item["created_at"] and start <= datetime.fromisoformat(item["created_at"]) < end
+        ]
 
     counts = {
         "image": sum(1 for item in pool if item["kind"] == "image"),
@@ -552,8 +570,14 @@ def list_works(
         "video": sum(1 for item in pool if item["kind"] == "video"),
         "trash": trash_count,
     }
-    filtered = [item for item in pool if item["kind"] == kind]
-    filtered.sort(key=lambda item: (item["created_at"], item["key"]), reverse=(sort == "newest"))
+    filtered = pool if kind == "all" else [item for item in pool if item["kind"] == kind]
+    match sort:
+        case "name":
+            filtered.sort(key=lambda item: (item["title"].casefold(), item["key"]))
+        case "size":
+            filtered.sort(key=lambda item: (-(item["size_bytes"] or 0), item["key"]))
+        case _:
+            filtered.sort(key=lambda item: (item["created_at"], item["key"]), reverse=(sort == "newest"))
     page = filtered[offset : offset + limit]
     return {
         "items": [_public_item(item) for item in page],

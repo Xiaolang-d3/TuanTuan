@@ -18,7 +18,7 @@ function preview() {
     project_ref: null, projects: [], versions: [], slides: [],
   };
   const items = [work, { ...work, key: "second", title: "海浪" }, { ...work, key: "third", title: "晚霞" }];
-  const actions = { onClose: vi.fn(), onOpenConversation: vi.fn(), onStep: vi.fn(), onChooseCover: vi.fn() };
+  const actions = { onStartChatWithWork: vi.fn(), onClose: vi.fn(), onOpenConversation: vi.fn(), onStep: vi.fn(), onChooseCover: vi.fn() };
   render(<WorkLightbox
     work={work} index={0} total={3} items={items} projects={null} projectsLoading={false}
     loadBlob={vi.fn()} onEnsureProjects={vi.fn()} onRename={vi.fn()} onToggleStar={vi.fn()}
@@ -54,15 +54,30 @@ it("shows real source information and restores focus on Escape", () => {
   const panel = screen.getByRole("region", { name: "作品信息" });
   expect(within(panel).getByText("2.0 KB")).toBeVisible();
   expect(within(panel).getByText("测试模型")).toBeVisible();
-  fireEvent.keyDown(info, { key: "Escape" });
+  const dismiss = within(panel).getByRole("button", { name: "关闭面板" });
+  expect(dismiss).toHaveFocus();
+  fireEvent.keyDown(dismiss, { key: "Escape" });
   expect(info).toHaveFocus();
   expect(panel).not.toBeVisible();
   expect(onClose).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "设置封面" }));
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  fireEvent.click(screen.getByRole("button", { name: "选择预览封面" }));
   expect(onChooseCover).toHaveBeenCalledWith(work);
   fireEvent.click(info);
-  fireEvent.click(within(panel).getByRole("button", { name: "打开对话 #24" }));
+  fireEvent.click(screen.getByRole("button", { name: "打开对话 #24" }));
   expect(onOpenConversation).toHaveBeenCalledWith(24);
+});
+
+it("opens the composer on demand and hands off a real revision request", () => {
+  const { onStartChatWithWork, work } = preview();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "继续创作" }));
+  fireEvent.click(screen.getByRole("button", { name: "创作历史" }));
+  fireEvent.click(screen.getByRole("button", { name: "对话修改" }));
+  const input = screen.getByRole("textbox", { name: "修改要求" });
+  fireEvent.change(input, { target: { value: "提亮画面" } });
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+  expect(onStartChatWithWork).toHaveBeenCalledWith(work, undefined, "提亮画面");
 });
 
 it("selects distant works and snaps after dragging without also activating the pressed item", () => {

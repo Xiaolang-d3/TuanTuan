@@ -1,0 +1,34 @@
+.works-menu-mask { background: #070d183d; }
+.works-menu-sheet {
+  width: min(440px, calc(100vw - 32px)); max-height: 86dvh; overflow: auto;
+  background: var(--color-surface); color: var(--color-text); padding: 12px 20px 20px;
+  border-radius: 22px; font: 14px/1.5 'Microsoft YaHei', sans-serif;
+}
+.works-menu-heading, .works-menu-sheet button, .works-menu-guide aside div {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.works-menu-heading h2 { font-size: 17px; margin: 0; }
+.works-menu-sheet button {
+  font: inherit; border: none; color: inherit; background: transparent; cursor: pointer;
+  text-align: left; min-height: 46px; width: 100%; padding: 0 4px; border-radius: 10px;
+}
+.works-menu-sheet button:hover { background: var(--color-surface-subtle); }
+.works-menu-heading button { width: 44px; justify-content: center; }
+.works-menu-sheet svg { width: 19px; height: 19px; stroke-width: 1.65; }
+.works-menu-actions button { justify-content: start; }
+.works-menu-actions span { margin-left: auto; }
+.works-menu-filters > span, .works-menu-guide strong { display: block; margin: 18px 0 8px; font-weight: 600; }
+.works-menu-filters > div, .works-menu-filters footer { display: flex; gap: 8px; flex-wrap: wrap; }
+.works-menu-filters button, .works-menu-filters input {
+  width: auto; padding: 0 14px; min-height: 40px; border-radius: 12px; justify-content: center;
+  background: var(--color-surface-subtle); font-size: 13px;
+}
+.works-menu-sheet button[aria-pressed=true] { color: var(--color-brand-strong); background: var(--color-brand-soft); }
+.works-menu-filters footer { margin-top: 22px; }
+.works-menu-filters footer button:last-child { flex: 1; background: #245fc4; color: white; }
+.works-menu-filters button:disabled { opacity: .5; }
+.works-menu-filters input { color: inherit; margin-top: 10px; flex: 1; min-width: 0; border: none; }
+.works-menu-guide aside div { margin-block: 10px; }
+@media (max-width: 599px) {
+  .works-menu-sheet { width: 100%; margin: auto 0 0; border-radius: 22px 22px 0 0; padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+}
