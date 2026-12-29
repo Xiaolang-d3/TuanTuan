@@ -51,3 +51,18 @@ def test_candidate_build_artifact_is_still_used_for_acceptance_and_deployment():
     admin = next(s for s in cd["steps"] if s.get("with", {}).get("name") == "admin-dist")
     assert admin["with"]["run-id"] == deployment["with"]["run-id"]
     assert admin["with"]["path"] == "admin/dist"
+
+
+def test_candidate_is_accepted_before_publication_and_ships_its_evidence():
+    steps = workflow("cd")["jobs"]["publish"]["steps"]
+    names = [step.get("name", "") for step in steps]
+    package = names.index("Package the exact code, frontend and admin console that passed CI")
+    accept = names.index("Accept the packaged release against the legacy auth database upgrade")
+    publish = names.index("Publish an immutable deployment candidate")
+    assert package < accept < publish
+    assert "candidate_acceptance.py --output /tmp/tuantuan-release" in steps[accept]["run"]
+    assert "-r backend/requirements-lock.txt" in steps[accept]["run"]
+    assert steps[accept]["if"] == steps[publish]["if"]
+    upload, create = (line for line in steps[publish]["run"].splitlines() if "app.tar.gz" in line)
+    assert "gh release upload" in upload and "gh release create" in create
+    assert "/tmp/tuantuan-release/acceptance.json" in upload and "/tmp/tuantuan-release/acceptance.json" in create
