@@ -193,6 +193,11 @@ async def _events(cid: int, run_id: str, prompt: str, forwarded: dict, boundary:
                     and event["value"]["tool_name"] == "image_review"):
                 await boundary.review_started.wait()
                 await response.body_iterator.aclose()
+                # 聊天运行与 SSE 分离，断流后仍在后台继续；取消后台运行以模拟进程退出，与生产断流恢复路径一致。
+                worker = execution._active_chat_runs.get(execution._chat_run_key(cid))
+                if worker is not None and not worker.done():
+                    worker.cancel()
+                    await asyncio.gather(worker, return_exceptions=True)
                 break
     return events, None
 
