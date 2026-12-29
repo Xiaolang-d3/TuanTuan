@@ -21,6 +21,7 @@ from ..model_protocol import protocol_requires_api_key
 from ..research.search import public_search_capabilities
 from ..tools import AskUserTool, SearchPublicWebTool, ToolRegistry
 from ..tools.library import GetLibraryContextTool, SearchLibraryTool, ProposeLibraryKnowledgeTool
+from ..tools.fetch_url import FetchUrlTool
 from ..tools.read_library_source import ReadLibrarySourceTool
 from .runtime import AgentRuntime
 from .run_store import AgentRunStore
@@ -280,6 +281,7 @@ def _build_tool_registry(settings: Any) -> ToolRegistry:
     tools = ToolRegistry()
     tools.register_handler(AskUserTool())
     tools.register_handler(SearchPublicWebTool(settings=settings))
+    tools.register_handler(FetchUrlTool(settings=settings))
     tools.register_handler(GetLibraryContextTool())
     tools.register_handler(SearchLibraryTool())
     tools.register_handler(ReadLibrarySourceTool())

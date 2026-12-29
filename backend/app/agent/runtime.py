@@ -36,7 +36,7 @@ from ..domain import (
 )
 from ..domain.agent import BriefDeliveryState, CompletionCriterion, TaskContract, VerificationResult
 from ..models import ModelProviderError, ModelProviderRegistry
-from ..tooling import ToolSpec
+from ..tooling import WEB_EVIDENCE_TOOLS, ToolSpec
 from ..search_options import WebSearchOptions, legacy_web_search_mode, web_search_options_from_payload
 from ..tools import ToolContext, ToolRegistry
 from ..observability.first_token import current_timing, measure_stage
@@ -56,7 +56,9 @@ from .brief_delivery import (
     BRIEF_START, BriefReview, brief_candidate, brief_has_claim_support, brief_review_messages,
     brief_source_messages, partial_brief,
 )
-from .capability_resolver import attachment_only_request, forbids_public_web, is_mixed_run, requests_knowledge_proposal, requests_public_web
+from .capability_resolver import (
+    attachment_only_request, forbids_public_web, is_mixed_run, requests_knowledge_proposal, requests_public_web, user_urls,
+)
 from .completion import contract_criteria, task_observations, validate_completion, verify_contract
 from .context_manager import WorkingMemory, request_text_breakdown
 from .citations import (
@@ -85,14 +87,12 @@ from .orchestration import (
     classifier_prompt,
     refine_web_query,
     is_greeting,
-    is_open_web_recommendation,
     InvalidReviewPlan,
     parse_plan,
     parse_task_understanding,
     planner_prompt,
     refine_route_from_classifier,
     replan_prompt,
-    requires_strict_web_evidence,
     route_summary,
     route_task,
     should_classify_kind,
@@ -101,6 +101,7 @@ from .orchestration import (
 )
 
 PRESENTATION_SKILL_TOOLS = frozenset({"create_presentation", "get_presentation"})
+from .execution_mode import decide_execution_mode, direct_document_turn
 from .plan_builder import execution_strategy, fallback_plan, plan_mode
 from .plan_execution import accepts_call, ready_steps, revise_plan
 from .plan_validator import freeze_route_requirements, validate_plan
@@ -112,7 +113,6 @@ from .tool_executor import ToolExecutor
 
 
 StreamCallback = Callable[[AgentStreamEvent], Awaitable[None]]
-WEB_RESEARCH_TOOLS = {"search_public_web"}
 MAX_INVALID_ARGUMENT_RETRIES = 2
 CITATION_REPAIR_TIMEOUT_SECONDS = 30
 CITATION_REPAIR_MAX_OUTPUT_TOKENS = 3000
@@ -187,7 +187,7 @@ def _canonical_citation_url(value: str) -> str:
 def _web_source_urls(messages: list[AgentMessage]) -> set[str]:
     urls: set[str] = set()
     for message in messages:
-        if (message.role != "tool" and not message.payload.get("retained_evidence")) or message.payload.get("tool_name") not in WEB_RESEARCH_TOOLS:
+        if (message.role != "tool" and not message.payload.get("retained_evidence")) or message.payload.get("tool_name") not in WEB_EVIDENCE_TOOLS:
             continue
         for source in message.payload.get("sources", []):
             if isinstance(source, dict) and isinstance(source.get("url"), str):
@@ -243,7 +243,12 @@ def _requires_search(options: WebSearchOptions | None) -> bool:
 
 
 def _drop_web_from_route(route: TaskRoute) -> TaskRoute:
-    return _drop_tool_from_route(route, SEARCH_TOOL_NAME)
+    return TaskRoute(
+        kind=route.kind,
+        needs_plan=route.needs_plan,
+        allowed_tools=tuple(name for name in route.allowed_tools if name not in WEB_EVIDENCE_TOOLS),
+        required_tools=tuple(name for name in route.required_tools if name not in WEB_EVIDENCE_TOOLS),
+    )
 
 
 def _drop_tool_from_plan(plan: AgentPlan | None, route: TaskRoute) -> AgentPlan | None:
@@ -695,7 +700,7 @@ class AgentRuntime:
             return AgentRunResult(content=message, provider=self._model_provider, platform=selected_platform,
                                   rounds=0, status="failed", error=ToolError(code="web_search_unavailable", message=message))
         if web_forbidden or (options is not None and not options.enabled):
-            available_tools -= WEB_RESEARCH_TOOLS
+            available_tools -= WEB_EVIDENCE_TOOLS
         if attachment_scope is not None:
             available_tools -= LOCAL_READ_TOOLS
         tool_specs = {spec.name: spec for spec in self._tools.specs()}
@@ -724,13 +729,11 @@ class AgentRuntime:
         presentation_workflow = (self._skill_context.get() or {}).get("id") == "ppt-master"
         # 仅在完整的单份短文档已随用户消息送入模型时省去分类与读取规划。
         sources = [m for m in [*history, current] if m.payload.get("document_targets")]
-        direct_document = (
-            len(sources) == 1 and sources[0].payload.get("document_complete")
-            and task_context is None and not self._skill_context.get() and not image_urls
-            and not requested_web and not expects_draft and not route.allowed_tools
-            and route.kind in {"conversation", "content_creation"}
-            and re.search(r"看一下|看看|帮我看|分析|点评|评价|简历|总结|概括|优化|怎么改|建议|润色|解读|第[一二三四五六七八九十\d]+[段页]|继续", routing_text)
-            and not re.search(r"核对|核实|核查|查证|引用|逐[页条段]|对比|比较|检索|搜索|联网|生成|导出|制作|画图|知识库|资料库|并且|然后|再帮", routing_text)
+        direct_document = direct_document_turn(
+            route, routing_text,
+            single_complete_document=len(sources) == 1 and bool(sources[0].payload.get("document_complete")),
+            follow_up_reply=task_context is not None, skill_bound=bool(self._skill_context.get()),
+            has_images=bool(image_urls), requested_web=requested_web, expects_draft=expects_draft,
         )
         needs_classify = not direct_document and not presentation_workflow and (
             task_context is not None
@@ -739,6 +742,8 @@ class AgentRuntime:
         memory_task: asyncio.Task[list[AgentMessage]] | None = None
         memory_filter = {"excluded_memories": excluded_memories} if excluded_memories else {}
         memory_messages: list[AgentMessage] = []
+        # 分类失败时沿用规则路由，记录原因以区分“判为普通对话”与“分类器不可用”。
+        classifier_fallback = ""
 
         async def load_memory() -> list[AgentMessage]:
             with measure_stage("memory_ms", parallel=needs_classify):
@@ -771,6 +776,8 @@ class AgentRuntime:
                         force=task_context is not None,
                     )
                     understanding = parse_task_understanding(classified)
+                    if understanding is None:
+                        classifier_fallback = "invalid_output"
                     if understanding is not None:
                         if understanding.image_request not in (None, "none"):
                             from ..chat.image_assets import image_text_signals
@@ -793,8 +800,10 @@ class AgentRuntime:
                             needs_public_web |= understanding.kind == "web_search"
                 except ModelProviderError:
                     raise
-                except Exception:
-                    pass
+                except Exception as exc:
+                    classifier_fallback = type(exc).__name__
+                    logger.warning("Task classification failed, using rule route (run_id=%s, err=%s)",
+                                   run_id, classifier_fallback)
             if force_web:
                 # 分类器可以选择关键词，但不能撤销本轮检索要求或替换原任务的本地工具。
                 route = replace(route, kind="web_search" if route.kind == "conversation" else route.kind,
@@ -812,7 +821,7 @@ class AgentRuntime:
                                                 db_path=self._document_db_path, max_characters=None)
             if web_forbidden or force_web:
                 history = [message for message in history if not (
-                    message.payload.get("retained_evidence") and message.payload.get("tool_name") == SEARCH_TOOL_NAME
+                    message.payload.get("retained_evidence") and message.payload.get("tool_name") in WEB_EVIDENCE_TOOLS
                 )]
             attachment_targets = [*document_targets, *document_targets_in_messages(history, conversation_id, db_path=self._document_db_path)]
             if attachment_targets and not direct_document:
@@ -826,44 +835,23 @@ class AgentRuntime:
                     tool_name="agent_thinking",
                     status="done",
                     message=("已根据最新答复重新分析目标与信息来源。" if task_context is not None else "") + route_summary(route),
-                    data={"route": route.kind, "allowed_tools": list(route.allowed_tools), "replanned_after_reply": task_context is not None},
+                    data={"route": route.kind, "allowed_tools": list(route.allowed_tools), "replanned_after_reply": task_context is not None,
+                          **({"classifier_fallback": classifier_fallback} if classifier_fallback else {})},
                 )
             ]
             unresolved_error: ToolError | None = None
 
-            verify_web_claims = requests_web_fact_check(request_goal)
-            strict_evidence = requires_strict_web_evidence(request_goal)
-            light_web_mode = (
-                route.allowed_tools == (SEARCH_TOOL_NAME,)
-                and not private_context
-                and not expects_draft
-                and not verify_web_claims
-                and not strict_evidence
-                and not (understanding is not None and understanding.needs_planning)
-                and (
-                    (understanding is not None and understanding.web_verify_mode == "light")
-                    or (
-                        (understanding is None or understanding.web_verify_mode is None)
-                        and is_open_web_recommendation(request_goal)
-                    )
-                )
+            previous_query = (history[-1].payload.get("previous_web_query", "")
+                              if task_context is None and history and history[-1].role == "assistant" else "")
+            execution = decide_execution_mode(
+                route, request_goal=request_goal, routing_text=routing_text, understanding=understanding,
+                private_context=private_context, expects_draft=expects_draft, presentation=presentation_workflow,
+                brief=brief_delivery is not None, previous_query=previous_query,
             )
-            review_web_evidence = (
-                route.allowed_tools == (SEARCH_TOOL_NAME,)
-                and not private_context
-                and not expects_draft
-                and not verify_web_claims
-                and not light_web_mode
-            )
-            review_task = not presentation_workflow and not brief_delivery and (review_web_evidence or (
-                bool(route.allowed_tools) and set(route.allowed_tools) <= LOCAL_READ_TOOLS
-                and not expects_draft and not verify_web_claims
-            ))
-            strategy, reason = execution_strategy(
-                route, review_task=review_task, strict=strict_evidence,
-                planning=bool(understanding and understanding.needs_planning),
-                dedicated=bool(brief_delivery) or presentation_workflow or expects_draft or verify_web_claims,
-            )
+            verify_web_claims = execution.verify_web_claims
+            review_web_evidence = execution.review_web_evidence
+            review_task = execution.review_task
+            strategy, reason = execution.strategy, execution.reason
             events[0].data.update(strategy=strategy, reason=reason)
             await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=events[0]))
             skip_memory = pause_memory or review_web_evidence or attachment_scope is not None
@@ -888,13 +876,6 @@ class AgentRuntime:
                     memory_task.cancel()
                 await asyncio.gather(memory_task, return_exceptions=True)
         mode = "llm" if review_task else self._plan_mode(route, tool_specs)
-        previous_query = (history[-1].payload.get("previous_web_query", "")
-                          if task_context is None and history and history[-1].role == "assistant" else "")
-        # 只有明确回指上轮检索的单步查证可省去工具派发，仍需执行原有引用审查。
-        verify_followup = (
-            verify_web_claims and previous_query and routing_text.strip().startswith(("继续核实同款", "继续核实上次"))
-            and route.allowed_tools == (SEARCH_TOOL_NAME,) and not expects_draft and not private_context
-        )
         # 默认查询仅取路由用的用户请求，避免拼接历史、记忆或附件正文。
         query = understanding.search_query.strip() if understanding else ""
         # 检索次数与核验项数独立，一次检索也可能需要分别核对多个事实。
@@ -910,7 +891,7 @@ class AgentRuntime:
                                   rounds=0, status="failed", events=events,
                                   error=ToolError(code="web_search_query_missing", message=message))
         if (
-            (review_task or light_web_mode or verify_followup)
+            execution.single_step_plan
             and (force_web or understanding is not None)
             and not (understanding and understanding.needs_planning)
             and len(route.allowed_tools) == 1
@@ -3524,6 +3505,12 @@ class AgentRuntime:
             web_search_options=self._search_context.get(),
             require_external_query_approval=bool(egress and egress.mixed),
             approved_external_queries=tuple(egress.approved) if egress else (),
+            # fetch_url 白名单 = 用户原话网址 ∪ 本轮搜索/读取来源。契约缺失时退回 user_content，
+            # 残余风险：user_content 可能带附件正文，其中网址会进入白名单（仍受公网校验约束）。
+            fetchable_urls=tuple(dict.fromkeys((
+                *user_urls(ctx.contract.request if ctx.contract else ctx.user_content),
+                *sorted(_web_source_urls(ctx.messages)),
+            ))),
         )
 
     def _normalize_tool_result(self, ctx: RunContext, tool_call: ToolCall, result: ToolResult) -> ToolResult:

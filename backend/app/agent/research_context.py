@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 from ..domain import AgentMessage
+from ..tooling import WEB_EVIDENCE_TOOLS
 from .citations import canonical_url
 
 MAX_WEB_CONTEXT_CHARS = 48000
@@ -12,7 +13,7 @@ MAX_WEB_CONTEXT_CHARS = 48000
 def web_context_messages(messages: list[AgentMessage], *, cite_by_id: bool = False) -> list[AgentMessage]:
     positions = [index for index, message in enumerate(messages)
                  if (message.role == "tool" or message.payload.get("retained_evidence"))
-                 and message.payload.get("tool_name") == "search_public_web"]
+                 and message.payload.get("tool_name") in WEB_EVIDENCE_TOOLS]
     if not positions:
         return messages
     cards: dict[str, dict] = {}
@@ -40,7 +41,7 @@ def web_context_messages(messages: list[AgentMessage], *, cite_by_id: bool = Fal
     for index in positions:
         original = messages[index].payload
         payloads[index] = {
-            "tool_name": "search_public_web", "status": original.get("status"),
+            "tool_name": original["tool_name"], "status": original.get("status"),
             "query": str(original.get("query") or "")[:500],
             "error": original.get("error"), "sources": [],
             "context_compacted": True,
@@ -94,7 +95,7 @@ def web_reference_urls(messages: list[AgentMessage]) -> dict[str, str]:
     return {
         source["source_id"]: source["url"]
         for message in messages
-        if message.payload.get("tool_name") == "search_public_web" and message.payload.get("context_compacted")
+        if message.payload.get("tool_name") in WEB_EVIDENCE_TOOLS and message.payload.get("context_compacted")
         for source in message.payload["sources"]
         if "source_id" in source and source["url"].startswith(("https://", "http://"))
     }
@@ -107,7 +108,7 @@ def reduce_old_web_excerpts(messages: list[AgentMessage], excess_bytes: int) -> 
     alter checkpoints, the citation ledger, or the scope of tool authorization.
     """
     positions = [index for index, message in enumerate(messages)
-                 if message.payload.get("tool_name") == "search_public_web"
+                 if message.payload.get("tool_name") in WEB_EVIDENCE_TOOLS
                  and message.payload.get("context_compacted") is True
                  and (message.role == "tool" or message.payload.get("retained_evidence"))]
     if excess_bytes <= 0 or len(positions) < 2:

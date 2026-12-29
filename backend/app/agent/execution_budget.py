@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from time import monotonic
 
 from ..domain import AgentMessage, AgentPlan, ExecutionBudgetState, ToolEvent, ToolResult
+from ..tooling import WEB_EVIDENCE_TOOLS
 from .citations import canonical_url
 from .web_react import WEB_TOOL, EvidenceDecision
 
@@ -65,7 +66,8 @@ class ExecutionBudget:
             self.state.web_search_calls += 1
 
     def record_result(self, name: str, result: ToolResult) -> None:
-        if name != "search_public_web" or result.status != "done":
+        # 搜索与读取网页都按摘录内容判断进展，重复读取同一正文同样计为无进展。
+        if name not in WEB_EVIDENCE_TOOLS or result.status != "done":
             return
         # A changed excerpt on an existing URL can fill a real evidence gap.
         # Mere URL counts and successful HTTP responses do not prove progress.

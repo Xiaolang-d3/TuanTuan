@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from ..domain import AgentClarification, AgentMessage, AgentRunSnapshot, ToolEvent
+from ..tooling import WEB_EVIDENCE_TOOLS
 from .orchestration import detect_kind
 
 ABANDON_PHRASES = (
@@ -163,7 +164,7 @@ def clarification_context(snapshot: AgentRunSnapshot) -> tuple[str, list[AgentMe
         elif message.payload.get("retained_evidence"):
             history.append(message.model_copy(deep=True))
         elif message.role == "tool" and message.payload.get("status") == "done" and message.payload.get("tool_name") in {
-            "get_library_context", "search_library", "read_library_source", "search_public_web",
+            "get_library_context", "search_library", "read_library_source", *WEB_EVIDENCE_TOOLS,
         }:
             payload = {**message.payload, "retained_evidence": True}
             history.append(AgentMessage(

@@ -4,12 +4,14 @@ import re
 from dataclasses import dataclass
 
 from ..tooling import ToolSpec
+from .citations import canonical_url
 
 
 LIBRARY_READ_CAPABILITY = "library.read"
 LIBRARY_SEARCH_CAPABILITY = "library.search"
 LIBRARY_BLOCK_READ_CAPABILITY = "library.read.blocks"
 WEB_SEARCH_CAPABILITY = "web.search.generic"
+WEB_FETCH_CAPABILITY = "web.fetch"
 KNOWLEDGE_PROPOSAL_CAPABILITY = "library.propose"
 LIBRARY_READ_CAPABILITIES = frozenset({LIBRARY_READ_CAPABILITY, LIBRARY_SEARCH_CAPABILITY, LIBRARY_BLOCK_READ_CAPABILITY})
 
@@ -19,6 +21,7 @@ CAPABILITY_ORDER = (
     LIBRARY_SEARCH_CAPABILITY,
     LIBRARY_BLOCK_READ_CAPABILITY,
     WEB_SEARCH_CAPABILITY,
+    WEB_FETCH_CAPABILITY,
     KNOWLEDGE_PROPOSAL_CAPABILITY,
 )
 
@@ -79,6 +82,8 @@ LOCAL_SEARCH_PHRASES = (
     "笔记里",
     "文件里",
 )
+# 匹配用户原话中的 http(s) 网址；止于空白、中英文引号、中英文括号和中文标点，避免把句尾标点吞进网址。
+_USER_URL = re.compile(r"https?://[^\s<>\"'“”‘’（）()【】\[\]，。！？；：、]+", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -97,6 +102,16 @@ class CapabilityRequest:
     need_knowledge_proposal: bool = False
     user_explicitly_requested_web: bool = False
     needs_synthesis: bool = False
+    has_user_url: bool = False
+
+
+def user_urls(text: str) -> tuple[str, ...]:
+    """提取用户原话中的网址并规范化，保持出现顺序且去重。
+
+    参数：text 为用户本轮原话。
+    返回：canonical_url 规范化后的网址元组。
+    """
+    return tuple(dict.fromkeys(canonical_url(match) for match in _USER_URL.findall(text)))
 
 
 def _contains(text: str, phrases: tuple[str, ...]) -> bool:
@@ -176,6 +191,7 @@ def capability_request_for_content(content: str, kind: str) -> CapabilityRequest
         need_public_web=kind == "web_search" or explicit_web or requests_public_web(text),
         need_knowledge_proposal=proposal_requested,
         user_explicitly_requested_web=explicit_web,
+        has_user_url=bool(user_urls(text)),
     )
 
 
@@ -226,6 +242,9 @@ def resolve_capabilities(
         requested.add(LIBRARY_BLOCK_READ_CAPABILITY)
     if request.need_public_web and web_search_allowed:
         requested.add(WEB_SEARCH_CAPABILITY)
+    # 只有用户原话含网址时才开放网页读取，纯搜索路由保持 allowed_tools 不变。
+    if request.has_user_url and web_search_allowed:
+        requested.add(WEB_FETCH_CAPABILITY)
     if request.need_knowledge_proposal:
         requested.add(KNOWLEDGE_PROPOSAL_CAPABILITY)
     if not web_search_allowed:
@@ -244,6 +263,8 @@ def resolve_capabilities(
         required_capabilities.append(LIBRARY_READ_CAPABILITY)
     if request.user_explicitly_requested_web and web_search_allowed:
         required_capabilities.append(WEB_SEARCH_CAPABILITY)
+    if request.has_user_url and web_search_allowed:
+        required_capabilities.append(WEB_FETCH_CAPABILITY)
     if request.need_knowledge_proposal:
         required_capabilities.append(KNOWLEDGE_PROPOSAL_CAPABILITY)
 

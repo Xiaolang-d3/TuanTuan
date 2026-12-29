@@ -243,6 +243,33 @@ def test_a_repeat_phrase_with_new_content_is_not_a_repeat(skill_history, text):
     assert resolve_image_followup(text, cid, path, image_skill=True) == text
 
 
+@pytest.fixture
+def described_history(tmp_path):
+    path = tmp_path / "described.db"
+    db.init_db(path)
+    cid = create_conversation("文字确认", path)["id"]
+    with db.connect(path) as conn:
+        conn.execute("INSERT INTO chat_messages(conversation_id,role,content) VALUES (?,'user',?)", (cid, ORIGINAL))
+        conn.execute("INSERT INTO chat_messages(conversation_id,role,content) VALUES (?,'assistant','要按这段要求生成图片吗？')", (cid,))
+    return path, cid
+
+
+@pytest.mark.parametrize("text", ["就按上面这段生成图片。", "按上面这段生成", "请按照刚才的描述生成一张图片"])
+def test_description_reference_in_selected_skill_reuses_the_previous_text(described_history, text):
+    path, cid = described_history
+    assert is_image_repeat(text)
+    resolved = resolve_image_followup(text, cid, path, image_skill=True)
+    request, notice = prepare_image_skill(cid, resolved, [])
+    assert notice == "" and request["mode"] == "generate" and ORIGINAL in request["prompt"]
+    # 未选择技能时，文字确认不能授权付费出图。
+    assert resolve_image_followup(text, cid, path) == text
+
+
+def test_plain_repeat_does_not_reuse_text_without_a_previous_image(described_history):
+    path, cid = described_history
+    assert resolve_image_followup("再来一张", cid, path, image_skill=True) == "再来一张"
+
+
 def test_repeat_without_a_reusable_request_is_not_taken_as_a_description(tmp_path):
     path = tmp_path / "empty.db"
     db.init_db(path)
