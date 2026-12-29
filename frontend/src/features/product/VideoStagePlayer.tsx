@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useImperativeHandle, type Ref, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Camera,
   ChevronLeft,
@@ -15,6 +15,13 @@ import {
 } from "lucide-react";
 import { useStudioBlob } from "./StudioMedia";
 import { buildWaveformBars, formatTimecode, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
+
+export type StageTransport = {
+  video: () => HTMLVideoElement | null;
+  pause: () => void;
+  seek: (seconds: number) => void;
+  toggle: () => void;
+};
 
 const SPEEDS = [0.5, 1, 1.5] as const;
 const FRAME_STEP_SEC = 1 / 24;
@@ -138,7 +145,14 @@ export function VideoStagePlayer({
   autoPlay = true,
   onSaveFrame,
   onDownloadFrame,
+  transport, overlay, suspended, onProgress, onAdvance, range,
 }: {
+  transport?: Ref<StageTransport>;
+  overlay?: ReactNode;
+  suspended?: boolean;
+  onProgress?: (time: number, duration: number) => void;
+  onAdvance?: () => void;
+  range?: [number, number];
   task: VideoTask;
   loadVideo: VideoStudioApi["videoFile"];
   loadThumbnail: VideoStudioApi["thumbnail"];
@@ -179,10 +193,14 @@ export function VideoStagePlayer({
   }, [autoPlay, task.durationSec, task.id]);
 
   useEffect(() => {
+    if (suspended) setPlaying(false);
+  }, [suspended]);
+
+  useEffect(() => {
     const video = videoRef.current;
     if (!video || !media.file) return;
     video.playbackRate = speed;
-    video.loop = loop;
+    video.loop = loop && !onAdvance && !range;
     if (comparingFirst || !playing) {
       video.pause?.();
       return;
@@ -191,7 +209,7 @@ export function VideoStagePlayer({
     void video.play?.()?.catch(error => {
       if (error.name === "NotAllowedError" && videoRef.current === video) setPlaying(false);
     });
-  }, [comparingFirst, loop, media.file, playing, speed]);
+  }, [comparingFirst, loop, media.file, playing, speed, Boolean(onAdvance), Boolean(range)]);
 
   function detectAudio(video: HTMLVideoElement & {
     audioTracks?: { length: number };
@@ -222,6 +240,13 @@ export function VideoStagePlayer({
     });
   }, [currentSec, duration, seekTo]);
 
+  useImperativeHandle(transport, () => ({
+    video: () => videoRef.current,
+    pause: () => setPlaying(false),
+    seek: seekTo,
+    toggle: togglePlay,
+  }), [seekTo, togglePlay]);
+
   const stepFrame = useCallback((direction: -1 | 1) => {
     setComparingFirst(false);
     setPlaying(false);
@@ -250,7 +275,8 @@ export function VideoStagePlayer({
       setMuted(prev => !prev);
       return;
     }
-    if (event.target instanceof HTMLInputElement) return;
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
+    if (event.target instanceof HTMLButtonElement && event.code === "Space") return;
     if (event.code === "Space") {
       event.preventDefault();
       togglePlay();
@@ -323,13 +349,28 @@ export function VideoStagePlayer({
             onLoadedMetadata={event => {
               detectAudio(event.currentTarget);
               const nextDuration = event.currentTarget.duration;
-              if (Number.isFinite(nextDuration) && nextDuration > 0) setDuration(nextDuration);
+              if (Number.isFinite(nextDuration) && nextDuration > 0) {
+                setDuration(nextDuration);
+                onProgress?.(0, nextDuration);
+              }
             }}
             onTimeUpdate={event => {
               detectAudio(event.currentTarget);
-              setCurrentSec(event.currentTarget.currentTime);
+              const time = event.currentTarget.currentTime;
+              setCurrentSec(time);
+              onProgress?.(time, duration);
+              if (playing && range && (time >= range[1] || time < range[0] - 0.05)) {
+                if (time >= range[1] && !loop) setPlaying(false);
+                seekTo(range[0]);
+              }
             }}
-            onEnded={() => {
+            onEnded={event => {
+              if (onAdvance) return onAdvance();
+              if (loop && range) {
+                seekTo(range[0]);
+                void event.currentTarget.play().catch(() => setPlaying(false));
+                return;
+              }
               if (!loop) setPlaying(false);
             }}
           />
@@ -348,6 +389,7 @@ export function VideoStagePlayer({
           </button>
         )}
 
+        {overlay}
         <div className="video-stage-badges">
           <span>{comparingFirst ? "来源首帧对比" : `${task.resolution} · ${task.aspectRatio}`}</span>
           {hasAudio && !muted && playing && !comparingFirst && (
@@ -456,7 +498,8 @@ export function VideoStagePlayer({
           aria-pressed={loop}
           aria-label={loop ? "关闭循环播放" : "开启循环播放"}
           title="循环播放"
-          onClick={() => setLoop(prev => !prev)}
+          disabled={Boolean(onAdvance)}
+            onClick={() => setLoop(prev => !prev)}
         >
           <Repeat size={14} aria-hidden="true" />
         </button>

@@ -7,7 +7,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 ModelProtocol = Literal["auto", "openai", "responses", "images", "anthropic", "gemini", "ollama"]
 ResolvedModelProtocol = Literal["openai", "responses", "images", "anthropic", "gemini", "ollama"]
-VideoWireProtocol = Literal["openai_videos", "gemini_veo", "runway", "kling", "luma"]
+VideoWireProtocol = Literal["openai_videos", "gemini_veo", "runway", "kling", "luma", "minimax", "wan"]
 
 _VIDEO_ENDPOINTS: dict[str, tuple[VideoWireProtocol, tuple[str, ...], tuple[str, ...]]] = {
     "api.dev.runwayml.com": ("runway", ("gen4.5", "gen4_turbo", "klingO3_pro"), ("", "/v1")),
@@ -138,6 +138,19 @@ def video_wire_protocol(
         return None
     # 按完整服务地址匹配，避免将兼容网关的同名模型切换到官方接口。
     endpoint = urlsplit(base_url.strip())
+    host = endpoint.hostname or ""
+    # 原生视频接口只匹配官方根路径，兼容网关沿用原协议。
+    if protocol == "auto" and endpoint.scheme == "https" and endpoint.netloc == host and not endpoint.query and not endpoint.fragment:
+        path = endpoint.path.rstrip("/")
+        if host == "api.minimax.io" and path in {"", "/v2", "/v1"} and model_name.lower() == "minimax-h3":
+            return "minimax"
+        if path in {"", "/api/v1"} and re.fullmatch(
+            r"[a-z0-9-]+\.(ap-southeast-1|cn-beijing|us-east-1|eu-central-1|cn-hongkong)\.maas\.aliyuncs\.com", host
+        ):
+            if model_name == "wan2.6-t2v":
+                return "wan"
+            if model_name in {"wan2.2-t2v-plus", "wan2.5-t2v-preview", "wan2.7-t2v"}:
+                return "wan" if ".ap-southeast-1." in host or ".cn-beijing." in host else None
     if endpoint.hostname in _VIDEO_ENDPOINTS:
         wire, models, paths = _VIDEO_ENDPOINTS[endpoint.hostname]
         if protocol != "auto" or model_name not in models or endpoint.path.rstrip("/") not in paths:

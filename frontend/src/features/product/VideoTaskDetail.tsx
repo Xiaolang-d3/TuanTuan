@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import {
   Archive,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   Film,
@@ -55,6 +57,7 @@ type VideoTaskDetailProps = {
   api: VideoStudioApi;
   task: VideoTask;
   hasParentTask?: boolean;
+  navigation?: { index: number; total: number; onStep: (step: -1 | 1) => void };
   onSelectTask?: (taskId: string) => void;
   onClose: () => void;
   onReuse: (task: VideoTask) => void;
@@ -74,6 +77,7 @@ export function VideoTaskDetail({
   api,
   task,
   hasParentTask = false,
+  navigation,
   onSelectTask,
   onClose,
   onReuse,
@@ -93,6 +97,20 @@ export function VideoTaskDetail({
   const downloadAbort = useRef<AbortController | null>(null);
 
   useEffect(() => () => downloadAbort.current?.abort(), []);
+
+  // 播放器内的方向键已用于逐帧定位（会 preventDefault），其余位置的 ←/→ 用于切换上一条/下一条。
+  useEffect(() => {
+    if (!navigation) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      if ((event.target as HTMLElement).closest("input, textarea, select, [contenteditable]")) return;
+      event.preventDefault();
+      navigation.onStep(event.key === "ArrowLeft" ? -1 : 1);
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [navigation]);
 
   const createdTime = new Date(task.createdAt);
   const createdText = Number.isNaN(createdTime.getTime())
@@ -219,6 +237,17 @@ export function VideoTaskDetail({
               <Film size={32} aria-hidden="true" />
               <StatusBadge tone={statusTone(task.status)}>{VIDEO_STATUS_TEXT[task.status]}</StatusBadge>
               <p>{task.error || "当前任务暂无可播放视频。"}</p>
+            </div>
+          )}
+          {navigation && (
+            <div className="video-detail-nav" role="group" aria-label="切换视频">
+              <button type="button" aria-label="上一条视频" onClick={() => navigation.onStep(-1)}>
+                <ChevronLeft size={16} aria-hidden="true" />
+              </button>
+              <span aria-live="polite">{navigation.index + 1} / {navigation.total}<small>← → 切换</small></span>
+              <button type="button" aria-label="下一条视频" onClick={() => navigation.onStep(1)}>
+                <ChevronRight size={16} aria-hidden="true" />
+              </button>
             </div>
           )}
         </div>

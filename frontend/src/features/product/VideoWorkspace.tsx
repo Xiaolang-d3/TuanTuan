@@ -1,18 +1,24 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
 import {
+  Activity,
   Archive,
   ArrowLeftRight,
   ArrowUp,
   BellRing,
+  Bookmark,
+  Camera,
   CheckSquare,
   ChevronDown,
   Crop,
+  Ellipsis,
   Film,
   GalleryHorizontalEnd,
   ImagePlus,
   Info,
   LayoutGrid,
+  Lightbulb,
   Link2,
+  ListFilter,
   Palette,
   Proportions,
   RefreshCw,
@@ -21,6 +27,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  Tags,
   Trash2,
   Undo2,
   Upload,
@@ -29,6 +36,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import { readStorageItem, writeStorageItem } from "../../storage";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "../../components/ui/Dialog";
 import { Feedback } from "../../components/ui/Feedback";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
@@ -41,15 +49,19 @@ import { VideoCardPreview } from "./VideoStagePlayer";
 import { VideoTaskDetail } from "./VideoTaskDetail";
 import {
   aspectRatioFromDimensions,
-  CAMERA_MOTION_CHIPS,
+  VIDEO_FRAME_SIZES,
+  CAMERA_MOTIONS,
   enhanceVideoPrompt,
   estimateGenerationCostUsd,
   estimateGenerationSeconds,
+  failureHint,
+  formatCreatedAt,
   formatEstimatedCost,
   formatTimecode,
   VIDEO_ENHANCE_MODES,
   VIDEO_MODE_TEXT,
   VIDEO_MOTION_TEXT,
+  PROMPT_TERM_GROUPS,
   VIDEO_PROMPT_EXAMPLES,
   VIDEO_STATUS_TEXT,
   VIDEO_STYLE_PRESETS,
@@ -70,13 +82,30 @@ import {
 } from "./videoStudioApi";
 import "./ImageWorkspace.css";
 import "./VideoWorkspace.css";
+import { VideoScreen } from "./VideoScreen";
+import "./VideoUltra.css";
 
 type GalleryLayout = "grid" | "natural";
 type ModeFilter = VideoMode | "";
 type StatusFilter = VideoStatus | "";
 
 const MAX_ACTIVE_TASKS = 2;
+const PROGRESS_RING_LENGTH = 2 * Math.PI * 19;
 const POLL_INTERVAL_MS = 3000;
+const SAVED_PROMPT_LIMIT = 12;
+
+function readSavedPrompts(key: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(readStorageItem(key) ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function formatEstimateDuration(seconds: number): string {
+  return seconds >= 60 ? `${(seconds / 60).toFixed(1).replace(/\.0$/, "")} 分钟` : `${seconds} 秒`;
+}
 
 type PersistedVideoDraft = {
   mode: VideoMode;
@@ -399,6 +428,11 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   const [preview, setPreview] = useState<VideoModelPreview | null>(null);
   const [serviceReady, setServiceReady] = useState(true);
 
+  const [cinema, setCinema] = useState(false);
+  const [drawer, setDrawer] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [library, setLibrary] = useState(false);
+  const [shotId, setShotId] = useState("");
   const [galleryLayout, setGalleryLayout] = useState<GalleryLayout>("grid");
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -438,6 +472,19 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
   const [croppingFirstFrame, setCroppingFirstFrame] = useState(false);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [inspirationOpen, setInspirationOpen] = useState(false);
+  const [trayOpen, setTrayOpen] = useState(false);
+  const savedPromptsKey = `tuantuan:video-studio:saved-prompts:${accountKey ?? "default"}`;
+  const notifyKey = `tuantuan:video-studio:notify:${accountKey ?? "default"}`;
+  const [savedPrompts, setSavedPrompts] = useState(() => readSavedPrompts(savedPromptsKey));
+  const [notifyOnDone, setNotifyOnDone] = useState(
+    () => typeof Notification !== "undefined" && Notification.permission === "granted" && readStorageItem(notifyKey) === "1",
+  );
+  const [hiddenResult, setHiddenResult] = useState<VideoStatus | null>(null);
+  const [freshTaskId, setFreshTaskId] = useState<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [pendingDraft, setPendingDraft] = useState<{
     prompt: string;
     mode: VideoMode;
@@ -452,7 +499,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   }, [modelId, models]);
 
   const videoEditing = Boolean(selectedModel?.supportsReferenceVideo);
-  const followsFirstFrame = mode === "image_to_video" && selectedModel?.fixedParameters && selectedModel.name.toLowerCase() === "kling-v2-6";
+  const followsFirstFrame = mode === "image_to_video" && (selectedModel?.followsFirstFrame || (selectedModel?.fixedParameters && selectedModel.name.toLowerCase() === "kling-v2-6"));
 
   // 参考视频仅保留在当前模型的内存中，切换时作废尚在读取的文件。
   useEffect(() => {
@@ -507,7 +554,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
         if (controller.signal.aborted) return;
         setModels(list);
         if (list.length > 0 && !list.some(item => item.id === modelId)) {
-          setModelId(list[0].id);
+          setModelId((list.find(item => !item.unavailableReason) ?? list[0]).id);
         }
       })
       .catch(error => {
@@ -611,6 +658,23 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     });
   }, [feedback]);
 
+  // 页面在后台时任务结束：标题加前缀，已授权时再发系统通知。
+  const notifyFinished = useCallback((task: VideoTask) => {
+    if (!document.hidden || (task.status !== "done" && task.status !== "failed")) return;
+    setHiddenResult(task.status);
+    if (!notifyOnDone) return;
+    try {
+      const notification = new Notification(`视频${VIDEO_STATUS_TEXT[task.status]}`, { body: task.prompt });
+      notification.onclick = () => {
+        window.focus();
+        setFocusedTaskId(task.id);
+        notification.close();
+      };
+    } catch {
+      // 部分移动端浏览器的 Notification 构造函数不可用，保留标题提示即可。
+    }
+  }, [notifyOnDone]);
+
   const activeTasks = useMemo(
     () => tasks.filter(item => item.status === "queued" || item.status === "running"),
     [tasks],
@@ -629,6 +693,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
           if (controller.signal.aborted) return;
           setTasks(prev => prev.map(item => (item.id === id ? updated : item)));
           syncToastForTask(updated);
+          notifyFinished(updated);
         } catch (error) {
           if (controller.signal.aborted) return;
           setTasks(prev => prev.map(item => (item.id === id
@@ -641,11 +706,46 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [activePollSignature, api, enabled, serviceReady, syncToastForTask]);
+  }, [activePollSignature, api, enabled, notifyFinished, serviceReady, syncToastForTask]);
+
+  useEffect(() => {
+    const clearHiddenResult = () => {
+      if (!document.hidden) setHiddenResult(null);
+    };
+    document.addEventListener("visibilitychange", clearHiddenResult);
+    return () => document.removeEventListener("visibilitychange", clearHiddenResult);
+  }, []);
+
+  const titlePrefix = hiddenResult
+    ? (hiddenResult === "done" ? "✓ 视频已完成 · " : "视频生成失败 · ")
+    : activeTasks.length > 0 ? `(${activeTasks.length}) 视频生成中 · ` : "";
+  // 路由切换会改写标题，只在标题仍是自己加的前缀时才还原。
+  useEffect(() => {
+    if (!titlePrefix) return;
+    const baseTitle = document.title;
+    document.title = titlePrefix + baseTitle;
+    return () => {
+      if (document.title === titlePrefix + baseTitle) document.title = baseTitle;
+    };
+  }, [titlePrefix]);
+
+  useEffect(() => {
+    if (!notice || !feedback) return;
+    feedback.add({ type: /失败|无法/.test(notice) ? "error" : "success", title: notice, timeout: 6000 });
+    setNotice("");
+  }, [feedback, notice]);
+
+  useEffect(() => {
+    if (!freshTaskId) return;
+    const timer = window.setTimeout(() => setFreshTaskId(null), 2400);
+    return () => window.clearTimeout(timer);
+  }, [freshTaskId]);
 
   // 草稿恢复、目录刷新、模型切换和历史复用都可能带入当前模型不再支持的参数。
   const validMode = selectedModel?.modes.includes(mode);
-  const validRatio = selectedModel?.aspectRatios.includes(aspectRatio);
+  const availableRatios = (mode === "image_to_video" ? selectedModel?.imageAspectRatios : undefined)
+    ?? selectedModel?.aspectRatios ?? [];
+  const validRatio = availableRatios.includes(aspectRatio);
   const validDuration = selectedModel?.durations.includes(durationSec);
   const validResolution = selectedModel?.resolutions.includes(resolution);
   useEffect(() => {
@@ -654,7 +754,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       setMode(selectedModel.modes[0]);
       setParentTaskId(undefined);
     }
-    if (!validRatio) setAspectRatio(selectedModel.aspectRatios[0]);
+    if (!validRatio) setAspectRatio(availableRatios[0]);
     if (!validDuration) setDurationSec(selectedModel.durations[0]);
     if (!validResolution) setResolution(selectedModel.resolutions[0]);
     if (!selectedModel.supportsAudio) setWithAudio(false);
@@ -662,7 +762,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     if (!validMode || !validRatio || !validDuration || !validResolution) {
       setNotice(`已根据 ${selectedModel.name} 调整不支持的参数，请核对后再生成。`);
     }
-  }, [selectedModel, validMode, validRatio, validDuration, validResolution]);
+  }, [selectedModel, validMode, validRatio, validDuration, validResolution, availableRatios]);
 
   function handleModeChange(nextMode: VideoMode) {
     if (selectedModel && !selectedModel.modes.includes(nextMode)) {
@@ -672,6 +772,52 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     setMode(nextMode);
     if (nextMode === "text_to_video") setParentTaskId(undefined);
     setBoundaryConfirmed(false);
+  }
+
+  async function toggleNotify(next: boolean) {
+    if (next && (await Notification.requestPermission()) !== "granted") {
+      setNotice("浏览器未允许通知，请在站点设置中开启后重试。");
+      return;
+    }
+    setNotifyOnDone(next);
+    writeStorageItem(notifyKey, next ? "1" : "0");
+  }
+
+  function announce(text: string, undo: () => void) {
+    if (!feedback) {
+      setNotice(text);
+      return;
+    }
+    feedback.add({ type: "success", title: text, timeout: 6000, actionProps: { children: "撤销", onClick: undo } });
+  }
+
+  function togglePromptTerm(term: string) {
+    setPrompt(prev => toggleMotionChipInText(prev, term));
+    if (promptBeforeEnhance !== null) setPromptBeforeEnhance(null);
+    promptInputRef.current?.focus();
+  }
+
+  function persistSavedPrompts(next: string[]) {
+    setSavedPrompts(next);
+    writeStorageItem(savedPromptsKey, JSON.stringify(next));
+  }
+
+  function toggleSavedPrompt() {
+    const text = prompt.trim();
+    const previous = savedPrompts;
+    if (previous.includes(text)) {
+      persistSavedPrompts(previous.filter(item => item !== text));
+      announce("已取消收藏该描述。", () => persistSavedPrompts(previous));
+      return;
+    }
+    persistSavedPrompts([text, ...previous].slice(0, SAVED_PROMPT_LIMIT));
+    announce("已收藏该描述，可在「灵感」的「我的常用」中取用。", () => persistSavedPrompts(previous));
+  }
+
+  function removeSavedPrompt(text: string) {
+    const previous = savedPrompts;
+    persistSavedPrompts(previous.filter(item => item !== text));
+    announce("已删除常用提示词。", () => persistSavedPrompts(previous));
   }
 
   function watchTaskProgress(task: VideoTask) {
@@ -718,14 +864,25 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
 
   function fillExample(label: string, examplePrompt: string, exampleMode: VideoMode) {
     if (prompt.trim() && prompt.trim() !== examplePrompt.trim()) {
+      showEditor();
       setPendingDraft({ prompt: examplePrompt, mode: exampleMode, label });
       return;
     }
+    showEditor();
     applyDraftImmediately({ prompt: examplePrompt, mode: exampleMode });
     setNotice(`已填入示例「${label}」，可继续调整后提交。`);
   }
 
+  function showEditor() {
+    setCollapsed(false);
+    setDrawer(cinema);
+    setBatchMode(false);
+    setLibrary(false);
+    if (!cinema) requestAnimationFrame(() => promptInputRef.current?.scrollIntoView?.({ block: "nearest" }));
+  }
+
   function reuseTask(task: VideoTask) {
+    showEditor();
     const targetModel = models.find(item => item.id === task.modelId) ?? selectedModel;
     if (targetModel) setModelId(targetModel.id);
     setMode(task.mode);
@@ -751,9 +908,9 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   }
 
   function extendFromTail(task: VideoTask, frameUrl: string) {
-    const targetModel = !videoEditing && selectedModel?.modes.includes("image_to_video")
+    const targetModel = !videoEditing && !selectedModel?.unavailableReason && selectedModel?.modes.includes("image_to_video")
       ? selectedModel
-      : models.find(item => !item.supportsReferenceVideo && item.modes.includes("image_to_video"));
+      : models.find(item => !item.unavailableReason && !item.supportsReferenceVideo && item.modes.includes("image_to_video"));
     if (!targetModel) {
       setFocusedTaskId(null);
       setNotice("请先配置支持图生视频的模型再续拍。");
@@ -765,11 +922,11 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       id: `tail-${task.id}-${Date.now()}`,
       label: `续拍首帧 · ${task.modelName}`,
       url: frameUrl,
-      width: task.aspectRatio === "9:16" ? 720 : task.aspectRatio === "1:1" ? 960 : 1280,
-      height: task.aspectRatio === "9:16" ? 1280 : task.aspectRatio === "1:1" ? 960 : 720,
+      ...VIDEO_FRAME_SIZES[task.aspectRatio],
       source: "captured",
     });
     setLastFrame(undefined);
+    showEditor();
     setParentTaskId(task.id);
     setAspectRatio(task.aspectRatio);
     setPrompt(`延续上一镜头的动作与光影，${task.prompt}`);
@@ -886,10 +1043,14 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   }
 
   const hasConfiguredModels = models.length > 0;
-  const executionReady = hasConfiguredModels && serviceReady && preview?.eligible && preview.profile_id === selectedModel?.id;
+  const executionReady = !selectedModel?.unavailableReason && hasConfiguredModels && serviceReady && preview?.eligible && preview.profile_id === selectedModel?.id;
   const reference = videoEditing ? referenceVideo : firstFrame;
   const needsBoundaryCheck = mode === "image_to_video" && !!reference && Boolean(selectedModel?.requiresBoundaryConfirmation);
   const missingReference = mode === "image_to_video" && !reference;
+  // 空闲时折叠成单行输入；有草稿、参考素材或图生视频时保持展开，避免藏起必填项。
+  const composerExpanded = composerOpen
+    || mode === "image_to_video"
+    || Boolean(prompt.trim() || firstFrame || lastFrame || referenceVideo || parentTaskId || pendingDraft);
   const atConcurrencyLimit = activeTasks.length >= MAX_ACTIVE_TASKS;
 
   const canSubmit = enabled
@@ -937,10 +1098,16 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
         }),
       });
       setTasks(prev => [created, ...prev]);
+      setFreshTaskId(created.id);
+      setShotId(created.id);
+      setDrawer(false);
+      setLibrary(false);
+      if (scrollRef.current) scrollRef.current.scrollTop = 0;
       setPrompt("");
       setPromptBeforeEnhance(null);
       setParentTaskId(undefined);
       setBoundaryConfirmed(false);
+      setComposerOpen(false);
       setNotice(`已提交「${selectedModel.name}」视频任务。`);
     } catch (error) {
       setNotice(`提交失败：${videoFailureMessage(error)}`);
@@ -950,36 +1117,79 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   }
 
   const hasFilter = Boolean(query.trim() || modeFilter || statusFilter);
+  const activeFilterCount = Number(Boolean(modeFilter)) + Number(Boolean(statusFilter));
   const focusedTask = useMemo(
     () => (focusedTaskId ? tasks.find(item => item.id === focusedTaskId) ?? null : null),
     [focusedTaskId, tasks],
   );
-  const suggestedAspect = !videoEditing && !followsFirstFrame && mode === "image_to_video" && firstFrame
-    ? aspectRatioFromDimensions(firstFrame.width, firstFrame.height)
+  const suggestedAspect = !videoEditing && !followsFirstFrame && mode === "image_to_video" && firstFrame && availableRatios.length
+    ? aspectRatioFromDimensions(firstFrame.width, firstFrame.height, availableRatios)
     : null;
-  const availableRatios = selectedModel?.aspectRatios ?? (["16:9", "9:16", "1:1"] as VideoAspectRatio[]);
   const availableDurations = selectedModel?.durations ?? [4, 5, 8];
   const availableResolutions = selectedModel?.resolutions ?? (["720p", "1080p"] as VideoResolution[]);
   const showAspectSuggestion = Boolean(
     suggestedAspect && suggestedAspect !== aspectRatio && availableRatios.includes(suggestedAspect),
   );
   const hasAdvancedParams = Boolean(
-    resolution !== availableResolutions[availableResolutions.length - 1]
-    || negativePrompt.trim()
+    negativePrompt.trim()
     || seed.trim()
     || (selectedModel?.supportsMotionLevel && motionLevel !== "normal"),
   );
+  const modelUnverified = Boolean(selectedModel)
+    && !videoEditing
+    && (selectedModel?.source === "default" || selectedModel?.source === "inferred" || selectedModel?.sizeFormat === "auto");
   const estSec = selectedModel
     ? estimateGenerationSeconds(selectedModel, durationSec, resolution, selectedModel.supportsAudio && withAudio)
     : 60;
-  const estLabel = estSec >= 60
-    ? `预计约 ${(estSec / 60).toFixed(1).replace(/\.0$/, "")} 分钟`
-    : `预计约 ${estSec} 秒`;
+  const estLabel = `预计约 ${formatEstimateDuration(estSec)}`;
+  const optionEstimate = (sec: number, res: VideoResolution) => (selectedModel
+    ? formatEstimateDuration(estimateGenerationSeconds(selectedModel, sec, res, selectedModel.supportsAudio && withAudio))
+    : null);
+  function durationControls(mobile: boolean) {
+    const min = availableDurations[0];
+    const max = availableDurations[availableDurations.length - 1];
+    const continuous = availableDurations.length > 5 && availableDurations.every((sec, i) => sec === min + i);
+    const presets = continuous ? availableDurations.filter(sec => [min, 5, 8, 10, max].includes(sec)) : availableDurations;
+    return (
+      <div className="video-duration" role="group" aria-label={mobile ? "移动端视频时长" : "视频时长"}>
+        {continuous && <label className="video-duration-range">
+          <span>{min}–{max}s</span>
+          <input type="range" min={min} max={max} step={1} value={durationSec}
+            aria-label="视频时长（秒）" aria-valuetext={durationSec + " 秒"}
+            onChange={event => setDurationSec(event.currentTarget.valueAsNumber)} />
+          <strong>{durationSec}s</strong>
+        </label>}
+        <div className="video-param-pills">
+          {presets.map(sec => (
+            <button key={sec} type="button" aria-pressed={durationSec === sec} onClick={() => setDurationSec(sec)}>
+              {sec}s
+              {!mobile && !continuous && <small aria-hidden="true">约 {optionEstimate(sec, resolution)}</small>}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
   const estCostUsd = selectedModel
     ? estimateGenerationCostUsd(selectedModel, durationSec, resolution, selectedModel.supportsAudio && withAudio)
     : null;
   const costInfo = formatEstimatedCost(estCostUsd);
+  const activeTermCount = PROMPT_TERM_GROUPS.reduce(
+    (count, group) => count + group.terms.filter(term => prompt.includes(term)).length,
+    0,
+  );
+  const earliestStartSec = tasks.reduce<number | null>((earliest, task) => {
+    const taskModel = models.find(item => item.id === task.modelId);
+    if (task.status !== "running" || !taskModel) return earliest;
+    const remaining = Math.max(
+      0,
+      estimateGenerationSeconds(taskModel, task.durationSec, task.resolution, taskModel.supportsAudio && task.withAudio) - task.elapsedSec,
+    );
+    return earliest === null ? remaining : Math.min(earliest, remaining);
+  }, null);
   const activeStyleInfo = VIDEO_STYLE_PRESETS.find(item => item.id === stylePreset) ?? VIDEO_STYLE_PRESETS[0];
+  const activeMotions = CAMERA_MOTIONS.filter(item => prompt.includes(item.label));
+  const focusedIndex = focusedTask ? tasks.findIndex(item => item.id === focusedTask.id) : -1;
 
   function toggleTaskSelected(taskId: string) {
     setSelectedIds(prev => {
@@ -1027,344 +1237,47 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     setNotice(deletedIds.size > 0 ? `已删除选中的 ${deletedIds.size} 条视频记录。` : "删除失败，请重试。");
   }
 
-  const serviceStatusMessage = !serviceReady
+  const serviceStatusMessage = selectedModel?.unavailableReason ?? (!serviceReady
     ? "视频生成后端接口暂未接入，可先在此整理描述、风格与参考帧草稿。"
     : preview && !preview.eligible
       ? preview.error || preview.reason
-      : "";
+      : "");
 
-  return (
-    <section className="studio video-studio" aria-label="视频创作工作台">
-      <header className="studio-head">
-        <div className="video-head-title">
-          <p className="studio-kicker">创作空间</p>
-          <h1>视频创作</h1>
-        </div>
-        <div className="studio-actions">
-          {onOpenWorks && (
-            <button type="button" onClick={onOpenWorks}>
-              <GalleryHorizontalEnd size={16} aria-hidden="true" />我的作品
-            </button>
-          )}
-          <button type="button" onClick={onOpenSettings}>
-            <Settings2 size={16} aria-hidden="true" />配置模型
-          </button>
-        </div>
-      </header>
-
-      <div className="studio-tools video-tools">
-        <div className="video-search-box">
-          <input
-            type="search"
-            aria-label="搜索视频描述"
-            placeholder="搜索视频描述或模型…"
-            value={query}
-            onChange={event => setQuery(event.target.value)}
-          />
-          {query && (
-            <button
-              type="button"
-              className="video-search-clear"
-              aria-label="清空搜索"
-              onClick={() => setQuery("")}
-            >
-              <X size={13} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-
-        <div className="video-filter-pills" role="group" aria-label="创作模式">
-          {([
-            ["", "全部"],
-            ["text_to_video", "文生视频"],
-            ["image_to_video", "图生视频"],
-          ] as const).map(([value, label]) => (
-            <button
-              key={label}
-              type="button"
-              aria-pressed={modeFilter === value}
-              onClick={() => setModeFilter(value)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        <select
-          aria-label="任务状态"
-          value={statusFilter}
-          onChange={event => setStatusFilter(event.target.value as StatusFilter)}
-        >
-          <option value="">全部状态</option>
-          {(Object.entries(VIDEO_STATUS_TEXT) as [VideoStatus, string][]).map(([key, label]) => (
-            <option key={key} value={key}>{label}</option>
-          ))}
-        </select>
-
-        <div className="video-filter-pills" role="group" aria-label="画廊视图">
-          <button
-            type="button"
-            title="整齐网格（竖屏/方图防裁切）"
-            aria-pressed={galleryLayout === "grid"}
-            onClick={() => setGalleryLayout("grid")}
-          >
-            <LayoutGrid size={13} aria-hidden="true" />整齐
-          </button>
-          <button
-            type="button"
-            title="按视频真实画幅比例展示"
-            aria-pressed={galleryLayout === "natural"}
-            onClick={() => setGalleryLayout("natural")}
-          >
-            <Proportions size={13} aria-hidden="true" />原比例
-          </button>
-        </div>
-
-        <button
-          type="button"
-          className={batchMode ? "video-batch-toggle is-active" : "video-batch-toggle"}
-          aria-pressed={batchMode}
-          disabled={tasks.length === 0}
-          onClick={() => {
-            setBatchMode(prev => !prev);
-            setSelectedIds(new Set());
-          }}
-        >
-          <CheckSquare size={15} aria-hidden="true" />批量管理
-        </button>
-
-        <span className="video-result-count">共 {tasks.length} 条</span>
-
-        <button
-          type="button"
-          aria-label="刷新视频列表"
-          onClick={() => setRefreshTick(tick => tick + 1)}
-        >
-          <RefreshCw size={16} aria-hidden="true" />
-        </button>
-      </div>
-
-      <div className="studio-scroll" aria-label="视频创作历史" aria-busy={historyLoading}>
-        {batchMode && tasks.length > 0 && (
-          <div className="video-batch-bar" role="region" aria-label="批量管理操作栏">
-            <span>已选 <strong>{selectedIds.size}</strong> 项</span>
-            <div className="video-batch-actions">
-              <button type="button" onClick={selectAllVisible}>全选当前</button>
-              <button type="button" onClick={selectFailedVisible}>选中失败/已取消</button>
-              <button type="button" disabled={selectedIds.size === 0} onClick={() => void batchArchiveSelected()}>
-                <Archive size={13} aria-hidden="true" />批量归档
-              </button>
-              <button type="button" className="video-batch-danger" disabled={selectedIds.size === 0} onClick={() => void batchDeleteSelected()}>
-                <Trash2 size={13} aria-hidden="true" />批量删除
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setBatchMode(false);
-                  setSelectedIds(new Set());
-                }}
-              >
-                完成
-              </button>
-            </div>
-          </div>
-        )}
-
-        {modelsError && <p className="studio-error" role="alert">无法读取视频模型：{modelsError}</p>}
-
-        {!modelsLoading && !modelsError && !hasConfiguredModels && (
-          <section className="studio-model-onboarding" aria-labelledby="video-model-onboarding-title">
-            <div className="studio-model-onboarding-copy">
-              <h2 id="video-model-onboarding-title">尚未配置视频模型</h2>
-              <p>团团暂不提供免费视频模型，请前往模型管理接入支持视频生成的模型服务后开始创作。</p>
-            </div>
-            <div className="studio-model-onboarding-actions">
-              <button type="button" className="studio-primary" onClick={onOpenSettings}>
-                <Settings2 size={16} aria-hidden="true" />配置视频模型
-              </button>
-              <details>
-                <summary>模型接入说明和配置教程</summary>
-                <ol>
-                  <li>进入模型管理，添加视频模型服务商或兼容异步接口并填写 API Key。</li>
-                  <li>测试连接，选择支持文生视频 / 图生视频的模型（如 Sora / Veo / 可灵 / Wan）。</li>
-                  <li>返回视频创作工作台，即可按模型能力选择首尾帧、画幅与音频参数。</li>
-                </ol>
-              </details>
-            </div>
-          </section>
-        )}
-
-        {hasConfiguredModels && serviceStatusMessage && (
-          <div className="video-service-banner" role="status">
-            <Info size={16} aria-hidden="true" />
-            <span>{serviceStatusMessage}</span>
-          </div>
-        )}
-
-        {historyError && <p className="studio-error" role="alert">无法读取视频记录：{historyError}</p>}
-
-        {!historyLoading && !historyError && tasks.length === 0 && (hasConfiguredModels || hasFilter) && (
-          <div className="studio-empty">
-            <Video size={28} aria-hidden="true" />
-            <h2>{hasFilter ? "没有匹配的视频任务" : "还没有视频创作记录"}</h2>
-            <p>{hasFilter ? "换个关键词，或调整模式与任务状态筛选。" : "写下画面描述与镜头运动，或从一个示例整理草稿。"}</p>
-            <div className="studio-actions">
-              {hasFilter ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQuery("");
-                    setModeFilter("");
-                    setStatusFilter("");
-                  }}
-                >
-                  清除筛选
-                </button>
-              ) : (
-                VIDEO_PROMPT_EXAMPLES.map(example => (
-                  <button
-                    key={example.label}
-                    type="button"
-                    onClick={() => fillExample(example.label, example.prompt, example.mode)}
-                  >
-                    {example.label}
-                  </button>
-                ))
-              )}
-            </div>
-          </div>
-        )}
-
-        {tasks.length > 0 && (
-          <div className="studio-grid video-grid" data-layout={galleryLayout}>
-            {tasks.map(task => {
-              const inProgress = task.status === "queued" || task.status === "running";
-              const isFailedLike = task.status === "failed" || task.status === "cancelled";
-              const isSelected = selectedIds.has(task.id);
-              return (
-                <article
-                  className={`studio-card video-card is-${task.status}${isSelected ? " is-batch-selected" : ""}`}
-                  key={task.id}
-                >
-                  <button
-                    type="button"
-                    className="studio-card-cover video-card-cover"
-                    data-aspect={galleryLayout === "natural" ? task.aspectRatio : undefined}
-                    aria-label={batchMode ? `${isSelected ? "取消选择" : "选择"} ${task.prompt}` : `查看 ${task.prompt}`}
-                    aria-pressed={batchMode ? isSelected : undefined}
-                    onClick={() => (batchMode ? toggleTaskSelected(task.id) : setFocusedTaskId(task.id))}
-                  >
-                    {inProgress ? (
-                      <div className="video-card-progress-stage">
-                        <span className="studio-dot-matrix" aria-hidden="true" />
-                        <div className="video-card-progress-info">
-                          <strong>{VIDEO_STATUS_TEXT[task.status]} · {task.progress}%</strong>
-                          <span>已耗时 {formatTimecode(task.elapsedSec)}</span>
-                          <div className="video-progress-track" aria-hidden="true">
-                            <span style={{ width: `${task.progress}%` }} />
-                          </div>
-                        </div>
-                      </div>
-                    ) : task.status === "done" ? (
-                      <VideoCardPreview
-                        task={task}
-                        loadThumbnail={api.thumbnail}
-                        loadVideo={api.videoFile}
-                        galleryLayout={galleryLayout}
-                      />
-                    ) : (
-                      <span className="studio-placeholder video-card-placeholder">
-                        <Film aria-hidden="true" />
-                        <span>{VIDEO_STATUS_TEXT[task.status]}</span>
-                        {task.error && <small className="video-card-error-brief">{task.error}</small>}
-                      </span>
-                    )}
-
-                    <span className="video-card-corner-top">
-                      {task.status !== "done" ? (
-                        <span className={`studio-state ${task.status}`}>{VIDEO_STATUS_TEXT[task.status]}</span>
-                      ) : <span />}
-                      <span className="video-card-top-badges">
-                        {batchMode ? (
-                          <span className={`video-batch-check${isSelected ? " is-checked" : ""}`}>
-                            {isSelected ? <CheckSquare size={14} aria-hidden="true" /> : <Square size={14} aria-hidden="true" />}
-                          </span>
-                        ) : (
-                          <>
-                            {task.parentTaskId && <span className="video-chip-badge">续拍</span>}
-                            {task.archived && <span className="video-chip-badge">已归档</span>}
-                          </>
-                        )}
-                      </span>
-                    </span>
-
-                    {task.status === "done" && (
-                      <span className="video-card-corner-bottom">
-                        <span className="video-chip-badge">
-                          {formatTimecode(task.durationSec)}
-                        </span>
-                      </span>
-                    )}
-                  </button>
-
-                  <div className="studio-card-body video-card-body">
-                    <strong title={task.prompt}>{task.prompt}</strong>
-                    <div className="video-card-meta">
-                      <span>{task.modelName} · {VIDEO_MODE_TEXT[task.mode]} · {task.aspectRatio}</span>
-                      {!batchMode && inProgress && (
-                        <span className="video-card-inline-actions">
-                          <button type="button" onClick={() => watchTaskProgress(task)}>
-                            <BellRing size={12} aria-hidden="true" />关注进度
-                          </button>
-                          <button type="button" onClick={() => void cancelTask(task.id)}>
-                            <XCircle size={12} aria-hidden="true" />取消
-                          </button>
-                        </span>
-                      )}
-                      {!batchMode && task.status === "uncertain" && (
-                        <button type="button" className="video-card-inline-btn" onClick={() => void verifyUncertainTask(task.id)}>
-                          <RefreshCw size={12} aria-hidden="true" />查询状态
-                        </button>
-                      )}
-                      {!batchMode && isFailedLike && (
-                        <button type="button" className="video-card-inline-btn" onClick={() => reuseTask(task)}>
-                          <RotateCcw size={12} aria-hidden="true" />复用重试
-                        </button>
-                      )}
-                      {!batchMode && task.status === "done" && (
-                        <span className="video-card-inline-actions video-card-hover-actions">
-                          <button type="button" onClick={() => reuseTask(task)}>
-                            复用
-                          </button>
-                          <button type="button" onClick={() => void extendFromCard(task)}>
-                            续拍
-                          </button>
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
+  const shot = tasks.find(item => item.id === shotId) ?? tasks.find(item => item.status === "done") ?? tasks[0];
+  const motionPoster = useStudioBlob(shot?.status === "done" && enabled ? shot.id : undefined, api.thumbnail);
+  const gallery = library || batchMode || !shot || !hasConfiguredModels || Boolean(historyError);
+  const showCanvas = enabled && shot && hasConfiguredModels;
+  const editFrame = (frame: VideoFrameRef, last: boolean) => {
+    const target = [selectedModel, ...models].find(item => item && !item.unavailableReason && !item.supportsReferenceVideo
+      && item.modes.includes("image_to_video") && (!last || item.supportsEndFrame));
+    if (!target) {
+      setNotice("请先配置支持该参考帧的图生视频模型。");
+      return;
+    }
+    setModelId(target.id);
+    setMode("image_to_video");
+    setParentTaskId(undefined);
+    setBoundaryConfirmed(false);
+    if (last) setLastFrame(frame);
+    if (!last) setFirstFrame(frame);
+    setNotice(last ? "已设为尾帧" : "已设为首帧");
+  };
+  const previewSource = (mode === "image_to_video" && firstFrame?.url) || motionPoster.file?.url;
+  const specPreview = previewSource && <div className="vu-spec-preview">
+    <img src={previewSource} alt="画幅构图预览" style={{ aspectRatio: followsFirstFrame ? "auto" : aspectRatio.replace(":", " / ") }} />
+    <span>{followsFirstFrame ? "跟随首帧" : aspectRatio} · {durationSec}s · {resolution.toUpperCase()}</span>
+  </div>;
+  const editor = (
       <footer className="studio-bottom">
         <div className="studio-feedback" aria-live="polite">
-          {activeTasks.length > 0 && (
-            <span className="video-running-banner">
-              <strong>{activeTasks.length} 个视频生成中</strong>（最多同时 {MAX_ACTIVE_TASKS} 个）· 已耗时 {formatTimecode(activeTasks[0].elapsedSec)}
-              <button type="button" onClick={() => watchTaskProgress(activeTasks[0])}>关注进度</button>
-              <button type="button" onClick={() => setFocusedTaskId(activeTasks[0].id)}>查看详情</button>
-            </span>
-          )}
           {notice && <span>{notice}</span>}
+          {serviceStatusMessage && <span>{serviceStatusMessage}</span>}
         </div>
 
         <form
-          className={`studio-composer video-composer${isDragging ? " is-dragging" : ""}`}
+          className={`studio-composer video-composer${isDragging ? " is-dragging" : ""}${composerExpanded ? "" : " is-collapsed"}`}
           onSubmit={event => void submitGeneration(event)}
+          onFocus={() => setComposerOpen(true)}
           onDragOver={event => {
             event.preventDefault();
             if (hasConfiguredModels) setIsDragging(true);
@@ -1382,6 +1295,12 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
             </div>
           )}
 
+          <div className="vu-editor-head">
+            <strong>创作参数</strong>
+            {shot && <button type="button" onClick={() => reuseTask(shot)}><RotateCcw size={13} />还原</button>}
+            {shot && hasConfiguredModels && <button type="button" aria-label="收起创作参数"
+              onClick={() => cinema ? setDrawer(false) : setCollapsed(true)}><X size={15} /></button>}
+          </div>
           <div className="video-composer-top">
             <div className="video-composer-top-left">
               <Tabs value={mode} onValueChange={value => handleModeChange(value as VideoMode)}>
@@ -1428,14 +1347,21 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                     }}
                   >
                     {models.map(item => (
-                      <option key={item.id} value={item.id}>{item.name} · {item.serviceName}</option>
+                      <option key={item.id} value={item.id} disabled={Boolean(item.unavailableReason)}>{item.name} · {item.serviceName}{item.unavailableReason ? " · 已停用" : ""}</option>
                     ))}
                   </select>
                 </label>
-                <span className="video-model-summary">
-                  {selectedModel.summary}
-                  {!videoEditing && (selectedModel.source === "default" || selectedModel.source === "inferred" || selectedModel.sizeFormat === "auto") && " · 参数未经验证，请核对模型配置"}
-                </span>
+                <Popover.Root>
+                  <Popover.Trigger render={<button type="button" className="video-model-info" aria-label="模型能力说明" />}>
+                    <Info size={13} aria-hidden="true" />
+                    {modelUnverified && <span>参数未经验证</span>}
+                  </Popover.Trigger>
+                  <PopoverContent className="video-popover video-model-info-popover" side="top" align="end" sideOffset={8}>
+                    <strong>{selectedModel.name} · {selectedModel.serviceName}</strong>
+                    <p>{selectedModel.summary}</p>
+                    {modelUnverified && <p className="video-model-warning">该模型的参数由系统推断，可能与服务商实际支持不一致，请核对模型配置。</p>}
+                  </PopoverContent>
+                </Popover.Root>
               </div>
             ) : (
               <span className="video-model-summary">
@@ -1445,6 +1371,13 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
           </div>
 
           <div className="video-composer-body">
+            {!composerExpanded && (
+              <span className="video-composer-mini" aria-hidden="true">
+                <Sparkles size={15} />
+                <span>{selectedModel?.name ?? "未选模型"} · {aspectRatio} · {durationSec}s · {resolution}</span>
+                <kbd>Ctrl + Enter 生成</kbd>
+              </span>
+            )}
             {videoEditing ? (
               <div className="video-frame-slots">
                 <input type="file" ref={videoInputRef} tabIndex={-1} className="video-hidden-input" accept="video/mp4" aria-label="上传参考视频"
@@ -1508,12 +1441,13 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
             )}
 
             <div className="video-prompt-column">
+              <strong className="vu-label">画面描述</strong>
               <textarea
                 id="video-prompt"
                 ref={promptInputRef}
                 aria-label="视频画面描述"
                 maxLength={4000}
-                rows={2}
+                rows={3}
                 value={prompt}
                 onPaste={handlePaste}
                 onChange={event => {
@@ -1521,7 +1455,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                   if (promptBeforeEnhance !== null) setPromptBeforeEnhance(null);
                 }}
                 placeholder={
-                  videoEditing ? "描述希望对参考视频做的修改…" : mode === "image_to_video"
+                  !composerExpanded ? "描述你想看到的画面…" : videoEditing ? "描述希望对参考视频做的修改…" : mode === "image_to_video"
                     ? "描述图片如何动起来，也可以直接粘贴截图…"
                     : "描述画面主体、动作与镜头运动（也可直接粘贴截图切换图生视频）…"
                 }
@@ -1535,6 +1469,58 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
 
               <div className="video-prompt-assist">
                 <div className="video-motion-chips" role="group" aria-label="快捷运镜词与风格预设">
+                  <Popover.Root open={inspirationOpen} onOpenChange={setInspirationOpen}>
+                    <Popover.Trigger render={<button type="button" className="video-style-trigger" aria-label="灵感示例" />}>
+                      <Lightbulb size={11} aria-hidden="true" />灵感
+                    </Popover.Trigger>
+                    <PopoverContent className="video-popover video-inspiration-popover" side="top" align="start" sideOffset={8}>
+                      {savedPrompts.length > 0 && (
+                        <>
+                          <strong>我的常用</strong>
+                          <div className="video-saved-list">
+                            {savedPrompts.map(text => (
+                              <div className="video-saved-row" key={text}>
+                                <button
+                                  type="button"
+                                  title={text}
+                                  onClick={() => {
+                                    setInspirationOpen(false);
+                                    fillExample("常用提示词", text, mode);
+                                  }}
+                                >
+                                  {text}
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`删除常用提示词 ${text}`}
+                                  onClick={() => removeSavedPrompt(text)}
+                                >
+                                  <X size={13} aria-hidden="true" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </>
+                      )}
+                      <strong>灵感示例</strong>
+                      <div className="video-style-list">
+                        {VIDEO_PROMPT_EXAMPLES.map(example => (
+                          <button
+                            key={example.label}
+                            type="button"
+                            onClick={() => {
+                              setInspirationOpen(false);
+                              fillExample(example.label, example.prompt, example.mode);
+                            }}
+                          >
+                            <span>{example.label} · {VIDEO_MODE_TEXT[example.mode]}</span>
+                            <small>{example.prompt}</small>
+                          </button>
+                        ))}
+                      </div>
+                    </PopoverContent>
+                  </Popover.Root>
+
                   <Popover.Root>
                     <Popover.Trigger
                       render={
@@ -1568,23 +1554,78 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                     </PopoverContent>
                   </Popover.Root>
 
-                  {CAMERA_MOTION_CHIPS.map(chip => {
-                    const active = prompt.includes(chip);
-                    return (
-                      <button
-                        key={chip}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => {
-                          setPrompt(prev => toggleMotionChipInText(prev, chip));
-                          if (promptBeforeEnhance !== null) setPromptBeforeEnhance(null);
-                          promptInputRef.current?.focus();
-                        }}
-                      >
-                        <Sparkles size={11} aria-hidden="true" />{chip}
-                      </button>
-                    );
-                  })}
+                  <Popover.Root>
+                    <Popover.Trigger
+                      render={
+                        <button
+                          type="button"
+                          className={`video-style-trigger${activeMotions.length > 0 ? " is-active" : ""}`}
+                          aria-label="选择镜头运动"
+                        />
+                      }
+                    >
+                      <Camera size={11} aria-hidden="true" />
+                      {activeMotions.length === 0 ? "镜头运动" : activeMotions.length === 1 ? `镜头 · ${activeMotions[0].label}` : `镜头 · ${activeMotions.length} 项`}
+                    </Popover.Trigger>
+                    <PopoverContent className="video-popover video-motion-popover" side="top" align="start" sideOffset={8}>
+                      <strong>镜头运动库</strong>
+                      <div className="video-motion-grid" role="group" aria-label="镜头运动库">
+                        {CAMERA_MOTIONS.map(item => (
+                          <button
+                            key={item.label}
+                            type="button"
+                            aria-pressed={prompt.includes(item.label)}
+                            onClick={() => togglePromptTerm(item.label)}
+                          >
+                            <span className="video-motion-preview" data-motion={item.motion} aria-hidden="true"><span /></span>
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+                      <small className="studio-muted">悬停或聚焦查看运镜效果，点击加入或移除描述。</small>
+                    </PopoverContent>
+                  </Popover.Root>
+
+                  <Popover.Root>
+                    <Popover.Trigger
+                      render={
+                        <button
+                          type="button"
+                          className={`video-style-trigger${activeTermCount > 0 ? " is-active" : ""}`}
+                          aria-label="选择描述词"
+                        />
+                      }
+                    >
+                      <Tags size={11} aria-hidden="true" />
+                      {activeTermCount === 0 ? "描述词" : `描述词 · ${activeTermCount}`}
+                    </Popover.Trigger>
+                    <PopoverContent className="video-popover video-terms-popover" side="top" align="start" sideOffset={8}>
+                      <strong>描述词</strong>
+                      {PROMPT_TERM_GROUPS.map(group => (
+                        <div className="video-term-group" key={group.label} role="group" aria-label={group.label}>
+                          <small>{group.label}</small>
+                          <div className="video-term-chips">
+                            {group.terms.map(term => (
+                              <button key={term} type="button" aria-pressed={prompt.includes(term)} onClick={() => togglePromptTerm(term)}>
+                                {term}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                      <small className="studio-muted">点选后拼进描述，再点一次移除；运镜请用「镜头运动」。</small>
+                    </PopoverContent>
+                  </Popover.Root>
+
+                  <button
+                    type="button"
+                    aria-label="收藏当前描述"
+                    aria-pressed={savedPrompts.includes(prompt.trim())}
+                    disabled={!prompt.trim()}
+                    onClick={toggleSavedPrompt}
+                  >
+                    <Bookmark size={11} aria-hidden="true" />收藏
+                  </button>
                 </div>
 
                 <div className="video-enhance-actions">
@@ -1653,7 +1694,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
           {showAspectSuggestion && suggestedAspect && (
             <div className="video-composer-hint" role="status">
               <span>
-                检测到参考图偏{suggestedAspect === "9:16" ? "竖屏" : suggestedAspect === "16:9" ? "横屏" : "方形"}，建议画幅切换为 {suggestedAspect} 或裁剪构图
+                根据参考图尺寸，建议画幅切换为 {suggestedAspect} 或裁剪构图
               </span>
               <div className="video-hint-actions">
                 <button type="button" className="video-inline-btn" onClick={() => setCroppingFirstFrame(true)}>
@@ -1677,34 +1718,70 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
             </label>
           )}
 
+          {!videoEditing && <section className="vu-motion">
+            <strong>镜头运动</strong>
+            <div>{CAMERA_MOTIONS.slice(0, 3).map(item => (
+              <button key={item.label} type="button" aria-label={"快捷运镜 " + item.label}
+                aria-pressed={prompt.includes(item.label)} onClick={() => togglePromptTerm(item.label)}>
+                <span className="video-motion-preview" data-motion={item.motion}>
+                  {firstFrame ? <img src={firstFrame.url} alt="" /> : motionPoster.file && <img src={motionPoster.file.url} alt="" />}
+                  <span />
+                </span>
+                {item.label}
+              </button>
+            ))}</div>
+          </section>}
           <div className="studio-controls">
             {!videoEditing && <div className="studio-parameters video-desktop-params">
-              {followsFirstFrame ? <span className="studio-muted">画幅跟随首帧</span> : <div className="video-param-pills" role="group" aria-label="视频画幅">
-                {availableRatios.map(ratio => (
-                  <button
-                    key={ratio}
-                    type="button"
-                    aria-pressed={aspectRatio === ratio}
-                    onClick={() => setAspectRatio(ratio)}
-                  >
-                    <span className="video-ratio-box" data-ratio={ratio} aria-hidden="true" />
-                    {ratio}
-                  </button>
-                ))}
-              </div>}
-
-              <div className="video-param-pills" role="group" aria-label="视频时长">
-                {availableDurations.map(sec => (
-                  <button
-                    key={sec}
-                    type="button"
-                    aria-pressed={durationSec === sec}
-                    onClick={() => setDurationSec(sec)}
-                  >
-                    {sec}s
-                  </button>
-                ))}
-              </div>
+              <Popover.Root>
+                <Popover.Trigger
+                  render={<button type="button" className="video-spec-btn" aria-label="视频规格" />}
+                >
+                  <Proportions size={14} aria-hidden="true" />
+                  {followsFirstFrame ? "跟随首帧" : aspectRatio} · {durationSec}s · {resolution}
+                  <ChevronDown size={12} aria-hidden="true" />
+                </Popover.Trigger>
+                <PopoverContent className={"video-popover video-spec-popover" + (cinema ? " vu-cinema" : "")} side="top" align="start" sideOffset={8}>
+                  {specPreview}
+                  <div className="video-spec-heading"><strong>{selectedModel?.name}</strong><span>{estLabel}</span></div>
+                  <div className="video-popover-section">
+                    <span className="video-popover-label">画幅</span>
+                    {followsFirstFrame ? <span className="studio-muted">画幅跟随首帧</span> : <div className="video-param-pills video-ratios" role="group" aria-label="视频画幅">
+                      {availableRatios.map(ratio => (
+                        <button
+                          key={ratio}
+                          type="button"
+                          aria-pressed={aspectRatio === ratio}
+                          onClick={() => setAspectRatio(ratio)}
+                        >
+                          <span className="video-ratio-box" data-ratio={ratio} aria-hidden="true" />
+                          {ratio}
+                        </button>
+                      ))}
+                    </div>}
+                  </div>
+                  <div className="video-popover-section">
+                    <span className="video-popover-label">时长</span>
+                    {durationControls(false)}
+                  </div>
+                  <div className="video-popover-section">
+                    <span className="video-popover-label">分辨率</span>
+                    <div className="video-param-pills" role="group" aria-label="视频分辨率">
+                      {availableResolutions.map(res => (
+                        <button
+                          key={res}
+                          type="button"
+                          aria-pressed={resolution === res}
+                          onClick={() => setResolution(res)}
+                        >
+                          {res}
+                          {optionEstimate(durationSec, res) && <small aria-hidden="true">约 {optionEstimate(durationSec, res)}</small>}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </PopoverContent>
+              </Popover.Root>
 
               {selectedModel?.supportsAudio && (
                 <label className="video-audio-toggle">
@@ -1733,19 +1810,6 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                 </Popover.Trigger>
                 <PopoverContent className="video-popover video-advanced-popover" side="top" align="start" sideOffset={8}>
                   <strong>高级生成参数</strong>
-                  <label>
-                    分辨率
-                    <select
-                      aria-label="视频分辨率"
-                      value={resolution}
-                      onChange={event => setResolution(event.target.value as VideoResolution)}
-                    >
-                      {availableResolutions.map(res => (
-                        <option key={res} value={res}>{res}</option>
-                      ))}
-                    </select>
-                  </label>
-
                   {selectedModel?.supportsMotionLevel && (
                     <label>
                       运动强度
@@ -1796,7 +1860,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
             >
               <span>
                 {selectedModel?.name ?? "未选模型"} · {followsFirstFrame ? "画幅跟随首帧" : aspectRatio} · {durationSec}s · {resolution}
-                {selectedModel?.supportsAudio ? (withAudio ? " · 有声" : " · 静音") : ""}
+                {selectedModel?.supportsAudio ? (withAudio ? " · 有声" : " · 静音") : selectedModel?.nativeAudio ? " · 原生音频" : ""}
               </span>
               <SlidersHorizontal size={13} aria-hidden="true" />
             </button>}
@@ -1806,7 +1870,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                 className={`video-estimate${costInfo.isHighCost ? " is-high-cost" : ""}`}
                 title={costInfo.isHighCost ? "当前为高规格长时长配置，预计费用较高" : undefined}
               >
-                {resolution} · {estLabel} · {costInfo.text}
+                {estLabel} · {costInfo.text}
               </span>}
               <button
                 className="studio-primary"
@@ -1831,14 +1895,496 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
           </div>
         </form>
       </footer>
+  );
+
+  return (
+    <section className={`studio video-studio vu-workspace${cinema ? " vu-cinema" : ""}${collapsed ? " vu-closed" : ""}${gallery ? " vu-gallery" : ""}`} aria-label="视频创作工作台">
+      <header className="studio-head">
+        <div className="video-head-title">
+          <p className="studio-kicker">创作空间</p>
+          <Film size={19} /><h1>视频创作</h1><small>ULTRA</small>
+        </div>
+        <div className="vu-tabs" role="group" aria-label="工作区模式">
+          <button aria-pressed={!cinema} onClick={() => { setCinema(false); setLibrary(false); setDrawer(false); }}>
+            <Wand2 size={15} />专业创作
+          </button>
+          <button aria-pressed={cinema} onClick={() => { setCinema(true); setLibrary(false); }}>
+            <Film size={15} />影院审片
+          </button>
+        </div>
+        <div className="studio-actions">
+        <Popover.Root open={trayOpen} onOpenChange={setTrayOpen}>
+          <Popover.Trigger
+            render={<button type="button" className={activeTasks.length > 0 ? "video-tray-trigger is-busy" : "video-tray-trigger"} aria-label={`进行中的任务 ${activeTasks.length}/${MAX_ACTIVE_TASKS}`} />}
+          >
+            <Activity size={15} aria-hidden="true" />任务 {activeTasks.length}/{MAX_ACTIVE_TASKS}
+          </Popover.Trigger>
+          <PopoverContent className="video-popover video-tray-popover" side="bottom" align="end" sideOffset={8}>
+            <strong>进行中的任务 · 最多同时 {MAX_ACTIVE_TASKS} 个</strong>
+            {activeTasks.length === 0 ? (
+              <p className="studio-muted">当前没有进行中的视频任务。</p>
+            ) : activeTasks.map(task => (
+              <div className="video-tray-row" key={task.id}>
+                <div className="video-tray-info">
+                  <p title={task.prompt}>{task.prompt}</p>
+                  <small>{task.modelName} · {VIDEO_STATUS_TEXT[task.status]} {task.progress}% · 已耗时 {formatTimecode(task.elapsedSec)}</small>
+                  <div className="video-progress-track" aria-hidden="true">
+                    <span style={{ width: `${task.progress}%` }} />
+                  </div>
+                </div>
+                <div className="video-tray-actions">
+                  <button type="button" onClick={() => { setTrayOpen(false); setFocusedTaskId(task.id); }}>查看</button>
+                  <button type="button" onClick={() => void cancelTask(task.id)}>取消</button>
+                </div>
+              </div>
+            ))}
+            {typeof Notification !== "undefined" && (
+              <label className="video-notify-toggle">
+                <span>完成时通知我</span>
+                <Switch.Root
+                  className="video-switch"
+                  aria-label="完成时通知我"
+                  checked={notifyOnDone}
+                  onCheckedChange={checked => void toggleNotify(checked)}
+                >
+                  <Switch.Thumb className="video-switch-thumb" />
+                </Switch.Root>
+              </label>
+            )}
+          </PopoverContent>
+        </Popover.Root>
+          {onOpenWorks && (
+            <button type="button" onClick={onOpenWorks}>
+              <GalleryHorizontalEnd size={16} aria-hidden="true" />我的作品
+            </button>
+          )}
+          <button type="button" onClick={onOpenSettings}>
+            <Settings2 size={16} aria-hidden="true" />配置模型
+          </button>
+        </div>
+      </header>
+
+      {showCanvas && <VideoScreen api={api} tasks={tasks} selected={shot} cinema={cinema}
+        storageKey={storageKey} suspended={!enabled || gallery || drawer || Boolean(focusedTask)}
+        canEnd={models.some(item => !item.unavailableReason && item.supportsEndFrame)}
+        collapsed={collapsed} onSelect={setShotId} onHistory={() => setLibrary(true)}
+        onEditor={showEditor} onDetail={task => setFocusedTaskId(task.id)} onReuse={reuseTask}
+        onFrame={editFrame} onExtend={extendFromTail} />}
+      <div className="vu-library">
+      <div className="studio-tools video-tools">
+        {shot && hasConfiguredModels && <button onClick={() => {
+          setLibrary(false);
+          setBatchMode(false);
+          setSelectedIds(new Set());
+          setHistoryError("");
+        }}>返回画布</button>}
+        {collapsed && !cinema && gallery && <button onClick={() => setCollapsed(false)}>展开创作参数</button>}
+        {cinema && gallery && <button onClick={showEditor}>编辑镜头</button>}
+        <div className="video-search-box">
+          <input
+            type="search"
+            aria-label="搜索视频描述"
+            placeholder="搜索视频描述或模型…"
+            value={query}
+            onChange={event => setQuery(event.target.value)}
+          />
+          {query && (
+            <button
+              type="button"
+              className="video-search-clear"
+              aria-label="清空搜索"
+              onClick={() => setQuery("")}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
+        <Popover.Root>
+          <Popover.Trigger
+            render={
+              <button
+                type="button"
+                className={activeFilterCount > 0 ? "video-tool-btn has-custom" : "video-tool-btn"}
+                aria-label={activeFilterCount > 0 ? `筛选，已启用 ${activeFilterCount} 项` : "筛选"}
+              />
+            }
+          >
+            <ListFilter size={15} aria-hidden="true" />筛选
+            {activeFilterCount > 0 && <span className="video-tool-badge" aria-hidden="true">{activeFilterCount}</span>}
+          </Popover.Trigger>
+          <PopoverContent className="video-popover video-filter-popover" side="bottom" align="start" sideOffset={8}>
+            <div className="video-popover-section">
+              <span className="video-popover-label">创作模式</span>
+              <div className="video-filter-pills" role="group" aria-label="创作模式">
+                {([
+                  ["", "全部"],
+                  ["text_to_video", "文生视频"],
+                  ["image_to_video", "图生视频"],
+                ] as const).map(([value, label]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    aria-pressed={modeFilter === value}
+                    onClick={() => setModeFilter(value)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label className="video-popover-section">
+              <span className="video-popover-label">任务状态</span>
+              <select
+                aria-label="任务状态"
+                value={statusFilter}
+                onChange={event => setStatusFilter(event.target.value as StatusFilter)}
+              >
+                <option value="">全部状态</option>
+                {(Object.entries(VIDEO_STATUS_TEXT) as [VideoStatus, string][]).map(([key, label]) => (
+                  <option key={key} value={key}>{label}</option>
+                ))}
+              </select>
+            </label>
+            {activeFilterCount > 0 && (
+              <button
+                type="button"
+                className="video-inline-btn"
+                onClick={() => {
+                  setModeFilter("");
+                  setStatusFilter("");
+                }}
+              >
+                清除筛选
+              </button>
+            )}
+          </PopoverContent>
+        </Popover.Root>
+
+        <div className="video-filter-pills video-view-toggle" role="group" aria-label="画廊视图">
+          <button
+            type="button"
+            title="整齐网格（竖屏/方图防裁切）"
+            aria-label="整齐"
+            aria-pressed={galleryLayout === "grid"}
+            onClick={() => setGalleryLayout("grid")}
+          >
+            <LayoutGrid size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            title="按视频真实画幅比例展示"
+            aria-label="原比例"
+            aria-pressed={galleryLayout === "natural"}
+            onClick={() => setGalleryLayout("natural")}
+          >
+            <Proportions size={14} aria-hidden="true" />
+          </button>
+        </div>
+
+
+
+        <span className="video-result-count">共 {tasks.length} 条</span>
+
+        <Popover.Root open={moreOpen} onOpenChange={setMoreOpen}>
+          <Popover.Trigger
+            render={
+              <button
+                type="button"
+                className={batchMode ? "video-tool-btn has-custom" : "video-tool-btn"}
+                aria-label="更多操作"
+              />
+            }
+          >
+            <Ellipsis size={16} aria-hidden="true" />
+          </Popover.Trigger>
+          <PopoverContent className="video-popover video-more-popover" side="bottom" align="end" sideOffset={8}>
+            <button
+              type="button"
+              aria-pressed={batchMode}
+              disabled={tasks.length === 0}
+              onClick={() => {
+                setBatchMode(prev => !prev);
+                setSelectedIds(new Set());
+                setMoreOpen(false);
+              }}
+            >
+              <CheckSquare size={15} aria-hidden="true" />批量管理
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRefreshTick(tick => tick + 1);
+                setMoreOpen(false);
+              }}
+            >
+              <RefreshCw size={15} aria-hidden="true" />刷新视频列表
+            </button>
+          </PopoverContent>
+        </Popover.Root>
+      </div>
+
+      <div className="studio-scroll" ref={scrollRef} aria-label="视频创作历史" aria-busy={historyLoading} onPointerDown={() => setComposerOpen(false)}>
+        {batchMode && tasks.length > 0 && (
+          <div className="video-batch-bar" role="region" aria-label="批量管理操作栏">
+            <span>已选 <strong>{selectedIds.size}</strong> 项</span>
+            <div className="video-batch-actions">
+              <button type="button" onClick={selectAllVisible}>全选当前</button>
+              <button type="button" onClick={selectFailedVisible}>选中失败/已取消</button>
+              <button type="button" disabled={selectedIds.size === 0} onClick={() => void batchArchiveSelected()}>
+                <Archive size={13} aria-hidden="true" />批量归档
+              </button>
+              <button type="button" className="video-batch-danger" disabled={selectedIds.size === 0} onClick={() => void batchDeleteSelected()}>
+                <Trash2 size={13} aria-hidden="true" />批量删除
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBatchMode(false);
+                  setSelectedIds(new Set());
+                }}
+              >
+                完成
+              </button>
+            </div>
+          </div>
+        )}
+
+        {modelsError && <p className="studio-error" role="alert">无法读取视频模型：{modelsError}</p>}
+
+        {!modelsLoading && !modelsError && !hasConfiguredModels && (
+          <section className="studio-model-onboarding" aria-labelledby="video-model-onboarding-title">
+            <div className="studio-model-onboarding-copy">
+              <h2 id="video-model-onboarding-title">尚未配置视频模型</h2>
+              <p>团团暂不提供免费视频模型，请前往模型管理接入支持视频生成的模型服务后开始创作。</p>
+            </div>
+            <div className="studio-model-onboarding-actions">
+              <button type="button" className="studio-primary" onClick={onOpenSettings}>
+                <Settings2 size={16} aria-hidden="true" />配置视频模型
+              </button>
+              <details>
+                <summary>模型接入说明和配置教程</summary>
+                <ol>
+                  <li>进入模型管理，添加视频模型服务商或兼容异步接口并填写 API Key。</li>
+                  <li>测试连接，选择支持文生视频 / 图生视频的模型（如 Sora / Veo / 可灵 / Wan）。</li>
+                  <li>返回视频创作工作台，即可按模型能力选择首尾帧、画幅与音频参数。</li>
+                </ol>
+              </details>
+            </div>
+          </section>
+        )}
+
+        {cinema && gallery && !drawer && hasConfiguredModels && serviceStatusMessage && (
+          <div className="video-service-banner" role="status">
+            <Info size={16} aria-hidden="true" />
+            <span>{serviceStatusMessage}</span>
+          </div>
+        )}
+
+        {historyError && <p className="studio-error" role="alert">无法读取视频记录：{historyError}</p>}
+
+        {!historyLoading && !historyError && tasks.length === 0 && (hasConfiguredModels || hasFilter) && (
+          <div className="studio-empty">
+            <Video size={28} aria-hidden="true" />
+            <h2>{hasFilter ? "没有匹配的视频任务" : "还没有视频创作记录"}</h2>
+            <p>{hasFilter ? "换个关键词，或调整模式与任务状态筛选。" : "写下画面描述与镜头运动，或从一个示例整理草稿。"}</p>
+            <div className="studio-actions">
+              {hasFilter ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery("");
+                    setModeFilter("");
+                    setStatusFilter("");
+                  }}
+                >
+                  清除筛选
+                </button>
+              ) : (
+                VIDEO_PROMPT_EXAMPLES.map(example => (
+                  <button
+                    key={example.label}
+                    type="button"
+                    onClick={() => fillExample(example.label, example.prompt, example.mode)}
+                  >
+                    {example.label}
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {tasks.length > 0 && (
+          <div className="studio-grid video-grid" data-layout={galleryLayout}>
+            {tasks.map(task => {
+              const inProgress = task.status === "queued" || task.status === "running";
+              const isFailedLike = task.status === "failed" || task.status === "cancelled";
+              const isSelected = selectedIds.has(task.id);
+              const cardModel = models.find(item => item.id === task.modelId);
+              const remainingSec = cardModel
+                ? estimateGenerationSeconds(cardModel, task.durationSec, task.resolution, cardModel.supportsAudio && task.withAudio) - task.elapsedSec
+                : null;
+              return (
+                <article
+                  className={`studio-card video-card is-${task.status}${isSelected ? " is-batch-selected" : ""}${task.id === freshTaskId ? " is-fresh" : ""}`}
+                  key={task.id}
+                >
+                  <div className="video-card-media">
+                    <button
+                      type="button"
+                      className="studio-card-cover video-card-cover"
+                      data-aspect={galleryLayout === "natural" ? task.aspectRatio : undefined}
+                      aria-label={batchMode ? `${isSelected ? "取消选择" : "选择"} ${task.prompt}` : `查看 ${task.prompt}`}
+                      aria-pressed={batchMode ? isSelected : undefined}
+                      onClick={() => (batchMode ? toggleTaskSelected(task.id) : setFocusedTaskId(task.id))}
+                    >
+                      {inProgress ? (
+                        <div className="video-card-progress-stage">
+                          <span className="studio-dot-matrix" aria-hidden="true" />
+                          <div className="video-card-progress-info">
+                            <span className="video-progress-ring" aria-hidden="true">
+                              <svg viewBox="0 0 44 44">
+                                <circle className="video-progress-ring-track" cx="22" cy="22" r="19" />
+                                <circle
+                                  className="video-progress-ring-value"
+                                  cx="22"
+                                  cy="22"
+                                  r="19"
+                                  strokeDasharray={`${(task.progress / 100) * PROGRESS_RING_LENGTH} ${PROGRESS_RING_LENGTH}`}
+                                />
+                              </svg>
+                              <strong>{task.status === "queued" ? "排队" : `${task.progress}%`}</strong>
+                            </span>
+                            <span>{task.status === "queued" ? "等待空闲通道" : `已耗时 ${formatTimecode(task.elapsedSec)}`}</span>
+                            {task.status === "queued" && earliestStartSec !== null && (
+                              <span>{earliestStartSec < 60 ? "最早不到 1 分钟后开始" : `最早约 ${Math.ceil(earliestStartSec / 60)} 分钟后开始`}</span>
+                            )}
+                            {task.status === "running" && remainingSec !== null && (
+                              <span>
+                                {remainingSec <= 0
+                                  ? "即将完成"
+                                  : remainingSec < 60
+                                    ? "预计还需不到 1 分钟"
+                                    : `预计还需约 ${Math.ceil(remainingSec / 60)} 分钟`}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ) : task.status === "done" ? (
+                        <VideoCardPreview
+                          task={task}
+                          loadThumbnail={api.thumbnail}
+                          loadVideo={api.videoFile}
+                          galleryLayout={galleryLayout}
+                        />
+                      ) : (
+                        <span
+                          className={`studio-placeholder video-card-placeholder${task.firstFrame ? " has-frame" : ""}`}
+                          style={task.firstFrame ? { backgroundImage: `url(${JSON.stringify(task.firstFrame.url)})` } : undefined}
+                        >
+                          <Film aria-hidden="true" />
+                          {task.error && <small className="video-card-error-brief">{task.error}</small>}
+                          {failureHint(task.error) && <small className="video-card-hint">{failureHint(task.error)}</small>}
+                        </span>
+                      )}
+
+                      <span className="video-card-corner-top">
+                        {task.status !== "done" ? (
+                          <span className={`studio-state ${task.status}`}>{VIDEO_STATUS_TEXT[task.status]}</span>
+                        ) : <span />}
+                        <span className="video-card-top-badges">
+                          {batchMode ? (
+                            <span className={`video-batch-check${isSelected ? " is-checked" : ""}`}>
+                              {isSelected ? <CheckSquare size={14} aria-hidden="true" /> : <Square size={14} aria-hidden="true" />}
+                            </span>
+                          ) : (
+                            <>
+                              {task.parentTaskId && <span className="video-chip-badge">续拍</span>}
+                              {task.archived && <span className="video-chip-badge">已归档</span>}
+                            </>
+                          )}
+                        </span>
+                      </span>
+
+                      {task.status === "done" && (
+                        <span className="video-card-corner-bottom">
+                          <span className="video-chip-badge">
+                            {formatTimecode(task.durationSec)}
+                          </span>
+                        </span>
+                      )}
+                    </button>
+
+                    {!batchMode && (
+                      <div className={`video-card-actions${inProgress ? " is-compact" : ""}`} data-persist={task.status === "done" ? undefined : ""}>
+                        {inProgress && (
+                          <>
+                            <button type="button" aria-label="关注进度" title="关注进度，完成时提醒" onClick={() => watchTaskProgress(task)}>
+                              <BellRing size={14} aria-hidden="true" />
+                            </button>
+                            <button type="button" aria-label="取消" title="取消生成" onClick={() => void cancelTask(task.id)}>
+                              <XCircle size={14} aria-hidden="true" />
+                            </button>
+                          </>
+                        )}
+                        {task.status === "uncertain" && (
+                          <button type="button" onClick={() => void verifyUncertainTask(task.id)}>
+                            <RefreshCw size={12} aria-hidden="true" />查询状态
+                          </button>
+                        )}
+                        {isFailedLike && (
+                          <button type="button" onClick={() => reuseTask(task)}>
+                            <RotateCcw size={12} aria-hidden="true" />复用重试
+                          </button>
+                        )}
+                        {task.status === "done" && (
+                          <>
+                            <button type="button" onClick={() => reuseTask(task)}>
+                              复用
+                            </button>
+                            <button type="button" onClick={() => void extendFromCard(task)}>
+                              续拍
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="studio-card-body video-card-body">
+                    <strong title={task.prompt}>{task.prompt}</strong>
+                    <div className="video-card-meta">
+                      <span>{task.modelName} · {task.aspectRatio} · {VIDEO_MODE_TEXT[task.mode]}</span>
+                      <time dateTime={task.createdAt}>{formatCreatedAt(task.createdAt)}</time>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      </div>
+      {cinema ? (
+        <Dialog open={drawer} onOpenChange={setDrawer}>
+          <DialogContent className="vu-drawer video-studio studio vu-workspace vu-cinema" backdropClassName="vu-shade">
+            <DialogTitle className="vu-sr">编辑镜头</DialogTitle>
+            {editor}
+          </DialogContent>
+        </Dialog>
+      ) : editor}
 
       <Dialog open={!videoEditing && mobileSheetOpen} onOpenChange={setMobileSheetOpen}>
-        <DialogContent className="video-mobile-sheet" backdropClassName="action-dialog-backdrop">
+        <DialogContent className={cinema ? "video-mobile-sheet vu-cinema" : "video-mobile-sheet"} backdropClassName="action-dialog-backdrop">
           <div className="video-mobile-sheet-head">
             <DialogTitle>视频生成参数</DialogTitle>
             <DialogClose render={<button type="button" className="video-inline-btn" />}>完成</DialogClose>
           </div>
           <div className="video-mobile-sheet-body">
+            {specPreview}
+            <div className="video-spec-heading"><strong>{selectedModel?.name}</strong><span>{estLabel}</span></div>
             {!followsFirstFrame && <div className="video-sheet-options">
               <span>画幅比例</span>
               <div className="video-param-pills" role="group" aria-label="移动端视频画幅">
@@ -1856,18 +2402,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
             </div>}
             <div className="video-sheet-options">
               <span>视频时长</span>
-              <div className="video-param-pills" role="group" aria-label="移动端视频时长">
-                {availableDurations.map(sec => (
-                  <button
-                    key={sec}
-                    type="button"
-                    aria-pressed={durationSec === sec}
-                    onClick={() => setDurationSec(sec)}
-                  >
-                    {sec}s
-                  </button>
-                ))}
-              </div>
+              {durationControls(true)}
             </div>
             {selectedModel?.supportsAudio && (
               <div className="video-mobile-sheet-row">
@@ -1952,6 +2487,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
           api={api}
           task={focusedTask}
           hasParentTask={Boolean(focusedTask.parentTaskId && tasks.some(item => item.id === focusedTask.parentTaskId))}
+          navigation={tasks.length > 1 ? { index: focusedIndex, total: tasks.length, onStep: step => setFocusedTaskId(tasks[(focusedIndex + step + tasks.length) % tasks.length].id) } : undefined}
           onSelectTask={id => setFocusedTaskId(id)}
           onClose={() => setFocusedTaskId(null)}
           onReuse={reuseTask}

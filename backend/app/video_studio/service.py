@@ -21,7 +21,7 @@ from ..agent.model_purposes import resolve_purpose_connection
 from ..chat.artifacts import ArtifactConflict, write_archive_snapshot
 from ..db import connect, json_dump
 from ..library.sources import _safe_filename, get_source_file
-from ..models.video_options import VideoResolution
+from ..models.video_options import VideoAspectRatio, VideoResolution
 from ..models.video_providers import (
     VideoFrameInput,
     VideoGenerationParams,
@@ -81,7 +81,7 @@ class VideoGenerateIn(BaseModel):
     prompt: str = Field(min_length=1, max_length=8000)
     negative_prompt: str = Field(default="", max_length=2000)
     profile_id: str = Field(min_length=1, max_length=120)
-    aspect_ratio: Literal["16:9", "9:16", "1:1"] = "16:9"
+    aspect_ratio: VideoAspectRatio = "16:9"
     duration_sec: int = Field(default=5, ge=2, le=30)
     resolution: VideoResolution = "720p"
     with_audio: bool = False
@@ -642,11 +642,14 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
     connection = resolve_purpose_connection("video", profile_id=request.profile_id)
     # 已受理任务按原编号查询；仅新任务按当前模型配置校验，避免历史参数再次提交。
     options = connection['video_options']
+    if options.get('unavailableReason'):
+        raise ValueError(options['unavailableReason'])
+    ratio_key = 'imageAspectRatios' if request.mode == 'image_to_video' and 'imageAspectRatios' in options else 'aspectRatios'
     if bool(clip) != bool(options.get('supportsReferenceVideo')):
         raise ValueError('当前模型需要上传参考视频' if not clip else '当前模型不支持参考视频')
     for label, value, key in (
         ('分辨率', request.resolution, 'resolutions'), ('时长', request.duration_sec, 'durations'),
-        ('画面比例', request.aspect_ratio, 'aspectRatios'), ('生成模式', request.mode, 'modes'),
+        ('画面比例', request.aspect_ratio, ratio_key), ('生成模式', request.mode, 'modes'),
     ):
         if value not in options[key]:
             allowed = '、'.join(str(item) for item in options[key])

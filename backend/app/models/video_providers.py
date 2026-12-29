@@ -10,7 +10,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 
-from .video_options import SizeFormat, VideoResolution
+from .video_options import RUNWAY_SIZES, SizeFormat, VideoAspectRatio, VideoResolution
 from ..model_connection import normalize_api_root
 from ..model_network import PublicModelTransport, hosted_models, model_address_error, model_http_client, validate_public_model_url
 from ..model_protocol import VideoWireProtocol, video_wire_protocol
@@ -58,7 +58,7 @@ class VideoGenerationParams:
     mode: Literal["text_to_video", "image_to_video"]
     prompt: str
     negative_prompt: str = ""
-    aspect_ratio: Literal["16:9", "9:16", "1:1"] = "16:9"
+    aspect_ratio: VideoAspectRatio = "16:9"
     duration_sec: int = 5
     resolution: VideoResolution = "720p"
     size_format: SizeFormat = "pixels"
@@ -586,7 +586,7 @@ def _extract_veo_video(body: dict[str, Any]) -> dict[str, Any] | None:
 
 
 class _NativeVideoProvider(_BaseVideoProvider):
-    """Runway、可灵和 Luma 的异步 JSON 任务，共用轮询和下载边界。"""
+    """原生视频服务的异步 JSON 任务，共用轮询和下载边界。"""
 
     def __init__(self, protocol: VideoWireProtocol, model: str, api_key: str, base_url: str,
                  transport: httpx.AsyncBaseTransport | None) -> None:
@@ -596,7 +596,7 @@ class _NativeVideoProvider(_BaseVideoProvider):
         headers = {'Authorization': f'Bearer {api_key}'}
         if protocol == 'runway':
             headers['X-Runway-Version'] = '2024-11-06'
-        root = {'runway': '/v1', 'kling': '', 'luma': '/dream-machine/v1'}[protocol]
+        root = {'runway': '/v1', 'kling': '', 'luma': '/dream-machine/v1', 'minimax': '/v2', 'wan': '/api/v1'}[protocol]
         super().__init__(api_key=api_key, model=model, base_url=f'https://{urlsplit(base_url).hostname}{root}',
                          headers=headers, transport=transport)
 
@@ -615,6 +615,31 @@ class _NativeVideoProvider(_BaseVideoProvider):
 
     async def _submit(self, params: VideoGenerationParams) -> httpx.Response:
         prompt = f'{params.prompt}\nAvoid: {params.negative_prompt}' if params.negative_prompt else params.prompt
+        if self.protocol == 'minimax':
+            content = [{'type': 'text', 'text': prompt}]
+            for role, frame in [('first_frame', params.first_frame), ('last_frame', params.last_frame)]:
+                if frame:
+                    uri = f'data:{frame.mime_type};base64,{base64.b64encode(frame.data).decode("ascii")}'
+                    content.append({'type': 'image_url', 'image_url': {'url': uri}, 'role': role})
+            return await self._client.post(f'{self._base_url}/video_generation', json={
+                'model': 'MiniMax-H3', 'content': content, 'ratio': 'adaptive' if params.first_frame else params.aspect_ratio,
+                'duration': params.duration_sec, 'resolution': params.resolution.upper(), 'generate_audio': params.with_audio,
+            })
+        if self.protocol == 'wan':
+            inputs = {'prompt': params.prompt}
+            if params.negative_prompt:
+                inputs['negative_prompt'] = params.negative_prompt
+            parameters = {'duration': params.duration_sec}
+            if self._model == 'wan2.7-t2v':
+                parameters.update(resolution=params.resolution.upper(), ratio=params.aspect_ratio)
+            if self._model != 'wan2.7-t2v':
+                # 旧万相接口只接受像素尺寸，480P 横向实际为 832 像素。
+                sizes = {'480p': ('832*480', '480*832', '624*624'), '720p': ('1280*720', '720*1280', '960*960'),
+                         '1080p': ('1920*1080', '1080*1920', '1440*1440')}
+                parameters['size'] = sizes[params.resolution][('16:9', '9:16', '1:1').index(params.aspect_ratio)]
+            return await self._client.post(f'{self._base_url}/services/aigc/video-generation/video-synthesis',
+                                           headers={'X-DashScope-Async': 'enable'},
+                                           json={'model': self._model, 'input': inputs, 'parameters': parameters})
         if self.protocol == 'runway':
             payload = {'model': self._model, 'promptText': prompt}
             if self._model == 'klingO3_pro':
@@ -622,7 +647,7 @@ class _NativeVideoProvider(_BaseVideoProvider):
                     raise VideoRequestError('missing_reference', '请上传参考视频', definitely_rejected=True)
                 payload['promptVideo'] = await self._upload('reference.mp4', params.reference_video, 'video/mp4')
                 return await self._client.post(f'{self._base_url}/video_to_video', json=payload)
-            payload.update(duration=params.duration_sec, ratio='1280:720' if params.aspect_ratio == '16:9' else '720:1280')
+            payload.update(duration=params.duration_sec, ratio=RUNWAY_SIZES[params.aspect_ratio])
             if params.first_frame:
                 image = params.first_frame
                 payload['promptImage'] = await self._upload('first' + _EXT_BY_MIME[image.mime_type], image.data, image.mime_type)
@@ -655,7 +680,9 @@ class _NativeVideoProvider(_BaseVideoProvider):
                 if body['code'] != 0:
                     raise VideoRequestError('provider_rejected', '可灵拒绝生成请求，请检查参数与额度', definitely_rejected=True)
                 body = body['data']
-            task = body['id']
+            if self.protocol == 'wan':
+                body = body['output']
+            task = body['task_id' if self.protocol in {'minimax', 'wan'} else 'id']
             if not isinstance(task, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,256}', task):
                 raise ValueError('无效任务编号')
             self._record('video_create', started)
@@ -674,12 +701,18 @@ class _NativeVideoProvider(_BaseVideoProvider):
     async def poll_video(self, job_id: str) -> UpstreamVideoStatus:
         """查询任务状态及下载地址，查询异常保留原任务号供稍后恢复。"""
         task = quote(job_id, safe='')
-        path = {'runway': f'tasks/{task}', 'kling': f'tasks?task_ids={task}', 'luma': f'generations/{task}'}
+        path = {'runway': f'tasks/{task}', 'kling': f'tasks?task_ids={task}', 'luma': f'generations/{task}',
+                'minimax': f'query/video_generation/{task}', 'wan': f'tasks/{task}'}
         try:
             response = await self._client.get(f'{self._base_url}/{path[self.protocol]}')
             body = response.raise_for_status().json()
             if self.protocol == 'kling':
                 body = next(item for item in body['data'] if item['id'] == job_id)
+            if self.protocol == 'minimax':
+                body = body.get('task', body)
+            if self.protocol == 'wan':
+                body = body['output']
+                body['status'] = body['task_status']
             status = str(body['state' if self.protocol == 'luma' else 'status']).lower()
             if status in {'failed', 'expired'}:
                 return UpstreamVideoStatus('failed', error='上游视频生成失败，请检查提示词和参考素材')
@@ -692,6 +725,10 @@ class _NativeVideoProvider(_BaseVideoProvider):
                 return UpstreamVideoStatus('running', _clamp_progress(progress * 100 if isinstance(progress, float) else progress, 25))
             if status not in {'succeeded', 'completed'}:
                 raise ValueError('未知任务状态')
+            if self.protocol == 'minimax':
+                return UpstreamVideoStatus('done', 100, download_url=body['content']['url'])
+            if self.protocol == 'wan':
+                return UpstreamVideoStatus('done', 100, download_url=body['video_url'])
             if self.protocol == 'runway':
                 return UpstreamVideoStatus('done', 100, download_url=body['output'][0])
             if self.protocol == 'kling':
@@ -729,7 +766,7 @@ def build_video_provider(
         connection.get("model_protocol", "auto"),
         connection.get("model_base_url", ""),
     )
-    if protocol in {'runway', 'kling', 'luma'}:
+    if protocol in {'runway', 'kling', 'luma', 'wan', 'minimax'}:
         return _NativeVideoProvider(protocol, connection['model_name'], connection.get('api_key', ''),
                                     connection['model_base_url'], transport)
     if protocol == "gemini_veo":
