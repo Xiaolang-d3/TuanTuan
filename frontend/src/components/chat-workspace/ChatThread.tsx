@@ -10,6 +10,9 @@ import { VirtualMessages } from "./VirtualMessages";
 import { ChatOutlineNav } from "./ChatOutlineNav";
 import { ChatThreadSearchBar } from "./ChatThreadSearchBar";
 
+// 与后端问候路由一致，只按整条用户消息判断，兼顾旧回答和模型自带的建议。
+const greeting = /^(?:hi|hello|hey|hi there|hello there|你好|您好|早上好|下午好|晚上好|早安|午安|嗨|在吗|哈喽|哈啰|哈罗)[啊呀哇啦哦嘛]?[\s!！?？。，,.~～👋]*$/iu;
+
 type ChatThreadProps = Pick<ChatWorkspaceProps,
   "chatBusy" | "chatEndRef" | "density" | "hiddenMessageCount" | "imageProposals" | "messages" | "onLoadAllHistory" | "onLoadMore" | "taskCancelBusy"
 > & {
@@ -56,7 +59,11 @@ export function ChatThread({ scrolling, modelFeedback, children, ...props }: Cha
   }, [props.revealMessageId, hasRevealTarget]);
   // 运行时切换会话时可能仍在展示上一批消息，只允许当前会话末条回答写入草稿。
   const last = props.messages.at(-1);
-  const suggestionId = !props.chatBusy && last?.role === "assistant" && last.id > 0 &&
+  const prompt = props.messages.at(-2);
+  const greetingOnly = prompt?.role === "user" && !prompt.payload?.attachments?.length && !prompt.payload?.skill_binding &&
+    prompt.payload?.web_search_strategy !== "required" && prompt.payload?.web_search_options?.strategy !== "required" &&
+    greeting.test(prompt.content.trim());
+  const suggestionId = !props.chatBusy && !greetingOnly && last?.role === "assistant" && last.id > 0 &&
     !last.payload?.image_edit_pending && (!last.payload?.agent || last.payload.agent.status === "done")
     ? String(last.id) : null;
   const virtual = props.messages.length > 24;

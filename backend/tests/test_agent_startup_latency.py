@@ -96,6 +96,22 @@ def test_simple_greetings_keep_the_single_call_fast_path():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("text", ["哈喽啊", "哈喽", "你好呀～👋", "Hi there!", "在吗？"])
+def test_standalone_greeting_requests_only_a_short_reply(text):
+    model = ScriptedModel([ModelResponse(content="嗨！"), ModelResponse(content="你好！")])
+    result = asyncio.run(runtime_for(model).run(text))
+    assert result.status == "done"
+    assert len(model.requests) == 1
+    assert any("一句话" in msg.content and "追问" in msg.content for msg in model.requests[0].messages if msg.role == "system")
+
+
+def test_greeting_with_a_question_keeps_normal_routing():
+    model = ScriptedModel([INTENT, ModelResponse(content="事件循环简介")])
+    result = asyncio.run(runtime_for(model).run("哈喽啊，能解释一下事件循环吗？"))
+    assert result.status == "done" and len(model.requests) == 2
+    assert not any("一句话" in msg.content and "追问" in msg.content for msg in model.requests[1].messages)
+
+
 def test_execute_phase_matches_pending_model_call():
     async def scenario():
         entered, release = asyncio.Event(), asyncio.Event()
