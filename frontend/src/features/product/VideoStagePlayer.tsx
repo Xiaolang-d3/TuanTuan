@@ -126,12 +126,15 @@ export function VideoCardPreview({
 
 /**
  * 视频详情页真实视频播放器，支持播停、逐帧步进、音频波形时间轴、对比原首帧与截帧。
- * @param props 视频任务、媒体加载器与截帧回调。
+ * @param props 视频任务、媒体加载器、成片音轨状态及截帧回调。
+ * @returns 视频播放器及控制栏。
  */
 export function VideoStagePlayer({
   task,
   loadVideo,
   loadThumbnail,
+  hasAudio,
+  onAudioChange,
   autoPlay = true,
   onSaveFrame,
   onDownloadFrame,
@@ -139,6 +142,8 @@ export function VideoStagePlayer({
   task: VideoTask;
   loadVideo: VideoStudioApi["videoFile"];
   loadThumbnail: VideoStudioApi["thumbnail"];
+  hasAudio: boolean | undefined;
+  onAudioChange: (present: boolean) => void;
   autoPlay?: boolean;
   onSaveFrame?: (dataUrl: string, currentSec: number) => void;
   onDownloadFrame?: (dataUrl: string, currentSec: number) => void;
@@ -151,7 +156,7 @@ export function VideoStagePlayer({
 
   const [playing, setPlaying] = useState(() => autoPlay && !prefersReducedMotion());
   const [loop, setLoop] = useState(true);
-  const [muted, setMuted] = useState(!task.withAudio);
+  const [muted, setMuted] = useState(false);
   const [speedIndex, setSpeedIndex] = useState(1);
   const [currentSec, setCurrentSec] = useState(0);
   const [duration, setDuration] = useState(Math.max(1, task.durationSec));
@@ -160,8 +165,8 @@ export function VideoStagePlayer({
 
   const speed = SPEEDS[speedIndex];
   const waveformBars = useMemo(
-    () => (task.withAudio ? buildWaveformBars(task.id) : []),
-    [task.id, task.withAudio],
+    () => (hasAudio ? buildWaveformBars(task.id) : []),
+    [task.id, hasAudio],
   );
 
   useEffect(() => {
@@ -169,22 +174,38 @@ export function VideoStagePlayer({
     setDuration(Math.max(1, task.durationSec));
     setFineStepping(false);
     setComparingFirst(false);
-    setMuted(!task.withAudio);
+    setMuted(false);
     setPlaying(autoPlay && !prefersReducedMotion());
-  }, [autoPlay, task.durationSec, task.id, task.withAudio]);
+  }, [autoPlay, task.durationSec, task.id]);
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !media.file) return;
     video.playbackRate = speed;
-    video.muted = muted || !task.withAudio;
     video.loop = loop;
     if (comparingFirst || !playing) {
       video.pause?.();
       return;
     }
-    void video.play?.()?.catch(() => {});
-  }, [comparingFirst, loop, media.file, muted, playing, speed, task.withAudio]);
+    // 浏览器拒绝有声自动播放时，允许用户直接点击播放。
+    void video.play?.()?.catch(error => {
+      if (error.name === "NotAllowedError" && videoRef.current === video) setPlaying(false);
+    });
+  }, [comparingFirst, loop, media.file, playing, speed]);
+
+  function detectAudio(video: HTMLVideoElement & {
+    audioTracks?: { length: number };
+    mozHasAudio?: boolean;
+    webkitAudioDecodedByteCount?: number;
+  }) {
+    // 部分浏览器只提供已解码字节数，零字节不能证明没有音轨。
+    if (hasAudio) return;
+    if (video.webkitAudioDecodedByteCount || video.mozHasAudio || video.audioTracks?.length) {
+      onAudioChange(true);
+      return;
+    }
+    if (hasAudio === undefined && (video.audioTracks || video.mozHasAudio === false)) onAudioChange(false);
+  }
 
   const seekTo = useCallback((nextSec: number) => {
     const clamped = Math.max(0, Math.min(duration, Number(nextSec.toFixed(3))));
@@ -224,6 +245,11 @@ export function VideoStagePlayer({
   }, [poster.file?.url, task.firstFrame?.url]);
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.key.toLowerCase() === "m") {
+      event.preventDefault();
+      setMuted(prev => !prev);
+      return;
+    }
     if (event.target instanceof HTMLInputElement) return;
     if (event.code === "Space") {
       event.preventDefault();
@@ -238,11 +264,6 @@ export function VideoStagePlayer({
     if (event.key === "." || event.key === "。") {
       event.preventDefault();
       stepFrame(1);
-      return;
-    }
-    if (event.key.toLowerCase() === "m" && task.withAudio) {
-      event.preventDefault();
-      setMuted(prev => !prev);
       return;
     }
     if (event.key === "ArrowLeft") {
@@ -294,15 +315,20 @@ export function VideoStagePlayer({
         ) : media.file ? (
           <video
             ref={videoRef}
+            muted={muted}
             src={media.file.url}
             poster={poster.file?.url}
             playsInline
             className="video-stage-canvas"
             onLoadedMetadata={event => {
+              detectAudio(event.currentTarget);
               const nextDuration = event.currentTarget.duration;
               if (Number.isFinite(nextDuration) && nextDuration > 0) setDuration(nextDuration);
             }}
-            onTimeUpdate={event => setCurrentSec(event.currentTarget.currentTime)}
+            onTimeUpdate={event => {
+              detectAudio(event.currentTarget);
+              setCurrentSec(event.currentTarget.currentTime);
+            }}
             onEnded={() => {
               if (!loop) setPlaying(false);
             }}
@@ -324,7 +350,7 @@ export function VideoStagePlayer({
 
         <div className="video-stage-badges">
           <span>{comparingFirst ? "来源首帧对比" : `${task.resolution} · ${task.aspectRatio}`}</span>
-          {task.withAudio && !muted && playing && !comparingFirst && (
+          {hasAudio && !muted && playing && !comparingFirst && (
             <span className="video-audio-live" aria-label="音频播放中">
               <i /><i /><i />
             </span>
@@ -438,13 +464,12 @@ export function VideoStagePlayer({
         <button
           type="button"
           className="video-stage-btn"
-          disabled={!task.withAudio}
-          aria-label={!task.withAudio ? "该视频为无声视频" : muted ? "取消静音" : "静音"}
-          aria-keyshortcuts={task.withAudio ? "M" : undefined}
-          title={!task.withAudio ? "该视频为无声视频" : muted ? "取消静音 (M)" : "静音 (M)"}
+          aria-label={muted ? "取消静音" : "静音"}
+          aria-keyshortcuts="M"
+          title={muted ? "取消静音 (M)" : "静音 (M)"}
           onClick={() => setMuted(prev => !prev)}
         >
-          {muted || !task.withAudio ? <VolumeX size={15} aria-hidden="true" /> : <Volume2 size={15} aria-hidden="true" />}
+          {muted ? <VolumeX size={15} aria-hidden="true" /> : <Volume2 size={15} aria-hidden="true" />}
         </button>
 
         {onSaveFrame && canCapture && (

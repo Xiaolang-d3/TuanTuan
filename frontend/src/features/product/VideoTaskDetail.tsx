@@ -84,6 +84,7 @@ export function VideoTaskDetail({
   onDelete,
   onOpenWorks,
 }: VideoTaskDetailProps) {
+  const [hasAudio, setHasAudio] = useState<boolean>();
   const [copyMessage, setCopyMessage] = useState("");
   const [actionMessage, setActionMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
@@ -191,6 +192,8 @@ export function VideoTaskDetail({
         <div className="video-detail-stage">
           {task.status === "done" ? (
             <VideoStagePlayer
+              hasAudio={hasAudio}
+              onAudioChange={setHasAudio}
               task={task}
               loadVideo={api.videoFile}
               loadThumbnail={api.thumbnail}
@@ -285,7 +288,7 @@ export function VideoTaskDetail({
             <dt>视频规格</dt>
             <dd>{task.aspectRatio} · {task.resolution} · {task.durationSec} 秒</dd>
             <dt>音频轨道</dt>
-            <dd>{task.withAudio ? "原生音频" : "无声"}</dd>
+            <dd>{hasAudio === undefined ? "未知" : hasAudio ? "有音轨" : "无音轨"}</dd>
             {task.motionLevel && (
               <>
                 <dt>运动强度</dt>
