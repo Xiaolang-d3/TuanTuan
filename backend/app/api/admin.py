@@ -26,8 +26,10 @@ from ..auth import (
     create_invite_code,
     current_user,
     list_invite_codes,
+    list_user_sessions,
     revoke_all_user_sessions,
     revoke_invite_code,
+    revoke_user_session,
 )
 from ..branding import env
 from ..database_lifecycle import database_status
@@ -459,70 +461,40 @@ async def discover(connection_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=502, detail=f"获取模型列表失败，请检查供应商地址、协议和密钥{hint}") from None
 
 
-@router.get("/users")
-def list_users(
-    q: str = "",
-    role: Literal["", "admin", "user"] = "",
-    status: Literal["", "active", "disabled"] = "",
-    page: int = 1,
-    page_size: int = 20,
-) -> dict[str, Any]:
-    page = max(page, 1)
-    page_size = min(max(page_size, 1), 100)
-    conditions: list[str] = []
-    params: list[Any] = []
-    query = q.strip()
-    if query:
-        like = f"%{query}%"
-        conditions.append("(email LIKE ? OR display_name LIKE ?)")
-        params.extend([like, like])
-    if role:
-        conditions.append("role = ?")
-        params.append(role)
-    if status:
-        conditions.append("status = ?")
-        params.append(status)
-    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-    now = int(time.time())
+# 最近活跃取该用户仍保留的会话记录中的最近使用时间；过期会话被清理后无法追溯。
+_USER_SELECT = """SELECT id, email, display_name, password_hash, role, status, created_at,
+       (SELECT MAX(last_used_at) FROM auth_sessions WHERE auth_sessions.user_id = users.id) AS last_active_at
+  FROM users"""
+_USER_ORDER = {"created": "id DESC", "last_active": "COALESCE(last_active_at, 0) DESC, id DESC"}
 
-    with connect(auth_db_path()) as conn:
-        total = int(conn.execute(f"SELECT COUNT(*) FROM users {where}", params).fetchone()[0])
-        rows = [
-            dict(row)
-            for row in conn.execute(
-                f"SELECT id, email, display_name, password_hash, role, status, created_at FROM users {where} ORDER BY id DESC LIMIT ? OFFSET ?",
-                [*params, page_size, (page - 1) * page_size],
-            )
-        ]
-        if not rows:
-            return {"items": [], "total": total, "page": page, "page_size": page_size}
-        ids = [int(row["id"]) for row in rows]
-        placeholders = ",".join("?" for _ in ids)
-        sessions = {
-            int(row["user_id"]): int(row["cnt"])
-            for row in conn.execute(
-                f"SELECT user_id, COUNT(*) AS cnt FROM auth_sessions WHERE revoked_at IS NULL AND expires_at > ? AND user_id IN ({placeholders}) GROUP BY user_id",
-                [now, *ids],
-            )
-        }
-        qq_map = {
-            int(row["user_id"]): int(row["qq_only"])
-            for row in conn.execute(f"SELECT user_id, qq_only FROM auth_qq_identities WHERE user_id IN ({placeholders})", ids)
-        }
-        otp_ids = {
-            int(row["user_id"])
-            for row in conn.execute(f"SELECT user_id FROM auth_email_otp_enrollments WHERE user_id IN ({placeholders})", ids)
-        }
-        email_hashes = [_email_hash(row["email"]) for row in rows]
-        hash_placeholders = ",".join("?" for _ in email_hashes)
-        locked_hashes = {
-            str(row["email_hash"])
-            for row in conn.execute(
-                f"SELECT email_hash FROM auth_login_attempts WHERE locked_until > ? AND email_hash IN ({hash_placeholders})",
-                [now, *email_hashes],
-            )
-        }
 
+def _locked_email_hashes(conn, now: int) -> set[str]:
+    return {
+        str(row["email_hash"])
+        for row in conn.execute("SELECT email_hash FROM auth_login_attempts WHERE locked_until > ? AND email_hash != ''", (now,))
+    }
+
+
+def _user_items(conn, rows: list[dict[str, Any]], now: int) -> list[dict[str, Any]]:
+    """为 users 行补齐活跃会话数、登录方式、登录锁定与最近活跃时间，不返回密码哈希。"""
+    ids = [int(row["id"]) for row in rows]
+    placeholders = ",".join("?" for _ in ids)
+    sessions = {
+        int(row["user_id"]): int(row["cnt"])
+        for row in conn.execute(
+            f"SELECT user_id, COUNT(*) AS cnt FROM auth_sessions WHERE revoked_at IS NULL AND expires_at > ? AND user_id IN ({placeholders}) GROUP BY user_id",
+            [now, *ids],
+        )
+    }
+    qq_map = {
+        int(row["user_id"]): int(row["qq_only"])
+        for row in conn.execute(f"SELECT user_id, qq_only FROM auth_qq_identities WHERE user_id IN ({placeholders})", ids)
+    }
+    otp_ids = {
+        int(row["user_id"])
+        for row in conn.execute(f"SELECT user_id FROM auth_email_otp_enrollments WHERE user_id IN ({placeholders})", ids)
+    }
+    locked_hashes = _locked_email_hashes(conn, now)
     items: list[dict[str, Any]] = []
     for row in rows:
         uid = int(row["id"])
@@ -541,11 +513,95 @@ def list_users(
             "role": row["role"],
             "status": row["status"],
             "created_at": row["created_at"],
+            "last_active_at": int(row["last_active_at"] or 0) or None,
             "active_sessions": sessions.get(uid, 0),
             "login_methods": methods,
             "locked": _email_hash(row["email"]) in locked_hashes,
         })
+    return items
+
+
+@router.get("/users")
+def list_users(
+    q: str = "",
+    role: Literal["", "admin", "user"] = "",
+    status: Literal["", "active", "disabled"] = "",
+    locked: bool = False,
+    sort: Literal["created", "last_active"] = "created",
+    page: int = 1,
+    page_size: int = 20,
+) -> dict[str, Any]:
+    page = max(page, 1)
+    page_size = min(max(page_size, 1), 100)
+    conditions: list[str] = []
+    params: list[Any] = []
+    query = q.strip()
+    if query:
+        like = f"%{query}%"
+        conditions.append("(email LIKE ? OR display_name LIKE ?)")
+        params.extend([like, like])
+    if role:
+        conditions.append("role = ?")
+        params.append(role)
+    if status:
+        conditions.append("status = ?")
+        params.append(status)
+    now = int(time.time())
+
+    with connect(auth_db_path()) as conn:
+        if locked:
+            # 锁定记录只存邮箱哈希，无法在 SQL 内匹配，先在 Python 中换算出被锁定的用户 ID。
+            hashes = _locked_email_hashes(conn, now)
+            locked_ids = [str(int(row["id"])) for row in conn.execute("SELECT id, email FROM users") if _email_hash(row["email"]) in hashes]
+            conditions.append(f"id IN ({','.join(locked_ids) or 'NULL'})")
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        total = int(conn.execute(f"SELECT COUNT(*) FROM users {where}", params).fetchone()[0])
+        rows = [
+            dict(row)
+            for row in conn.execute(
+                f"{_USER_SELECT} {where} ORDER BY {_USER_ORDER[sort]} LIMIT ? OFFSET ?",
+                [*params, page_size, (page - 1) * page_size],
+            )
+        ]
+        items = _user_items(conn, rows, now) if rows else []
     return {"items": items, "total": total, "page": page, "page_size": page_size}
+
+
+@router.get("/users/{user_id}")
+def user_detail(user_id: int, request: Request) -> dict[str, Any]:
+    """返回单个用户的账号信息、活跃会话、今日配额占用、近 30 天按模型用量与工作区存储。"""
+    now = int(time.time())
+    with connect(auth_db_path()) as conn:
+        rows = [dict(row) for row in conn.execute(f"{_USER_SELECT} WHERE id = ?", (user_id,))]
+        if not rows:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        item = _user_items(conn, rows, now)[0]
+    token = (request_authorization(request) or "").partition(" ")[2].strip()
+    return {
+        **item,
+        "sessions": list_user_sessions(user_id, token),
+        "usage": platform_ops.query_user_usage(user_id),
+        "storage": next((ws for ws in platform_ops.collect_storage_stats()["workspaces"] if ws["user_id"] == user_id), None),
+    }
+
+
+@router.delete("/users/{user_id}/sessions/{session_id}")
+def revoke_single_session(
+    user_id: int,
+    session_id: str,
+    request: Request,
+    actor: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    with connect(auth_db_path()) as conn:
+        target = conn.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()
+    if target is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    # 传入管理员自己的令牌，避免在后台误下线当前正在使用的会话。
+    token = (request_authorization(request) or "").partition(" ")[2].strip()
+    if not revoke_user_session(user_id, session_id, token):
+        raise HTTPException(status_code=404, detail="会话不存在或已失效")
+    _record_audit(actor, "user.revoke_session", "user", user_id, f"下线 {target['email']} 的会话 {session_id[:8]}")
+    return {"ok": True}
 
 
 class RoleIn(BaseModel):
