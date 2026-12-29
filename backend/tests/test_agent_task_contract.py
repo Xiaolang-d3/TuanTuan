@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from app.agent.completion import verify_contract
+from app.agent.completion import verify_attachments, verify_contract
 from app.domain import AgentMessage, AgentPlan, AgentPlanStep, AgentRunSnapshot, ModelResponse, ToolCall, ToolEvent
 from app.domain.agent import CompletionCriterion, TaskContract
 from app.search_options import WebSearchOptions
@@ -76,6 +76,115 @@ def test_help_request_for_pdf_conversion_keeps_its_answer():
     ])
     result = asyncio.run(runtime_for(model).run("请提供如何把文档转换为 PDF 的步骤。"))
     assert result.status == "done" and "编辑器" in result.content
+
+
+@pytest.mark.parametrize('request_text, required', [
+    ('不要生成 PDF，只给正文', False),
+    ('请生成 PDF 并说明操作步骤', True),
+    ('不要联网直接生成 PDF', True),
+    ('请输出 Word 文件', True),
+    ('如何生成 PDF？', False),
+])
+def test_effective_file_delivery(request_text, required):
+    model = ScriptedModel([
+        ModelResponse(content='{"kind":"conversation","sources":[],"expects_draft":false}'),
+        ModelResponse(content='正文内容'),
+    ])
+    result = asyncio.run(runtime_for(model).run(request_text))
+    checks = [item for event in result.events for item in event.data.get('verification', ())]
+    assert any(item['criterion_id'].startswith('file') for item in checks) is required
+    assert result.status == ('failed' if required else 'done')
+
+
+@pytest.mark.parametrize('text', ['暂不生成 PDF', '先别生成两张图', '不要生成两张图片', '先别画'])
+def test_deferred_delivery_overrides_classifier_and_previous_quantity(text):
+    from app.agent.orchestration import TaskUnderstanding
+    from app.agent.task_intent import resolve_delivery
+
+    previous = TaskContract(objective='另配两张图', criteria=(
+        CompletionCriterion(id='image', kind='image', requirement='配图', quantity=2),
+    ))
+    classified = TaskUnderstanding(kind='conversation', image_request='generate', image_count=2, file_formats=['pdf'])
+    result = resolve_delivery(text, previous, classified, draft=True, presentation=False)
+    assert not result.formats and result.images == (2 if 'PDF' in text else 0)
+
+
+def test_delivery_correction_preserves_unrelated_requirements():
+    from app.agent.task_intent import resolve_delivery
+
+    contract = TaskContract(objective='输出 Word 文件，另配两张图', criteria=(
+        CompletionCriterion(id='file:docx', kind='file', requirement='Word'),
+        CompletionCriterion(id='image', kind='image', requirement='图片', quantity=2),
+    ))
+    changed = resolve_delivery('两张改成一张', contract, None, draft=False, presentation=False)
+    assert changed.images == 1 and changed.formats == ('docx',)
+    text = resolve_delivery('改成正文', contract, None, draft=False, presentation=False)
+    assert text.images == 0 and not text.formats
+
+
+def test_presentation_correction_and_explicit_scope():
+    from app.agent.task_intent import resolve_delivery
+
+    request = '读这两份附件，只用本地资料写一份摘要，再做成 PPT，另配两张图'
+    initial = resolve_delivery(request, None, None, draft=False, presentation=True)
+    assert initial.images == initial.attachments == 2 and initial.summary and not initial.formats
+    previous = TaskContract(objective=request, criteria=(
+        CompletionCriterion(id='ppt-summary', kind='draft', requirement='摘要'),
+        CompletionCriterion(id='pptx', kind='presentation', requirement='演示文稿'),
+        CompletionCriterion(id='image', kind='image', requirement='配图', quantity=2),
+    ))
+    changed = resolve_delivery('先不要图，保留摘要和 PPT', previous, None, draft=False, presentation=True)
+    assert changed.images == 0 and changed.summary and changed.presentation
+    unbound = resolve_delivery(request, None, None, draft=True, presentation=False)
+    assert unbound.formats == ('pptx',) and not unbound.presentation
+
+
+def test_partial_delivery_preserves_summary_and_distinct_missing_items():
+    from app.agent.answer_delivery import partial_delivery
+    from app.domain.agent import VerificationResult
+
+    body = '上季度已完成主版本发布。'
+    gaps = (VerificationResult(criterion_id='pptx', method='receipt', status='unsatisfied', reason='演示文稿制作失败。'),
+            VerificationResult(criterion_id='image', method='image_receipt', status='unsatisfied', reason='图片生成尚待授权。'))
+    assert partial_delivery(body, gaps) == body + '\n\n演示文稿制作失败。\n\n图片生成尚待授权。'
+
+
+def test_missing_file_preserves_factual_progress_and_strips_unverified_delivery():
+    from app.agent.answer_delivery import partial_delivery
+    from app.domain.agent import VerificationResult
+
+    gap = VerificationResult(criterion_id='file:pdf', method='receipt', status='unsatisfied', reason='无回执')
+    body = '上季度已完成主版本发布。[发布说明](https://example.org/release)。'
+    text = partial_delivery(body + '已生成 PDF。[下载](https://example.org/fake.pdf)', (gap,),
+                            source_urls=('https://example.org/release',))
+    assert text.startswith(body) and '已生成' not in text and 'fake.pdf' not in text
+
+
+def test_stale_summary_and_missing_attachment_cannot_satisfy_presentation_inputs():
+    contract = TaskContract(objective='读两份附件，写摘要再做成 PPT', version=2, attachment_scope=(('one', 'v1'),), criteria=(
+        CompletionCriterion(id='ppt-summary', kind='draft', requirement='摘要'),
+        CompletionCriterion(id='attachments', kind='attachments', requirement='两份附件', quantity=2),
+    ))
+    messages = [AgentMessage(role='assistant', content='上个任务', payload={'summary_version': 2}),
+                AgentMessage(role='user', content='本轮', payload={'task_user_turn': True, 'evidence': [
+                    {'attachment_id': 'one', 'source_revision': 'v1', 'citation_id': 'a', 'excerpt': '资料'}]}),
+                AgentMessage(role='assistant', content='旧摘要', payload={'summary_version': 1})]
+    events = [ToolEvent(round=1, tool_call_id='review', tool_name='delivery_validator', status='done', message='通过')]
+    assert [item.status for item in verify_contract(contract, events, messages, set(), {})] == ['unverifiable'] * 2
+
+
+@pytest.mark.parametrize('revision,receipt,expected', [
+    ('v2', 'done', 'satisfied'), ('v1', 'done', 'unverifiable'), ('v2', 'failed', 'unverifiable'),
+])
+def test_attachment_preflight_matches_final_verification(revision, receipt, expected):
+    criterion = CompletionCriterion(id='source-check', kind='attachments', requirement='指定版本')
+    contract = TaskContract(objective='根据附件写摘要', attachment_scope=(('one', 'v2'),), criteria=(criterion,))
+    messages = [AgentMessage(role='tool', payload={'status': receipt, 'evidence': [
+        {'attachment_id': 'one', 'source_revision': revision, 'citation_id': 'A1', 'excerpt': '资料'}]})]
+    result = verify_attachments(contract, criterion, messages)
+    assert result.status == expected
+    assert result.references == (('A1',) if expected == 'satisfied' else ())
+    assert verify_contract(contract, [], messages, set(), {}) == (result,)
 
 
 def test_versioned_attachment_restore_keeps_the_task_marker():

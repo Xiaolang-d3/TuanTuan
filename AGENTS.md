@@ -10,6 +10,8 @@
 
 `output/`、`tmp/` 为生成文件，被 `.gitignore` 排除。后端日志在 `backend/logs/`，前端日志在 `frontend/logs/`。Playwright CLI 会话记录在 `logs/playwright-cli/`（由 `.playwright/cli.config.json` 指定）。
 
+涉及智能体意图、计划、运行时、专业工作流或验收时，先读[智能体架构基线](backend/AGENT_ARCHITECTURE.md)。职责、状态归属或能力边界发生变化时，在同一变更中同步基线和验证依据。规划项须有实现和回归证据后才能列为现状。
+
 ## 核心原则
 
 1. **编码前思考**：不要用猜测代替证据。明确影响实现的关键假设和方案权衡；有实质性歧义时先询问，有更简单可靠的方案时主动提出。

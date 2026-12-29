@@ -8,6 +8,7 @@ from .capability_resolver import TaskRoute, capability_group
 
 
 MAX_PLAN_STEPS = 6
+INVALID_DEPENDENCIES = "步骤 ID 无效、重复或依赖未排在前面"
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,18 @@ class PlanValidationResult:
 def _group_for(tool_name: str, specs: dict[str, ToolSpec]) -> str:
     spec = specs.get(tool_name)
     return capability_group(spec) if spec is not None else tool_name
+
+
+def valid_dependencies(plan: AgentPlan) -> bool:
+    """检查新计划和检查点的步骤标识唯一，依赖仅引用排在前面的步骤且不重复。"""
+    seen = set()
+    for step in plan.steps:
+        dependencies = set(step.depends_on)
+        if (not step.id.strip() or len(step.id) > 80 or step.id in seen
+                or len(dependencies) != len(step.depends_on) or not dependencies <= seen):
+            return False
+        seen.add(step.id)
+    return True
 
 
 def validate_plan(
@@ -41,28 +54,27 @@ def validate_plan(
     parents = {f"evidence:{i}" for i in range(1, len(plan.success_criteria) + 1)}
     steps: list[AgentPlanStep] = []
     planned_tools: set[str] = set()
-    step_ids: set[str] = set()
+    if not valid_dependencies(plan):
+        return PlanValidationResult(valid=False, reason=INVALID_DEPENDENCIES)
+    preserve_steps = review_task or any(step.depends_on for step in plan.steps)
     for raw_step in plan.steps:
         tool_name = raw_step.tool_name
         if tool_name not in allowed:
             return PlanValidationResult(
                 valid=False, reason=f"计划包含未授权工具：{tool_name}"
             )
-        if not review_task and tool_name in planned_tools:
-            continue
-        if review_task and (raw_step.id in step_ids or not set(raw_step.depends_on) <= step_ids):
-            return PlanValidationResult(valid=False, reason="步骤 ID 重复或依赖未排在前面")
         if review_task and raw_step.criterion_id and raw_step.criterion_id not in parents:
             return PlanValidationResult(valid=False, reason="步骤引用了不存在的验收条件")
-        step_ids.add(raw_step.id)
+        if not preserve_steps and tool_name in planned_tools:
+            continue
         spec = specs[tool_name]
         planned_tools.add(tool_name)
         steps.append(
             AgentPlanStep(
-                id=raw_step.id if review_task else f"step-{len(steps) + 1}",
+                id=raw_step.id if preserve_steps else f"step-{len(steps) + 1}",
                 title=(raw_step.title or spec.title)[:100],
                 expected_result=(raw_step.expected_result or raw_step.title[:240]) if review_task else "",
-                depends_on=raw_step.depends_on if review_task else [],
+                depends_on=raw_step.depends_on,
                 search_query=raw_step.search_query if tool_name in {"search_public_web", "search_library"} else "",
                 tool_name=tool_name,
                 risk=spec.risk,
@@ -74,6 +86,7 @@ def validate_plan(
     if len(steps) > max_steps:
         return PlanValidationResult(valid=False, reason="计划步骤过多")
 
+    step_ids = {step.id for step in steps}
     planned_groups = {_group_for(tool_name, specs) for tool_name in planned_tools}
     for required_tool in route.required_tools:
         if required_tool not in allowed:

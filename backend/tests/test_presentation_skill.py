@@ -286,10 +286,14 @@ def test_online_chat_tool_queues_quick_job_with_current_attachments(scope, monke
     assert job["request"]["sources"] == [{"id": "source", "revision": "revision-1"}]
 
 
-@pytest.mark.parametrize("render_file", [False, pytest.param(True, marks=pytest.mark.skipif(
-    find_spec("pptx") is None, reason="requires the locked python-pptx renderer",
-))])
-def test_online_ag_ui_request_queues_job_visible_to_presentation_card(tmp_path, monkeypatch, render_file):
+@pytest.mark.parametrize('render_file,summary', [
+    (False, False), (False, True), (False, 'missing'), (False, 'duplicate'), (False, 'images'),
+    pytest.param(True, True, marks=pytest.mark.skipif(
+        find_spec('pptx') is None, reason='requires the locked python-pptx renderer')),
+    pytest.param(True, False, marks=pytest.mark.skipif(
+        find_spec('pptx') is None, reason='requires the locked python-pptx renderer')),
+])
+def test_online_ag_ui_request_queues_job_visible_to_presentation_card(tmp_path, monkeypatch, render_file, summary):
     from app.agent.runtime import AgentRuntime
     from app.api import presentations
     from app.chat import execution
@@ -316,8 +320,20 @@ def test_online_ag_ui_request_queues_job_visible_to_presentation_card(tmp_path, 
     monkeypatch.setattr(presentation_tools, "presentation_service", service)
     monkeypatch.setattr(presentations, "presentation_service", service)
     models = ModelProviderRegistry()
+    topic = '本季度发布了主版本，下季度将进行复查。' if summary else '季度产品复盘'
+    submitted = []
+    original_create = presentation_tools.quick_service.create
+
+    async def capture(data, *args, **kwargs):
+        submitted.append(data)
+        return await original_create(data, *args, **kwargs)
+
+    monkeypatch.setattr(presentation_tools.quick_service, 'create', capture)
     model = ScriptedModel([
-        ModelResponse(tool_calls=[ToolCall(id="ppt", name="create_presentation", arguments={"topic": "季度产品复盘", "page_count": 5})]),
+        ModelResponse(tool_calls=[ToolCall(id="ppt", name="create_presentation", arguments={"topic": topic, "page_count": 5})]),
+        *([ModelResponse(content='{"complete":true,"reason":"两份材料均已涵盖"}')] if summary and summary != 'missing' else []),
+        *([ModelResponse(tool_calls=[ToolCall(id='again', name='create_presentation', arguments={'topic': '另一份摘要'})])]
+          if summary == 'duplicate' else []),
         ModelResponse(content="制作任务已提交。"),
     ])
     models.register("scripted", model)
@@ -334,18 +350,40 @@ def test_online_ag_ui_request_queues_job_visible_to_presentation_card(tmp_path, 
         attachment_id = upload.json()["id"]
         assert client.post(f"/attachments/{attachment_id}/parse", data={"mode": "fast"}).status_code == 200
         request = "仅使用上传的资料，帮我制作一份5页PPT，介绍季度产品复盘" if render_file else "帮我制作一份5页PPT，介绍季度产品复盘"
+        ids = [attachment_id]
+        if summary and summary != 'missing':
+            second = client.post('/attachments', data={'conversation_id': str(conversation_id), 'kind': 'document'},
+                                 files={'file': ('next.txt', b'Review is planned for next quarter.', 'text/plain')})
+            ids.append(second.json()['id'])
+            assert client.post(f'/attachments/{ids[-1]}/parse', data={'mode': 'fast'}).status_code == 200
+        if summary:
+            request = '读这两份附件，只用本地资料写一份摘要，再做成 PPT。'
+            if summary == 'images':
+                request += '另配两张图。'
         response = client.post("/ag-ui", json={
             "threadId": str(conversation_id), "runId": "ppt-chat-run", "state": {},
             "messages": [{"id": "user-ppt", "role": "user", "content": request}],
-            "tools": [], "context": [], "forwardedProps": {"skillId": None, "attachmentIds": [attachment_id]},
+            "tools": [], "context": [], "forwardedProps": {"skillId": 'ppt-master' if summary else None, "attachmentIds": ids},
         })
         assert response.status_code == 200
         assert {tool.name for tool in model.requests[0].tools} == {"create_presentation"}
-        assert "RUN_ERROR" not in response.text
+        if summary == 'missing':
+            assert not submitted and '未能核对全部任务附件' in response.text
+            assert not client.get(f'/presentations?conversation_id={conversation_id}').json()['jobs']
+            return
         [job] = client.get(f"/presentations?conversation_id={conversation_id}").json()["jobs"]
         assert job["kind"] == "ppt.quick_generate" and job["status"] == "queued"
-        assert job["source_count"] == 1
+        assert job["source_count"] == len(ids)
+        if summary:
+            assert topic in response.text and [data.topic for data in submitted] == [topic]
+            assert len(model.requests) == 3
         assert job["id"] in response.text
+        if summary == 'images':
+            assert 'RUN_ERROR' in response.text and 'completion_obligations_unmet' in response.text
+            assert 'partial_result' in response.text and '未收到 2 张图片' in response.text
+            assert '演示文稿任务已提交' in response.text
+            return
+        assert "RUN_ERROR" not in response.text, response.text[-1800:]
         assert "delivery_pending" in response.text
         if not render_file:
             return
@@ -392,5 +430,8 @@ def test_online_ag_ui_request_queues_job_visible_to_presentation_card(tmp_path, 
             result, = verify_contract(contract, [], messages, {"create_presentation"}, {}, conversation_id=conversation_id)
             assert result.status == "satisfied" and result.method == "artifact_digest"
             assert result.references == (f"{item['id']}:{item['version']}",)
+            # 恢复时只有原始排队回执，也应读取同一作业的新状态。
+            restored, = verify_contract(contract, [], messages[:1], {'create_presentation'}, {}, conversation_id=conversation_id)
+            assert restored == result
             inaccessible, = verify_contract(contract, [], messages, {"create_presentation"}, {}, conversation_id=-1)
             assert inaccessible.status == "unsatisfied" and inaccessible.method == "receipt"

@@ -1,4 +1,5 @@
 """验证只读步骤的回执绑定、分页和局部修订。"""
+import asyncio
 from dataclasses import replace
 
 import pytest
@@ -6,8 +7,9 @@ import pytest
 from app.agent.capability_resolver import TaskRoute
 from app.agent.plan_execution import accepts_call, ready_steps, revise_plan
 from app.agent.web_react import EvidenceDecision, WEB_TOOL
-from app.domain import AgentMessage, AgentPlan, AgentPlanStep, ToolCall
+from app.domain import AgentMessage, AgentPlan, AgentPlanStep, AgentRunSnapshot, ModelResponse, ToolCall, ToolResult
 from app.tooling import TOOL_SPECS
+from test_agent_runtime import CountingTool, ScriptedModel, runtime_for
 
 
 READ = "read_library_source"
@@ -61,6 +63,44 @@ def test_read_requires_a_valid_version_from_the_named_dependency(tool, result):
     assert accepts_call(read, call(READ, **SOURCE), observations)
     for overrides in ({"source_id": 2}, {"source_revision": "b" * 64}, {"cursor": "invented"}):
         assert not accepts_call(read, call(READ, **{**SOURCE, **overrides}), observations)
+
+
+def test_job_lookup_requires_the_id_returned_by_its_successful_parent():
+    create = AgentPlanStep(id="make", title="制作", tool_name="create_presentation", risk="local_pending_write", status="done")
+    lookup = AgentPlanStep(id="status", title="进度", tool_name="get_presentation", risk="read_only", depends_on=[create.id])
+    plan = AgentPlan(goal="制作并查进度", route="content_creation", steps=[create, lookup])
+    allowed = {create.tool_name, lookup.tool_name}
+    job_id = "a" * 32
+    observations = [receipt(create, job={"id": job_id}), receipt(step("other"), job={"id": "b" * 32})]
+    assert not ready_steps(plan, [receipt(create)], allowed)
+    assert ready_steps(plan, observations, allowed) == [lookup]
+    assert accepts_call(lookup, call(lookup.tool_name, job_id=job_id), observations)
+    assert not accepts_call(lookup, call(lookup.tool_name, job_id="b" * 32), observations)
+
+
+def test_disabled_or_revoked_parent_does_not_release_a_dependent_write():
+    find = step("find", SEARCH, status="done")
+    save = step("save", "propose_library_knowledge", depends_on=[find.id])
+    plan = AgentPlan(goal="整理", route="library_update", steps=[find, save])
+    allowed = {SEARCH, save.tool_name}
+    assert not ready_steps(plan, [receipt(find, disabled=True)], allowed)
+    assert not ready_steps(plan, [receipt(find)], {save.tool_name})
+    assert ready_steps(plan, [receipt(find, evidence=[SOURCE])], allowed) == [save]
+    assert accepts_call(save, call(save.tool_name, statements=["要点"]), [receipt(find, evidence=[SOURCE])])
+
+
+def test_linked_search_and_fetch_cannot_switch_to_another_parents_sources():
+    find = step("find", SEARCH, status="done")
+    search = step("search", SEARCH, depends_on=[find.id])
+    observations = [receipt(find, evidence=[SOURCE])]
+    assert accepts_call(search, call(SEARCH, query="合同", targets=[SOURCE]), observations)
+    assert not accepts_call(search, call(SEARCH, query="合同", targets=[{**SOURCE, "source_revision": "b" * 64}]), observations)
+    assert not accepts_call(search, call(SEARCH, query="合同", source_ids=[1]), observations)
+    web = step("web", status="done")
+    fetch = step("page", "fetch_url", depends_on=[web.id])
+    observations = [receipt(web, sources=[{"url": "https://example.org/1"}])]
+    assert accepts_call(fetch, call("fetch_url", url="https://example.org/1"), observations)
+    assert not accepts_call(fetch, call("fetch_url", url="https://example.org/2"), observations)
 
 
 def test_cursor_is_bound_to_the_returned_document_and_page():
@@ -165,6 +205,78 @@ def test_revision_cannot_bypass_empty_directory_by_omitting_the_dependency():
     observations = [receipt(find, evidence=[SOURCE])]
     updated, read = revise_plan(plan, decision, route, TOOL_SPECS, observations)
     assert read.depends_on == [find.id] and ready_steps(updated, observations, route.allowed_tools) == [read]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_non_review_batch_waits_for_parent_and_keeps_independent_branch(fail):
+    order = []
+
+    class Directory(CountingTool):
+        async def execute(self, arguments, context):
+            await asyncio.sleep(0)
+            order.append("directory")
+            return ToolResult(ok=not fail, status="failed" if fail else "done", message="目录")
+
+    class Search(CountingTool):
+        async def execute(self, arguments, context):
+            order.append(arguments["query"])
+            return ToolResult(ok=True, status="done", message="检索")
+
+    first = step("directory", "get_library_context")
+    dependent = step("dependent", SEARCH, search_query="依赖", depends_on=[first.id])
+    independent = step("independent", SEARCH, search_query="独立")
+    plan = AgentPlan(goal="检索", route="library_search", steps=[first, dependent, independent])
+    snapshot = AgentRunSnapshot(route_kind=plan.route, needs_plan=True, resume_mode="checkpoint", plan=plan,
+                                allowed_tools=[first.tool_name, SEARCH], messages=[AgentMessage(role="user", content="检索")])
+    model = ScriptedModel([ModelResponse(tool_calls=[
+        ToolCall(id="list", name=first.tool_name, arguments={}),
+        ToolCall(id="one", name=SEARCH, arguments={"query": "依赖"}),
+        ToolCall(id="two", name=SEARCH, arguments={"query": "独立"}),
+    ]), ModelResponse(content="已整理可用资料")])
+    runtime = runtime_for(model, Directory(first.tool_name), Search(SEARCH))
+    result = asyncio.run(runtime.run("检索", resume=snapshot))
+    assert order == (["directory", "独立"] if fail else ["directory", "依赖", "独立"])
+    assert [s.status for s in result.plan.steps] == (["failed", "blocked", "done"] if fail else ["done"] * 3)
+    assert result.status == ("failed" if fail else "done")
+
+
+@pytest.mark.parametrize("revision, count", [(0, 0), (1, 1)])
+def test_non_review_resume_checks_reassembled_receipt_revision(revision, count):
+    first = step("directory", "get_library_context", status="done")
+    dependent = step("dependent", SEARCH, depends_on=[first.id])
+    plan = AgentPlan(goal="检索", route="library_search", steps=[first, dependent], revision=1)
+    snapshot = AgentRunSnapshot(route_kind=plan.route, needs_plan=True, resume_mode="checkpoint", plan=plan,
+                                allowed_tools=[first.tool_name, SEARCH], messages=[
+                                    AgentMessage(role="user", content="检索", payload={"task_user_turn": True}),
+                                    receipt(first, task_observation=True, fingerprint="directory", revision=revision),
+                                ])
+    model = ScriptedModel([ModelResponse(tool_calls=[call(SEARCH, query="检索")]), ModelResponse(content="结束")])
+    search = CountingTool(SEARCH)
+    result = asyncio.run(runtime_for(model, CountingTool(first.tool_name), search).run("检索", resume=snapshot))
+    assert search.calls == count
+    assert result.status == ("done" if count else "failed")
+
+
+def test_completed_search_cannot_cover_another_pending_dependency():
+    from app.agent.completion import validate_completion
+
+    parent = step('first', WEB_TOOL, status='done')
+    child = step('follow', WEB_TOOL, depends_on=[parent.id])
+    plan = AgentPlan(goal='分别核查', route='web_search', steps=[parent, child])
+    assert validate_completion(ROUTE, [], plan).missing_tools == (WEB_TOOL,)
+
+
+def test_malformed_checkpoint_cannot_dispatch_even_independent_steps():
+    plan = AgentPlan(goal="目录", route="library_search", steps=[
+        step("directory", "get_library_context"), step("search", SEARCH, depends_on=["missing"]),
+    ])
+    snapshot = AgentRunSnapshot(route_kind=plan.route, needs_plan=True, resume_mode="checkpoint", plan=plan,
+                                allowed_tools=["get_library_context", SEARCH], messages=[AgentMessage(role="user", content="目录")])
+    model = ScriptedModel([ModelResponse(tool_calls=[call("get_library_context")]), ModelResponse(content="目录")])
+    directory = CountingTool("get_library_context")
+    result = asyncio.run(runtime_for(model, directory, CountingTool(SEARCH)).run("目录", resume=snapshot))
+    assert not directory.calls and not model.requests
+    assert result.status == "failed" and result.error.code == "plan_validation_failed"
 
 
 def test_completed_steps_count_towards_the_limit(plan):

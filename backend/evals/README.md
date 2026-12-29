@@ -18,9 +18,11 @@ flowchart LR
 
 ## 数据集与预期
 
-默认数据集版本 `1.1.0`，三个文件版本必须一致：`datasets/routing.json` 60 个、`datasets/runtime.json` 23 个、`datasets/chat.json` 29 个，共 112 个合成案例。`routing.json` 覆盖五条车道的中文多说法、英文、中英混写、非电商多轮追问与隐私硬约束，案例均为 `modes=["model"]`，只在 model 模式运行，offline 下记为 SKIP。`runtime.json` 与 `chat.json` 共 52 个：图片 19、课件/文件交付 12、知识库 3、安全 6、普通对话 5、复杂任务 2、网页读取 2、路由/检索/恢复各 1。包含指定的团团生图原始提示、霓虹灯成对提示、P1 普通问答/离线/多来源复核/DOCX 虚假交付/历史上下文回归、附件版本、课件异步/回执、工具失败与恢复场景。案例 `provenance` 记录历史测试或合成依据；不包含生产用户资料。
+默认数据集版本 `1.1.0`，三个文件版本必须一致：`datasets/routing.json` 60 个、`datasets/runtime.json` 28 个、`datasets/chat.json` 31 个，共 119 个合成案例。`routing.json` 覆盖五条车道的中文多说法、英文、中英混写、非电商多轮追问与隐私硬约束，案例均为 `modes=["model"]`，只在 model 模式运行，offline 下记为 SKIP。`runtime.json` 与 `chat.json` 共 59 个，涵盖图片 21、课件/文件交付 16、知识库 3、安全 8、普通对话 5、复杂任务 2、研究 2、路由与恢复各 1。包含指定的团团生图原始提示、霓虹灯成对提示、P1 普通问答/离线/多来源复核/DOCX 虚假交付/历史上下文回归、附件版本、课件异步/回执、工具失败与恢复场景。案例 `provenance` 记录历史测试或合成依据；不包含生产用户资料。
 
 案例采用 Pydantic 严格 schema：稳定 ID、类别/标签/优先级、`runtime|chat|verifier` 入口、多轮文本和历史、技能绑定、离线工具/模型夹具、故障点、用户可见评分条件和可选 0–4 Judge rubric。断言目前有状态、意图/路由、能力/工具选择、引用、契约、授权、恢复、上下文和文件交付类型。未注册断言类型或无效数量范围在加载时直接拒绝。多条等价能力路径写进 `capabilities.expected`，独立工具实际调用列表由执行器观测，不与计划混为一谈。
+
+`runtime` 的 `verifier` 断言按 `turn` 和 `target` 精确匹配验收条件 ID，取本轮最后一次记录的状态。`expected` 为 `absent` 时要求该轮采集了验收列表且其中没有该条件，例如用户将 Word 文件改为正文后不再验收 `file:docx`。
 
 例：
 
@@ -50,6 +52,7 @@ cd backend
 python -m evals run --suite smoke --mode offline
 python -m evals run --suite regression --mode offline
 python -m evals run --suite full --mode offline
+python -m evals run --suite full --tag delivery-intent --mode offline
 python -m evals run --case chat-image-neon-detail --mode offline
 python -m evals run --category recovery --mode offline
 python -m evals report <RUN_ID>

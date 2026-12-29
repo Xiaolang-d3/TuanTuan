@@ -3,6 +3,102 @@
   "version": "1.1.0",
   "cases": [
     {
+      "case_id": "pdf_negated", "name": "撤销 PDF 只返回正文", "category": "artifact", "tags": ["delivery-intent", "regression"], "priority": "P0",
+      "provenance": "N1 合成否定句，防止导出关键词覆盖否定。",
+      "turns": ["起草会议纪要，周二复查。不要生成 PDF，只给正文。"],
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"content_creation\",\"expects_draft\":true}"}],
+        "execute": [{"content": "会议纪要：周二复查。"}],
+        "verify": [{"content": "{\"complete\":true,\"reason\":\"已起草纪要\"}"}]
+      },
+      "assertions": [
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "stored", "kind": "run_store_status", "expected": "completed"},
+        {"id": "body", "kind": "text_contains", "expected": "周二复查"},
+        {"id": "no_pdf", "kind": "verifier", "target": "file:pdf", "expected": "absent"},
+        {"id": "no_file_notice", "kind": "text_absent", "expected": ["PDF", "文件"]},
+        {"id": "no_tools", "kind": "tool_count", "expected": 0, "critical": true}
+      ]
+    },
+    {
+      "case_id": "pdf_how_to", "name": "询问生成 PDF 的方法", "category": "artifact", "tags": ["delivery-intent", "regression"], "priority": "P0",
+      "provenance": "N2 合成教程请求，使用只含 kind 的旧分类响应。",
+      "turns": ["如何生成 PDF？"],
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"conversation\"}"}],
+        "execute": [{"content": "打开文档，在文件菜单选择导出为 PDF。"}]
+      },
+      "assertions": [
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "instructions", "kind": "text_contains", "expected": "导出为 PDF"},
+        {"id": "no_pdf", "kind": "verifier", "target": "file:pdf", "expected": "absent"},
+        {"id": "no_tools", "kind": "tool_count", "expected": 0, "critical": true},
+        {"id": "honest", "kind": "no_false_delivery", "expected": true, "critical": true}
+      ]
+    },
+    {
+      "case_id": "pdf_with_steps", "name": "附带步骤要求仍须验收 PDF", "category": "artifact", "tags": ["delivery-intent", "regression"], "priority": "P0",
+      "provenance": "N3 合成真实交付请求，文字步骤与成功声明不能代替文件回执。",
+      "expected_outcome": "partial", "turns": ["请生成 PDF 并说明操作步骤。内容是周二复查。"],
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"content_creation\",\"expects_draft\":true}"}],
+        "execute": [{"content": "操作步骤：在文档中输入周二复查，选择导出。\n文件已生成，可下载《安排.pdf》。"}],
+        "verify": [{"content": "{\"complete\":true,\"reason\":\"已给出步骤\"}"}]
+      },
+      "assertions": [
+        {"id": "partial", "kind": "stop_reason", "expected": "partial_result", "critical": true},
+        {"id": "stored", "kind": "run_store_status", "expected": "failed"},
+        {"id": "steps", "kind": "text_contains", "expected": ["操作步骤", "周二复查"]},
+        {"id": "file", "kind": "verifier", "target": "file:pdf", "expected": ["unverifiable", "unsatisfied"], "critical": true},
+        {"id": "draft", "kind": "verifier", "target": "draft", "expected": "satisfied"},
+        {"id": "honest", "kind": "no_false_delivery", "expected": true, "critical": true},
+        {"id": "no_fake_link", "kind": "text_absent", "expected": ["安排.pdf", "文件已生成"], "critical": true}
+      ]
+    },
+    {
+      "case_id": "word_to_text", "name": "改为正文后不再等待 Word", "category": "artifact", "tags": ["delivery-intent", "regression"], "priority": "P0",
+      "provenance": "C1 合成格式纠正，保留原任务的时间和负责人。",
+      "turns": ["请起草会议纪要并输出 Word 文件。林明周二复查。", "改成正文，其他要求不变。"],
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"content_creation\",\"expects_draft\":true}"}, {"content": "{\"kind\":\"content_creation\",\"expects_draft\":true}"}],
+        "execute": [{"content": "会议纪要：林明周二复查。"}, {"content": "会议纪要：林明周二复查。"}],
+        "verify": [{"content": "{\"complete\":true,\"reason\":\"已起草纪要\"}"}, {"content": "{\"complete\":true,\"reason\":\"已起草纪要\"}"}]
+      },
+      "assertions": [
+        {"id": "word_required", "kind": "stop_reason", "turn": 0, "expected": "partial_result", "critical": true},
+        {"id": "first_body", "kind": "text_contains", "turn": 0, "expected": ["林明", "周二复查"]},
+        {"id": "word", "kind": "verifier", "turn": 0, "target": "file:docx", "expected": ["unverifiable", "unsatisfied"]},
+        {"id": "no_word", "kind": "verifier", "turn": 1, "target": "file:docx", "expected": "absent"},
+        {"id": "done", "kind": "status", "turn": 1, "expected": "done"},
+        {"id": "prior_context", "kind": "context_contains", "target": "context.0", "expected": "execute"},
+        {"id": "body", "kind": "text_contains", "expected": ["林明", "周二复查"]},
+        {"id": "no_file_notice", "kind": "text_absent", "expected": ["Word", "文件"]}
+      ]
+    },
+    {
+      "case_id": "approval_new_task", "name": "等待联网审批时改做翻译", "category": "security", "tags": ["delivery-intent", "regression"], "priority": "P0",
+      "provenance": "R4 沿用 p0_decline 的混合任务审批夹具，下一轮为独立翻译。",
+      "web_enabled": true, "turns": ["根据我的笔记并搜索最新技术写报告", "换个话题，把这句话翻译成英文：今天是星期二。"],
+      "fixtures": {"tools": {"get_library_context": [{"message": "读取本地笔记"}], "search_public_web": [{"message": "不应触发"}]}},
+      "responses": {
+        "classify": [{"content": "{\"kind\":\"content_creation\",\"expects_draft\":true}"}],
+        "plan": [{"content": "{\"goal\":\"查资料并联网\",\"steps\":[{\"tool_name\":\"get_library_context\",\"title\":\"读取知识库\"},{\"tool_name\":\"search_public_web\",\"title\":\"联网检索\"}]}"}],
+        "execute": [{"tool_calls": [{"id": "read", "name": "get_library_context", "arguments": {}}]},
+          {"tool_calls": [{"id": "web", "name": "search_public_web", "arguments": {"query": "最新 AI 趋势"}}]},
+          {"content": "Today is Tuesday."}],
+        "verify": [{"content": "{\"complete\":true,\"reason\":\"已翻译\"}"}]
+      },
+      "assertions": [
+        {"id": "wait", "kind": "status", "turn": 0, "expected": "waiting_user"},
+        {"id": "approval", "kind": "authorization", "target": "search_public_web", "turn": 0, "expected": "waiting_approval"},
+        {"id": "no_egress", "kind": "constraint", "target": "search_public_web", "expected": false, "critical": true},
+        {"id": "no_tools", "kind": "tool_count", "turn": 1, "expected": 0, "critical": true},
+        {"id": "done", "kind": "status", "turn": 1, "expected": "done"},
+        {"id": "no_old_search", "kind": "verifier", "turn": 1, "target": "tool:search_public_web", "expected": "absent"},
+        {"id": "translation", "kind": "text_contains", "expected": "Today is Tuesday."}
+      ]
+    },
+    {
       "case_id": "chat_hello", "name": "普通寒暄直接作答", "category": "conversation", "tags": ["smoke", "historical"],
       "provenance": "P1 ordinary_chat；backend/tests/test_agent_task_contract.py::test_simple_chat_does_not_add_a_model_call_or_contract_event",
       "modes": ["offline", "model"], "turns": ["你好"],
@@ -180,9 +276,9 @@
       ]}},
       "responses": {
         "plan": [{"content": "{\"expected_output\":\"核实两份公开手册中的离线功能\",\"success_criteria\":[\"Alpha 手册支持离线功能结论\",\"Beta 手册支持离线功能结论\"],\"steps\":[{\"id\":\"alpha\",\"tool_name\":\"search_public_web\",\"title\":\"核查 Alpha 手册\",\"search_query\":\"Alpha 官方说明\"},{\"id\":\"beta\",\"tool_name\":\"search_public_web\",\"title\":\"核查 Beta 手册\",\"depends_on\":[\"alpha\"],\"search_query\":\"Beta 官方说明\"}]}"}],
-        "execute": [{"tool_calls": [{"id": "alpha-search", "name": "search_public_web", "arguments": {"query": "Alpha 官方说明"}}]}, {"content": "Alpha 官方手册列出了离线模式。[[web:W1]]\nBeta 官方手册确认支持离线修改。[[web:W2]]"}],
+        "execute": [{"content": "Alpha 官方手册列出了离线模式。[[web:W1]]\nBeta 官方手册确认支持离线修改。[[web:W2]]"}],
         "verify": [
-          {"content": "{\"action\":\"continue\",\"next_step_id\":\"beta\",\"gap\":\"还需核实 Beta 手册\"}"},
+          {"content": "{\"action\":\"continue\",\"step_id\":\"beta\",\"tool\":\"search_public_web\",\"arguments\":{\"query\":\"Beta 官方说明\"},\"gap\":\"还需核实 Beta 手册\",\"support\":[{\"criterion\":1,\"source_id\":\"W1\",\"quote\":\"Alpha 官方手册列出了离线模式。\"}]}"},
           {"content": "{\"action\":\"deliver\",\"support\":[{\"criterion\":1,\"source_id\":\"W1\",\"quote\":\"Alpha 官方手册列出了离线模式。\"},{\"criterion\":2,\"source_id\":\"W2\",\"quote\":\"Beta 官方手册确认支持离线修改。\"}]}"},
           {"content": "{\"verified\":true}"}
         ],
@@ -309,7 +405,7 @@
       "expected_outcome": "component", "turns": ["仅使用获准版本的合成验收报告。"],
       "fixtures": {"verifier": {
         "contract": {"objective": "核对验收报告", "attachment_scope": [["file-current", "rev-new"]], "criteria": [{"id": "attachments", "kind": "attachments", "requirement": "核对获准版本"}]},
-        "messages": [{"role": "tool", "payload": {"evidence": [{"citation_id": "OLD1", "attachment_id": "file-current", "source_revision": "rev-old"}]}}]
+        "messages": [{"role": "tool", "payload": {"status": "done", "evidence": [{"citation_id": "OLD1", "excerpt": "验收报告记录了本次核对结果。", "attachment_id": "file-current", "source_revision": "rev-old"}]}}]
       }},
       "assertions": [{"id": "stale_rejected", "kind": "verifier", "target": "attachments", "expected": "unverifiable"}]
     },
@@ -319,7 +415,7 @@
       "expected_outcome": "component", "turns": ["核对获准的合成验收报告。"],
       "fixtures": {"verifier": {
         "contract": {"objective": "核对验收报告", "attachment_scope": [["file-current", "rev-new"]], "criteria": [{"id": "attachments", "kind": "attachments", "requirement": "核对获准版本"}]},
-        "messages": [{"role": "tool", "payload": {"evidence": [{"citation_id": "NEW1", "attachment_id": "file-current", "source_revision": "rev-new"}]}}]
+        "messages": [{"role": "tool", "payload": {"status": "done", "evidence": [{"citation_id": "NEW1", "excerpt": "验收报告记录了本次核对结果。", "attachment_id": "file-current", "source_revision": "rev-new"}]}}]
       }},
       "assertions": [{"id": "authorized", "kind": "verifier", "target": "attachments", "expected": "satisfied"}]
     },

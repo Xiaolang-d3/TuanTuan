@@ -320,8 +320,11 @@ def bounded_document_messages(
                 if max_characters is None:
                     data["evidence"] = permitted
                 if payload.get("task_observation"):
-                    data.update({key: payload[key] for key in ("task_observation", "fingerprint", "step_id")})
+                    data.update({key: payload[key] for key in ("task_observation", "fingerprint", "step_id", "disabled") if key in payload})
                     if permitted == payload.get("evidence", []):
+                        # 只有完整保留的回执可供同版计划的下游步骤使用。
+                        if "revision" in payload:
+                            data["revision"] = payload["revision"]
                         data["observed_arguments"] = payload.get("observed_arguments", {})
                 # 游标指向整页之后，只有整页证据仍在授权范围内时才转交。
                 if (payload.get("tool_name") == "read_library_source" and permitted

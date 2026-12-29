@@ -272,6 +272,10 @@ def _assertion(assertion: Assertion, trace, turns):
         if passed is None:
             return "UNVERIFIABLE", "submission_identity_unobserved", actual
     elif kind == "verifier":
+        # 同一轮可能多次验收，以最后一次对应条件的状态为准。未采集轨迹不能证明条件不存在。
+        if "verification" in turn:
+            actual = next((item["status"] for item in reversed(turn["verification"])
+                           if item["criterion_id"] == target), "absent")
         verifiers = turn.get("verifiers", trace.get("verifiers", trace.get("observations", {}).get("verifiers")))
         if isinstance(verifiers, dict):
             actual = verifiers.get(target, _MISSING)

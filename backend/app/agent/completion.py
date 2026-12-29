@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import re
+from pathlib import Path
 from typing import Literal
 
 from ..domain import AgentMessage, AgentPlan, ToolEvent
@@ -9,6 +9,9 @@ from ..domain.agent import CompletionCriterion, TaskContract, VerificationResult
 from ..tooling import TOOL_SPECS, WEB_EVIDENCE_TOOLS, ToolSpec
 from .capability_resolver import TaskRoute, capability_group
 from .egress_policy import normalize_query
+from .image_delivery import verify_image
+from .plan_execution import dependency_plan
+from .presentation_delivery import reviewed_summary, verify_presentation
 from .orchestration import required_tools_for_route
 from .web_react import LOCAL_READ_TOOLS, REVIEW_EVENTS, WEB_TOOL, review_observations
 
@@ -71,12 +74,16 @@ def validate_completion(
         for name in required
         if name not in completed and _group_for(name, specs) not in completed_groups
     )
+    if dependency_plan(plan):
+        # 同类工具成功一次不能替代另一条依赖边上的待执行步骤。
+        pending = (step.tool_name for step in plan.steps if step.status == 'pending')
+        missing = tuple(dict.fromkeys((*missing, *pending)))
     return CompletionValidation(complete=not missing, missing_tools=missing)
 
 
 def contract_criteria(
     route: TaskRoute, plan: AgentPlan | None, tool_specs: dict[str, ToolSpec], *,
-    request: str, offline: bool, draft: bool, presentation: bool, image: int = 0,
+    request: str, offline: bool, draft: bool, presentation: bool, image: int = 0, formats: tuple[str, ...] = (),
 ) -> tuple[CompletionCriterion, ...]:
     """冻结服务端能力义务及现有规划阶段提出的证据检查点。"""
     criteria = [CompletionCriterion(id=f"tool:{name}", kind="tool", requirement=name)
@@ -93,13 +100,8 @@ def contract_criteria(
     if image:
         # 用户要图片时，复述提示词的文字不能替代成品；只要提示词的任务不会走到这里。
         criteria.append(CompletionCriterion(id="image", kind="image", requirement="可访问的图片成品", quantity=image))
-    # 普通聊天没有通用文件发布工具。显式文件要求不能由正文替代。
-    if not presentation and any(
-        not re.search(r"如何|怎么|怎样|方法|步骤", clause)
-        and re.search(r"(?:生成|导出|交付|保存为|制作|提供|输出)[^。！？\n]{0,40}(?:docx|pdf|xlsx|pptx)(?![a-z0-9_])", clause, re.I)
-        for clause in re.split(r"[。！？\n，；]", request)
-    ):
-        criteria.append(CompletionCriterion(id="file", kind="file", requirement="用户明确要求的文件"))
+    criteria.extend(CompletionCriterion(id=f'file:{fmt}', kind='file', requirement=f'{fmt.upper()} 文件')
+                    for fmt in formats)
     return tuple(criteria)
 
 
@@ -167,10 +169,28 @@ def _reviewed_sources(
     )
 
 
+def verify_attachments(
+    contract: TaskContract, criterion: CompletionCriterion, messages: list[AgentMessage],
+) -> VerificationResult:
+    """按契约范围和数量核对已有附件摘录，供提交前预检和最终验收共用。"""
+    required = set(contract.attachment_scope or ())
+    covered = {card['citation_id']: (card.get('attachment_id'), card.get('source_revision'))
+               for message in messages if message.role == 'user' or (
+                   message.role == 'tool' and message.payload.get('status') == 'done')
+               for card in message.payload.get('evidence', ()) if isinstance(card, dict)
+               and (card.get('attachment_id'), card.get('source_revision')) in required
+               and card.get('citation_id') and card.get('excerpt')}
+    satisfied = len({key for key, _ in required}) >= criterion.quantity and required == set(covered.values())
+    return VerificationResult(
+        criterion_id=criterion.id, method='authorized_source', references=tuple(covered),
+        status='satisfied' if satisfied else 'unverifiable', reason='' if satisfied else criterion.requirement,
+    )
+
+
 def verify_contract(
     contract: TaskContract, events: list[ToolEvent], messages: list[AgentMessage],
     completed_tools: set[str], tool_specs: dict[str, ToolSpec], *, conversation_id: int | None = None,
-    plan: AgentPlan | None = None,
+    plan: AgentPlan | None = None, db_path: Path | None = None,
 ) -> tuple[VerificationResult, ...]:
     """逐项返回契约核验结果。带策略的复核任务由 plan 指定当前修订及必需步骤。"""
     results = []
@@ -181,13 +201,6 @@ def verify_contract(
     sources = (_reviewed_sources(contract, plan, messages, evidence, evidence_delivery)
                if plan and plan.strategy and (plan.review_task_evidence or plan.review_web_evidence) else None)
     draft = next((event for event in reversed(events) if event.tool_name == "delivery_validator"), None)
-    jobs = [message.payload["job"] for message in messages if message.role == "tool"
-            and message.payload.get("tool_name") in {"create_presentation", "get_presentation"}
-            and message.payload.get("status") == "done" and isinstance(message.payload.get("job"), dict)]
-    created = next((message.payload["job"] for message in messages if message.role == "tool"
-                    and message.payload.get("tool_name") == "create_presentation"
-                    and message.payload.get("status") == "done" and isinstance(message.payload.get("job"), dict)), {})
-    job = next((item for item in reversed(jobs) if created.get("id") and item.get("id") == created["id"]), {})
     for criterion in contract.criteria:
         method = "receipt"
         references: tuple[str, ...] = ()
@@ -205,16 +218,8 @@ def verify_contract(
                            and event.status in {"done", "failed"} for event in events)
             status = "unsatisfied" if searched or (not contract.offline_after_round and WEB_EVIDENCE_TOOLS & set(done)) else "satisfied"
         elif criterion.kind == "attachments":
-            method = "authorized_source"
-            required = set(contract.attachment_scope or ())
-            covered = {card['citation_id']: (card.get('attachment_id'), card.get('source_revision'))
-                       for message in messages if message.role == 'user' or (
-                           message.role == 'tool' and message.payload.get('status') == 'done')
-                       for card in message.payload.get('evidence', ()) if isinstance(card, dict)
-                       and (card.get('attachment_id'), card.get('source_revision')) in required
-                       and card.get('citation_id') and card.get('excerpt')}
-            references = tuple(covered)
-            status = 'satisfied' if required and required == set(covered.values()) else 'unverifiable'
+            results.append(verify_attachments(contract, criterion, messages))
+            continue
         elif criterion.kind == "evidence":
             method = "evidence_review"
             key = criterion.id.removeprefix("evidence:")
@@ -226,43 +231,16 @@ def verify_contract(
         elif criterion.kind == "draft":
             method = "delivery_review"
             status = "satisfied" if draft and draft.status == "done" else "unverifiable"
+            if criterion.id == 'ppt-summary' and not reviewed_summary(contract, messages):
+                status = 'unverifiable'
+            if status == 'satisfied':
+                references = (draft.tool_call_id,)
         elif criterion.kind == "presentation":
-            if job.get("status") == "succeeded":
-                from ..artifacts.service import ArtifactService
-                from ..extensions.contracts import ExtensionContext
-                from ..presentations.service import presentation_service
-
-                service = ArtifactService()
-                try:
-                    context = ExtensionContext.current().model_copy(update={"conversation_id": conversation_id})
-                    presentation_service.get(job["id"], context)
-                    for artifact in service.list_for_job(job["id"], context):
-                        if not artifact["filename"].lower().endswith(".pptx"):
-                            continue
-                        service.resolve(artifact["id"], artifact["version"], context)
-                        status, method = "satisfied", "artifact_digest"
-                        references = (f"{artifact['id']}:{artifact['version']}",)
-                        break
-                except (OSError, ValueError):
-                    reason = "已结束的任务没有可读取并通过完整性校验的 PPTX 文件"
-            elif job and job.get("status") not in {"failed", "cancelled", "succeeded"}:
-                status, reason = "pending", "演示文稿任务已提交，文件仍由后台任务处理"
-            if job and not references:
-                references = (job["id"],)
+            results.append(verify_presentation(criterion, messages, conversation_id))
+            continue
         elif criterion.kind == "image":
-            from .image_delivery import verify_image_delivery
-
-            method = "image_receipt"
-            asset_ids = tuple(dict.fromkeys(
-                asset_id for event in events if event.tool_name == "image_generation" and event.status == "done"
-                for asset_id in event.data.get("asset_ids", ())))
-            if conversation_id is None:
-                status, reason = "unverifiable", "没有可核对的对话"
-            elif not asset_ids and any(event.tool_name == "image_generation" and event.status == "running" for event in events):
-                status, reason = "pending", "图片任务已提交，成品仍在后台生成"
-            else:
-                checked, _ = verify_image_delivery(conversation_id, asset_ids, quantity=criterion.quantity, criterion_id=criterion.id)
-                status, reason, references = checked.status, checked.reason, checked.references
+            results.append(verify_image(criterion, events, conversation_id, db_path=db_path))
+            continue
         else:
             status, reason = "unverifiable", "本轮没有可核对的文件发布回执"
         results.append(VerificationResult(criterion_id=criterion.id, status=status, method=method,

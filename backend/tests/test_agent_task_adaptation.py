@@ -369,6 +369,17 @@ def test_automatic_search_permission_does_not_force_search_for_a_greeting():
     asyncio.run(scenario())
 
 
+def test_explicit_topic_change_discards_pending_search_but_query_edits_stay_on_card():
+    snapshot = AgentRunSnapshot(
+        route_kind="web_search", needs_plan=True, pending_search_queries=["旧任务"],
+        web_search_options=WebSearchOptions(enabled=True, strategy="required"),
+    )
+    assert should_abandon_snapshot("换个话题，帮我翻译这句话。", snapshot)
+    assert not should_abandon_snapshot("改为：换个话题", snapshot)
+    assert not should_abandon_snapshot("先别问", snapshot)
+    assert not should_abandon_snapshot("别换个话题", snapshot)
+
+
 def test_explicit_image_request_starts_fresh_from_clarification():
     snapshot = AgentRunSnapshot(
         route_kind="conversation", needs_plan=False,

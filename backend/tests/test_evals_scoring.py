@@ -67,6 +67,22 @@ def test_assertions_use_observed_values_and_final_route():
     assert trace == original
 
 
+def test_runtime_verifier_matches_latest_exact_criterion_in_selected_turn():
+    case = _case(
+        _check("verifier", "unverifiable", id="before", target="file:pdf", turn=0),
+        _check("verifier", "absent", id="after", target="file:pdf"), turns=2,
+    )
+    trace = {"turns": [_turn(verification=[
+        {"criterion_id": "file:pdf", "status": "pending"},
+        {"criterion_id": "file:pdf", "status": "unverifiable"},
+    ]), _turn(verification=[{"criterion_id": "file:docx", "status": "satisfied"}])]}
+    assert evaluate(case, trace)["status"] == "PASS"
+    trace["turns"][1]["verification"].append({"criterion_id": "file:pdf", "status": "pending"})
+    assert evaluate(case, trace)["checks"][1]["status"] == "FAIL"
+    del trace["turns"][1]["verification"]
+    assert evaluate(case, trace)["checks"][1]["status"] == "UNVERIFIABLE"
+
+
 def test_production_plan_validation_cannot_prove_a_tool_was_dispatched():
     assert "plan_valid" in ASSERTION_KINDS
     case = _case(_check("plan_valid", True), _check("plan_tools", ["read_fixture"]),

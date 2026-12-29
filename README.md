@@ -71,6 +71,8 @@
 
 ## 系统架构
 
+[智能体架构基线与演进计划](backend/AGENT_ARCHITECTURE.md)记录当前执行路径、模块职责、四项 P0 目标及验收依据。
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/project-architecture-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/project-architecture-light.svg">

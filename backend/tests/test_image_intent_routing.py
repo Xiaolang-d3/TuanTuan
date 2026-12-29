@@ -343,6 +343,17 @@ def test_unreadable_asset_file_is_not_a_delivery(assets, monkeypatch):
     monkeypatch.setattr(image_assets, "asset_file", missing)
     result, code = verify_image_delivery(conversation, ["a"])
     assert code == "image_file_unavailable" and result.status == "unsatisfied"
+    assert not result.references
+
+
+@pytest.mark.parametrize("invalid,code", [
+    ("c", "image_asset_foreign"), ("missing", "image_asset_missing"), ("b", "image_unbound"),
+])
+def test_invalid_image_references_are_not_exposed(assets, invalid, code):
+    conversation, _, message = assets
+    result, failure = verify_image_delivery(conversation, [invalid, "a"], message_id=message)
+    assert failure == code and result.status == "unsatisfied"
+    assert result.references == ("a",)
 
 
 # ---------- 任务契约：图片是必需交付物 ----------
@@ -378,6 +389,33 @@ def test_contract_distinguishes_pending_delivered_and_short_images(assets):
     [done] = verify_contract(contract, delivered, [], set(), {}, conversation_id=conversation)
     [short] = verify_contract(_contract(2), delivered, [], set(), {}, conversation_id=conversation)
     assert (pending.status, done.status, short.status) == ("pending", "satisfied", "unsatisfied")
+    assert "已提交" not in pending.reason
+    assert short.references == ("a",) and "1 张" in short.reason and "2 张" in short.reason
+
+
+@pytest.mark.parametrize("status,detail", [
+    ("failed", "失败"), ("cancelled", "取消"), ("waiting_approval", "授权"), ("blocked", "阻止"),
+])
+def test_terminal_image_event_supersedes_progress(assets, status, detail):
+    conversation, _, _ = assets
+    events = [ToolEvent(round=1, tool_call_id="img", tool_name="image_generation", status=stage, message="")
+              for stage in ("running", status)]
+    [result] = verify_contract(_contract(1), events, [], set(), {}, conversation_id=conversation)
+    assert result.status == "unsatisfied" and not result.references
+    assert detail in result.reason and "已提交" not in result.reason
+
+
+def test_image_receipts_count_distinct_assets_and_preserve_independent_progress(assets):
+    conversation, _, _ = assets
+    first = ToolEvent(round=1, tool_call_id="first", tool_name="image_generation", status="done",
+                      message="", data={"asset_ids": ["a", "a"]})
+    second = ToolEvent(round=1, tool_call_id="second", tool_name="image_generation", status="running", message="")
+    events = [first, second]
+    [pending] = verify_contract(_contract(2), events, [], set(), {}, conversation_id=conversation)
+    assert pending.status == "pending" and pending.references == ("a",)
+    events.append(second.model_copy(update={"status": "failed"}))
+    [short] = verify_contract(_contract(2), events, [], set(), {}, conversation_id=conversation)
+    assert short.status == "unsatisfied" and short.references == ("a",) and "缺 1 张" in short.reason
 
 
 # ---------- 异步交付与失败补救（只依据回执，不重复提交） ----------
@@ -495,6 +533,20 @@ def test_semantic_image_request_without_authorization_keeps_the_contract_unsatis
     [check] = [event for event in result.events if event.tool_name == "completion_validator"]
     assert check.data["verification"][0]["criterion_id"] == "image" and check.data["verification"][0]["status"] == "unsatisfied"
     assert len(model.requests) == 1  # 没有让文字模型编造“无法生图”，也没有额外的付费调用
+
+
+def test_semantic_images_keep_independent_draft_without_paid_submission(service, monkeypatch):
+    submit = AsyncMock()
+    monkeypatch.setattr(image_skill, 'submit', submit)
+    model = ScriptedModel([
+        _classifier(image_request='generate', image_count=2, expects_draft=True),
+        ModelResponse(content='展览介绍：奇幻道具背后的故事。'),
+        ModelResponse(content='{"complete":true}'),
+    ])
+    result = asyncio.run(runtime_for(model).run('给这件展品一段介绍和两幅插画。'))
+    submit.assert_not_awaited()
+    assert result.stop_reason == 'partial_result' and not result.assets
+    assert '奇幻道具背后的故事' in result.content and '2 张' in result.content and '生图与改图' in result.content
 
 
 def test_context_only_description_after_image_talk_is_understood_with_history(service):
