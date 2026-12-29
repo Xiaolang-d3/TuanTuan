@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Overview, request } from "./api";
 import { Banner, LoadingBlock, MetricCard, StatusBadge } from "./ui";
 
-const PURPOSE_LABELS: Record<string, string> = { chat: "对话", image: "生图", vision: "图像理解" };
+const PURPOSE_LABELS: Record<string, string> = { chat: "对话", image: "生图", vision: "图像理解", video: "视频生成" };
 
 export function OverviewPage({ onNavigate }: { onNavigate: (page: "models" | "users" | "usage" | "system") => void }) {
   const [data, setData] = useState<Overview>();

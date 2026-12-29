@@ -119,11 +119,12 @@ export function App() {
             <span className="muted">平台管理端</span>
           </div>
         </div>
-        <nav className="nav-list">
+        <nav className="nav-list" aria-label="页面">
           {NAV_ITEMS.map((item) => (
             <button
               key={item.key}
               type="button"
+              aria-current={item.key === page ? "page" : undefined}
               className={`nav-item ${item.key === page ? "active" : ""}`}
               onClick={() => navigate(item.key)}
             >
@@ -142,7 +143,7 @@ export function App() {
           </div>
           <span className="spacer" />
           <div className="row">
-            {admin?.email && <span className="muted">{admin.email}</span>}
+            {admin?.email && <span className="muted topbar-email">{admin.email}</span>}
             <StatusBadge tone="info">管理员</StatusBadge>
             <button
               type="button"

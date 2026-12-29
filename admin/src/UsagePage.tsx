@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { UsageReport, downloadFile, request } from "./api";
-import { Banner, EmptyState, Icon, LoadingBlock, MetricCard, Toast, UsageTrendChart } from "./ui";
+import { EmptyState, Icon, LoadingBlock, MetricCard, Toast, UsageTrendChart } from "./ui";
 
 type SortKey = "calls" | "errors" | "input_tokens" | "output_tokens" | "cost_usd";
 
@@ -136,12 +136,12 @@ export function UsagePage() {
             <option value={0}>自定义区间</option>
           </select>
           {days === 0 && (
-            <>
+            <span className="date-range">
               <input type="date" aria-label="开始日期" value={startDate} onChange={(event) => setStartDate(event.target.value)} />
               <span>至</span>
               <input type="date" aria-label="结束日期" value={endDate} onChange={(event) => setEndDate(event.target.value)} />
               <button type="button" onClick={load} disabled={!startDate && !endDate}>查询</button>
-            </>
+            </span>
           )}
           <span className="search-box">
             <Icon name="search" />
@@ -153,8 +153,6 @@ export function UsagePage() {
             <Icon name="download" /> {exporting ? "导出中…" : "导出 CSV"}
           </button>
         </div>
-
-        <Banner tone="error" message={error} onClose={() => setError("")} />
 
         {loading && !report ? <LoadingBlock /> : !filtered.length ? (
           <EmptyState title="暂无平台模型用量数据" description="当前统计窗口内没有匹配的平台模型调用记录。" />
