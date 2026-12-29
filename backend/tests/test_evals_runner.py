@@ -19,7 +19,7 @@ from evals.worker import execute_case, redact, restricted_network
 def test_versioned_dataset_has_unique_cases_and_all_expected_assertions():
     dataset = load_dataset(DATASETS)
     cases = dataset.cases
-    assert dataset.version == "1.0.0"
+    assert dataset.version == "1.1.0"
     assert len(cases) >= 30
     assert len({case.case_id for case in cases}) == len(cases)
     assert all(case.provenance and case.assertions for case in cases)

@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-from evals.report import compare, gate, markdown, metrics
+from evals.report import compare, gate, markdown, metrics, summary_metrics
 
 
 def _result(case_id, status="PASS", *, sample=1, category="routing", checks=(), **values):
@@ -180,3 +180,16 @@ def test_markdown_renders_chinese_status_tables_missing_observations_and_gate():
     assert "已观测金额 未观测" in rendered
     assert "**阻断**" in rendered
     assert "关键样本 sample/1 状态为 FAIL" in rendered
+
+
+def test_classifier_fallback_rate_counts_only_samples_that_called_the_classifier():
+    classify = {"models": [{"stage": "classify"}, {"stage": "execute"}]}
+    summary = summary_metrics([
+        _result("fallback", trace={**classify, "turns": [{"events": [{"classifier_fallback": "invalid_output"}]}]}),
+        _result("classified", trace={**classify, "turns": [{"events": [{"route": "conversation"}]}]}),
+        _result("rule-only", trace={"models": [{"stage": "execute"}], "turns": []}),
+        _result("skipped", "SKIP", trace=classify),
+    ])
+    assert summary["classifier_fallback_rate"] == 0.5
+    assert summary_metrics([_result("none")])["classifier_fallback_rate"] is None
+    assert "分类回退率" in markdown(_report([_result("none")]))

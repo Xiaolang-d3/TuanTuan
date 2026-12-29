@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "cases": [
     {
       "case_id": "chat_hello", "name": "普通寒暄直接作答", "category": "conversation", "tags": ["smoke", "historical"],

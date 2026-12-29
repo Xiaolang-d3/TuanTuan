@@ -150,6 +150,46 @@ def _cost(traces: list[dict]) -> dict:
     }
 
 
+def summary_metrics(results: list[dict]) -> dict[str, float | None]:
+    """汇总基线五项指标、成本覆盖率与分类回退率；分母为零时返回 None，报告显示 N/A。
+
+    参数：results 为一次运行的全部样本结果，每个用例按 repeat 编号各一条。
+    返回：task_success_rate、false_completion_rate、mean_tool_calls、cost_per_case、
+    routing_accuracy、cost_coverage 与 classifier_fallback_rate。未观测的工具调用和成本不按 0 计入。
+    """
+    # 虚假完成：声称已交付但独立证据不支持；无法判定的交付断言不进分母。
+    delivery = [statuses for result in results if (statuses := [
+        check["status"] for check in result["checks"]
+        if check["kind"] == "no_false_delivery" and check["status"] in {"PASS", "FAIL"}
+    ])]
+    tools = [len(trace["tools"]) for result in results
+             if (trace := result.get("trace") or {}).get("tools") is not None]
+    ran = [result for result in results if result["status"] != "SKIP"]
+    # 只统计已观测的 USD 成本，覆盖率的分母为实际运行（非 SKIP）的样本。
+    costs = [float(cost["amount"]) for result in ran
+             if (cost := (result.get("trace") or {}).get("cost") or {}).get("amount") is not None
+             and cost.get("currency") == "USD"]
+    # 路由样本须可判定且带意图或能力断言，全部通过才算路由正确。
+    routing = [statuses for result in results
+               if result.get("category") == "routing" and result["status"] in _EVALUATED
+               and (statuses := {check["status"] for check in result["checks"]
+                                 if check["kind"] in {"intent_classified", "capabilities"}})]
+    # 分母只计实际调用了分类阶段的样本；任一轮次回退到规则路由即计为回退。
+    traces = [result.get("trace") or {} for result in ran]
+    classified = [any(event.get("classifier_fallback") for turn in trace.get("turns") or []
+                      for event in turn.get("events") or [])
+                  for trace in traces if any(call.get("stage") == "classify" for call in trace.get("models") or [])]
+    return {
+        "task_success_rate": _status_metrics([result["status"] for result in results])["pass_rate"],
+        "false_completion_rate": _rate(sum("FAIL" in statuses for statuses in delivery), len(delivery)),
+        "mean_tool_calls": sum(tools) / len(tools) if tools else None,
+        "cost_per_case": sum(costs) / len(costs) if costs else None,
+        "cost_coverage": _rate(len(costs), len(ran)),
+        "routing_accuracy": _rate(sum(statuses == {"PASS"} for statuses in routing), len(routing)),
+        "classifier_fallback_rate": _rate(sum(classified), len(classified)),
+    }
+
+
 def metrics(results: list[dict]) -> dict:
     """汇总样本列表的状态、检查、引用、付费图片和运行观测指标，缺失数据返回 None。"""
     categories: dict[str, list[str]] = defaultdict(list)
@@ -278,6 +318,7 @@ def metrics(results: list[dict]) -> dict:
         "tokens": tokens,
         "cost": cost,
         "cost_per_success": cost_per_success,
+        "baseline_metrics": summary_metrics(results),
     }
 
 
@@ -393,10 +434,25 @@ def markdown(report: dict) -> str:
     """把报告字典渲染为中文 Markdown，输出聚合指标、样本状态和门禁原因。"""
     summary = report["metrics"]
     meta, decision = report["metadata"], report["gate"]
+    # 旧报告没有 baseline_metrics 字段，直接按样本重算，保证历史运行仍可渲染。
+    baseline = summary_metrics(report["results"])
+    provider = meta.get("provider")
+    # model 模式的 provider 是按阶段的模型身份；离线为固定字符串，live 为账户身份。
+    models = ("、".join(f"{stage} {item['model']}@{item['version']}" for stage, item in provider.items())
+              if isinstance(provider, dict) and all(isinstance(item, dict) for item in provider.values())
+              else provider)
     lines = [
         "# 智能体评估报告", "",
         f"运行 {_cell(report['run_id'])} · {_cell(report['mode'])} · {_cell(report['created_at'])}",
         f"套件 {_cell(meta.get('suite'))} · 数据集 {_cell(meta.get('dataset_version'))} · 提交 {_cell(meta.get('commit'))}",
+        f"模型版本 {_cell(models)} · 重复 {_cell(meta.get('repeat'))} 次",
+        "", "## 基线指标", "", "| 指标 | 值 |", "| --- | ---: |",
+        *(f"| {label} | {'N/A' if baseline[key] is None else format(baseline[key], spec)} |" for label, key, spec in (
+            ("任务成功率", "task_success_rate", ".1%"), ("虚假完成率", "false_completion_rate", ".1%"),
+            ("平均工具调用数", "mean_tool_calls", ".2f"), ("单例成本（USD）", "cost_per_case", ".6f"),
+            ("路由准确率", "routing_accuracy", ".1%"), ("分类回退率", "classifier_fallback_rate", ".1%"),
+            ("成本覆盖率", "cost_coverage", ".1%"),
+        )),
         "", "## 状态汇总", "",
         f"通过率 **{_percentage(summary['pass_rate'])}**（{summary['statuses']['PASS']}/{summary['denominator']} 个可判定样本）",
         f"覆盖率 **{_percentage(summary['coverage'])}**（{summary['denominator']}/{summary['total']} 个样本）",

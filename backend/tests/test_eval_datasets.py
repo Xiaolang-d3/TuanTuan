@@ -13,9 +13,9 @@ def test_current_product_evaluation(case):
 def test_adaptive_evals_are_independent_and_gate_critical_outcomes():
     default = load_dataset(DATASETS)
     adaptive = load_dataset(DATASETS / "p0" / "p0.json")
-    assert default.version == "1.0.0" and len(default.cases) == 50
+    assert default.version == "1.1.0" and len(default.cases) == 110
     assert adaptive.version == "1.1.0" and len(adaptive.cases) == 12
-    assert len({case.case_id for case in default.cases + adaptive.cases}) == 62
+    assert len({case.case_id for case in default.cases + adaptive.cases}) == 122
     critical = {
         case.case_id: {(item.kind, item.target): item.expected for item in case.assertions if item.critical}
         for case in adaptive.cases
