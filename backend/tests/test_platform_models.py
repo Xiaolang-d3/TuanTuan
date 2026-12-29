@@ -492,6 +492,62 @@ def test_admin_user_management_disable_revoke_unlock_and_last_admin(clients):
     assert anon.get("/auth/me", headers={"Authorization": f"Bearer {fresh_token}"}).status_code == 401
 
 
+def test_admin_user_detail_sessions_usage_and_sorting(clients):
+    from app import platform_ops
+    from app.db import connect
+    from app.workspace import auth_db_path
+
+    admin = clients["admin"]
+    assert clients["user"].get("/admin/users/2").status_code == 403
+    assert admin.get("/admin/users/999").status_code == 404
+
+    platform_ops.record_platform_usage_event(
+        user_id=2, profile_id="platform:p1", model_name="gpt-4.1",
+        status="success", latency_ms=100, input_tokens=30, output_tokens=12, cost_usd=0.01,
+    )
+    admin.put("/admin/policy", json={"user_daily_call_limit": 50})
+    detail = admin.get("/admin/users/2").json()
+    assert detail["email"] == "user@example.com"
+    assert "password_hash" not in detail
+    assert detail["usage"]["today"] == {"calls": 1, "tokens": 42, "call_limit": 50, "token_limit": None}
+    assert detail["usage"]["rows"][0]["model_name"] == "gpt-4.1"
+    assert detail["last_active_at"] is not None
+    assert all(not item["current"] for item in detail["sessions"])
+
+    # 单独下线一个会话：其余会话保留，并写入审计。
+    before = len(detail["sessions"])
+    target = detail["sessions"][0]["id"]
+    assert admin.delete(f"/admin/users/2/sessions/{target}").json() == {"ok": True}
+    assert len(admin.get("/admin/users/2").json()["sessions"]) == before - 1
+    assert admin.delete(f"/admin/users/2/sessions/{target}").status_code == 404
+    assert admin.get("/admin/audit-logs", params={"action": "user.revoke_session"}).json()["total"] == 1
+
+    # 管理员不能在后台下线自己当前正在使用的会话。
+    own = next(item for item in admin.get("/auth/me/sessions").json()["items"] if item["current"])
+    assert admin.delete(f"/admin/users/1/sessions/{own['id']}").status_code == 400
+
+    # 按最近活跃排序：把普通用户的会话时间调到更晚。
+    with connect(auth_db_path()) as conn:
+        conn.execute("UPDATE auth_sessions SET last_used_at = last_used_at + 3600 WHERE user_id = 2")
+    by_active = admin.get("/admin/users", params={"sort": "last_active"}).json()["items"]
+    assert [item["id"] for item in by_active] == [2, 1]
+    assert [item["id"] for item in admin.get("/admin/users").json()["items"]] == [2, 1]
+    assert admin.get("/admin/users", params={"sort": "bad"}).status_code == 422
+
+
+def test_admin_user_list_filters_locked_accounts(clients):
+    from app.config import get_settings
+
+    admin = clients["admin"]
+    assert admin.get("/admin/users", params={"locked": True}).json()["total"] == 0
+    anon = TestClient(app)
+    for _ in range(get_settings().login_max_attempts):
+        anon.post("/auth/login", json={"email": "user@example.com", "password": "wrong-password"})
+    page = admin.get("/admin/users", params={"locked": True}).json()
+    assert page["total"] == 1
+    assert page["items"][0]["email"] == "user@example.com"
+
+
 def test_admin_audit_logs_and_system_rebuild_guard(clients):
     publish(clients["admin"])
     logs = clients["admin"].get("/admin/audit-logs", params={"action": "connection.create"})

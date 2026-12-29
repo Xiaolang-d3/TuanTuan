@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Catalog, Connection, ModelHealthMap, ModelTestResult, Profile, request } from "./api";
-import { Banner, ConfirmDialog, EmptyState, Icon, LoadingBlock, StatusBadge, Toast, formatTime } from "./ui";
+import { ConfirmDialog, EmptyState, Icon, LoadingBlock, Modal, StatusBadge, Toast, formatTime } from "./ui";
 
 /** 供应商预设：选择后自动填入名称、地址与协议，只需再填密钥。 */
 const PRESETS = [
@@ -21,7 +21,7 @@ const CAPABILITIES = [["vision", "视觉"], ["tools", "工具调用"], ["streami
 const TYPE_LABELS: Record<string, string> = { chat: "对话", image: "生图", video: "视频" };
 const typeText = (types?: string[]) => types?.length ? types.map((type) => TYPE_LABELS[type] ?? type).join(" / ") : "未识别";
 const LEVELS = [["unknown", "未知"], ["supported", "支持"], ["unsupported", "不支持"]] as const;
-const PURPOSE_LABELS = { chat: "对话", image: "生图", vision: "图像理解" };
+const PURPOSE_LABELS = { chat: "对话", image: "生图", vision: "图像理解", video: "视频生成" };
 const emptyDraft = { name: "", model_base_url: "", model_protocol: "auto", api_key: "" };
 
 type Entry = { id: string; output_types: string[]; output_types_source: string };
@@ -47,6 +47,140 @@ function priceSummary(profile: Profile) {
 
 const json = (method: string, body: unknown) => ({ method, body: JSON.stringify(body) });
 
+type AllModelsProps = {
+  catalog: Catalog;
+  health: ModelHealthMap;
+  testResults: Record<string, ModelTestResult>;
+  busy: string;
+  picked: Set<string>;
+  onPick: (next: Set<string>) => void;
+  onToggle: (profile: Profile, enabled: boolean) => void;
+  onTest: (profiles: Profile[]) => void;
+  onEdit: (profile: Profile) => void;
+  onBatchPublish: (profiles: Profile[], enabled: boolean) => void;
+};
+
+/** 跨供应商的全部模型视图：按名称、类型、发布状态与供应商筛选，批量操作只作用于当前筛选结果中的选中项。 */
+function AllModelsTable({ catalog, health, testResults, busy, picked, onPick, onToggle, onTest, onEdit, onBatchPublish }: AllModelsProps) {
+  const [query, setQuery] = useState("");
+  const [kind, setKind] = useState("");
+  const [status, setStatus] = useState<"" | "published" | "draft">("");
+  const [connectionId, setConnectionId] = useState("");
+  const connections = new Map(catalog.connections.map((item) => [item.id, item]));
+  const keyword = query.trim().toLowerCase();
+  const rows = catalog.profiles.filter((profile) =>
+    profile.model_name.toLowerCase().includes(keyword)
+    && (!kind || (kind === "unknown" ? !profile.output_types?.length : profile.output_types?.includes(kind)))
+    && (!status || profile.enabled === (status === "published"))
+    && (!connectionId || profile.connection_id === connectionId));
+  const pickedRows = rows.filter((profile) => picked.has(profile.id));
+
+  return (
+    <section className="panel">
+      <div className="panel-header">
+        <h3>全部模型 <small className="muted">{rows.length} / {catalog.profiles.length} 个</small></h3>
+      </div>
+      <div className="row">
+        <span className="search-box">
+          <Icon name="search" />
+          <input aria-label="搜索模型" placeholder="搜索模型 ID" value={query} onChange={(event) => setQuery(event.target.value)} />
+        </span>
+        <select aria-label="筛选类型" value={kind} onChange={(event) => setKind(event.target.value)}>
+          <option value="">全部类型</option>
+          {Object.entries(TYPE_LABELS).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+          <option value="unknown">未识别</option>
+        </select>
+        <select aria-label="筛选发布状态" value={status} onChange={(event) => setStatus(event.target.value as "" | "published" | "draft")}>
+          <option value="">全部状态</option>
+          <option value="published">已发布</option>
+          <option value="draft">未发布</option>
+        </select>
+        <select aria-label="筛选供应商" value={connectionId} onChange={(event) => setConnectionId(event.target.value)}>
+          <option value="">全部供应商</option>
+          {catalog.connections.map((item) => <option key={item.id} value={item.id}>{item.name || item.model_base_url}</option>)}
+        </select>
+      </div>
+      {pickedRows.length > 0 && (
+        <div className="row inline-add-bar">
+          <span>已选中 {pickedRows.length} 个模型</span>
+          <button type="button" className="small" disabled={Boolean(busy)} onClick={() => onBatchPublish(pickedRows, true)}>批量发布</button>
+          <button type="button" className="small" disabled={Boolean(busy)} onClick={() => onBatchPublish(pickedRows, false)}>批量停用</button>
+          <button type="button" className="small" disabled={Boolean(busy)} onClick={() => onTest(pickedRows)}>{busy === "test-all" ? "测试中…" : "测试所选"}</button>
+          <button type="button" className="small ghost" onClick={() => onPick(new Set())}>取消选择</button>
+        </div>
+      )}
+      {!rows.length ? <EmptyState title="没有匹配的模型" description="可调整搜索或筛选条件。" /> : (
+        <div className="table-wrap">
+          <table className="card-table">
+            <thead>
+              <tr>
+                <th className="cell-select">
+                  <input
+                    type="checkbox"
+                    aria-label="全选当前结果"
+                    checked={rows.every((profile) => picked.has(profile.id))}
+                    onChange={(event) => onPick(event.target.checked ? new Set(rows.map((profile) => profile.id)) : new Set())}
+                  />
+                </th>
+                <th>模型</th><th>供应商</th><th>发布状态</th><th>近 24h 健康</th><th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((profile) => {
+                const connection = connections.get(profile.connection_id);
+                const stat = health[profile.id];
+                const result = testResults[profile.id];
+                return (
+                  <tr key={profile.id}>
+                    <td className="cell-select">
+                      <input
+                        type="checkbox"
+                        aria-label={`选择 ${profile.model_name}`}
+                        checked={picked.has(profile.id)}
+                        onChange={(event) => {
+                          const next = new Set(picked);
+                          if (event.target.checked) next.add(profile.id); else next.delete(profile.id);
+                          onPick(next);
+                        }}
+                      />
+                    </td>
+                    <td className="cell-main">
+                      <div className="row">
+                        <strong>{profile.model_name}</strong>
+                        <StatusBadge>{typeText(profile.output_types)}</StatusBadge>
+                        {result && <StatusBadge tone={result.ok ? "success" : "danger"}>{result.ok ? `测试通过 ${result.latency_ms}ms` : `测试失败：${result.message}`}</StatusBadge>}
+                      </div>
+                      <div className="muted">{priceSummary(profile)}</div>
+                    </td>
+                    <td data-label="供应商">
+                      <div>
+                        {connection?.name || connection?.model_base_url}
+                        {connection && !connection.enabled && <div className="muted">供应商已停用</div>}
+                      </div>
+                    </td>
+                    <td data-label="发布状态">
+                      <label className="inline">
+                        <input type="checkbox" checked={profile.enabled} disabled={Boolean(busy)} onChange={(event) => onToggle(profile, event.target.checked)} /> 发布给用户
+                      </label>
+                    </td>
+                    <td className="muted" data-label="近 24h">{stat && stat.calls > 0 ? `${stat.calls} 次 · 成功率 ${stat.success_rate ?? "-"}% · ${stat.avg_latency_ms ?? "-"} ms` : "暂无调用"}</td>
+                    <td data-label="操作" className="cell-actions">
+                      <div className="row">
+                        <button type="button" className="small" disabled={Boolean(busy)} onClick={() => onTest([profile])}>测试</button>
+                        <button type="button" className="small" onClick={() => onEdit(profile)}>编辑</button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function ModelsPage() {
   const [catalog, setCatalog] = useState<Catalog>();
   const [health, setHealth] = useState<ModelHealthMap>({});
@@ -64,6 +198,7 @@ export function ModelsPage() {
   const [found, setFound] = useState<Found>();
   const [busy, setBusy] = useState("");
   const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget>();
+  const [view, setView] = useState<"provider" | "all">("provider");
 
   const loadHealth = () => {
     void request<ModelHealthMap>("/admin/model/health?hours=24").then(setHealth, () => undefined);
@@ -175,8 +310,8 @@ export function ModelsPage() {
     }
   };
 
-  const batchTogglePublish = async (enabled: boolean) => {
-    const targets = profiles.filter((item) => pickedProfiles.has(item.id) && item.enabled !== enabled);
+  const batchTogglePublish = async (picked: Profile[], enabled: boolean) => {
+    const targets = picked.filter((item) => item.enabled !== enabled);
     if (!targets.length) {
       setPickedProfiles(new Set());
       return;
@@ -201,6 +336,20 @@ export function ModelsPage() {
       setTestResults((prev) => ({ ...prev, [profile.id]: result }));
       loadHealth();
     }
+  };
+
+  // 测试接口会真实请求上游，逐个串行执行以免短时间打满供应商限流。
+  const testAll = async (targets: Profile[]) => {
+    const results = await run("test-all", async () => {
+      const next: Record<string, ModelTestResult> = {};
+      for (const item of targets) next[item.id] = await request<ModelTestResult>(`/admin/model/profiles/${item.id}/test`, { method: "POST" });
+      return next;
+    });
+    if (!results) return;
+    setTestResults((prev) => ({ ...prev, ...results }));
+    const passed = Object.values(results).filter((item) => item.ok).length;
+    setNotice(`已测试 ${targets.length} 个模型：${passed} 个通过，${targets.length - passed} 个失败`);
+    loadHealth();
   };
 
   const confirmDelete = async () => {
@@ -354,6 +503,9 @@ export function ModelsPage() {
           <h3>模型 <small className="muted">{profiles.length} 个</small></h3>
           <span className="spacer" />
           <button type="button" className="small" onClick={() => setManualOpen(!manualOpen)}><Icon name="plus" /> 手动添加模型</button>
+          {profiles.length > 0 && (
+            <button type="button" className="small" disabled={Boolean(busy)} onClick={() => void testAll(profiles)}>{busy === "test-all" ? "测试中…" : "测试全部"}</button>
+          )}
           <button type="button" className="small" onClick={loadHealth}><Icon name="refresh" /> 刷新健康统计</button>
           {!found && <button type="button" className="small" onClick={() => void discover(selected)}>获取模型列表</button>}
         </div>
@@ -380,8 +532,8 @@ export function ModelsPage() {
         {pickedProfiles.size > 0 && (
           <div className="row inline-add-bar">
             <span>已选中 {pickedProfiles.size} 个模型</span>
-            <button type="button" className="small" disabled={Boolean(busy)} onClick={() => void batchTogglePublish(true)}>批量发布</button>
-            <button type="button" className="small" disabled={Boolean(busy)} onClick={() => void batchTogglePublish(false)}>批量停用</button>
+            <button type="button" className="small" disabled={Boolean(busy)} onClick={() => void batchTogglePublish(profiles.filter((item) => pickedProfiles.has(item.id)), true)}>批量发布</button>
+            <button type="button" className="small" disabled={Boolean(busy)} onClick={() => void batchTogglePublish(profiles.filter((item) => pickedProfiles.has(item.id)), false)}>批量停用</button>
             <button type="button" className="small ghost" onClick={() => setPickedProfiles(new Set())}>取消选择</button>
           </div>
         )}
@@ -392,10 +544,10 @@ export function ModelsPage() {
         )}
         {profiles.length > 0 && (
           <div className="table-wrap">
-            <table>
+            <table className="card-table">
               <thead>
                 <tr>
-                  <th>
+                  <th className="cell-select">
                     <input
                       type="checkbox"
                       aria-label="全选模型"
@@ -415,7 +567,7 @@ export function ModelsPage() {
                   const testResult = testResults[profile.id];
                   return (
                     <tr key={profile.id}>
-                      <td>
+                      <td className="cell-select">
                         <input
                           type="checkbox"
                           aria-label={`选择 ${profile.model_name}`}
@@ -427,7 +579,7 @@ export function ModelsPage() {
                           }}
                         />
                       </td>
-                      <td>
+                      <td className="cell-main">
                         <div className="row">
                           <strong>{profile.model_name}</strong>
                           <StatusBadge>{typeText(profile.output_types)}</StatusBadge>
@@ -449,7 +601,7 @@ export function ModelsPage() {
                           </div>
                         )}
                       </td>
-                      <td>
+                      <td data-label="发布状态">
                         <label className="inline">
                           <input
                             type="checkbox"
@@ -458,14 +610,14 @@ export function ModelsPage() {
                           /> 发布给用户
                         </label>
                       </td>
-                      <td>
+                      <td data-label="默认用途">
                         <div className="row">
                           {(Object.keys(PURPOSE_LABELS) as (keyof typeof PURPOSE_LABELS)[]).filter((purpose) => catalog?.purpose_defaults[purpose] === profile.id).map((purpose) => (
                             <StatusBadge key={purpose} tone="success">{PURPOSE_LABELS[purpose]}默认</StatusBadge>
                           ))}
                         </div>
                       </td>
-                      <td>
+                      <td data-label="操作" className="cell-actions">
                         <div className="row">
                           <button type="button" className="small" disabled={busy === `test:${profile.id}`} onClick={() => void testProfile(profile)}>
                             {busy === `test:${profile.id}` ? "测试中…" : "测试"}
@@ -490,10 +642,39 @@ export function ModelsPage() {
 
   return (
     <div className="stack-column">
-      <Banner tone="error" message={error} onClose={() => setError("")} />
-      <Banner tone="success" message={notice} onClose={() => setNotice("")} />
       <Toast tone={error ? "error" : "success"} message={error || notice} onClose={() => { setError(""); setNotice(""); }} />
 
+      <div className="row">
+        <div className="tabs" role="tablist" aria-label="模型视图">
+          {([["provider", "按供应商"], ["all", "全部模型"]] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={view === key}
+              className={`tab-btn ${view === key ? "active" : ""}`}
+              onClick={() => { setView(key); setPickedProfiles(new Set()); }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {view === "all" && catalog ? (
+        <AllModelsTable
+          catalog={catalog}
+          health={health}
+          testResults={testResults}
+          busy={busy}
+          picked={pickedProfiles}
+          onPick={setPickedProfiles}
+          onToggle={(profile, enabled) => void mutate(`/admin/model/profiles/${profile.id}`, json("PATCH", { expected_revision: profile.revision, enabled }))}
+          onTest={(targets) => void testAll(targets)}
+          onEdit={setEditingProfile}
+          onBatchPublish={(targets, enabled) => void batchTogglePublish(targets, enabled)}
+        />
+      ) : (
       <div className="split">
         <aside className="provider-sidebar">
           <button type="button" className="primary" onClick={() => select("new")}><Icon name="plus" /> 添加供应商</button>
@@ -511,7 +692,7 @@ export function ModelsPage() {
         </aside>
         <div className="stack-column">
           {catalog && (
-            <section className="panel">
+            <section className="panel purpose-defaults">
               <div className="panel-header">
                 <h3>平台默认模型 <small className="muted">用户没有自己设置时使用；只列出已发布且支持该用途的模型</small></h3>
               </div>
@@ -536,11 +717,10 @@ export function ModelsPage() {
           {!selectedId && <EmptyState title="未选择供应商" description="选择左侧供应商查看和管理模型，或添加新的供应商。" />}
         </div>
       </div>
+      )}
 
-      {editingProfile && (
-        <div className="modal-backdrop" role="presentation" onClick={() => setEditingProfile(undefined)}>
-          <div className="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="edit-profile-title" onClick={(event) => event.stopPropagation()}>
-            <h3 id="edit-profile-title">编辑模型 · {editingProfile.model_name}</h3>
+      <Modal open={Boolean(editingProfile)} title={`编辑模型 · ${editingProfile?.model_name ?? ""}`} wide onClose={() => setEditingProfile(undefined)}>
+        {editingProfile && (
             <form
               className="stack"
               onSubmit={(event) => {
@@ -550,6 +730,8 @@ export function ModelsPage() {
                 const effort = String(data.get("reasoning_effort") ?? "");
                 const priceIn = String(data.get("price_per_million_input") ?? "").trim();
                 const priceOut = String(data.get("price_per_million_output") ?? "").trim();
+                const temperature = String(data.get("temperature") ?? "").trim();
+                const maxOutput = String(data.get("max_output_tokens") ?? "").trim();
                 const capabilities = Object.fromEntries(CAPABILITIES.map(([key]) => [key, data.get(key)]));
                 void mutate(`/admin/model/profiles/${editingProfile.id}`, json("PATCH", {
                   expected_revision: editingProfile.revision,
@@ -557,6 +739,12 @@ export function ModelsPage() {
                   reasoning_effort: effort || null,
                   price_per_million_input: priceIn ? Number(priceIn) : null,
                   price_per_million_output: priceOut ? Number(priceOut) : null,
+                  // parameters 会整体替换：保留视频参数，留空的采样参数不传以恢复上游默认值。
+                  parameters: {
+                    ...Object.fromEntries(Object.entries(editingProfile.parameters ?? {}).filter(([key]) => key === "video")),
+                    ...(temperature ? { temperature: Number(temperature) } : {}),
+                    ...(maxOutput ? { max_output_tokens: Number(maxOutput) } : {}),
+                  },
                   capabilities,
                 })).then((next) => {
                   if (next) {
@@ -576,6 +764,12 @@ export function ModelsPage() {
                 </label>
                 <label>输入单价 ($/1M tokens)<input name="price_per_million_input" type="number" min={0} step="any" placeholder="如 2.5" defaultValue={editingProfile.price_per_million_input ?? ""} /></label>
                 <label>输出单价 ($/1M tokens)<input name="price_per_million_output" type="number" min={0} step="any" placeholder="如 10" defaultValue={editingProfile.price_per_million_output ?? ""} /></label>
+                {(editingProfile.output_types ?? ["chat"]).includes("chat") && (
+                  <>
+                    <label>温度 (temperature)<input name="temperature" type="number" min={0} max={2} step="any" placeholder="默认" defaultValue={editingProfile.parameters?.temperature ?? ""} /></label>
+                    <label>最大输出 Token<input name="max_output_tokens" type="number" min={1} step={1} placeholder="默认" defaultValue={editingProfile.parameters?.max_output_tokens ?? ""} /></label>
+                  </>
+                )}
               </div>
               <div className="form-grid-2">
                 {CAPABILITIES.map(([key, label]) => (
@@ -586,14 +780,13 @@ export function ModelsPage() {
                   </label>
                 ))}
               </div>
-              <div className="row end">
+              <div className="row end modal-actions">
                 <button type="button" onClick={() => setEditingProfile(undefined)}>取消</button>
                 <button className="primary-inline" disabled={Boolean(busy)}>保存</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       <ConfirmDialog
         open={Boolean(confirmTarget)}

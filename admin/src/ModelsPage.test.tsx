@@ -62,7 +62,7 @@ test("支持模型测试、单价编辑与确认弹窗删除", async () => {
   await screen.findByText(/输入 \$2.5 \/ 输出 \$10/);
 
   fireEvent.click(screen.getByRole("button", { name: "删除" }));
-  await screen.findByRole("dialog");
+  await screen.findByRole("alertdialog");
   fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
   await waitFor(() => expect(screen.getByText("还没有模型")).toBeTruthy());
 });

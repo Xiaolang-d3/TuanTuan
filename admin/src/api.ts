@@ -125,6 +125,7 @@ export type Profile = {
   output_types?: string[];
   context_limit?: number | null;
   reasoning_effort?: string | null;
+  parameters?: { temperature?: number; max_output_tokens?: number };
   price_per_million_input?: number | null;
   price_per_million_output?: number | null;
   capabilities?: Record<string, string>;
@@ -147,11 +148,23 @@ export type AdminUser = {
   role: "admin" | "user";
   status: "active" | "disabled";
   created_at: string;
+  last_active_at: number | null;
   active_sessions: number;
   login_methods: ("password" | "email_otp" | "qq")[];
   locked: boolean;
 };
 export type AdminUserPage = { items: AdminUser[]; total: number; page: number; page_size: number };
+export type AdminSession = { id: string; current: boolean; created_at: number; last_used_at: number; expires_at: number; user_agent: string; ip_hint: string; persistent: boolean };
+export type AdminUserDetail = AdminUser & {
+  sessions: AdminSession[];
+  usage: {
+    start_date: string;
+    end_date: string;
+    today: { calls: number; tokens: number; call_limit: number | null; token_limit: number | null };
+    rows: { model_name: string; calls: number; errors: number; input_tokens: number; output_tokens: number; cost_usd: number | null }[];
+  };
+  storage: WorkspaceStorage | null;
+};
 export type UsageRow = { user_id: number; email: string; profile_id: string; model_name: string; calls: number; errors: number; input_tokens: number; output_tokens: number; cost_usd: number | null };
 export type DailyUsagePoint = { day: string; calls: number; errors: number; input_tokens: number; output_tokens: number; cost_usd: number };
 export type UsageReport = {
