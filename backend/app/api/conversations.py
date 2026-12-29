@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import shutil
 from typing import Any
+from urllib.parse import quote
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import Response
 from ..attachments.service import delete_conversation_attachments
 from ..agent.snapshots import clear_run_snapshot
 from ..agent.kernels.base import DEFAULT_KERNEL, is_kernel_available
@@ -16,6 +19,7 @@ from ..chat.conversations import (
 )
 from ..chat.execution import is_chat_running
 from ..agent.run_store import AgentRunStore, TERMINAL_RUN_STATUSES
+from ..tools.files import conversation_files, conversation_root, list_conversation_files
 from .chat import _protect_image_mutation
 from .dependencies import require_conversation
 from .schemas import ConversationForkIn, ConversationIn
@@ -123,10 +127,32 @@ def _conversations_delete(conversation_id: int) -> dict[str, Any]:
     clear_run_snapshot(conversation_id)
     if not delete_conversation(conversation_id):
         raise HTTPException(status_code=404, detail="对话不存在")
+    shutil.rmtree(conversation_root(conversation_id), ignore_errors=True)
     remaining = list_conversations()
     if not remaining:
         remaining = [create_conversation()]
     return {"deleted": True, "next_conversation": remaining[0]}
+
+
+@router.get("/conversations/{conversation_id}/files")
+def conversation_files_index(conversation_id: int) -> list[dict[str, Any]]:
+    """列出智能体在对话文件工作区中生成的文件。"""
+    require_conversation(conversation_id)
+    return list_conversation_files(conversation_id)
+
+
+@router.get("/conversations/{conversation_id}/files/{path:path}")
+def conversation_file_download(conversation_id: int, path: str) -> Response:
+    """下载对话文件工作区中的文件，路径越界或文件不存在时返回 404。"""
+    require_conversation(conversation_id)
+    try:
+        content = conversation_files(conversation_id).read(path, limit=10_000_000)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="文件不存在") from exc
+    filename = path.rsplit("/", 1)[-1]
+    return Response(content, media_type="application/octet-stream", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}",
+    })
 
 
 @router.post("/conversations/{conversation_id}/context/reset")
