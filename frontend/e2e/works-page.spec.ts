@@ -260,6 +260,46 @@ test.beforeEach(async ({ page }) => {
 
 });
 
+test("作品工具栏在手机上保持单行并保留触控操作", async ({ page }) => {
+  await page.goto(`${origin}/#/works`);
+  const bar = page.locator(".works-filter-bar");
+  await expect(bar.getByRole("group", { name: "作品类型" })).toBeVisible();
+  for (const width of [375, 320, 390, 600, 768]) {
+    await page.setViewportSize({ width, height: 812 });
+    await expect(bar.getByRole("button", { name: "更多操作" })).toBeVisible();
+    const bounds = await bar.evaluate(el => ({ height: el.offsetHeight, overflow: el.scrollWidth - el.clientWidth }));
+    expect(bounds.height, `${width}px 工具栏高度`).toBeLessThanOrEqual(52);
+    for (const tab of await bar.getByRole("group", { name: "作品类型" }).getByRole("button").all()) {
+      expect(await tab.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    }
+    expect(bounds.overflow).toBeLessThanOrEqual(1);
+    for (const name of ["搜索作品", "更多操作"]) {
+      const button = bar.getByRole("button", { name: new RegExp(`^${name}`) });
+      await expect(button).toBeVisible();
+      expect(await button.evaluate(el => Math.min(el.offsetWidth, el.offsetHeight))).toBeGreaterThanOrEqual(44);
+    }
+  }
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+  await page.screenshot({ path: resolve("..", "tmp", "works-e2e", "mobile-dark-375.png"), animations: "disabled" });
+  await bar.getByRole("button", { name: "搜索作品" }).click();
+  await expect(bar.getByRole("searchbox")).toBeFocused();
+  await expect(bar.getByRole("group", { name: "作品类型" })).toBeHidden();
+  expect(await bar.evaluate(el => el.offsetHeight)).toBeLessThanOrEqual(52);
+  await page.keyboard.press("Escape");
+  await expect(bar.getByRole("button", { name: "搜索作品" })).toBeFocused();
+  await bar.getByRole("button", { name: /更多操作/ }).click();
+  const panel = page.getByRole("dialog", { name: "作品操作" });
+  for (const name of ["收藏", "选择", "回收站", "刷新作品"]) {
+    await expect(panel.getByRole("button", { name: new RegExp(`^${name}`) })).toBeVisible();
+  }
+  await panel.getByLabel("排序方式").selectOption("oldest");
+  await expect(panel.getByLabel("排序方式")).toHaveValue("oldest");
+  await panel.getByRole("button", { name: "选择" }).click();
+  await expect(panel).toBeHidden();
+  await expect(page.getByRole("region", { name: "批量操作" })).toBeVisible();
+});
+
 test.describe("touch works controls", () => {
   test.use({ hasTouch: true });
 
@@ -295,8 +335,8 @@ test("works gallery timeline, context menu, lightbox compare/fullscreen, batch t
   await expect(section.getByRole("heading", { name: "今天" })).toBeVisible();
   await expect(section.getByRole("heading", { name: "本周" })).toBeVisible();
   await expect(section.getByRole("button", { name: "打开 秋日建筑主视觉" })).toBeVisible();
-  await expect(section.locator(".works-refresh-desktop")).toBeVisible();
-  await expect(section.locator(".works-refresh-mobile")).toBeHidden();
+  await expect(section.getByRole("button", { name: "刷新作品" })).toBeVisible();
+  await expect(section.getByRole("button", { name: "更多操作", exact: true })).toBeHidden();
   await expect(section.locator(".studio-card img").first()).toBeVisible();
   await expect.poll(() => section.locator(".studio-card img").first().evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
   await page.screenshot({ path: resolve(output, "desktop-light.png"), animations: "disabled" });
@@ -311,6 +351,7 @@ test("works gallery timeline, context menu, lightbox compare/fullscreen, batch t
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "与原图对比" }).click();
   await expect(dialog.getByRole("slider", { name: "拖动对比修改前后" })).toBeVisible();
+  await expect.poll(() => dialog.locator(".work-compare-box").evaluate(el => el.clientHeight)).toBeGreaterThan(300);
   await page.screenshot({ path: resolve(output, "lightbox-compare.png"), animations: "disabled" });
   await dialog.getByRole("button", { name: "退出对比" }).click();
   await dialog.getByRole("button", { name: "放大检视" }).click();
@@ -322,6 +363,11 @@ test("works gallery timeline, context menu, lightbox compare/fullscreen, batch t
   await section.getByRole("button", { name: /演示文稿/ }).click();
   await section.getByRole("button", { name: "打开 季度品牌汇报.pptx" }).click();
   const pptDialog = page.getByRole("dialog", { name: "作品详情" });
+  await pptDialog.getByRole("button", { name: "设置封面" }).click();
+  const picker = page.getByRole("dialog", { name: "设置封面" });
+  await picker.getByRole("button", { name: "第 2 页" }).click();
+  await picker.getByRole("button", { name: "保存封面" }).click();
+  await expect(picker).toBeHidden();
   await pptDialog.getByRole("button", { name: "全屏放映" }).click();
   await expect(pptDialog.locator(".work-lightbox-stage.is-fullscreen-slide")).toBeVisible();
   await page.keyboard.press("Escape");
@@ -370,4 +416,44 @@ test("works gallery timeline, context menu, lightbox compare/fullscreen, batch t
   await expect(section.getByRole("heading", { name: "我的作品" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.screenshot({ path: resolve(output, "mobile-390.png"), animations: "disabled" });
+});
+
+test("切换列表与网格，调整封面并从居中缩略图切换详情", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${origin}/#/works`);
+  const open = page.getByRole("button", { name: "打开 秋日建筑主视觉" });
+  const preview = open.locator(".work-preview");
+  const view = page.getByLabel("显示方式");
+  await expect(preview).toHaveCSS("width", "112px");
+  await view.selectOption("compact");
+  await expect(preview).toHaveCSS("width", "64px");
+  for (const mode of ["dual", "triple", "pure", "masonry"]) {
+    await view.selectOption(mode);
+    await expect(preview).toBeVisible();
+    await expect.poll(() => preview.evaluate(el => el.clientHeight)).toBeGreaterThan(40);
+    await expect(open.locator("strong")).toBeVisible({ visible: mode === "dual" || mode === "triple" });
+  }
+  await view.selectOption("comfortable");
+  await open.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "设置封面" }).click();
+  await page.getByRole("button", { name: "完整显示" }).click();
+  await page.getByRole("button", { name: "保存封面" }).click();
+  await expect(preview).toHaveAttribute("data-focus", "contain");
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 812 });
+    await expect(preview).toHaveCSS("width", width === 320 ? "76px" : "96px");
+    expect(await open.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  }
+  await open.click();
+  const dialog = page.getByRole("dialog", { name: "作品详情" });
+  const strip = dialog.getByRole("group", { name: "作品缩略图" });
+  await strip.getByRole("button").nth(1).click();
+  await expect(strip.getByRole("button").nth(1)).toHaveAttribute("aria-current", "true");
+  await expect.poll(() => strip.evaluate(el => {
+    const active = el.querySelector('[aria-current="true"]')!.getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    return Math.abs(active.x + active.width / 2 - box.x - box.width / 2);
+  })).toBeLessThan(1);
+  await dialog.getByRole("button", { name: "作品信息" }).click();
+  await expect(dialog.getByRole("region", { name: "作品信息" })).toBeVisible();
 });

@@ -1,0 +1,135 @@
+/* 固定标题与底部导航，仅中间区域随内容滚动。 */
+.studio-dialog[open]:has(.work-lightbox) {
+  height: min(92dvh, 900px);
+  overflow: hidden;
+}
+
+.studio-dialog:has(.work-lightbox) .studio-dialog-inner {
+  box-sizing: border-box;
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  padding-bottom: 12px;
+}
+
+.studio-dialog .work-lightbox {
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.work-lightbox .work-lightbox-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.work-lightbox .work-lightbox-stage {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.work-lightbox .work-stage-canvas:not(:has(.work-compare-box)) { touch-action: none; }
+.work-lightbox .work-pan-stage img { pointer-events: none; user-select: none; }
+.work-lightbox .work-pan-stage > div { max-width: 100%; min-width: 0; }
+.work-lightbox .work-info-panel { background: var(--color-surface-subtle); padding: 12px; border-radius: 10px; }
+.work-lightbox .work-info-panel dl { margin: 0; }
+.work-lightbox .work-title-actions [aria-expanded="true"] { background: var(--color-surface-subtle); border-color: var(--color-brand); }
+
+.work-lightbox:has(.work-gallery-strip) { position: relative; }
+.work-lightbox:has(.work-gallery-strip)::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 5px;
+  margin: auto;
+  width: 48px;
+  height: 48px;
+  border-radius: 9px;
+  box-shadow: inset 0 0 0 2px var(--color-brand);
+  pointer-events: none;
+}
+.work-gallery-strip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+  padding-block: 5px;
+}
+
+/* 首尾作品也能停在正中，选中框不改变缩略图尺寸。 */
+.work-gallery-strip::before,
+.work-gallery-strip::after {
+  content: "";
+  flex: 0 0 calc(50% - 24px);
+}
+
+.studio-dialog .work-gallery-strip > button {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  padding: 4px;
+  border: 0;
+  background: transparent;
+  cursor: inherit;
+  opacity: .67;
+}
+
+.work-gallery-strip:active { cursor: grabbing; }
+.studio-dialog .work-gallery-strip > button:is([aria-current="true"], :hover, :focus-visible) { opacity: 1; }
+.studio-dialog .work-gallery-strip :is(.studio-thumb, .studio-placeholder, img),
+.studio-dialog .work-lightbox .work-filmstrip .studio-thumb {
+  display: grid;
+  position: static;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  overflow: hidden;
+  border-radius: 6px;
+  object-fit: cover;
+  pointer-events: none;
+}
+.work-lightbox .work-filmstrip .studio-thumb img { width: 100%; height: 100%; object-fit: cover; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .studio-dialog[open]:has(.work-lightbox),
+  .studio-dialog[open]:has(.work-lightbox)::backdrop { animation: work-fade-in 160ms ease-out; }
+  .studio-dialog[open].work-closing::backdrop { animation: work-fade-in 120ms ease-in reverse forwards; }
+  @keyframes work-fade-in { from { opacity: 0; } to { opacity: 1; } }
+}
+
+@media (min-width: 821px) {
+  .work-lightbox .work-lightbox-stage:not(.is-fullscreen-slide) {
+    align-self: stretch;
+    grid-template-rows: auto minmax(240px, 1fr);
+  }
+  .work-lightbox .work-stage-canvas { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+  .work-lightbox .work-pan-stage > div,
+  .work-lightbox .work-pan-stage .studio-original {
+    width: 100%; height: 100%; min-height: 0; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  }
+  .work-lightbox .work-pan-stage img { width: 100%; height: 100%; }
+  .work-lightbox .work-compare-box { height: 100%; }
+  .work-lightbox .work-compare-box img { object-fit: contain; }
+}
+
+@media (max-width: 820px) {
+  .studio-dialog[open]:has(.work-lightbox) {
+    height: 100dvh;
+    width: 100%;
+    max-height: 100dvh;
+    max-width: 100%;
+    border: 0;
+    border-radius: 0;
+  }
+  .studio-dialog:has(.work-lightbox) .studio-dialog-inner {
+    padding: max(6px, env(safe-area-inset-top)) 12px max(6px, env(safe-area-inset-bottom));
+  }
+  .studio-dialog:has(.work-lightbox) .studio-dialog-head { margin-bottom: 8px; }
+  .work-lightbox .work-lightbox-stage { padding: 8px; }
+  .work-lightbox .work-stage-status .studio-muted { display: none; }
+  .work-lightbox .studio-original img { max-height: 45dvh; }
+}

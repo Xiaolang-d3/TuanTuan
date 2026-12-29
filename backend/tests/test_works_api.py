@@ -123,6 +123,9 @@ def test_video_works_include_imports_and_keep_one_entry_after_archive(clients):
     videos = owner.get("/works?kind=video").json()
     generated = next(item for item in videos["items"] if item["key"] == "video_task:sun")
     assert generated["projects"] == [{"id": project["id"], "name": "短片"}]
+    assert {item["key"]: item["duration_sec"] for item in videos["items"]} == {
+        "video_task:sun": 5, f"library_video:{source}": None,
+    }
     assert videos["counts"]["video"] == videos["total"] == 2
     assert other.get("/works?kind=video").json()["total"] == 0
     assert {item["key"]: owner.get(item["download_path"]).content for item in videos["items"]} == {

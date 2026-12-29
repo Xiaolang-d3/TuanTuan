@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useKeyboardHints } from "../../hooks/useKeyboardHints";
 import {
   Check,
@@ -8,7 +8,9 @@ import {
   Download,
   FileDown,
   FolderPlus,
+  Info,
   Maximize2,
+  Video,
   MessageCircle,
   Minimize2,
   Pencil,
@@ -26,8 +28,7 @@ import { StudioDialog, StudioOriginal, StudioThumb, useStudioBlob } from "./Stud
 import { failureMessage } from "./useImageWorkspace";
 import { downloadFilename, type WorkItem } from "./worksApi";
 
-const ZOOM_STEPS = [1, 1.5, 2] as const;
-type ZoomLevel = (typeof ZOOM_STEPS)[number];
+import "./WorkLightbox.css";
 
 export function formatWorkBytes(bytes: number | null | undefined): string {
   if (bytes == null) return "—";
@@ -75,7 +76,9 @@ type WorkLightboxProps = {
   projects: Project[] | null;
   projectsLoading: boolean;
   onEnsureProjects: () => void;
-  onStep: (delta: -1 | 1) => void;
+  items?: WorkItem[];
+  onStep: (delta: number) => void;
+  onChooseCover?: (work: WorkItem) => void;
   onRename: (work: WorkItem, title: string) => Promise<void>;
   onToggleStar: (work: WorkItem) => Promise<void>;
   onTrash: (work: WorkItem) => Promise<void>;
@@ -106,7 +109,9 @@ export function WorkLightbox({
   projects,
   projectsLoading,
   onEnsureProjects,
+  items = [work],
   onStep,
+  onChooseCover,
   onRename,
   onToggleStar,
   onTrash,
@@ -127,7 +132,12 @@ export function WorkLightbox({
   const [slideIdx, setSlideIdx] = useState(0);
   const [compareMode, setCompareMode] = useState(false);
   const [comparePercent, setComparePercent] = useState(50);
-  const [zoomLevel, setZoomLevel] = useState<ZoomLevel>(1);
+  const [zoomLevel, setZoomLevel] = useState(1);
+  const [showInfo, setShowInfo] = useState(false);
+  const infoId = useId();
+  const infoButton = useRef<HTMLButtonElement>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
+  const stripDrag = useRef<{ startX: number; scroll: number; moved: boolean } | null>(null);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const [fullscreenSlide, setFullscreenSlide] = useState(false);
@@ -145,12 +155,25 @@ export function WorkLightbox({
   const stageRef = useRef<HTMLDivElement>(null);
   const copyTimerRef = useRef<number>(0);
   const versionConfirmTimerRef = useRef<number>(0);
-  const dragOrigin = useRef<{ x: number; y: number; startX: number; startY: number; moved: boolean } | null>(null);
+  const dragOrigin = useRef<{ x: number; y: number; startX: number; startY: number } | null>(null);
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const pinch = useRef<{ distance: number; zoom: number } | null>(null);
+  const suppressClick = useRef(false);
 
   useEffect(() => () => {
     window.clearTimeout(copyTimerRef.current);
     window.clearTimeout(versionConfirmTimerRef.current);
   }, []);
+
+  useEffect(() => {
+    // 等 StudioDialog 打开后再测量缩略图宽度。
+    const strip = stripRef.current;
+    if (!strip) return;
+    strip.scrollLeft = index * strip.children[0].clientWidth;
+    if (strip.contains(document.activeElement)) {
+      strip.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus({ preventScroll: true });
+    }
+  }, [index, items.length, fullscreenSlide]);
 
   useEffect(() => {
     setVersionIdx(Math.max(0, work.versions.length - 1));
@@ -211,7 +234,7 @@ export function WorkLightbox({
 
   const cycleZoom = useCallback(() => {
     setZoomLevel(prev => {
-      const next = ZOOM_STEPS[(ZOOM_STEPS.indexOf(prev) + 1) % ZOOM_STEPS.length];
+      const next = prev < 1.5 ? 1.5 : prev < 2 ? 2 : 1;
       if (next === 1) setPan({ x: 0, y: 0 });
       return next;
     });
@@ -260,7 +283,8 @@ export function WorkLightbox({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+      const dialog = event.target instanceof Element && event.target.closest("dialog");
+      if (event.isComposing || (dialog && dialog !== stageRef.current?.closest("dialog"))) return;
       if (event.key === "Escape") {
         if (fullscreenSlide) {
           event.preventDefault();
@@ -273,6 +297,13 @@ export function WorkLightbox({
           event.preventDefault();
           event.stopPropagation();
           setProjectPickerOpen(false);
+          return;
+        }
+        if (showInfo && !renaming) {
+          event.preventDefault();
+          event.stopPropagation();
+          setShowInfo(false);
+          infoButton.current?.focus();
           return;
         }
         if (renaming) {
@@ -291,6 +322,12 @@ export function WorkLightbox({
         return;
       }
 
+      if (target instanceof Element && stripRef.current?.contains(target) && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+        event.preventDefault();
+        const delta = event.key === "ArrowLeft" ? -1 : 1;
+        if (index + delta >= 0 && index + delta < total) onStep(delta);
+        return;
+      }
       if (event.key === "ArrowLeft") {
         event.preventDefault();
         if (work.kind === "presentation" && work.slides.length > 1) {
@@ -348,6 +385,7 @@ export function WorkLightbox({
     fullscreenSlide,
     renaming,
     projectPickerOpen,
+    showInfo,
     work.title,
     work.kind,
     work.slides.length,
@@ -361,29 +399,83 @@ export function WorkLightbox({
     cycleZoom,
   ]);
 
+  function closePreview() {
+    const dialog = stageRef.current?.closest("dialog");
+    if (!dialog || !window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) {
+      onClose();
+      return;
+    }
+    dialog.classList.add("work-closing");
+    dialog.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120, fill: "forwards" }).onfinish = onClose;
+  }
+
+  function pointerDistance() {
+    const [a, b] = pointers.current.values();
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  }
+
   function startPan(event: ReactPointerEvent<HTMLDivElement>) {
-    if (zoomLevel <= 1 || event.button !== 0) return;
-    dragOrigin.current = { x: pan.x, y: pan.y, startX: event.clientX, startY: event.clientY, moved: false };
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    if (event.button !== 0 || (event.target as Element).closest("button, video, input")) return;
+    if (event.pointerType === "mouse" && zoomLevel === 1) {
+      suppressClick.current = false;
+      return;
+    }
+    (event.target as HTMLElement).setPointerCapture?.(event.pointerId);
+    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.current.size === 1) {
+      suppressClick.current = false;
+      dragOrigin.current = { x: pan.x, y: pan.y, startX: event.clientX, startY: event.clientY };
+      setDragging(zoomLevel > 1);
+      return;
+    }
+    // 双指操作结束时不再将剩余触点识别为切换或返回手势。
+    dragOrigin.current = null;
+    suppressClick.current = true;
+    if (work.kind !== "image") return;
+    pinch.current = { distance: Math.max(1, pointerDistance()), zoom: zoomLevel };
     setDragging(true);
   }
 
   function movePan(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!pointers.current.has(event.pointerId)) return;
+    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pinch.current) {
+      const zoom = Math.max(1, Math.min(3, pinch.current.zoom * pointerDistance() / pinch.current.distance));
+      setZoomLevel(zoom);
+      if (zoom === 1) setPan({ x: 0, y: 0 });
+      return;
+    }
     const origin = dragOrigin.current;
     if (!origin) return;
     const dx = event.clientX - origin.startX;
     const dy = event.clientY - origin.startY;
-    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) origin.moved = true;
+    if (Math.abs(dx) > 6 || Math.abs(dy) > 6) suppressClick.current = true;
+    if (zoomLevel === 1) return;
     setPan({ x: origin.x + dx, y: origin.y + dy });
   }
 
   function endPan(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!dragOrigin.current) return;
-    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
+    if (!pointers.current.delete(event.pointerId)) return;
+    const origin = dragOrigin.current;
     dragOrigin.current = null;
+    pinch.current = null;
     setDragging(false);
+    if (!origin || zoomLevel > 1 || event.type === "pointercancel") return;
+    const dx = event.clientX - origin.startX;
+    const dy = event.clientY - origin.startY;
+    if (dy > 90 && dy > Math.abs(dx) * 1.5) {
+      suppressClick.current = true;
+      if (fullscreenSlide) return void toggleFullscreen();
+      return closePreview();
+    }
+    if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    suppressClick.current = true;
+    const delta = dx < 0 ? 1 : -1;
+    if (work.kind === "presentation" && work.slides.length > 1) {
+      setSlideIdx(i => Math.max(0, Math.min(i + delta, work.slides.length - 1)));
+      return;
+    }
+    if (index + delta >= 0 && index + delta < total) onStep(delta);
   }
 
   async function submitRename(event: FormEvent) {
@@ -532,6 +624,8 @@ export function WorkLightbox({
   const displaySize = activeVersion?.size_bytes ?? work.size_bytes;
   const displayModel = activeVersion?.model_name ?? work.model_name;
   const displayTime = activeVersion?.created_at ?? work.created_at;
+  const requestedSize = activeVersion?.requested_size ?? work.requested_size;
+  const source = { archived: "已归档", generated: "生成作品", record: "创作记录", library: "资料库" }[work.origin];
 
   const shortcutHint = fullscreenSlide
     ? "←/→/空格 翻页 · Esc 退出"
@@ -546,7 +640,7 @@ export function WorkLightbox({
   const isCoverVersion = activeVersion?.key === activeCoverKey;
 
   return (
-    <StudioDialog title="作品详情" onClose={onClose}>
+    <StudioDialog title="作品详情" onClose={closePreview}>
       <div className="work-lightbox">
         <div className="work-lightbox-body">
           <div ref={stageRef} className={`work-lightbox-stage${fullscreenSlide ? " is-fullscreen-slide" : ""}`}>
@@ -591,7 +685,7 @@ export function WorkLightbox({
                 {work.kind === "image" && !compareMode && (
                   <button type="button" title="空格键切换倍率 (1x / 1.5x / 2x)" onClick={cycleZoom}>
                     {zoomLevel > 1
-                      ? <><ZoomOut size={14} aria-hidden="true" />{zoomLevel === 2 ? "适应窗口" : `放大 ${Math.round(zoomLevel * 100)}%`}</>
+                      ? <><ZoomOut size={14} aria-hidden="true" />{zoomLevel >= 2 ? "适应窗口" : `放大 ${Math.round(zoomLevel * 100)}%`}</>
                       : <><ZoomIn size={14} aria-hidden="true" />放大检视</>}
                   </button>
                 )}
@@ -609,7 +703,13 @@ export function WorkLightbox({
               </div>
             </div>
 
-            <div className={`work-stage-canvas${zoomLevel > 1 ? " is-zoomed" : ""}`}>
+            <div
+              className={`work-stage-canvas${zoomLevel > 1 ? " is-zoomed" : ""}`}
+              onPointerDown={compareMode ? undefined : startPan}
+              onPointerMove={movePan}
+              onPointerUp={endPan}
+              onPointerCancel={endPan}
+            >
               {work.kind === "image" ? (
                 compareMode && originVersion ? (
                   <div
@@ -643,13 +743,9 @@ export function WorkLightbox({
                 ) : (
                   <div
                     className={`work-stage-image work-pan-stage${zoomLevel > 1 ? " is-pannable" : ""}${dragging ? " is-dragging" : ""}`}
-                    onPointerDown={startPan}
-                    onPointerMove={movePan}
-                    onPointerUp={endPan}
-                    onPointerCancel={endPan}
                     onDoubleClick={cycleZoom}
-                    onClick={() => {
-                      if (dragOrigin.current?.moved) return;
+                    onClick={event => {
+                      if (suppressClick.current || (event.target as Element).closest("button")) return;
                       if (zoomLevel === 1) cycleZoom();
                     }}
                   >
@@ -757,6 +853,17 @@ export function WorkLightbox({
                 <>
                   <h3>{work.title}</h3>
                   <div className="work-title-actions">
+                    <button
+                      type="button"
+                      ref={infoButton}
+                      aria-label="作品信息"
+                      title="作品信息"
+                      aria-controls={infoId}
+                      aria-expanded={showInfo}
+                      onClick={() => setShowInfo(v => !v)}
+                    >
+                      <Info size={15} aria-hidden="true" />
+                    </button>
                     <button type="button" aria-label="重命名" title="重命名" onClick={() => setRenaming(true)}>
                       <Pencil size={14} aria-hidden="true" />
                     </button>
@@ -774,6 +881,30 @@ export function WorkLightbox({
                 </>
               )}
             </div>
+
+            <section id={infoId} aria-label="作品信息" hidden={!showInfo} className="work-info-panel">
+              <dl>
+                <dt>来源</dt><dd>{source}</dd>
+                {work.filename && <><dt>文件名</dt><dd>{work.filename}</dd></>}
+                {displayModel && <><dt>生成模型</dt><dd>{displayModel}</dd></>}
+                {work.kind !== "presentation" && requestedSize && <><dt>请求画幅</dt><dd>{requestedSize}</dd></>}
+                {displayWidth && displayHeight ? <><dt>实际尺寸</dt><dd>{displayWidth} × {displayHeight} 像素</dd></> : null}
+                {work.kind === "presentation" && work.slides.length > 0 && <><dt>幻灯片页数</dt><dd>{work.slides.length} 页</dd></>}
+                {displaySize != null && <><dt>文件大小</dt><dd>{formatWorkBytes(displaySize)}</dd></>}
+                <dt>创建时间</dt>
+                <dd><time dateTime={displayTime}>{new Date(displayTime).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}</time></dd>
+                {work.conversation_id != null && (
+                  <>
+                    <dt>来源对话</dt>
+                    <dd>{onOpenConversation ? (
+                      <button type="button" onClick={() => { onClose(); onOpenConversation(work.conversation_id!); }}>
+                        打开对话 #{work.conversation_id}
+                      </button>
+                    ) : `#${work.conversation_id}`}</dd>
+                  </>
+                )}
+              </dl>
+            </section>
 
             {work.projects.length > 0 && (
               <div className="work-project-tags" aria-label="所属项目">
@@ -809,16 +940,6 @@ export function WorkLightbox({
                 )}
               </div>
             )}
-
-            <dl>
-              {displayModel && <><dt>{work.kind === "video" ? "视频模型" : "图片模型"}</dt><dd>{displayModel}</dd></>}
-              {work.kind !== "presentation" && work.requested_size && <><dt>请求画幅</dt><dd>{work.requested_size}</dd></>}
-              {displayWidth && displayHeight ? <><dt>实际尺寸</dt><dd>{displayWidth} × {displayHeight} 像素</dd></> : null}
-              {work.kind === "presentation" && work.slides.length > 0 && <><dt>幻灯片页数</dt><dd>{work.slides.length} 页</dd></>}
-              {displaySize != null && <><dt>文件大小</dt><dd>{formatWorkBytes(displaySize)}</dd></>}
-              <dt>{work.kind === "image" ? "生成时间" : "更新时间"}</dt>
-              <dd><time dateTime={displayTime}>{new Date(displayTime).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}</time></dd>
-            </dl>
 
             {error && <p className="studio-error" role="alert">{error}</p>}
 
@@ -871,6 +992,9 @@ export function WorkLightbox({
               )}
 
               <div className="work-action-row work-manage-row">
+                {onChooseCover && (
+                  <button type="button" onClick={() => onChooseCover(work)}>设置封面</button>
+                )}
                 {work.conversation_id != null && onOpenConversation && (work.kind === "image" || Boolean(work.download_path)) && (
                   <button type="button" onClick={() => { onClose(); onOpenConversation(work.conversation_id!); }}>
                     查看所属对话
@@ -935,6 +1059,59 @@ export function WorkLightbox({
             </div>
           </div>
         </div>
+        {!fullscreenSlide && items.length > 1 && (
+          <div
+            ref={stripRef}
+            className="work-gallery-strip"
+            role="group"
+            aria-label="作品缩略图"
+            onDragStart={event => event.preventDefault()}
+            onPointerDown={event => {
+              if (event.button !== 0) return;
+              (event.target as Element).setPointerCapture?.(event.pointerId);
+              stripDrag.current = { startX: event.clientX, scroll: event.currentTarget.scrollLeft, moved: false };
+            }}
+            onPointerMove={event => {
+              const drag = stripDrag.current;
+              if (!drag || !event.buttons) return;
+              const delta = event.clientX - drag.startX;
+              if (!drag.moved && Math.abs(delta) < 5) return;
+              drag.moved = true;
+              event.currentTarget.scrollLeft = drag.scroll - delta;
+            }}
+            onPointerUp={event => {
+              if (!stripDrag.current?.moved) return;
+              const strip = event.currentTarget;
+              const width = strip.children[0].clientWidth;
+              const next = Math.round(strip.scrollLeft / width);
+              strip.scrollLeft = next * width;
+              if (next !== index) onStep(next - index);
+            }}
+            onPointerCancel={event => {
+              stripDrag.current = null;
+              event.currentTarget.scrollLeft = index * event.currentTarget.children[0].clientWidth;
+            }}
+          >
+            {items.map((item, i) => (
+              <button
+                key={item.key}
+                type="button"
+                aria-label={`第 ${i + 1} 件作品 ${item.title}`}
+                title={item.title}
+                aria-current={index === i}
+                tabIndex={index === i ? 0 : -1}
+                onClick={event => {
+                  if (event.detail && stripDrag.current?.moved) return;
+                  if (index !== i) onStep(i - index);
+                }}
+              >
+                {item.thumbnail_path
+                  ? <StudioThumb id={item.thumbnail_path} load={loadBlob} showPlaceholderText={false} cacheScope={cacheScope} />
+                  : item.kind === "video" ? <Video aria-hidden="true" /> : <Presentation aria-hidden="true" />}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     </StudioDialog>
   );

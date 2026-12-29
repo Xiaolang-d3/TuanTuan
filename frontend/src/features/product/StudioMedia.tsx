@@ -125,7 +125,7 @@ export function StudioDialog({ title, children, onClose, editing = false }: { ti
     if (typeof d.showModal === "function") d.showModal();
     else d.setAttribute("open", "");
     const card = opener?.closest(".studio-card");
-    if (card && window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) {
+    if (card && !d.querySelector(".work-lightbox") && window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) {
       const start = card.getBoundingClientRect();
       const end = d.getBoundingClientRect();
       const x = start.left + start.width / 2 - end.left - end.width / 2;

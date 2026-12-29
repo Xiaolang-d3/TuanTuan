@@ -456,13 +456,13 @@ def _build_video_items(
               AND coalesce(json_extract(s.metadata_json, '$.organization.trashed_at'), '') = ''
         )
         SELECT f.source_id, f.title, f.original_filename, f.created_at, f.size_bytes, f.task_id,
-               f.archive_id, t.id AS live_task, t.prompt, t.thumbnail_path,
+               f.archive_id, t.id AS live_task, t.prompt, t.thumbnail_path, t.duration_sec,
                json_extract(f.metadata_json, '$.model_name') AS model_name,
                json_extract(f.metadata_json, '$.aspect_ratio') AS aspect_ratio
         FROM files f LEFT JOIN video_studio_tasks t ON t.id = f.task_id
         UNION ALL
         SELECT NULL, substr(t.prompt, 1, 48), t.video_path, t.created_at, t.video_size_bytes,
-               t.id, NULL, t.id, t.prompt, t.thumbnail_path, t.model_name, t.aspect_ratio
+               t.id, NULL, t.id, t.prompt, t.thumbnail_path, t.duration_sec, t.model_name, t.aspect_ratio
         FROM video_studio_tasks t
         WHERE t.status = 'done' AND t.video_path != ''
           AND NOT EXISTS (SELECT 1 FROM files f WHERE f.task_id = t.id)
@@ -481,6 +481,7 @@ def _build_video_items(
             download = f"/video-studio/works/{row['archive_id']}/file"
         items.append({
             "key": key, "cover_key": None, "kind": "video",
+            "duration_sec": row["duration_sec"],
             "origin": "archived" if row["archive_id"] else "generated" if task_id else "library",
             "title": title or row["title"] or filename, "filename": filename,
             "summary": row["prompt"] or "", "model_name": row["model_name"] or "",

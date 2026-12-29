@@ -1,20 +1,24 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Archive,
+  ArrowDownWideNarrow,
+  ArrowUpWideNarrow,
   Check,
   Copy,
   Download,
+  Ellipsis,
   Layers,
   Pencil,
-  Presentation,
+  LayoutGrid,
   RefreshCw,
   Search,
   Star,
   Trash2,
-  Video,
   X,
 } from "lucide-react";
 import { PageMemory, useGalleryScroll, usePageState } from "../../app/pageMemory";
+import { useMediaQuery } from "../../hooks/useKeyboardHints";
+import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { PageLoading } from "../../components/PageLoading";
 import { ActionButton } from "../../components/ui/ActionButton";
 import { downloadBlob } from "../chat/result-files";
@@ -22,7 +26,7 @@ import "./ImageWorkspace.css";
 import { layoutImageHistory } from "./imageHistoryLayout";
 import type { StudioConnection } from "./ImageWorkspacePage";
 import { createProjectsApi, type Project } from "./projectsApi";
-import { StudioThumb } from "./StudioMedia";
+import { canChooseCover, WorkCoverPicker, WorkPreview, type WorkCover } from "./WorkPreview";
 import { failureMessage } from "./useImageWorkspace";
 import { buildProjectItem, copyImageBlobToClipboard, formatWorkBytes, WorkLightbox } from "./WorkLightbox";
 import { createWorksApi, downloadFilename, type WorkItem, type WorkKind, type WorksListResponse, type WorkSort } from "./worksApi";
@@ -148,8 +152,29 @@ export function WorksPage({
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const loadMoreRef = useRef<HTMLDivElement>(null);
 
-  const scroll = useGalleryScroll(`${filter}:${trashMode ? "trash" : "live"}`);
+  const [view, setView] = usePageState("works.view", "comfortable");
+  const [covers, setCovers] = usePageState<Record<string, WorkCover>>("works.covers", {});
+  const [coverWork, setCoverWork] = useState<WorkItem | null>(null);
+  const masonry = filter === "image" && (trashMode || view === "masonry");
+  const display = view === "masonry" ? "comfortable" : view;
+  const scroll = useGalleryScroll(`${filter}:${trashMode ? "trash" : view}`);
   const searchRef = useRef<HTMLInputElement>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const compact = useMediaQuery("(max-width: 820px)");
+  const [searching, setSearching] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+
+  useEffect(() => {
+    if (!compact || !active) setToolsOpen(false);
+  }, [compact, active]);
+
+  function closeSearch() {
+    setSearching(false);
+    setQueryInput("");
+    setQuery("");
+    setOffset(0);
+    requestAnimationFrame(() => searchButton.current?.focus());
+  }
   const timelineHost = useRef<HTMLDivElement>(null);
   const [gallerySize, setGallerySize] = useState({ width: 0, gap: 8 });
 
@@ -319,12 +344,17 @@ export function WorksPage({
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+      if (event.isComposing || toolsOpen) return;
       if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
       const target = document.activeElement as HTMLElement | null;
       const inInput = target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.tagName === "SELECT";
 
       if (event.key === "Escape") {
+        if (compact && (searching || target === searchRef.current)) {
+          event.preventDefault();
+          closeSearch();
+          return;
+        }
         if (batchProjectOpen) {
           setBatchProjectOpen(false);
           return;
@@ -349,11 +379,12 @@ export function WorksPage({
 
       if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || inInput) return;
       event.preventDefault();
+      if (compact) setSearching(true);
       searchRef.current?.focus();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, batchProjectOpen, selectMode, trashMode, items]);
+  }, [active, batchProjectOpen, selectMode, trashMode, items, compact, searching, toolsOpen]);
 
   const openedIndex = selectedKey ? items.findIndex(item => item.key === selectedKey) : -1;
   const openedWork = openedIndex >= 0
@@ -589,6 +620,119 @@ export function WorksPage({
   const linkedMissing = Boolean(linkedWork && linkedResolved?.key === linkedWork && linkedResolved.item === null);
   const dockVisible = selectMode && !trashMode;
 
+  const searchBox = (
+    <label className="works-search-box">
+      <Search size={14} aria-hidden="true" />
+      <input
+        ref={searchRef}
+        autoFocus={compact}
+        type="search"
+        aria-label="搜索作品"
+        placeholder="搜索文件名、描述或模型"
+        title="搜索文件名、描述或模型"
+        value={queryInput}
+        maxLength={120}
+        onChange={event => setQueryInput(event.target.value)}
+      />
+      {!queryInput && <kbd className="works-kbd" aria-hidden="true">/</kbd>}
+      {queryInput && (
+        <button type="button" aria-label="清空搜索" onClick={() => { setQueryInput(""); setQuery(""); setOffset(0); }}>
+          <X size={13} aria-hidden="true" />
+        </button>
+      )}
+    </label>
+  );
+  const tools = (
+    <>
+      <button
+        type="button"
+        className="works-chip-toggle"
+        aria-pressed={starredOnly}
+        onClick={() => { setToolsOpen(false); setStarredOnly(v => !v); setOffset(0); }}
+      >
+        <Star size={14} fill={starredOnly ? "currentColor" : "none"} aria-hidden="true" />
+        <span>收藏</span>
+      </button>
+
+      {!trashMode && (
+        <label className="works-sort" title="显示方式">
+          <LayoutGrid aria-hidden="true" />
+          {compact && <span>显示</span>}
+          <select aria-label="显示方式" className="works-sort-select" value={masonry ? view : display}
+            onChange={event => setView(event.target.value)}>
+            <option value="comfortable">舒适列表</option>
+            <option value="compact">紧凑列表</option>
+            <option value="dual">双列网格</option>
+            <option value="triple">三列网格</option>
+            <option value="pure">纯图模式</option>
+            {filter === "image" && <option value="masonry">瀑布流</option>}
+          </select>
+        </label>
+      )}
+      <label className="works-sort" title={sort === "newest" ? "最新优先" : "最早优先"}>
+        {sort === "newest" ? <ArrowDownWideNarrow aria-hidden="true" /> : <ArrowUpWideNarrow aria-hidden="true" />}
+        {compact && <span>排序</span>}
+        <select
+          aria-label="排序方式"
+          className="works-sort-select"
+          value={sort}
+          onChange={event => { setSort(event.target.value as WorkSort); setOffset(0); }}
+        >
+          <option value="newest">最新优先</option>
+          <option value="oldest">最早优先</option>
+        </select>
+      </label>
+
+      {!trashMode && (
+        <button
+          type="button"
+          className="works-chip-toggle"
+          aria-pressed={selectMode}
+          onClick={() => {
+            setToolsOpen(false);
+            setSelectMode(v => !v);
+            setSelectedIds(new Set());
+            lastSelectedKey.current = null;
+            setBatchProjectOpen(false);
+          }}
+        >
+          <Check size={14} aria-hidden="true" />
+          <span>选择</span>
+        </button>
+      )}
+
+      <button
+        type="button"
+        className="works-chip-toggle"
+        aria-pressed={trashMode}
+        onClick={() => {
+          setToolsOpen(false);
+          setTrashMode(v => !v);
+          setSelectMode(false);
+          setSelectedIds(new Set());
+          lastSelectedKey.current = null;
+          setConfirmKey(null);
+          setOffset(0);
+        }}
+      >
+        <Trash2 size={14} aria-hidden="true" />
+        <span>回收站</span>
+        {counts.trash > 0 && <span className="works-tab-count">{counts.trash}</span>}
+      </button>
+
+      <button
+        type="button"
+        className="works-refresh"
+        aria-label="刷新作品"
+        title="刷新作品"
+        disabled={loading}
+        onClick={() => { setToolsOpen(false); refreshAll(); }}
+      >
+        <RefreshCw size={15} aria-hidden="true" />{compact && "刷新作品"}
+      </button>
+    </>
+  );
+
   return (
     <section className="studio works-upgraded" aria-label="我的作品">
       <header className="studio-head works-page-head">
@@ -601,118 +745,36 @@ export function WorksPage({
 
       <div ref={scroll} className={`studio-scroll${dockVisible ? " has-batch-dock" : ""}`} aria-busy={loading}>
         <div className={`works-filter-bar${isEmptyView ? " is-empty" : ""}`}>
-          <div className="works-filter-left">
-            <div className="final-work-filters" role="group" aria-label="作品类型">
-              {(Object.keys(filters) as WorkKind[]).map(value => (
-                <ActionButton
-                  key={value}
-                  variant="secondary"
-                  aria-pressed={filter === value}
-                  onClick={() => switchFilter(value)}
-                >
-                  <span>{filters[value]}</span>
-                  {counts[value] > 0 && <span className="works-tab-count">{counts[value]}</span>}
-                </ActionButton>
-              ))}
-            </div>
-            <button
-              type="button"
-              className="works-refresh works-refresh-mobile"
-              aria-label="刷新作品"
-              title="刷新作品"
-              disabled={loading}
-              onClick={refreshAll}
-            >
-              <RefreshCw size={15} aria-hidden="true" />
-            </button>
-          </div>
-
-          {!isEmptyView && <div className="works-filter-right">
-            <button
-              type="button"
-              className="works-chip-toggle"
-              aria-pressed={starredOnly}
-              onClick={() => { setStarredOnly(v => !v); setOffset(0); }}
-            >
-              <Star size={14} fill={starredOnly ? "currentColor" : "none"} aria-hidden="true" />
-              <span>收藏</span>
-            </button>
-
-            <label className="works-search-box">
-              <Search size={14} aria-hidden="true" />
-              <input
-                ref={searchRef}
-                type="search"
-                aria-label="搜索作品"
-                placeholder="搜索文件名、描述或模型"
-                value={queryInput}
-                maxLength={120}
-                onChange={event => setQueryInput(event.target.value)}
-              />
-              {!queryInput && <kbd className="works-kbd" aria-hidden="true">/</kbd>}
-              {queryInput && (
-                <button type="button" aria-label="清空搜索" onClick={() => { setQueryInput(""); setQuery(""); setOffset(0); }}>
-                  <X size={13} aria-hidden="true" />
-                </button>
-              )}
-            </label>
-
-            <select
-              aria-label="排序方式"
-              className="works-sort-select"
-              value={sort}
-              onChange={event => { setSort(event.target.value as WorkSort); setOffset(0); }}
-            >
-              <option value="newest">最新优先</option>
-              <option value="oldest">最早优先</option>
-            </select>
-
-            {!trashMode && (
-              <button
-                type="button"
-                className="works-chip-toggle"
-                aria-pressed={selectMode}
-                onClick={() => {
-                  setSelectMode(v => !v);
-                  setSelectedIds(new Set());
-                  lastSelectedKey.current = null;
-                  setBatchProjectOpen(false);
-                }}
-              >
-                <Check size={14} aria-hidden="true" />
-                <span>选择</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              className="works-chip-toggle"
-              aria-pressed={trashMode}
-              onClick={() => {
-                setTrashMode(v => !v);
-                setSelectMode(false);
-                setSelectedIds(new Set());
-                lastSelectedKey.current = null;
-                setConfirmKey(null);
-                setOffset(0);
-              }}
-            >
-              <Trash2 size={14} aria-hidden="true" />
-              <span>回收站</span>
-              {counts.trash > 0 && <span className="works-tab-count">{counts.trash}</span>}
-            </button>
-
-            <button
-              type="button"
-              className="works-refresh works-refresh-desktop"
-              aria-label="刷新作品"
-              title="刷新作品"
-              disabled={loading}
-              onClick={refreshAll}
-            >
-              <RefreshCw size={15} aria-hidden="true" />
-            </button>
+          {compact && (searching || queryInput) ? <>
+            {searchBox}
+            <button type="button" className="works-cancel-search" onClick={closeSearch}>取消</button>
+          </> : <div className="works-filter-left">
+              <div className="final-work-filters" role="group" aria-label="作品类型">
+                {(Object.keys(filters) as WorkKind[]).map(value => (
+                  <ActionButton
+                    key={value}
+                    variant="secondary"
+                    aria-pressed={filter === value}
+                    onClick={() => switchFilter(value)}
+                  >
+                    <span>{filters[value]}</span>
+                    {counts[value] > 0 && <span className="works-tab-count">{counts[value]}</span>}
+                  </ActionButton>
+                ))}
+              </div>
           </div>}
+          {compact ? <>
+            {!searching && !queryInput && !isEmptyView && <button type="button" className="works-quick" aria-label="搜索作品" ref={searchButton}
+              onClick={() => setSearching(true)}><Search size={19} /></button>}
+            <Popover.Root open={toolsOpen} onOpenChange={setToolsOpen}>
+              <Popover.Trigger className="works-quick" aria-label="更多操作" data-filtered={starredOnly || sort === "oldest"}>
+                <Ellipsis size={21} />
+              </Popover.Trigger>
+              <PopoverContent align="end" className="works-tools-popup" aria-label="作品操作">
+                {tools}
+              </PopoverContent>
+            </Popover.Root>
+          </> : !isEmptyView && <div className="works-filter-right">{searchBox}{tools}</div>}
         </div>
 
         {trashMode && (
@@ -774,7 +836,7 @@ export function WorksPage({
 
         <div ref={timelineHost} className={`works-timeline-host${loading && items.length ? " is-refreshing" : ""}`}>
           {groups.map(group => {
-            const layout = filter === "image" && gallerySize.width >= 100
+            const layout = masonry && gallerySize.width >= 100
               ? layoutImageHistory(
                 group.items.map(item => (item.width && item.height ? item.width / item.height : 0)),
                 gallerySize.width,
@@ -794,13 +856,12 @@ export function WorksPage({
                 </div>
 
                 <div
-                  className={`studio-grid${filter === "image" ? " studio-image-gallery" : " works-ppt-grid"}${layout ? " studio-image-gallery-packed" : ""}`}
+                  className={`studio-grid ${masonry ? "studio-image-gallery" : trashMode ? "works-ppt-grid" : `works-gallery is-${display}`}${layout ? " studio-image-gallery-packed" : ""}`}
                   style={layout ? { height: layout.height } : undefined}
                 >
                   {tiles.map(({ work, tile }) => {
                     const selected = selectedIds.has(work.key);
                     const verCount = work.versions.length;
-                    const slideCount = work.slides.length;
                     const showPptSummary = work.kind === "presentation" && Boolean(work.summary.trim()) && work.summary.trim() !== work.title.trim();
                     const confirmArmed = confirmKey === work.key;
 
@@ -812,7 +873,7 @@ export function WorksPage({
                         onContextMenu={trashMode ? undefined : event => {
                           event.preventDefault();
                           const x = Math.min(event.clientX, Math.max(12, window.innerWidth - 196));
-                          const y = Math.min(event.clientY, Math.max(12, window.innerHeight - 280));
+                          const y = Math.min(event.clientY, Math.max(12, window.innerHeight - 360));
                           setContextMenu({ work, x, y });
                         }}
                       >
@@ -835,31 +896,19 @@ export function WorksPage({
                             setSelectedKey(work.key);
                           }}
                         >
-                          <span className={`studio-card-cover${work.kind === "image" ? "" : " final-work-cover works-ppt-cover"}`}>
-                            {work.thumbnail_path ? (
-                              <StudioThumb
-                                id={work.thumbnail_path}
-                                load={api.blob}
-                                cacheScope={cacheScope}
-                                width={work.width ?? undefined}
-                                height={work.height ?? undefined}
-                                showPlaceholderText={false}
-                              />
-                            ) : work.kind === "video" ? (
-                              <Video size={34} aria-hidden="true" />
-                            ) : (
-                              <>
-                                <Presentation size={34} aria-hidden="true" />
-                                <span>PPTX</span>
-                              </>
-                            )}
-                            {work.kind === "presentation" && slideCount > 0 && !trashMode && (
-                              <span className="works-ppt-preview-hint">在线翻阅</span>
-                            )}
+                          <span className="studio-card-cover">
+                            <WorkPreview work={work} load={api.blob} cacheScope={cacheScope} cover={covers[work.key]}
+                              compact={display === "compact" || trashMode || selectMode} />
                           </span>
-                          {work.kind !== "image" && (
+                          {!masonry && (
                             <span className="studio-card-body studio-gallery-title">
                               <strong>{work.title}</strong>
+                              {!trashMode && (
+                                <span className="works-file-meta">
+                                  {work.size_bytes != null ? `${formatWorkBytes(work.size_bytes)} · ` : ""}
+                                  {work.created_at.slice(0, 10)}
+                                </span>
+                              )}
                               {work.kind === "video" && (
                                 <span className="works-ppt-summary">{work.origin === "library" ? "我的文件导入" : work.origin === "archived" ? "生成 · 已归档" : "视频生成"}</span>
                               )}
@@ -918,13 +967,9 @@ export function WorksPage({
                           </span>
                         )}
 
-                        {work.kind === "presentation" && slideCount > 0 && (
-                          <span className="works-stack-badge">{slideCount} 页</span>
-                        )}
-
                         {work.kind === "image" && !selectMode && !trashMode && (
                           <div className="works-image-overlay">
-                            <p>{work.summary || work.title}</p>
+                            {masonry && <p>{work.summary || work.title}</p>}
                             <div className="works-overlay-actions">
                               {work.download_path && (
                                 <button
@@ -982,10 +1027,7 @@ export function WorksPage({
 
                         {work.kind !== "image" && (
                           <div className="studio-card-body studio-gallery-meta works-ppt-footer">
-                            <p>
-                              {work.size_bytes != null ? `${formatWorkBytes(work.size_bytes)} · ` : ""}
-                              {work.created_at.slice(0, 10)}
-                            </p>
+                            {trashMode && <p>{work.created_at.slice(0, 10)}</p>}
                             {trashMode ? (
                               <div className="works-ppt-trash-btns">
                                 <button type="button" onClick={() => void handleRestoreItem(work).catch(c => showToast(failureMessage(c)))}>恢复</button>
@@ -1127,6 +1169,12 @@ export function WorksPage({
             setOpenRename(false);
             setSelectedKey(target.key);
           }}>打开详情</button>
+          {canChooseCover(contextMenu.work) && (
+            <button type="button" role="menuitem" onClick={() => {
+              setCoverWork(contextMenu.work);
+              setContextMenu(null);
+            }}>设置封面</button>
+          )}
           {contextMenu.work.kind === "image" && contextMenu.work.download_path && (
             <button type="button" role="menuitem" onClick={() => {
               const target = contextMenu.work;
@@ -1169,6 +1217,8 @@ export function WorksPage({
       {active && openedWork && (
         <WorkLightbox
           work={openedWork}
+          items={openedIndex >= 0 ? items : [openedWork]}
+          onChooseCover={canChooseCover(openedWork) ? setCoverWork : undefined}
           index={openedIndex >= 0 ? openedIndex : 0}
           total={openedIndex >= 0 ? items.length : 1}
           cacheScope={cacheScope}
@@ -1197,6 +1247,11 @@ export function WorksPage({
           onNotify={message => showToast(message)}
           onClose={closeWork}
         />
+      )}
+      {active && coverWork && (
+        <WorkCoverPicker work={coverWork} load={api.blob} cacheScope={cacheScope} cover={covers[coverWork.key]}
+          onChange={cover => setCovers({ ...covers, [coverWork.key]: cover })}
+          onClose={() => setCoverWork(null)} />
       )}
     </section>
   );

@@ -100,6 +100,8 @@ describe("product pages", () => {
     fireEvent.click(await screen.findByRole("button", { name: "打开 海报.png" }));
     const dlg = screen.getByRole("dialog", { name: "作品详情" });
     await waitFor(() => expect(within(dlg).getByRole("button", { name: "下载原图" })).toBeEnabled());
+    expect(within(dlg).getByText("1024 × 768 像素")).not.toBeVisible();
+    fireEvent.click(within(dlg).getByRole("button", { name: "作品信息" }));
     expect(within(dlg).getByText("1024 × 768 像素")).toBeVisible();
     fireEvent.click(within(dlg).getByRole("button", { name: "下载原图" }));
     expect(fetchFile).toHaveBeenCalledWith("/api/image-studio/works/work1/file", expect.objectContaining({ headers: { Authorization: "Bearer session" } }));

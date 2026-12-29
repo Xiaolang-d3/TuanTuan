@@ -49,6 +49,7 @@ export type WorkItem = {
   conversation_id: number | null;
   task_id: string | null;
   thumbnail_path: string | null;
+  duration_sec?: number | null;
   download_path: string | null;
   starred: boolean;
   trashed_at: string | null;
