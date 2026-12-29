@@ -85,14 +85,12 @@ from .orchestration import (
     classifier_prompt,
     refine_web_query,
     is_greeting,
-    is_open_web_recommendation,
     InvalidReviewPlan,
     parse_plan,
     parse_task_understanding,
     planner_prompt,
     refine_route_from_classifier,
     replan_prompt,
-    requires_strict_web_evidence,
     route_summary,
     route_task,
     should_classify_kind,
@@ -101,6 +99,7 @@ from .orchestration import (
 )
 
 PRESENTATION_SKILL_TOOLS = frozenset({"create_presentation", "get_presentation"})
+from .execution_mode import decide_execution_mode, direct_document_turn
 from .plan_builder import execution_strategy, fallback_plan, plan_mode
 from .plan_execution import accepts_call, ready_steps, revise_plan
 from .plan_validator import freeze_route_requirements, validate_plan
@@ -724,13 +723,11 @@ class AgentRuntime:
         presentation_workflow = (self._skill_context.get() or {}).get("id") == "ppt-master"
         # 仅在完整的单份短文档已随用户消息送入模型时省去分类与读取规划。
         sources = [m for m in [*history, current] if m.payload.get("document_targets")]
-        direct_document = (
-            len(sources) == 1 and sources[0].payload.get("document_complete")
-            and task_context is None and not self._skill_context.get() and not image_urls
-            and not requested_web and not expects_draft and not route.allowed_tools
-            and route.kind in {"conversation", "content_creation"}
-            and re.search(r"看一下|看看|帮我看|分析|点评|评价|简历|总结|概括|优化|怎么改|建议|润色|解读|第[一二三四五六七八九十\d]+[段页]|继续", routing_text)
-            and not re.search(r"核对|核实|核查|查证|引用|逐[页条段]|对比|比较|检索|搜索|联网|生成|导出|制作|画图|知识库|资料库|并且|然后|再帮", routing_text)
+        direct_document = direct_document_turn(
+            route, routing_text,
+            single_complete_document=len(sources) == 1 and bool(sources[0].payload.get("document_complete")),
+            follow_up_reply=task_context is not None, skill_bound=bool(self._skill_context.get()),
+            has_images=bool(image_urls), requested_web=requested_web, expects_draft=expects_draft,
         )
         needs_classify = not direct_document and not presentation_workflow and (
             task_context is not None
@@ -838,39 +835,17 @@ class AgentRuntime:
             ]
             unresolved_error: ToolError | None = None
 
-            verify_web_claims = requests_web_fact_check(request_goal)
-            strict_evidence = requires_strict_web_evidence(request_goal)
-            light_web_mode = (
-                route.allowed_tools == (SEARCH_TOOL_NAME,)
-                and not private_context
-                and not expects_draft
-                and not verify_web_claims
-                and not strict_evidence
-                and not (understanding is not None and understanding.needs_planning)
-                and (
-                    (understanding is not None and understanding.web_verify_mode == "light")
-                    or (
-                        (understanding is None or understanding.web_verify_mode is None)
-                        and is_open_web_recommendation(request_goal)
-                    )
-                )
+            previous_query = (history[-1].payload.get("previous_web_query", "")
+                              if task_context is None and history and history[-1].role == "assistant" else "")
+            execution = decide_execution_mode(
+                route, request_goal=request_goal, routing_text=routing_text, understanding=understanding,
+                private_context=private_context, expects_draft=expects_draft, presentation=presentation_workflow,
+                brief=brief_delivery is not None, previous_query=previous_query,
             )
-            review_web_evidence = (
-                route.allowed_tools == (SEARCH_TOOL_NAME,)
-                and not private_context
-                and not expects_draft
-                and not verify_web_claims
-                and not light_web_mode
-            )
-            review_task = not presentation_workflow and not brief_delivery and (review_web_evidence or (
-                bool(route.allowed_tools) and set(route.allowed_tools) <= LOCAL_READ_TOOLS
-                and not expects_draft and not verify_web_claims
-            ))
-            strategy, reason = execution_strategy(
-                route, review_task=review_task, strict=strict_evidence,
-                planning=bool(understanding and understanding.needs_planning),
-                dedicated=bool(brief_delivery) or presentation_workflow or expects_draft or verify_web_claims,
-            )
+            verify_web_claims = execution.verify_web_claims
+            review_web_evidence = execution.review_web_evidence
+            review_task = execution.review_task
+            strategy, reason = execution.strategy, execution.reason
             events[0].data.update(strategy=strategy, reason=reason)
             await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=events[0]))
             skip_memory = pause_memory or review_web_evidence or attachment_scope is not None
@@ -895,13 +870,6 @@ class AgentRuntime:
                     memory_task.cancel()
                 await asyncio.gather(memory_task, return_exceptions=True)
         mode = "llm" if review_task else self._plan_mode(route, tool_specs)
-        previous_query = (history[-1].payload.get("previous_web_query", "")
-                          if task_context is None and history and history[-1].role == "assistant" else "")
-        # 只有明确回指上轮检索的单步查证可省去工具派发，仍需执行原有引用审查。
-        verify_followup = (
-            verify_web_claims and previous_query and routing_text.strip().startswith(("继续核实同款", "继续核实上次"))
-            and route.allowed_tools == (SEARCH_TOOL_NAME,) and not expects_draft and not private_context
-        )
         # 默认查询仅取路由用的用户请求，避免拼接历史、记忆或附件正文。
         query = understanding.search_query.strip() if understanding else ""
         # 检索次数与核验项数独立，一次检索也可能需要分别核对多个事实。
@@ -917,7 +885,7 @@ class AgentRuntime:
                                   rounds=0, status="failed", events=events,
                                   error=ToolError(code="web_search_query_missing", message=message))
         if (
-            (review_task or light_web_mode or verify_followup)
+            execution.single_step_plan
             and (force_web or understanding is not None)
             and not (understanding and understanding.needs_planning)
             and len(route.allowed_tools) == 1
