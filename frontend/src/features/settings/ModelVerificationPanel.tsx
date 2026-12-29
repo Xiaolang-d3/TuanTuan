@@ -45,6 +45,7 @@ export function ModelVerificationPanel({ name, profileId, storageKey, purposes, 
   const current = records[purpose];
   const media = purpose === "image" || purpose === "video";
   const resume = current?.taskId;
+  const unavailable = purpose === "video" && !resume && videoOptions?.unavailableReason;
   const imageOnly = purpose === "video" && videoOptions && !videoOptions.modes.includes("text_to_video") && !resume;
   const params = {
     duration_sec: videoOptions ? Math.min(...videoOptions.durations) : 5,
@@ -99,7 +100,7 @@ export function ModelVerificationPanel({ name, profileId, storageKey, purposes, 
             <p>{current.message}</p>
           </> : `${labels[purpose]} · 未验证`}
         </div>
-        {imageOnly ? <p>此模型仅支持图生视频，请前往视频工作台选择首帧后测试。</p> : resume ? <p>仅查询已有任务，不会再次提交生成请求。</p> : <p>
+        {unavailable ? <p>{unavailable}</p> : imageOnly ? <p>此模型仅支持图生视频，请前往视频工作台选择首帧后测试。</p> : resume ? <p>仅查询已有任务，不会再次提交生成请求。</p> : <p>
           {media ? `将实际生成${purpose === "video" ? `一段 ${params.duration_sec} 秒的 ${params.resolution} 视频（${params.aspect_ratio}）` : "一张图片"}，结果会保存在工作台历史记录中。关闭窗口不会取消已提交的任务。` : `将发送${purpose === "vision" ? "一张测试图片" : "一条测试消息"}。`}
           {purpose === "video" && videoOptions?.sizeFormat === "auto" && "实际分辨率由服务决定。"}
           调用服务可能产生费用，按服务商定价计费。
@@ -111,7 +112,7 @@ export function ModelVerificationPanel({ name, profileId, storageKey, purposes, 
             record({ status: "uncertain", message: "已停止跟踪，原任务不会取消。重新测试可能另行计费，请先核对工作台。" });
             setConfirming(false);
           }}>停止跟踪</ActionButton>}
-          <ActionButton variant="primary" disabled={disabled || Boolean(running) || imageOnly} onClick={() => {
+          <ActionButton variant="primary" disabled={disabled || Boolean(running) || Boolean(unavailable) || imageOnly} onClick={() => {
             if (media && !resume && !confirming) return setConfirming(true);
             void run();
           }}>{running ? "验证中…" : resume ? "查询进度" : confirming ? "确认生成并测试" : current ? "重新测试" : "开始测试"}</ActionButton>

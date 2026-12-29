@@ -1,0 +1,288 @@
+import { useEffect, useRef, useState } from "react";
+import { Check, Download, Pause, Play, X, ZoomIn } from "lucide-react";
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "../../components/ui/Dialog";
+import { downloadBlob } from "../chat/result-files";
+import { useStudioBlob } from "./StudioMedia";
+import { formatTimecode, type VideoFrameRef, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
+
+const layouts = ["四宫格", "左右", "上下", "滑动", "A/B"] as const;
+type Layout = typeof layouts[number];
+
+function CompareFilm({ api, task, index, selected, choose }: {
+  api: VideoStudioApi;
+  task: VideoTask;
+  index: number;
+  selected: boolean;
+  choose: () => void;
+}) {
+  const media = useStudioBlob(task.id, api.videoFile);
+  return (
+    <button className="vu-pane" aria-pressed={selected} onClick={choose}>
+      {media.file ? <video muted playsInline src={media.file.url} /> : <span>{media.error || "正在读取视频…"}</span>}
+      <b>{selected && <Check size={14} />} 镜头 {index + 1} · {task.modelName}</b>
+      <small>{task.aspectRatio} · {task.resolution} · {task.durationSec}s</small>
+    </button>
+  );
+}
+
+type ReviewProps = {
+  api: VideoStudioApi;
+  clips: VideoTask[];
+  active: VideoTask;
+  group: VideoTask[];
+  mainId?: string;
+  onClose: () => void;
+  onAdopt: (task: VideoTask) => void;
+  onReuse: (task: VideoTask) => void;
+  history: boolean;
+};
+
+/** 对比已完成的真实任务。关闭时销毁播放器，采用与恢复草稿分别由父级处理。 */
+export function VideoReview({ api, clips, active, group, mainId, onClose, onAdopt, onReuse, history }: ReviewProps) {
+  const [log, setLog] = useState(history);
+  const [layout, setLayout] = useState<Layout>("左右");
+  const [a, setA] = useState(active.id);
+  const [b, setB] = useState(() => [...group, ...clips].find(item => item.id !== active.id)?.id);
+  const [chosen, setChosen] = useState(active.id);
+  const [wipe, setWipe] = useState(50);
+  const [held, setHeld] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [time, setTime] = useState(0);
+  const [error, setError] = useState("");
+  const [diff, setDiff] = useState(false);
+  const wall = useRef<HTMLDivElement>(null);
+  const selected = clips.find(item => item.id === chosen) ?? active;
+  const left = clips.find(item => item.id === a) ?? active;
+  const right = clips.find(item => item.id === b && item !== left) ?? clips.find(item => item !== left);
+  const pair = right ? [left, right] : [left];
+  const visible = layout === "四宫格" ? [...new Set([...pair, ...group, ...clips])].slice(0, 4) : pair;
+  const duration = Math.min(...visible.map(item => item.durationSec));
+  const ids = JSON.stringify(visible.map(item => item.id));
+  const poster = useStudioBlob(log ? selected.id : undefined, api.thumbnail);
+
+  function seek(next: number) {
+    setTime(next);
+    wall.current?.querySelectorAll("video").forEach(video => { video.currentTime = next; });
+  }
+
+  useEffect(() => {
+    setPlaying(false);
+    setError("");
+    seek(0);
+  }, [ids, log]);
+
+  useEffect(() => {
+    if (!playing || !wall.current) return;
+    const videos = Array.from(wall.current.querySelectorAll("video"));
+    if (videos.length !== visible.length) {
+      setPlaying(false);
+      setError("请等待对比视频加载完成后播放");
+      return;
+    }
+    let cancelled = false;
+    let frame = 0;
+    // 最短片段结束时一起暂停。以第一路的媒体时间纠正其余视频的漂移。
+    function tick() {
+      const now = videos[0].currentTime;
+      if (now >= duration || videos.some(video => video.ended)) {
+        setPlaying(false);
+        seek(0);
+        return;
+      }
+      setTime(now);
+      for (const video of videos.slice(1)) {
+        if (!video.seeking && Math.abs(video.currentTime - now) > 0.08) video.currentTime = now;
+      }
+      frame = requestAnimationFrame(tick);
+    }
+    setError("");
+    Promise.all(videos.map(video => video.play())).then(() => {
+      if (!cancelled) tick();
+    }).catch(() => {
+      if (cancelled) return;
+      setError("播放失败，请检查片段是否可用");
+      setPlaying(false);
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+      videos.forEach(video => video.pause());
+    };
+  }, [playing, ids, duration, visible.length]);
+
+  function side(first: boolean, id: string) {
+    if (first) {
+      if (id === b) setB(a);
+      setA(id);
+    }
+    if (!first) {
+      if (id === a && b) setA(b);
+      setB(id);
+    }
+    setChosen(id);
+  }
+
+  return (
+    <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
+      <DialogContent backdropClassName="vu-shade" className={log ? "vu-modal vu-history" : "vu-modal"}>
+        <header>
+          <DialogTitle>{log ? "版本时间线" : "版本对比"}</DialogTitle>
+          {!log && right && <div className="vu-tabs">{layouts.map(label =>
+            <button key={label} aria-pressed={layout === label} onClick={() => {
+              setLayout(label);
+              setHeld(false);
+              if (!pair.includes(selected)) setB(selected.id);
+              if (label === "A/B" && selected === left) setChosen(right.id);
+            }}>{label}</button>)}</div>}
+          <DialogClose aria-label="关闭审片"><X size={16} /></DialogClose>
+        </header>
+        {log && <>
+          {poster.file && <img className="vu-big" src={poster.file.url} alt="所选版本封面" />}
+          <p>{selected.prompt}</p>
+          <small>原片与续拍 · 当前作品库内共 {group.length} 条</small>
+          <div className="vu-log">{group.map((clip, index) =>
+            <button key={clip.id} aria-pressed={selected === clip} onClick={() => setChosen(clip.id)}>
+              <b>V{String(index + 1).padStart(2, "0")} · {clip.modelName} {clip.id === mainId && " · 主版本"}</b>
+              <small>{new Date(clip.createdAt).toLocaleString()} · {clip.durationSec}s · {clip.resolution}</small>
+              <span>{clip.prompt}</span>
+            </button>)}</div>
+        </>}
+        {!log && !right && <p>当前只有一条可播放的视频。生成第二条后，即可同步对比。</p>}
+        {!log && right && <>
+          <div ref={wall} className="vu-wall" data-layout={layout} data-a={held}
+            style={{ "--wipe": wipe + "%" } as React.CSSProperties}>
+            {visible.map(clip => <CompareFilm key={clip.id} task={clip} api={api} index={clips.indexOf(clip)}
+              selected={selected === clip} choose={() => {
+                if (!pair.includes(clip)) setB(clip.id);
+                setChosen(clip.id);
+              }} />)}
+            {layout === "滑动" && <input className="vu-wipe" aria-label="滑动分界" type="range" value={wipe} onChange={e => setWipe(+e.target.value)} />}
+          </div>
+          <div className="vu-transport">
+            <button aria-label={playing ? "同步暂停" : "同步播放"} onClick={() => setPlaying(!playing)}>{playing ? <Pause size={16} /> : <Play size={16} />}</button>
+            <span>{formatTimecode(time)}</span>
+            <input aria-label="同步进度" type="range" value={time} min={0} step={0.01} max={duration} onChange={e => seek(+e.target.value)} />
+            <span>{formatTimecode(duration)}</span>
+          </div>
+          {error && <p role="alert">{error}</p>}
+          <div className="vu-sides">{pair.map((clip, i) =>
+            <select key={i} aria-label={i ? "B 片段" : "A 片段"} value={clip.id} onChange={e => side(!i, e.target.value)}>
+              {clips.map((item, n) => <option key={item.id} value={item.id}>{i ? "B" : "A"} · {n + 1} {item.modelName}</option>)}
+            </select>)}
+            {layout === "A/B" && <button onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); setHeld(true); }}
+              onLostPointerCapture={() => setHeld(false)} onKeyDown={e => { if (e.key === " ") setHeld(true); }}
+              onKeyUp={() => setHeld(false)} onBlur={() => setHeld(false)}>按住看 A</button>}
+            <button aria-expanded={diff} onClick={() => setDiff(!diff)}>参数差异</button>
+          </div>
+          {diff && <table><tbody>{[
+            ["模型", left.modelName, right.modelName], ["画幅", left.aspectRatio, right.aspectRatio],
+            ["时长", left.durationSec + "s", right.durationSec + "s"], ["分辨率", left.resolution, right.resolution],
+            ["描述", left.prompt, right.prompt],
+          ].map(([label, x, y]) => <tr key={label}><th>{label}</th><td>{x}</td><td data-changed={x !== y}>{y}</td></tr>)}</tbody></table>}
+        </>}
+        <footer>
+          {log && <button onClick={() => {
+            if (selected !== active) setB(selected.id);
+            setLog(false);
+          }}>对比片段</button>}
+          <button onClick={() => onReuse(selected)}>恢复参数</button>
+          <button className="vu-primary" onClick={() => onAdopt(selected)}><Check size={15} />{log ? "设为主版本" : "采用镜头 " + (clips.indexOf(selected) + 1)}</button>
+        </footer>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** 以播放器媒体时间为基准解码相邻画面，支持导出和填入参考帧。 */
+export function FramePicker({ video, onClose, onFrame, canEnd }: {
+  video: HTMLVideoElement;
+  onClose: () => void;
+  onFrame: (frame: VideoFrameRef, last: boolean) => void;
+  canEnd: boolean;
+}) {
+  const [fps, setFps] = useState(25);
+  const [time, setTime] = useState(video.currentTime);
+  const [zoom, setZoom] = useState(false);
+  const [image, setImage] = useState("");
+  const [error, setError] = useState("");
+  const max = Math.ceil(video.duration * fps) - 1;
+  const index = Math.min(max, Math.round(time * fps));
+  const [thumbnails, setThumbnails] = useState<HTMLDivElement | null>(null);
+  const start = Math.min(Math.max(0, max - 8), Math.max(0, index - 4));
+  const frames = Array.from({ length: Math.min(9, max + 1) }, (_, i) => start + i);
+  useEffect(() => {
+    if (!thumbnails) return;
+    const probe = document.createElement("video");
+    probe.muted = true;
+    probe.src = video.currentSrc;
+    setImage("");
+    setError("");
+    const order = [...frames].sort((x, y) => Math.abs(x - index) - Math.abs(y - index));
+    const canvases = thumbnails.querySelectorAll("canvas");
+    canvases.forEach(canvas => canvas.getContext("2d")!.clearRect(0, 0, canvas.width, canvas.height));
+    thumbnails.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest", inline: "center" });
+    function next() {
+      const n = order.shift();
+      if (n === undefined) return;
+      probe.onseeked = () => {
+        const canvas = canvases[n - start];
+        canvas.getContext("2d")!.drawImage(probe, 0, 0, canvas.width, canvas.height);
+        if (n === index) {
+          const full = document.createElement("canvas");
+          full.width = probe.videoWidth;
+          full.height = probe.videoHeight;
+          full.getContext("2d")!.drawImage(probe, 0, 0);
+          setImage(full.toDataURL("image/png"));
+        }
+        next();
+      };
+      probe.currentTime = Math.min(video.duration - 0.001, (n + 0.1) / fps);
+    }
+    probe.onloadedmetadata = next;
+    probe.onerror = () => setError("无法解码此片段");
+    return () => {
+      probe.onseeked = probe.onerror = probe.onloadedmetadata = null;
+      probe.removeAttribute("src");
+      probe.load();
+    };
+  }, [video, index, fps, start, thumbnails]);
+  function apply(last: boolean) {
+    onFrame({ url: image, label: "截帧 " + (index / fps).toFixed(3) + "s", source: "captured",
+      width: video.videoWidth, height: video.videoHeight, id: crypto.randomUUID() }, last);
+  }
+  return (
+    <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
+      <DialogContent className="vu-modal vu-capture" backdropClassName="vu-shade" onKeyDown={e => {
+        if (e.target instanceof HTMLSelectElement || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+        e.preventDefault();
+        setTime(Math.max(0, Math.min(max, index + (e.key === "ArrowLeft" ? -1 : 1))) / fps);
+      }}>
+        <header><DialogTitle>精准截帧</DialogTitle>
+          <select aria-label="采样帧率" value={fps} onChange={e => setFps(+e.target.value)}>
+            {[24, 25, 30, 50, 60].map(rate => <option key={rate} value={rate}>{rate} fps</option>)}
+          </select>
+          <button aria-pressed={zoom} onClick={() => setZoom(!zoom)}><ZoomIn size={16} />放大</button>
+          <DialogClose aria-label="关闭截帧"><X size={16} /></DialogClose>
+        </header>
+        <div className="vu-zoom">{image ? <img src={image} alt="当前选帧" style={{ transform: zoom ? "scale(2)" : undefined }}
+          onPointerMove={e => {
+            const box = e.currentTarget.parentElement!.getBoundingClientRect();
+            e.currentTarget.style.transformOrigin = (e.clientX - box.left) / box.width * 100 + "% " + (e.clientY - box.top) / box.height * 100 + "%";
+          }} /> : error || "正在解码…"}</div>
+        <div className="vu-transport">
+          <button disabled={!index} onClick={() => setTime((index - 1) / fps)}>上一帧</button>
+          <input type="range" aria-label="逐帧定位" min={0} max={max} value={index} onChange={e => setTime(+e.target.value / fps)} />
+          <button disabled={index === max} onClick={() => setTime((index + 1) / fps)}>下一帧</button>
+        </div>
+        <div className="vu-frames" ref={setThumbnails}>{frames.map(n =>
+          <button key={n} aria-pressed={n === index} onClick={() => setTime(n / fps)}><canvas width="176" height="99" />{(n / fps).toFixed(3)}</button>)}</div>
+        <footer>
+          <small>{(index / fps).toFixed(3)}s · 按所选帧率采样</small>
+          <button disabled={!image} onClick={async () => downloadBlob(await (await fetch(image)).blob(), "frame-" + index + ".png")}><Download size={15} />保存 PNG</button>
+          <button disabled={!image || !canEnd} onClick={() => apply(true)}>设为尾帧</button>
+          <button className="vu-primary" disabled={!image} onClick={() => apply(false)}>设为首帧</button>
+        </footer>
+      </DialogContent>
+    </Dialog>
+  );
+}

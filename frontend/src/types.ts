@@ -178,12 +178,18 @@ export type ModelConnection = {
 export type ReasoningEffort = "low" | "medium" | "high";
 /** 视频生成各入口共享的有效参数，source 表示优先级最高的配置来源。 */
 /** 视频工作台按所选模型展示的输入类型、生成参数与服务约束。 */
+export type VideoAspect = "16:9" | "9:16" | "1:1" | "21:9" | "9:21" | "4:3" | "3:4";
+
 export type VideoOptions = {
+  imageAspectRatios?: VideoAspect[];
+  unavailableReason?: string;
+  followsFirstFrame?: boolean;
+  nativeAudio?: boolean;
   supportsReferenceVideo?: boolean;
   fixedParameters?: boolean;
   modes: ("text_to_video" | "image_to_video")[];
-  resolutions: ("480p" | "720p" | "768p" | "1080p" | "4k")[];
-  aspectRatios: ("16:9" | "9:16" | "1:1")[];
+  resolutions: ("480p" | "720p" | "768p" | "1080p" | "2k" | "4k")[];
+  aspectRatios: VideoAspect[];
   durations: number[];
   supportsEndFrame: boolean;
   supportsAudio: boolean;

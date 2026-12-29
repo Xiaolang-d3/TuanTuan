@@ -6,7 +6,7 @@ import { createImageStudioApi } from "./imageStudioApi";
 
 export type VideoMode = "text_to_video" | "image_to_video";
 export type VideoStatus = "queued" | "running" | "done" | "failed" | "uncertain" | "cancelled";
-export type VideoAspectRatio = "16:9" | "9:16" | "1:1";
+export type VideoAspectRatio = VideoOptions["aspectRatios"][number];
 export type VideoResolution = VideoOptions["resolutions"][number];
 export type VideoMotionLevel = "gentle" | "normal" | "dynamic";
 export type VideoStylePreset = "none" | "product_ad" | "cinema" | "anime" | "aerial_timelapse" | "documentary";
@@ -133,7 +133,44 @@ export const VIDEO_MOTION_TEXT: Record<VideoMotionLevel, string> = {
   dynamic: "高动态",
 };
 
-export const CAMERA_MOTION_CHIPS = ["缓慢推镜", "环绕拍摄", "手持跟拍", "固定机位"] as const;
+/** 镜头运动库：label 会拼进提示词，motion 对应预览动画的 data-motion。 */
+export const CAMERA_MOTIONS = [
+  { label: "缓慢推镜", motion: "push" },
+  { label: "缓慢拉远", motion: "pull" },
+  { label: "向左横摇", motion: "pan-left" },
+  { label: "向右横摇", motion: "pan-right" },
+  { label: "环绕拍摄", motion: "orbit" },
+  { label: "手持跟拍", motion: "handheld" },
+  { label: "升降镜头", motion: "crane" },
+  { label: "固定机位", motion: "static" },
+] as const;
+
+/** 描述词库：点选后拼进提示词，景别词与运镜库互补。 */
+export const PROMPT_TERM_GROUPS = [
+  { label: "主体", terms: ["年轻女子", "老人", "小猫", "机器人", "跑车", "花朵"] },
+  { label: "动作", terms: ["奔跑", "转身", "微笑", "挥手", "漫步", "随风飘动", "缓缓盛开", "起飞"] },
+  { label: "景别", terms: ["特写", "近景", "中景", "全景", "远景", "俯拍", "仰拍", "微距"] },
+  { label: "光线", terms: ["黄金时刻", "逆光", "柔和漫射光", "霓虹灯光", "月光", "晨雾光线"] },
+] as const;
+
+/** 按服务商错误文本给出下一步建议，无法归类时返回 null。 */
+export function failureHint(error: string | undefined): string | null {
+  if (!error) return null;
+  if (/审核|违规|敏感|safety|policy|moderation/i.test(error)) return "调整描述后重试";
+  if (/额度|余额|quota|insufficient|billing/i.test(error)) return "检查服务商额度后重试";
+  if (/超时|timeout|timed out/i.test(error)) return "服务繁忙，稍后用原参数重试";
+  return null;
+}
+
+/** 卡片创建时间：当天显示时分，昨天加前缀，更早显示月日。 */
+export function formatCreatedAt(iso: string, now = new Date()): string {
+  const created = new Date(iso);
+  const dayStart = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const daysAgo = Math.round((dayStart(now) - dayStart(created)) / 86_400_000);
+  const clock = `${String(created.getHours()).padStart(2, "0")}:${String(created.getMinutes()).padStart(2, "0")}`;
+  if (daysAgo === 0) return clock;
+  return daysAgo === 1 ? `昨天 ${clock}` : `${created.getMonth() + 1}月${created.getDate()}日`;
+}
 
 export const VIDEO_STYLE_PRESETS: {
   id: VideoStylePreset;
@@ -202,7 +239,7 @@ function legacyVideoOptions(name: string): VideoOptions {
   const supportsEndFrame = isVeo || isKling || /flf2v|end[-_]?frame/.test(normalized);
   const supportsAudio = isVeo || isSora;
   const supportsMotionLevel = isKling;
-  const durations = isSora || isKling ? [5, 10] : isVeo ? [4, 5, 8] : [4, 5];
+  const durations = isSora || isKling ? [5, 10] : isVeo ? [4, 6, 8] : [4, 5];
   const resolutions: VideoResolution[] = isWan ? ["720p"] : ["720p", "1080p"];
   const aspectRatios: VideoAspectRatio[] = isWan ? ["16:9", "9:16"] : ["16:9", "9:16", "1:1"];
 
@@ -227,7 +264,7 @@ export function inferVideoModelOption(profile: ModelProfile, connection?: ModelC
   const tags = [
     options.modes.length > 1 ? "图生/文生" : `仅${VIDEO_MODE_TEXT[options.modes[0]]}`,
     options.supportsEndFrame && "首尾帧",
-    options.supportsAudio ? "原生音频" : "无声",
+    options.supportsAudio || options.nativeAudio ? "原生音频" : "无声",
     options.supportsMotionLevel && "运动强度",
   ];
   return {
@@ -244,13 +281,23 @@ export function inferVideoModelOption(profile: ModelProfile, connection?: ModelC
   };
 }
 
-/** 根据宽高尺寸推断最接近的预设画幅比例。 */
-export function aspectRatioFromDimensions(width: number, height: number): VideoAspectRatio {
+/** 参考帧裁剪与续拍预览使用的各画幅像素尺寸。 */
+export const VIDEO_FRAME_SIZES: Record<VideoAspectRatio, { width: number; height: number }> = {
+  "16:9": { width: 1280, height: 720 },
+  "9:16": { width: 720, height: 1280 },
+  "1:1": { width: 960, height: 960 },
+  "21:9": { width: 1584, height: 672 },
+  "9:21": { width: 672, height: 1584 },
+  "4:3": { width: 1104, height: 832 },
+  "3:4": { width: 832, height: 1104 },
+};
+
+/** 根据参考帧宽高，在当前模型允许的画幅中选择最接近的一项。 */
+export function aspectRatioFromDimensions(width: number, height: number, ratios: VideoAspectRatio[]): VideoAspectRatio {
   if (!width || !height) return "16:9";
-  const ratio = width / height;
-  if (ratio > 1.2) return "16:9";
-  if (ratio < 0.85) return "9:16";
-  return "1:1";
+  const distance = (key: VideoAspectRatio) =>
+    Math.abs(Math.log((width / height) / (VIDEO_FRAME_SIZES[key].width / VIDEO_FRAME_SIZES[key].height)));
+  return ratios.reduce((best, key) => distance(key) < distance(best) ? key : best);
 }
 
 /** 将秒数格式化为 00:00 时间码。 */

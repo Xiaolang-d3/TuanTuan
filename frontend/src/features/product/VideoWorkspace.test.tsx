@@ -1,7 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Toast } from "@base-ui/react/toast";
 import { ApiError } from "../../api/client";
-import { createVideoStudioApi, estimateGenerationCostUsd, inferVideoModelOption, type VideoModelOption, type VideoReferenceCandidate, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
+import { Feedback } from "../../components/ui/Feedback";
+import { aspectRatioFromDimensions, createVideoStudioApi, estimateGenerationCostUsd, failureHint, formatCreatedAt, inferVideoModelOption, type VideoModelOption, type VideoReferenceCandidate, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
 import { VideoWorkspace } from "./VideoWorkspace";
 
 const SAMPLE_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -187,12 +189,61 @@ function makeFakeApi(overrides: Partial<VideoStudioApi> = {}): VideoStudioApi {
 afterEach(() => {
   cleanup();
   sessionStorage.clear();
+  localStorage.clear();
+  Reflect.deleteProperty(document, "hidden");
+  document.title = "";
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe("VideoWorkspace", () => {
+  it("shares the canvas, prompt and selected clip across studio and cinema", async () => {
+    vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: () => "blob:film", revokeObjectURL: vi.fn() }));
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    const { container } = render(<VideoWorkspace api={makeFakeApi()} enabled onOpenSettings={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "切换镜头 2" }));
+    fireEvent.change(screen.getByLabelText("视频画面描述"), { target: { value: "保留这段描述" } });
+    await waitFor(() => expect(container.querySelector(".vu-canvas video")).toBeInTheDocument());
+    const film = container.querySelector(".vu-canvas video")!;
+    fireEvent.click(screen.getByRole("button", { name: "影院审片" }));
+    expect(container.querySelector(".vu-canvas video")).toBe(film);
+    expect(screen.getByRole("button", { name: "切换镜头 2" })).toHaveAttribute("aria-current", "true");
+    fireEvent.click(screen.getByRole("button", { name: "编辑镜头" }));
+    const drawer = await screen.findByRole("dialog", { name: "编辑镜头" });
+    expect(within(drawer).getByLabelText("视频画面描述")).toHaveValue("保留这段描述");
+    fireEvent.click(within(drawer).getByRole("button", { name: "收起创作参数" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "专业创作" }));
+    expect(screen.getByLabelText("视频画面描述")).toHaveValue("保留这段描述");
+  });
+
+  it("compares only completed clips and adopts a real selection without generating", async () => {
+    const api = makeFakeApi();
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "版本对比" }));
+    const compare = within(await screen.findByRole("dialog", { name: "版本对比" }));
+    expect(within(compare.getByLabelText("B 片段")).getAllByRole("option")).toHaveLength(2);
+    fireEvent.click(compare.getByRole("button", { name: "滑动" }));
+    fireEvent.change(compare.getByLabelText("滑动分界"), { target: { value: "25" } });
+    expect(compare.getByLabelText("滑动分界")).toHaveValue("25");
+    fireEvent.click(compare.getByRole("button", { name: "参数差异" }));
+    expect(compare.getByRole("table")).toHaveTextContent("描述");
+    fireEvent.click(compare.getByRole("button", { name: "左右" }));
+    fireEvent.click(compare.getByRole("button", { name: /镜头 2 ·/ }));
+    fireEvent.click(compare.getByRole("button", { name: "采用镜头 2" }));
+    expect(screen.getByRole("button", { name: "切换镜头 2" })).toHaveAttribute("aria-current", "true");
+    expect(api.generate).not.toHaveBeenCalled();
+  });
+
+  it("keeps a single real clip in the comparison empty state", async () => {
+    const api = makeFakeApi({ history: vi.fn().mockResolvedValue({ items: [makeTasks()[0]], serviceReady: true, has_more: false }) });
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "版本对比" }));
+    expect(await screen.findByText(/只有一条可播放的视频/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("B 片段")).toBeNull();
+  });
+
   it("keeps hover silent but lets historical videos play audio regardless of generation settings", async () => {
     vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: () => "blob:media", revokeObjectURL: vi.fn() }));
     vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
@@ -351,7 +402,9 @@ describe("VideoWorkspace", () => {
     fireEvent.click(within(screen.getByRole("group", { name: "画廊视图" })).getByRole("button", { name: "原比例" }));
     expect(container.querySelector('.video-card-cover[data-aspect="9:16"]')).toBeInTheDocument();
 
-    fireEvent.click(within(screen.getByRole("group", { name: "创作模式" })).getByRole("button", { name: "图生视频" }));
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    fireEvent.click(within(await screen.findByRole("group", { name: "创作模式" })).getByRole("button", { name: "图生视频" }));
+    expect(screen.getByRole("button", { name: "筛选，已启用 1 项" })).toBeInTheDocument();
     await waitFor(() => expect(api.history).toHaveBeenCalledWith(expect.objectContaining({ mode: "image_to_video" })));
     expect(screen.queryByText(/雨夜霓虹街道慢推镜头/)).not.toBeInTheDocument();
 
@@ -384,6 +437,146 @@ describe("VideoWorkspace", () => {
     render(<VideoWorkspace api={api} enabled accountKey="user-1" onOpenSettings={vi.fn()} />);
     expect(screen.getByLabelText("视频画面描述")).toHaveValue("玻璃气泡水特写");
     expect(screen.getByRole("button", { name: "选择视频风格预设" })).toHaveTextContent("风格 · 产品广告");
+  });
+
+  it("keeps filters in one popover with an active count and a clear action", async () => {
+    const api = makeFakeApi();
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    await screen.findByText(/雨夜霓虹街道慢推镜头/);
+
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    fireEvent.change(await screen.findByLabelText("任务状态"), { target: { value: "failed" } });
+    await waitFor(() => expect(api.history).toHaveBeenCalledWith(expect.objectContaining({ status: "failed" })));
+    expect(screen.getByRole("button", { name: "筛选，已启用 1 项" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+    await waitFor(() => expect(api.history).toHaveBeenLastCalledWith(expect.objectContaining({ status: undefined })));
+    expect(screen.getByRole("button", { name: "筛选" })).toBeInTheDocument();
+  });
+
+  it("merges ratio, duration and resolution into one spec popover", async () => {
+    const api = makeFakeApi();
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    await screen.findByText(/雨夜霓虹街道慢推镜头/);
+
+    const spec = screen.getByRole("button", { name: "视频规格" });
+    expect(spec).toHaveTextContent("16:9 · 4s · 1080p");
+    expect(screen.queryByRole("group", { name: "视频时长" })).not.toBeInTheDocument();
+
+    fireEvent.click(spec);
+    expect(within(await screen.findByRole("group", { name: "视频时长" })).queryByRole("button", { name: "5s" })).toBeNull();
+    fireEvent.click(within(await screen.findByRole("group", { name: "视频画幅" })).getByRole("button", { name: "9:16" }));
+    fireEvent.click(within(screen.getByRole("group", { name: "视频时长" })).getByRole("button", { name: "8s" }));
+    fireEvent.click(within(screen.getByRole("group", { name: "视频分辨率" })).getByRole("button", { name: "720p" }));
+    expect(screen.getByRole("button", { name: "视频规格" })).toHaveTextContent("9:16 · 8s · 720p");
+  });
+
+  it("shows a progress ring on running cards and keeps retry visible on failed cards", async () => {
+    const running: VideoTask = { ...makeTasks()[0], id: "task-run", prompt: "进行中的城市延时", status: "running", progress: 40, elapsedSec: 30 };
+    const queued: VideoTask = { ...running, id: "task-queue", prompt: "排队中的海岸", status: "queued", progress: 0, elapsedSec: 0 };
+    const failed = makeTasks()[2];
+    const api = makeFakeApi({ history: vi.fn().mockResolvedValue({ items: [running, queued, failed], has_more: false, serviceReady: true }) });
+    const { container } = render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    await screen.findByText("进行中的城市延时");
+
+    const runningCard = screen.getByText("进行中的城市延时").closest("article")!;
+    expect(runningCard.querySelector(".video-progress-ring")).toBeInTheDocument();
+    expect(within(runningCard).getByText("40%")).toBeInTheDocument();
+    expect(within(runningCard).getByText(/预计还需/)).toBeInTheDocument();
+    expect(within(runningCard).getByRole("button", { name: "关注进度" })).toBeInTheDocument();
+
+    const queuedCard = screen.getByText("排队中的海岸").closest("article")!;
+    expect(within(queuedCard).getByText("等待空闲通道")).toBeInTheDocument();
+
+    const failedCard = screen.getByText("高空俯拍海岸礁石与翻涌海浪。").closest("article")!;
+    expect(failedCard.querySelector(".video-card-actions")).toHaveAttribute("data-persist");
+    expect(within(failedCard).getByRole("button", { name: "复用重试" })).toBeInTheDocument();
+    expect(container.querySelector(".video-running-banner")).not.toBeInTheDocument();
+  });
+
+  it("collapses the idle composer to one line and expands on focus or draft", async () => {
+    const api = makeFakeApi();
+    const { container } = render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    await screen.findByText(/雨夜霓虹街道慢推镜头/);
+    const composer = container.querySelector(".video-composer")!;
+    const gallery = screen.getByLabelText("视频创作历史");
+
+    expect(composer).toHaveClass("is-collapsed");
+    fireEvent.focus(screen.getByLabelText("视频画面描述"));
+    expect(composer).not.toHaveClass("is-collapsed");
+
+    fireEvent.pointerDown(gallery);
+    expect(composer).toHaveClass("is-collapsed");
+
+    fireEvent.change(screen.getByLabelText("视频画面描述"), { target: { value: "草稿" } });
+    fireEvent.pointerDown(gallery);
+    expect(composer).not.toHaveClass("is-collapsed");
+  });
+
+  it("fills the composer from the inspiration popover", async () => {
+    const api = makeFakeApi();
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    await screen.findByText(/雨夜霓虹街道慢推镜头/);
+
+    fireEvent.click(screen.getByRole("button", { name: "灵感示例" }));
+    fireEvent.click(await screen.findByRole("button", { name: /雨夜街景/ }));
+
+    expect(screen.getByLabelText("视频画面描述")).toHaveValue("雨夜霓虹街道慢推镜头，潮湿路面倒映青紫霓虹灯光，细雨轻轻飘落，电影质感。");
+  });
+
+  it("lists running tasks in the tray and cancels from it", async () => {
+    const running: VideoTask = { ...makeTasks()[0], id: "task-run", prompt: "进行中的城市延时", status: "running", progress: 40, elapsedSec: 30 };
+    const api = makeFakeApi({ history: vi.fn().mockResolvedValue({ items: [running], has_more: false, serviceReady: true }) });
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    await screen.findAllByText(/进行中的城市延时/);
+
+    fireEvent.click(screen.getByRole("button", { name: "进行中的任务 1/2" }));
+    const tray = await screen.findByText(/进行中的任务 · 最多同时 2 个/);
+    const row = tray.parentElement!;
+    expect(within(row).getByText("进行中的城市延时")).toBeInTheDocument();
+
+    fireEvent.click(within(row).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(api.cancel).toHaveBeenCalledWith("task-run"));
+  });
+
+  it("toggles camera motions from the motion library into the prompt", async () => {
+    const api = makeFakeApi();
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    await screen.findByText(/雨夜霓虹街道慢推镜头/);
+    fireEvent.change(screen.getByLabelText("视频画面描述"), { target: { value: "清晨的咖啡馆" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "选择镜头运动" }));
+    const library = await screen.findByRole("group", { name: "镜头运动库" });
+    expect(within(library).getAllByRole("button")).toHaveLength(8);
+
+    fireEvent.click(within(library).getByRole("button", { name: "向左横摇" }));
+    expect(screen.getByLabelText("视频画面描述")).toHaveValue("清晨的咖啡馆，向左横摇");
+    expect(screen.getByRole("button", { name: "选择镜头运动" })).toHaveTextContent("镜头 · 向左横摇");
+
+    fireEvent.click(within(library).getByRole("button", { name: "向左横摇" }));
+    expect(screen.getByLabelText("视频画面描述")).toHaveValue("清晨的咖啡馆");
+  });
+
+  it("switches between videos in the review dialog without hijacking player arrow keys", async () => {
+    vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: vi.fn().mockReturnValue("blob:media"), revokeObjectURL: vi.fn() }));
+    const api = makeFakeApi();
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /查看 雨夜霓虹街道慢推镜头/ }));
+    let dialog = screen.getByRole("dialog", { name: "视频详情" });
+    expect(within(dialog).getByText("1 / 4")).toBeInTheDocument();
+
+    await waitFor(() => expect(within(dialog).getByRole("group", { name: "视频播放舞台" })).toBeInTheDocument());
+    fireEvent.keyDown(within(dialog).getByRole("group", { name: "视频播放舞台" }), { key: "ArrowRight" });
+    expect(within(dialog).getByText("1 / 4")).toBeInTheDocument();
+
+    fireEvent.keyDown(within(dialog).getByRole("button", { name: "关闭详情" }), { key: "ArrowRight" });
+    dialog = screen.getByRole("dialog", { name: "视频详情" });
+    expect(within(dialog).getByText("2 / 4")).toBeInTheDocument();
+    expect(within(dialog).getByText("缓慢推镜，小狐狸在雨后森林里轻轻抬头。")).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "上一条视频" }));
+    expect(within(screen.getByRole("dialog", { name: "视频详情" })).getByText("1 / 4")).toBeInTheDocument();
   });
 
   it("selects real reference frame from works, crops composition, and submits generation", async () => {
@@ -445,11 +638,50 @@ describe("VideoWorkspace", () => {
     fireEvent.click(within(uncertainDialog).getByRole("button", { name: "关闭详情" }));
 
     // 批量管理删除失败任务。
-    fireEvent.click(screen.getByRole("button", { name: "批量管理" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+    fireEvent.click(await screen.findByRole("button", { name: "批量管理" }));
     const batchBar = screen.getByRole("region", { name: "批量管理操作栏" });
     fireEvent.click(within(batchBar).getByRole("button", { name: "选中失败/已取消" }));
     fireEvent.click(within(batchBar).getByRole("button", { name: "批量删除" }));
     await waitFor(() => expect(api.remove).toHaveBeenCalledWith("task-3"));
+  });
+
+  it("suggests the closest supported crop for portrait and ultra-wide frames", () => {
+    expect(aspectRatioFromDimensions(1584, 672, ["16:9", "21:9"])).toBe("21:9");
+    expect(aspectRatioFromDimensions(832, 1104, ["3:4", "9:16"])).toBe("3:4");
+    expect(aspectRatioFromDimensions(1584, 672, ["16:9", "9:16"])).toBe("16:9");
+  });
+
+  it("keeps continuous durations in sync and restricts image-only ratios", async () => {
+    const model: VideoModelOption = {
+      ...makeModels()[0], durations: Array.from({ length: 9 }, (_, i) => i + 2),
+      aspectRatios: ["16:9", "9:16"], imageAspectRatios: ["16:9", "9:16", "21:9"],
+    };
+    const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([model]) });
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "图生视频" }));
+    fireEvent.click(await screen.findByRole("button", { name: "视频规格" }));
+    fireEvent.click(await screen.findByRole("button", { name: "21:9" }));
+    const range = screen.getByRole("slider", { name: "视频时长（秒）" });
+    fireEvent.change(range, { target: { value: "7" } });
+    expect(screen.getByRole("button", { name: "视频规格" })).toHaveTextContent("21:9 · 7s");
+    fireEvent.click(screen.getByRole("button", { name: "视频规格" }));
+    fireEvent.click(screen.getByRole("tab", { name: "文生视频" }));
+    expect(screen.getByRole("button", { name: "视频规格" })).toHaveTextContent("16:9 · 7s");
+    fireEvent.click(screen.getByRole("button", { name: "调整视频参数" }));
+    const sheet = await screen.findByRole("group", { name: "移动端视频时长" });
+    expect(within(sheet).getByRole("slider")).toHaveValue("7");
+    fireEvent.click(within(sheet).getByRole("button", { name: "10s" }));
+    expect(within(sheet).getByRole("slider")).toHaveValue("10");
+  });
+
+  it("blocks retired endpoints without losing the draft", async () => {
+    const model = { ...makeModels()[0], unavailableReason: "此模型已停用，请切换模型。" };
+    const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([model]) });
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    expect(await screen.findByText(model.unavailableReason)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "生成视频" })).toBeDisabled();
+    expect(api.generate).not.toHaveBeenCalled();
   });
 
   it("uses model-specific parameters for stale drafts and retries after switching models", async () => {
@@ -470,7 +702,9 @@ describe("VideoWorkspace", () => {
     expect(disabledMode).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(disabledMode);
     expect(screen.getByRole("tab", { name: "文生视频" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("button", { name: "6s" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "视频规格" })).toHaveTextContent("9:16 · 6s · 768p");
+    fireEvent.click(screen.getByRole("button", { name: "视频规格" }));
+    expect(await screen.findByRole("button", { name: "6s" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "9:16" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.queryByRole("switch", { name: "原生音频" })).toBeNull();
     const generate = screen.getByRole("button", { name: "生成视频" });
@@ -479,7 +713,7 @@ describe("VideoWorkspace", () => {
     expect(screen.queryByRole("button", { name: "6s" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "复用重试" }));
     expect(api.generate).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "6s" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "视频规格" })).toHaveTextContent("9:16 · 6s · 768p");
     fireEvent.click(screen.getByRole("button", { name: "调整视频参数" }));
     const resolution = await screen.findByLabelText("移动端视频分辨率");
     expect(resolution).toHaveValue("768p");
@@ -532,5 +766,179 @@ describe("VideoWorkspace", () => {
     const fetchJson = vi.fn().mockRejectedValue(new ApiError("Not Found", 404));
     const client = createVideoStudioApi("/api", "token", fetchJson);
     await expect(client.history()).resolves.toEqual({ items: [], has_more: false, serviceReady: false });
+  });
+});
+
+describe("VideoWorkspace 等待与提示词体验", () => {
+  const runningTask = (): VideoTask => ({ ...makeTasks()[0], id: "task-run", prompt: "进行中的城市延时", status: "running", progress: 40, elapsedSec: 30 });
+
+  it("formats the card creation time relative to today", () => {
+    const now = new Date(2026, 11, 20, 12, 0);
+    expect(formatCreatedAt(new Date(2026, 11, 20, 9, 5).toISOString(), now)).toBe("09:05");
+    expect(formatCreatedAt(new Date(2026, 11, 19, 23, 30).toISOString(), now)).toBe("昨天 23:30");
+    expect(formatCreatedAt(new Date(2026, 11, 16, 18, 20).toISOString(), now)).toBe("12月16日");
+  });
+
+  it("scrolls to the top and highlights the new card after submitting", async () => {
+    const api = makeFakeApi();
+    const { container } = render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    await screen.findByText(/雨夜霓虹街道慢推镜头/);
+    const scroller = container.querySelector(".studio-scroll")!;
+    let top = 300;
+    Object.defineProperty(scroller, "scrollTop", { configurable: true, get: () => top, set: value => { top = value; } });
+
+    fireEvent.change(screen.getByLabelText("视频画面描述"), { target: { value: "清晨的咖啡馆" } });
+    fireEvent.click(screen.getByRole("button", { name: "生成视频" }));
+
+    await waitFor(() => expect(container.querySelector(".video-card.is-fresh")).not.toBeNull());
+    expect(top).toBe(0);
+  });
+
+  it("prefixes the tab title while tasks run and restores it on unmount", async () => {
+    document.title = "团团";
+    const api = makeFakeApi({ history: vi.fn().mockResolvedValue({ items: [runningTask()], has_more: false, serviceReady: true }) });
+    const { unmount } = render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    await waitFor(() => expect(document.title).toBe("(1) 视频生成中 · 团团"));
+    unmount();
+    expect(document.title).toBe("团团");
+  });
+
+  it("marks the title and notifies when a task finishes in a background tab", async () => {
+    document.title = "团团";
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    const notification = vi.fn();
+    vi.stubGlobal("Notification", Object.assign(notification, { permission: "granted", requestPermission: vi.fn() }));
+    localStorage.setItem("tuantuan:video-studio:notify:default", "1");
+    const api = makeFakeApi({ history: vi.fn().mockResolvedValue({ items: [runningTask()], has_more: false, serviceReady: true }) });
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    await screen.findAllByText(/进行中的城市延时/);
+
+    await waitFor(() => expect(document.title).toBe("✓ 视频已完成 · 团团"), { timeout: 5000 });
+    expect(notification).toHaveBeenCalledWith("视频已完成", { body: expect.any(String) });
+
+    Reflect.deleteProperty(document, "hidden");
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(document.title).toBe("团团"));
+  }, 10000);
+
+  it("asks for permission when enabling notifications and stays off when denied", async () => {
+    const requestPermission = vi.fn().mockResolvedValue("denied");
+    vi.stubGlobal("Notification", Object.assign(vi.fn(), { permission: "default", requestPermission }));
+    render(<VideoWorkspace api={makeFakeApi()} enabled onOpenSettings={vi.fn()} />);
+    await screen.findByText(/雨夜霓虹街道慢推镜头/);
+
+    fireEvent.click(screen.getByRole("button", { name: "进行中的任务 0/2" }));
+    fireEvent.click(await screen.findByRole("switch", { name: "完成时通知我" }));
+
+    await waitFor(() => expect(requestPermission).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("浏览器未允许通知，请在站点设置中开启后重试。")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "完成时通知我" })).toHaveAttribute("aria-checked", "false");
+    expect(localStorage.getItem("tuantuan:video-studio:notify:default")).toBeNull();
+  });
+
+  it("shows the earliest start time on queued cards from running estimates", async () => {
+    const queued: VideoTask = { ...runningTask(), id: "task-queued", prompt: "排队中的海边日出", status: "queued", progress: 0, elapsedSec: 0 };
+    const api = makeFakeApi({ history: vi.fn().mockResolvedValue({ items: [queued, runningTask()], has_more: false, serviceReady: true }) });
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    expect(await screen.findByText(/最早.*后开始/)).toBeInTheDocument();
+  });
+
+  it("composes prompt terms from groups and toggles them off", async () => {
+    render(<VideoWorkspace api={makeFakeApi()} enabled onOpenSettings={vi.fn()} />);
+    await screen.findByText(/雨夜霓虹街道慢推镜头/);
+    fireEvent.change(screen.getByLabelText("视频画面描述"), { target: { value: "清晨的咖啡馆" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "选择描述词" }));
+    const lighting = await screen.findByRole("group", { name: "光线" });
+    fireEvent.click(within(lighting).getByRole("button", { name: "逆光" }));
+    fireEvent.click(within(screen.getByRole("group", { name: "景别" })).getByRole("button", { name: "特写" }));
+
+    expect(screen.getByLabelText("视频画面描述")).toHaveValue("清晨的咖啡馆，逆光，特写");
+    expect(screen.getByRole("button", { name: "选择描述词" })).toHaveTextContent("描述词 · 2");
+
+    fireEvent.click(within(lighting).getByRole("button", { name: "逆光" }));
+    expect(screen.getByLabelText("视频画面描述")).toHaveValue("清晨的咖啡馆，特写");
+  });
+
+  it("saves favourite prompts per account and reuses or removes them from the inspiration popover", async () => {
+    render(<VideoWorkspace api={makeFakeApi()} enabled accountKey="u1" onOpenSettings={vi.fn()} />);
+    await screen.findByText(/雨夜霓虹街道慢推镜头/);
+    expect(screen.getByRole("button", { name: "收藏当前描述" })).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("视频画面描述"), { target: { value: "清晨的咖啡馆" } });
+    fireEvent.click(screen.getByRole("button", { name: "收藏当前描述" }));
+    expect(JSON.parse(localStorage.getItem("tuantuan:video-studio:saved-prompts:u1")!)).toEqual(["清晨的咖啡馆"]);
+    expect(screen.getByRole("button", { name: "收藏当前描述" })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.change(screen.getByLabelText("视频画面描述"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "灵感示例" }));
+    fireEvent.click(await screen.findByRole("button", { name: "清晨的咖啡馆" }));
+    expect(screen.getByLabelText("视频画面描述")).toHaveValue("清晨的咖啡馆");
+  });
+
+  it("removes a saved prompt from the inspiration popover", async () => {
+    localStorage.setItem("tuantuan:video-studio:saved-prompts:u1", JSON.stringify(["清晨的咖啡馆", "黄昏的海边"]));
+    render(<VideoWorkspace api={makeFakeApi()} enabled accountKey="u1" onOpenSettings={vi.fn()} />);
+    await screen.findByText(/雨夜霓虹街道慢推镜头/);
+
+    fireEvent.click(screen.getByRole("button", { name: "灵感示例" }));
+    fireEvent.click(await screen.findByRole("button", { name: "删除常用提示词 清晨的咖啡馆" }));
+
+    expect(JSON.parse(localStorage.getItem("tuantuan:video-studio:saved-prompts:u1")!)).toEqual(["黄昏的海边"]);
+  });
+
+  it("maps provider errors to a next-step hint", () => {
+    expect(failureHint("服务商返回：内容审核未通过")).toBe("调整描述后重试");
+    expect(failureHint("Quota exceeded")).toBe("检查服务商额度后重试");
+    expect(failureHint("request timeout")).toBe("服务繁忙，稍后用原参数重试");
+    expect(failureHint("未知错误")).toBeNull();
+    expect(failureHint(undefined)).toBeNull();
+  });
+
+  it("shows the hint and first frame backdrop on failed cards", async () => {
+    const failed: VideoTask = {
+      ...makeTasks()[2],
+      error: "服务商返回：内容审核未通过",
+      firstFrame: { id: "ref-1", label: "首帧", url: "data:image/png;base64,AAAA", width: 16, height: 9, source: "upload" },
+    };
+    const api = makeFakeApi({ history: vi.fn().mockResolvedValue({ items: [failed], has_more: false, serviceReady: true }) });
+    const { container } = render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    expect(await screen.findByText("调整描述后重试")).toBeInTheDocument();
+    expect(container.querySelector(".video-card-placeholder.has-frame")).not.toBeNull();
+  });
+
+  it("shows estimated time on every spec option and explains the model in an info popover", async () => {
+    render(<VideoWorkspace api={makeFakeApi()} enabled onOpenSettings={vi.fn()} />);
+    await screen.findByText(/雨夜霓虹街道慢推镜头/);
+
+    fireEvent.click(screen.getByRole("button", { name: "视频规格" }));
+    const durations = await screen.findByRole("group", { name: "视频时长" });
+    within(durations).getAllByRole("button").forEach(button => expect(button).toHaveTextContent(/约 .+(分钟|秒)/));
+    expect(within(durations).getByRole("button", { name: "8s" })).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    fireEvent.click(screen.getByRole("button", { name: "模型能力说明" }));
+    expect(await screen.findByText(/请核对模型配置/)).toBeInTheDocument();
+  });
+
+  it("sends notices to the global toast and lets the user undo a favourite", async () => {
+    const manager = Toast.createToastManager<object>();
+    const add = vi.spyOn(manager, "add");
+    render(
+      <Feedback.Provider value={manager}>
+        <VideoWorkspace api={makeFakeApi()} enabled accountKey="u2" onOpenSettings={vi.fn()} />
+      </Feedback.Provider>,
+    );
+    await screen.findByText(/雨夜霓虹街道慢推镜头/);
+
+    fireEvent.change(screen.getByLabelText("视频画面描述"), { target: { value: "清晨的咖啡馆" } });
+    fireEvent.click(screen.getByRole("button", { name: "收藏当前描述" }));
+    const toast = add.mock.calls.at(-1)![0];
+    expect(toast.actionProps?.children).toBe("撤销");
+    expect(JSON.parse(localStorage.getItem("tuantuan:video-studio:saved-prompts:u2")!)).toEqual(["清晨的咖啡馆"]);
+
+    act(() => { toast.actionProps?.onClick?.(undefined as never); });
+    expect(JSON.parse(localStorage.getItem("tuantuan:video-studio:saved-prompts:u2")!)).toEqual([]);
+    expect(screen.queryByText(/已收藏该描述/)).toBeNull();
   });
 });

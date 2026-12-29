@@ -9,7 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..model_protocol import video_wire_protocol
 
-VideoResolution = Literal['480p', '720p', '768p', '1080p', '4k']
+VideoAspectRatio = Literal['16:9', '9:16', '1:1', '21:9', '9:21', '4:3', '3:4']
+RUNWAY_SIZES = {
+    '16:9': '1280:720', '9:16': '720:1280', '1:1': '960:960', '21:9': '1584:672',
+    '4:3': '1104:832', '3:4': '832:1104', '9:21': '672:1584',
+}
+VideoResolution = Literal['2k', '480p', '720p', '768p', '1080p', '4k']
 SizeFormat = Literal['pixels', 'size', 'resolution', 'auto']
 
 
@@ -18,7 +23,7 @@ class _VideoOptions(BaseModel):
     modes: list[Literal['text_to_video', 'image_to_video']] = Field(default=['text_to_video', 'image_to_video'], min_length=1, max_length=2)
     aspectRatios: list[Literal['16:9', '9:16', '1:1']] = Field(default=['16:9', '9:16', '1:1'], min_length=1, max_length=3)
     durations: list[Annotated[int, Field(ge=2, le=30)]] = Field(default=[4, 5], min_length=1, max_length=29)
-    resolutions: list[VideoResolution] = Field(default=['720p', '1080p'], min_length=1, max_length=5)
+    resolutions: list[Literal['480p', '720p', '768p', '1080p', '4k']] = Field(default=['720p', '1080p'], min_length=1, max_length=5)
     supportsEndFrame: bool = False
     supportsAudio: bool = False
     supportsMotionLevel: bool = False
@@ -42,14 +47,35 @@ def validate_video_override(value: object) -> dict:
     return fields
 
 
-def resolve_video_options(model_name: str, parameters: dict, discovery: dict | None, base_url: str = '') -> dict:
+def resolve_video_options(model_name: str, parameters: dict, discovery: dict | None, base_url: str = '', protocol: str = 'auto') -> dict:
     """由模型名、目录声明和已校验的用户配置解析工作台及运行时使用的参数。"""
     name = model_name.lower().split('/')[-1]
     options = _VideoOptions().model_dump()
     source = 'default'
     host = urlsplit(base_url).hostname
     # 官方模型的输入类型和尺寸编码不能被兼容网关的通用覆盖项改写。
-    wire = video_wire_protocol(model_name, 'auto', base_url)
+    wire = video_wire_protocol(model_name, protocol, base_url)
+    if host == 'api.openai.com' and re.fullmatch(r'sora-2(?:-pro)?(?:-\d{4}-\d{2}-\d{2})?', name):
+        options['unavailableReason'] = 'OpenAI 已停用 Sora 视频接口，请切换模型。'
+    if host == 'generativelanguage.googleapis.com' and name in {
+        'veo-3.1-generate-preview', 'veo-3.1-fast-generate-preview', 'veo-3.1-lite-generate-preview',
+    }:
+        options['unavailableReason'] = 'Gemini API 的 Veo 3.1 预览版已停用，请切换模型。'
+    if wire == 'minimax':
+        return {**options, 'source': 'builtin', 'fixedParameters': True, 'durations': list(range(4, 16)),
+                'resolutions': ['768p', '480p', '2k'], 'aspectRatios': ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
+                'supportsEndFrame': True, 'supportsAudio': True, 'followsFirstFrame': True, 'sizeFormat': 'resolution'}
+    if wire == 'wan':
+        global_region = any(region in host for region in ('.us-east-1.', '.eu-central-1.', '.cn-hongkong.'))
+        durations, resolutions = {
+            'wan2.2-t2v-plus': ([5], ['480p', '1080p']),
+            'wan2.5-t2v-preview': ([5, 10], ['720p', '480p', '1080p']),
+            'wan2.6-t2v': ([5, 10, 15] if global_region else list(range(2, 16)), ['720p', '1080p']),
+            'wan2.7-t2v': (list(range(2, 16)), ['720p', '1080p']),
+        }[name]
+        return {**options, 'source': 'builtin', 'fixedParameters': True, 'modes': ['text_to_video'],
+                'durations': durations, 'resolutions': resolutions, 'nativeAudio': name != 'wan2.2-t2v-plus',
+                'sizeFormat': 'resolution'}
     if wire in {'runway', 'kling', 'luma'}:
         options.update(source='builtin', fixedParameters=True)
     if wire == 'runway':
@@ -59,9 +85,9 @@ def resolve_video_options(model_name: str, parameters: dict, discovery: dict | N
             options.update(modes=['image_to_video'], supportsReferenceVideo=True, resolutions=['1080p'],
                            aspectRatios=['16:9'], durations=[5], sizeFormat='auto')
         if name == 'gen4_turbo':
-            options.update(modes=['image_to_video'], durations=[5, 10])
+            options.update(modes=['image_to_video'], durations=list(range(2, 11)), aspectRatios=list(RUNWAY_SIZES)[:-1])
         if name == 'gen4.5':
-            options.update(durations=list(range(2, 11)))
+            options.update(durations=list(range(2, 11)), imageAspectRatios=list(RUNWAY_SIZES))
         return options
     if wire == 'kling':
         return {**options, 'durations': [5, 10], 'supportsEndFrame': True, 'sizeFormat': 'resolution'}

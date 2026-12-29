@@ -77,6 +77,35 @@ def video_client(tmp_path, monkeypatch):
         yield client, {"external": video_profile_id, "local": local_profile_id}
 
 
+@pytest.mark.parametrize('model, url, resolution, path', [
+    ('MiniMax-H3', 'https://api.minimax.io/v2', '2k', '/v2/video_generation'),
+    ('wan2.7-t2v', 'https://demo.ap-southeast-1.maas.aliyuncs.com/api/v1', '1080p',
+     '/api/v1/services/aigc/video-generation/video-synthesis'),
+])
+def test_native_video_catalog_matches_actual_submission(video_client, monkeypatch, model, url, resolution, path):
+    client, _ = video_client
+    service = create_model_connection({'name': model, 'api_key': 'test', 'model_base_url': url,
+                                       'model_protocol': 'auto', 'model_name': model})
+    profile = next(p for p in get_model_catalog()['profiles'] if p['connection_id'] == service['id'])
+    assert 15 in profile['video_options']['durations']
+    sent = []
+
+    def reject(request):
+        sent.append(request.url.path)
+        return httpx.Response(400, json={'error': {'message': 'test'}})
+
+    build = video_service.build_video_provider
+    monkeypatch.setattr(video_service, 'build_video_provider', lambda connection: build(connection, transport=httpx.MockTransport(reject)))
+    task = str(uuid4())
+    response = client.post('/video-studio/generate', json={
+        'request_id': task, 'mode': 'text_to_video', 'profile_id': profile['id'],
+        'prompt': '云', 'resolution': resolution, 'duration_sec': 15,
+    })
+    assert response.status_code == 202, response.text
+    assert _wait_until_settled(client, task)['status'] == 'failed'
+    assert sent == [path]
+
+
 def test_h3_rejects_stale_parameters_before_creating_tasks(video_client, monkeypatch):
     client, _ = video_client
     service = create_model_connection({
@@ -387,6 +416,24 @@ def test_reference_video_validation_and_submission(video_client, monkeypatch):
     assert result.json()['durationSec'] == 1
     assert client.post(submit, json=body).status_code == 202
     assert received == [buffer.getvalue()]
+
+
+@pytest.mark.parametrize('model, url, ratio, hint', [
+    ('sora-2', 'https://api.openai.com/v1', '16:9', '停用'),
+    ('gen4.5', 'https://api.dev.runwayml.com/v1', '21:9', '比例'),
+])
+def test_invalid_official_video_request_is_not_queued(video_client, model, url, ratio, hint):
+    client, _ = video_client
+    service = create_model_connection({'name': model, 'api_key': 'test', 'model_base_url': url,
+                                       'model_protocol': 'auto', 'model_name': model})
+    profile = next(p for p in get_model_catalog()['profiles'] if p['connection_id'] == service['id'])
+    task_id = str(uuid4())
+    response = client.post('/video-studio/generate', json={
+        'request_id': task_id, 'mode': 'text_to_video', 'profile_id': profile['id'], 'prompt': '云',
+        'aspect_ratio': ratio, 'duration_sec': 4,
+    })
+    assert response.status_code == 400 and hint in response.json()['detail']
+    assert client.get(f'/video-studio/tasks/{task_id}').status_code == 404
 
 
 def test_workspace_upgrade_from_v54_creates_video_studio_tables(tmp_path: Path):
