@@ -1,0 +1,91 @@
+/* 让浮层保留工作区主题，同时不参与编辑器布局。 */
+.video15 .composerPortal15 { display: contents; }
+.video15 .composerPortal15 .ui-dropdown-positioner { z-index: 110; }
+.video15 .composerPortal15 .ui-popover-positioner { z-index: 88; }
+.video15 .composerShade { position: fixed; inset: 0; z-index: 89; }
+.video15 .composerPortal15 #picker {
+  position: static;
+  max-height: min(80dvh, var(--available-height));
+  overscroll-behavior: contain;
+}
+.video15 .composerPortal15 #picker button[data-highlighted] { background: var(--soft); }
+.video15 .composerPortal15 #picker button[data-disabled] { opacity: .55; cursor: not-allowed; }
+.video15 .composerPortal15 #picker[data-kind=model] button { min-height: 57px; height: auto; }
+.video15 .composerPortal15 #picker button span { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+.video15 .composerPortal15 #picker button svg, .video15 .params button svg { flex: none; }
+.video15 .composerPortal15 #picker[data-kind=ratio] button span { display: flex; align-items: center; }
+.video15 .editor .tabs button .slider {
+  top: auto;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 26px;
+  background: currentColor;
+}
+.video15 .editor .prompt textarea { overflow-y: auto; }
+.video15 .editor .prompt .spread > .row { margin-left: auto; }
+.video15 .editor .params [data-pick=model] span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.video15 .editor .params .primary.idle:disabled {
+  background: var(--soft);
+  color: var(--mut);
+  cursor: not-allowed;
+}
+.video15 .editor .params .primary.idle:disabled svg { animation: none; }
+.video15 .composerPortal15 .cameraDialog15, .video15 .composerPortal15 .settings15 {
+  background: var(--paper);
+  border: 1px solid var(--edge);
+  box-shadow: 0 8px 35px #0001, 0 2px 7px #0001;
+  border-radius: 16px;
+  max-height: 85dvh;
+  overflow: auto;
+  padding: 20px;
+  width: min(580px, 94vw);
+}
+.video15 .composerPortal15 .settings15 {
+  width: min(345px, 96vw);
+  padding: 15px;
+  max-height: min(80dvh, var(--available-height));
+}
+.video15 .composerPortal15 .settings15 .extra {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  border: none;
+  padding: 0;
+  animation: none;
+}
+.video15 .composerPortal15 .extra .pick, .video15 .composerPortal15 .extra label {
+  display: grid;
+  align-items: center;
+  gap: 3px 8px;
+  grid-template-columns: auto 1fr auto;
+  padding: 8px 12px;
+  text-align: left;
+  border: none;
+  border-radius: 11px;
+  background: var(--bare15);
+  font-size: 13px;
+  min-width: 0;
+}
+.video15 .composerPortal15 .extra .pick svg { width: 14px; height: 14px; }
+.video15 .composerPortal15 .extra label { grid-template-columns: 1fr; font-size: 11px; color: var(--mut); }
+.video15 .composerPortal15 .extra input {
+  font-size: 13px;
+  border: none;
+  background: transparent;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  color: var(--ink);
+}
+.video15 .composerPortal15 .extra label:last-of-type, .video15 .composerPortal15 .extra > small { grid-column: 1 / -1; }
+.video15 .composerPortal15 .extra > small { text-align: right; }
+.video15 .composerPortal15 .extra .pick:enabled:hover { background: var(--soft); }
+.video15 .composerPortal15 :is(button, input):focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+@media (max-width: 620px) {
+  .video15 .composerPortal15 #settingsSheet { max-height: 90dvh; overflow: auto; }
+  .video15 .composerPortal15 #settingsSheet .sheetBar h2 { font-size: 16px; margin: 0; }
+  .video15 .composerPortal15 .extra input { font-size: 16px; }
+  .video15 .composerPortal15 .extra label { min-height: 64px; }
+  .video15 .composerPortal15 .motionGrid b { font-size: 12px; }
+}

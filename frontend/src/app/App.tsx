@@ -927,7 +927,7 @@ export function App({
             <button type="button" aria-label="关闭公告" onClick={() => setAnnouncementDismissed(true)}>✕</button>
           </div>
         ) : null}
-        {activeView !== "chat" && activeView !== "files" && activeView !== "works" && activeView !== "skills" && <AppTopBar section={topbarSection} title={topbarTitle}>
+        {activeView !== "chat" && activeView !== "files" && activeView !== "works" && activeView !== "skills" && activeView !== "video" && <AppTopBar section={topbarSection} title={topbarTitle}>
           {workspaceActions}
           {appRoute.section === "dashboard" && databaseReady && <CreationRecordsPopover
             key={`${creationScope}:${appRoute.page ?? "home"}`} defaultOpen={appRoute.page === "records"}

@@ -769,6 +769,162 @@ describe("VideoWorkspace", () => {
   });
 });
 
+describe("VideoWorkspace 创作视图", () => {
+  const key = "tuantuan:video-studio:draft:default";
+  const generate = () => screen.getByRole("button", { name: /^(生成视频|再次生成)/ });
+
+  async function openCreate(api = makeFakeApi()) {
+    vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: () => "blob:thumb", revokeObjectURL: vi.fn() }));
+    const view = await act(async () => render(<VideoWorkspace initialView="create" api={api} enabled onOpenSettings={vi.fn()} />));
+    return { ...view, input: screen.getByRole<HTMLTextAreaElement>("textbox", { name: "画面描述" }) };
+  }
+
+  it("双版使用不同请求标识和同一份提交快照，完成后保留下一稿与焦点", async () => {
+    sessionStorage.setItem(key, JSON.stringify({ prompt: "夜幕降临", count: 2, seed: "123" }));
+    let finish!: (item: VideoTask) => void;
+    const first = new Promise<VideoTask>(resolve => { finish = resolve; });
+    const api = makeFakeApi();
+    const submit = vi.mocked(api.generate)
+      .mockReturnValueOnce(first)
+      .mockResolvedValueOnce({ ...makeTasks()[0], id: "second", prompt: "夜幕降临" });
+    const { input } = await openCreate(api);
+    expect(generate()).toHaveTextContent("×2");
+    fireEvent.click(generate());
+    expect(submit).toHaveBeenCalled();
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "清晨的海岸" } });
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    await act(async () => { finish({ ...makeTasks()[0], id: "first", prompt: "夜幕降临" }); });
+    expect(submit).toHaveBeenCalledTimes(2);
+    const requests = submit.mock.calls.map(([request]) => request);
+    expect(requests[0]).toMatchObject({ prompt: "夜幕降临", seed: "123", profile_id: "p-veo", request_id: expect.any(String) });
+    expect(requests[1]).toEqual({ ...requests[0], request_id: expect.any(String) });
+    expect(requests[1].request_id).not.toBe(requests[0].request_id);
+    expect(screen.getByRole("button", { name: "V2" })).toBeInTheDocument();
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("清晨的海岸");
+    expect(JSON.parse(sessionStorage.getItem(key)!)).toMatchObject({ prompt: "清晨的海岸", versionIds: ["first", "second"] });
+  });
+
+  it("首次打开直接采用模型可用时长，恢复不兼容草稿时仍提醒核对", async () => {
+    const { unmount } = await openCreate();
+    expect(screen.queryByText(/调整不支持的参数/)).toBeNull();
+    expect(JSON.parse(sessionStorage.getItem(key)!).durationSec).toBe(makeModels()[0].durations[0]);
+    unmount();
+    sessionStorage.setItem(key, JSON.stringify({ prompt: "夜色", durationSec: 99 }));
+    await openCreate();
+    expect(await screen.findByText(/调整不支持的参数/)).toBeInTheDocument();
+  });
+
+  it("剩余一个任务名额时不接受双版请求", async () => {
+    sessionStorage.setItem(key, JSON.stringify({ prompt: "海浪", count: 2 }));
+    const api = makeFakeApi({ history: vi.fn().mockResolvedValue({
+      items: [{ ...makeTasks()[0], status: "running" }], has_more: false, serviceReady: true,
+    }) });
+    const { input } = await openCreate(api);
+    expect(generate()).toBeDisabled();
+    fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+    expect(api.generate).not.toHaveBeenCalled();
+  });
+
+  it("第二版提交失败后仍可查看第一版并保留描述", async () => {
+    sessionStorage.setItem(key, JSON.stringify({ prompt: "海浪", count: 2 }));
+    const api = makeFakeApi();
+    vi.mocked(api.generate).mockResolvedValueOnce({ ...makeTasks()[0], id: "wave", prompt: "海浪" })
+      .mockRejectedValueOnce(new Error("视频额度不足"));
+    const { input } = await openCreate(api);
+    fireEvent.click(generate());
+    expect(await screen.findByText(/视频额度不足/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "放大预览 V1" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "V2" })).toBeNull();
+    expect(input).toHaveValue("海浪");
+  });
+
+  it("输入法确认、普通换行和长按均不提交，组合键只提交一次", async () => {
+    const api = makeFakeApi();
+    const { input } = await openCreate(api);
+    fireEvent.change(input, { target: { value: "晨光" } });
+    expect(generate()).toBeEnabled();
+    const shortcut = { key: "Enter", ctrlKey: true };
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, shortcut);
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { ...shortcut, keyCode: 229 });
+    fireEvent.keyDown(input, { ...shortcut, isComposing: true });
+    fireEvent.keyDown(input, { ...shortcut, repeat: true });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(api.generate).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, shortcut);
+    expect(await screen.findByRole("progressbar", { name: "生成进度" })).toBeInTheDocument();
+    expect(api.generate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([{ eligible: false, profile_id: "p-veo" }, { eligible: true, profile_id: "p-wan" }])(
+    "预览未授权所选模型时禁止提交 $eligible / $profile_id", async preview => {
+      const api = makeFakeApi({ preview: vi.fn().mockResolvedValue({ ...preview, reason: "profile_unavailable" }) });
+      const { input } = await openCreate(api);
+      fireEvent.change(input, { target: { value: "沙滩" } });
+      expect(api.preview).toHaveBeenCalled();
+      expect(generate()).toBeDisabled();
+      fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+      expect(api.generate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("灵感仅填入草稿，润色可撤销，刷新恢复描述", async () => {
+    const api = makeFakeApi();
+    const { input, unmount } = await openCreate(api);
+    fireEvent.click(screen.getByRole("button", { name: "换个灵感" }));
+    const text = input.value;
+    expect(text.trim()).not.toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "润色提示词" }));
+    expect(input).toHaveValue(text);
+    fireEvent.click(screen.getByRole("button", { name: "采用建议" }));
+    expect(input).not.toHaveValue(text);
+    fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+    expect(input).toHaveValue(text);
+    unmount();
+    expect((await openCreate(api)).input).toHaveValue(text);
+    expect(api.generate).not.toHaveBeenCalled();
+  });
+
+  it("在历史中隐藏唯一版本后仍能撤销并恢复原作品，不调用服务端删除", async () => {
+    const task = makeTasks()[0];
+    sessionStorage.setItem(key, JSON.stringify({ versionIds: [task.id] }));
+    const api = makeFakeApi({ history: vi.fn().mockResolvedValue({ items: [task], has_more: false, serviceReady: true }) });
+    await openCreate(api);
+    expect(screen.getByRole("button", { name: "放大预览 V1" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /历史/ }));
+    const drawer = within(await screen.findByRole("dialog", { name: "历史作品" }));
+    fireEvent.click(drawer.getByRole("button", { name: "删除 V1" }));
+    expect(drawer.queryByText(task.prompt)).toBeNull();
+    expect(screen.queryByLabelText("放大预览 V1")).toBeNull();
+    fireEvent.click(drawer.getByRole("button", { name: "撤销" }));
+    expect(drawer.getByText(task.prompt)).toBeInTheDocument();
+    fireEvent.click(drawer.getByRole("button", { name: "关闭" }));
+    expect(await screen.findByRole("button", { name: "放大预览 V1" })).toBeInTheDocument();
+    expect(api.remove).not.toHaveBeenCalled();
+  });
+
+  it("按任务标识恢复对比，选中另一侧时交换版本并展示差异", async () => {
+    const [a, b] = makeTasks();
+    sessionStorage.setItem(key, JSON.stringify({ versionIds: [a.id, b.id], comparisonIds: [b.id, a.id] }));
+    await openCreate();
+    const left = screen.getByLabelText("左侧版本");
+    const right = screen.getByLabelText("右侧版本");
+    expect(left).toHaveValue(b.id);
+    expect(right).toHaveValue(a.id);
+    fireEvent.change(left, { target: { value: a.id } });
+    expect(left).toHaveValue(a.id);
+    expect(right).toHaveValue(b.id);
+    fireEvent.click(screen.getByRole("button", { name: "查看差异" }));
+    const diff = within(await screen.findByRole("dialog", { name: "版本对比" }));
+    expect(diff.getByRole("row", { name: /画幅/ })).toHaveTextContent("画幅16:99:16");
+    expect(diff.getByRole("table")).toHaveTextContent(a.prompt);
+    expect(diff.getByRole("table")).toHaveTextContent(b.prompt);
+  });
+});
+
 describe("VideoWorkspace 等待与提示词体验", () => {
   const runningTask = (): VideoTask => ({ ...makeTasks()[0], id: "task-run", prompt: "进行中的城市延时", status: "running", progress: 40, elapsedSec: 30 });
 

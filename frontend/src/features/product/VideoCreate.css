@@ -1,0 +1,994 @@
+.video15 * { box-sizing: border-box }
+.video15 { margin: 0; font: 14px/1.55 'Segoe UI','Microsoft YaHei',sans-serif; --r: 16px }
+.video15 button,.video15 select,.video15 input,.video15 textarea { font: inherit; color: inherit }
+.video15 button,.video15 select { cursor: pointer }
+.video15 button,.video15 select,.video15 .file { display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid var(--edge); background: var(--paper); border-radius: min(var(--r),10px); padding: 9px 13px; font-size: 13px; min-height: 38px; font-weight: 500; transition: background .15s,box-shadow .15s }
+.video15 button:hover,.video15 select:hover,.video15 .file:hover { background: var(--soft); border-color: var(--mut) }
+.video15 button:focus-visible,.video15 select:focus-visible,.video15 textarea:focus-visible,.video15 input:focus-visible { outline: 2px solid var(--act); outline-offset: 3px }
+.video15 button:disabled { opacity: .45; cursor: default }
+.video15 .primary,.video15 .primary:hover { background: var(--act); color: var(--on); border-color: transparent; font-weight: 650; padding-inline: 20px }
+.video15 .primary:hover { filter: brightness(1.08) }
+.video15 .bare { background: none; border-color: transparent; padding-inline: 8px }
+.video15 .bare:hover { border-color: transparent }
+.video15 .row,.video15 header,.video15 .tabs,.video15 .brand,.video15 .spread { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+.video15 .spread,.video15 header { justify-content: space-between }
+.video15 svg { width: 17px; height: 17px; flex: none; vertical-align: middle; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+.video15 header { padding: 12px 3.5%; border-bottom: 1px solid var(--edge) }
+.video15 .brand { font-weight: 700; gap: 9px }
+.video15 .brand img { border-radius: 9px }
+.video15 .brand i { height: 18px; width: 1px; background: var(--edge); margin: 0 7px }
+.video15 .brand span { font-weight: 500 }
+.video15 h1,.video15 h2,.video15 h3,.video15 p { margin: 0 }
+.video15 h2 { font-size: 18px }
+.video15 h3 { font-size: 15px }
+.video15 small,.video15 .muted { font-size: 12px; color: var(--mut) }
+.video15 header { background: transparent; border: 0 }
+.video15 .intro { text-align: center }
+.video15 .intro h1 { margin-bottom: 7px }
+.video15 .intro svg { width: 30px; height: 30px; color: var(--act); margin-left: 10px; transform: translateY(-4px) }
+.video15 .editor,.video15 .panel { background: var(--paper); border: 1px solid var(--edge); border-radius: var(--r); padding: 20px; min-width: 0 }
+.video15 .editor { border-radius: 23px }
+.video15 .tabs { gap: 3px; background: var(--soft); border-radius: 9px; padding: 4px; width: fit-content }
+.video15 .tabs button { font-size: 13px; min-height: 32px; border: 0; background: none; color: var(--mut); padding: 6px 14px; border-radius: 6px }
+.video15 .tabs button[aria-pressed=true] { background: var(--paper); box-shadow: 0 2px 4px #0001; font-weight: 650 }
+.video15 .tabs button:hover { color: var(--act) }
+.video15 textarea { display: block; width: 100%; background: transparent; resize: vertical; border: 0; padding: 12px 4px; line-height: 1.75; border-radius: 7px }
+.video15 textarea::placeholder { color: var(--mut) }
+.video15 .prompt .spread { gap: 10px }
+.video15 .prompt button { color: var(--act); min-height: 30px; padding: 4px 7px }
+.video15 .rule { height: 1px; background: var(--edge) }
+.video15 .params { flex-wrap: wrap }
+.video15 .params label { display: grid; gap: 6px; font-size: 12px; color: var(--mut) }
+.video15 select { color: var(--ink); padding: 9px; min-width: 0; max-width: 100% }
+.video15 .params .primary { margin-left: auto }
+.video15 .cards { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)) }
+.video15 .tile { display: block; padding: 0; overflow: hidden; position: relative; width: 100%; border: 0; text-align: left; color: white }
+.video15 .tile img,.video15 .still img,.video15 .mini { width: 100%; height: 100%; object-fit: cover; display: block }
+.video15 .tile img { transition: transform .35s }
+.video15 .tile:hover img { transform: scale(1.05) }
+.video15 .tile span { position: absolute; inset: auto 0 0; display: flex; align-items: center; justify-content: space-between }
+.video15 .tile em { position: absolute; right: 10px; top: 10px; background: #15161b88; padding: 3px 8px; border-radius: 5px; font: 12px/1.45 inherit; font-style: normal }
+.video15 .wide { width: 100% }
+.video15 .extra { grid-template-columns: repeat(2,minmax(0,1fr)) }
+.video15 .params .full,.video15 .extra { grid-column: 1/-1 }
+.video15 .shot { width: 100%; justify-content: flex-start; text-align: left; padding: 12px; margin-bottom: 9px; background: transparent; border-color: var(--edge) }
+.video15 .shot[aria-pressed=true] { background: var(--paper); border-color: var(--act); box-shadow: inset 3px 0 var(--act) }
+.video15 .shot b { font: italic 25px Georgia; color: var(--act) }
+.video15 .shot span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.video15 .shot img { width: 55px; height: 43px; object-fit: cover; border-radius: 4px }
+.video15 .ref { display: flex; gap: 12px; margin: 12px 0 }
+.video15 .ref button { flex: 1; border-style: dashed; position: relative }
+.video15 .ref img { width: 60px; height: 48px; object-fit: cover }
+.video15 .result { text-align: center; margin-top: 16px }
+.video15 .still { position: relative; overflow: hidden; border-radius: var(--r); background: #111; margin: 12px auto; max-width: 100%; aspect-ratio: var(--ratio); max-height: 45vh }
+.video15 .still span { position: absolute; bottom: 10px; left: 10px; color: white; background: #000a; padding: 3px 8px; border-radius: 4px; font-size: 12px }
+.video15 .progress { text-align: center }
+.video15 .progress progress { display: block; width: 80%; accent-color: var(--act) }
+.video15 .error { color: var(--act); font-size: 13px; font-weight: 600; margin-bottom: 8px }
+.video15 :is(dialog,[data-slot='dialog-content']) { width: min(680px,94%); max-height: 88dvh; color: inherit; background: var(--paper); border: 1px solid var(--edge); border-radius: 16px; padding: 24px }
+.video15 dialog>.spread { margin-bottom: 15px }
+.video15 :is(dialog,[data-slot='dialog-content']) .cards { grid-template-columns: 1fr 1fr }
+.video15 :is(dialog,[data-slot='dialog-content']) p { margin: 12px 0 }
+.video15 #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--paper); border-radius: 8px; padding: 11px 20px; z-index: 4; box-shadow: 0 4px 20px #0002 }
+.video15 #toast:empty { display: none }
+.video15 .count { font: 12px monospace; color: var(--mut) }
+.video15 .add { background: transparent; border: 1px dashed var(--mut) }
+.video15 .tag { color: var(--act); font-size: 12px }
+.video15 .no { font: italic 23px Georgia; color: var(--act) }
+.video15 .caption { padding: 8px 0 0 }
+@media(max-width:960px) {
+  .video15 .cards { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .video15 .tile { aspect-ratio: 2 }
+}
+@media(max-width:720px) {
+  .video15 header { min-height: 64px; padding: 10px 4% }
+  .video15 .brand { font-size: 16px }
+  .video15 .brand span,.video15 .brand i,.video15 .hide { display: none }
+  .video15 header button { padding: 7px 9px; font-size: 12px }
+  .video15 header .primary { padding-inline: 10px }
+  .video15 main { padding-top: 29px }
+  .video15 .editor { padding: 14px }
+  .video15 .intro { margin-bottom: 22px }
+  .video15 .intro p { font-size: 13px }
+  .video15 .intro svg { width: 22px }
+  .video15 .params { display: grid; grid-template-columns: 1fr 1fr }
+  .video15 .params .primary { width: 100%; grid-column: 1/-1 }
+  .video15 .params label.full { grid-column: auto }
+  .video15 .tabs button { padding-inline: 9px }
+  .video15 .inspire { margin-top: 24px }
+  .video15 .tile { aspect-ratio: 1.45 }
+  .video15 .tile span { font-size: 12px; padding: 22px 9px 9px }
+  .video15 .cards { gap: 10px }
+  .video15 .row { gap: 6px }
+  .video15 .prompt textarea { font-size: 16px }
+  .video15 .extra select { width: 100% }
+  .video15 .extra label { min-width: 0 }
+  .video15 :is(dialog,[data-slot='dialog-content']) { padding: 15px }
+  .video15 .result button { padding-inline: 10px }
+  .video15 .tile em { font-size: 10px }
+  .video15 .brand img { width: 28px; height: 28px }
+}
+.video15 { color-scheme: light; min-height: 0; flex: 1; overflow: auto; }
+.video15 .setup15 { margin: 20px auto; justify-content: center; }
+.video15 .slot .video-frame-slot { width: 100%; height: 100%; position: relative; }
+.video15 .editor .slot .video-frame-trigger { padding: 0; width: 100%; height: 100%; flex-direction: column; border: 1px dashed #d2d2d5; border-radius: 12px; font-size: 12px; color: #55555e; }
+.video15 .editor .slot .video-frame-trigger img { width: 100%; height: 100%; object-fit: contain; }
+.video15 .editor .slot :is(.video-frame-clear,.video-frame-crop) { position: absolute; top: 4px; right: 4px; width: 30px; height: 30px; min-height: 0; padding: 4px; border: 1px solid var(--edge); background: white; }
+.video15 .editor .slot .video-frame-crop { right: 38px; }
+.video15 .intro { margin-bottom: 24px }
+.video15 .editor { position: relative; border: 1px solid #dce2ed }
+.video15 textarea:focus-visible { outline: none }
+.video15 textarea { min-height: 90px; font-size: 17px }
+.video15 .editor>.spread>.row { gap: 3px }
+.video15 header { min-height: 68px }
+.video15 .primary { border-radius: 12px; padding-inline: 24px; box-shadow: 0 4px 9px #354fe52b }
+.video15 .params select,.video15 .params button:not(.primary) { background: var(--bg); border: 1px solid transparent }
+.video15 .params select:hover,.video15 .params button:hover { border-color: #bcc9e9 }
+.video15 .tile em { backdrop-filter: blur(9px); font-size: 11px }
+.video15 .tabs button[aria-pressed=true] { color: var(--act) }
+.video15 .intro strong { color: var(--act) }
+.video15 .prompt { margin: 9px 0 0 }
+.video15 .extra { display: flex; flex-wrap: wrap; gap: 15px; width: 100%; border-top: 1px solid var(--edge); padding-top: 12px }
+.video15 .extra label { flex: 1; min-width: 90px }
+.video15 .extra+.primary { margin-left: auto }
+.video15 .params>label { display: flex; flex-direction: column; gap: 4px }
+.video15 .params select { min-height: 39px }
+.video15 .params .primary { min-height: 45px }
+.video15 .ref button { min-height: 86px }
+.video15 .ref video { max-width: 100px; max-height: 75px }
+.video15 .ref button:hover { border-color: var(--act) }
+.video15 .result { background: white; padding: 18px 22px; border: 1px solid var(--edge); border-radius: 20px; margin: 22px 0 }
+.video15 .result .spread { margin-bottom: 15px }
+.video15 .result .row { justify-content: flex-start }
+.video15 .primary:disabled { opacity: .65 }
+.video15 .result p { text-align: left }
+.video15 .pair,.video15 .motionGrid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 15px }
+.video15 .pair.one { grid-template-columns: 1fr }
+.video15 .pair section { min-width: 0; text-align: left }
+.video15 .pair .still { max-height: 320px; width: auto; max-width: 100% }
+.video15 .pair p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; margin: 6px 0 10px }
+.video15 .motionGrid { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; margin: 20px 0 }
+.video15 .motionGrid button { display: block; text-align: left; padding: 7px }
+.video15 .motionGrid button[aria-pressed=true],.video15 button.selected { color: var(--act); border-color: var(--act); background: #f1f4ff }
+.video15 .motionGrid b { display: block; padding: 5px 4px 0 }
+.video15 .motionGrid svg { width: 100%; height: auto; display: block; stroke: none }
+.video15 .motionGrid g { transform-origin: center; animation: video15-move 2.8s ease-in-out infinite alternate; animation-play-state: paused }
+.video15 .motionGrid button:is(:hover,:focus-visible,[aria-pressed=true]) g { animation-play-state: running }
+@keyframes video15-move {
+  to { transform: var(--pan) }
+}
+.video15 .row.versions { gap: 6px; margin-bottom: 12px }
+.video15 .versions button { min-height: 29px; padding: 4px 11px }
+.video15 .footer { text-align: center; margin: 25px 0 0 }
+.video15 .motion { padding: 8px 11px }
+.video15 .hint { margin: 8px 0; color: var(--mut); font-size: 12px }
+.video15 .result h2 { font-size: 17px }
+.video15 :is(dialog,[data-slot='dialog-content']) p { overflow-wrap: anywhere }
+.video15 :is(dialog,[data-slot='dialog-content']) .still { max-height: 50vh }
+.video15 .params .primary { min-width: 148px }
+.video15 .prompt .spread { justify-content: space-between }
+.video15 .prompt .row { margin-left: auto }
+.video15 .params .motion { min-height: 39px }
+.video15 .editor .tabs button { padding: 6px 13px }
+.video15 .primary svg { width: 18px }
+.video15 .editor .error:empty { display: none }
+.video15 .editor .error:not(:empty) { margin-top: 8px }
+.video15 .prompt textarea { padding: 10px 3px }
+.video15 .prompt textarea:focus-visible { outline: 1px solid #e5e9fb }
+.video15 .params>label:first-child select { min-width: 145px }
+.video15 .brand .tiny { font-size: 12px }
+.video15 .params .extra:empty { display: none }
+.video15 .params>.primary { white-space: nowrap }
+.video15 .params .extra { order: 3 }
+.video15 .editor .primary { margin-left: auto }
+.video15 .params button { min-height: 39px }
+.video15 .editor .tabs button { white-space: nowrap }
+.video15 .editor .tabs { flex-wrap: nowrap }
+.video15 .editor .prompt button { font-size: 13px }
+.video15 .editor .tabs svg { width: 16px }
+.video15 .prompt .count { white-space: nowrap }
+.video15 .prompt .row { gap: 0 }
+.video15 .editor .params label { min-width: 0 }
+.video15 .params .extra label { min-width: 85px }
+.video15 .result .spread { gap: 7px }
+.video15 .result .spread button { font-size: 12px }
+.video15 .result .still img { object-fit: cover }
+.video15 .result .still span { white-space: nowrap }
+.video15 .editor .prompt .spread { gap: 4px }
+@media(max-width:930px) {
+  .video15 .params { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 9px }
+  .video15 .params .full { grid-column: auto }
+  .video15 .params .extra { grid-column: 1/-1 }
+  .video15 .params>.primary { grid-column: auto; width: 100%; min-width: 0; padding-inline: 8px }
+  .video15 .params>label:first-child select { min-width: 0 }
+  .video15 .params button { padding-inline: 7px }
+  .video15 .editor .tabs button { padding-inline: 10px }
+}
+@media(max-width:620px) {
+  .video15 .brand .tiny { display: none }
+  .video15 .intro h1 { font-size: 27px }
+  .video15 .intro { margin-bottom: 18px }
+  .video15 main { padding: 18px 12px 30px }
+  .video15 .editor .tabs { width: 100% }
+  .video15 .editor .tabs button { padding-inline: 3px; flex: 1; font-size: 12px; gap: 4px }
+  .video15 .editor .tabs svg { display: none }
+  .video15 .editor { border-radius: 17px }
+  .video15 .prompt textarea { font-size: 16px }
+  .video15 .prompt .count { font-size: 10px }
+  .video15 .editor .prompt button { font-size: 12px; padding-inline: 4px }
+  .video15 .inspire small { font-size: 11px }
+  .video15 .motionGrid { grid-template-columns: 1fr 1fr }
+  .video15 .pair { grid-template-columns: 1fr }
+  .video15 .result { padding: 12px }
+  .video15 .result .row { gap: 5px }
+  .video15 .result button { font-size: 12px }
+  .video15 .editor .prompt .row { gap: 0 }
+  .video15 .params .primary { font-size: 13px }
+  .video15 .editor .params label select { width: 100% }
+  .video15 .editor .params .extra { gap: 8px }
+  .video15 .editor .params .extra label { min-width: 75px }
+  .video15 .brand { gap: 6px }
+  .video15 header .row { gap: 2px }
+  .video15 .editor .tabs button { min-width: 0 }
+  .video15 .editor .ref button { flex-direction: column; font-size: 12px }
+  .video15 .intro h1 { letter-spacing: 0 }
+  .video15 header .primary { padding-inline: 9px }
+  .video15 .params button { gap: 4px }
+  .video15 .params .primary svg { width: 15px }
+  .video15 .params .primary { gap: 5px }
+  .video15 header .bare { padding-inline: 6px }
+  .video15 .result .row .primary { padding-inline: 12px }
+}
+@media(prefers-reduced-motion:reduce) {
+  .video15 .motionGrid g { animation: none }
+}
+.video15 { --paper: white; --bg: #fff; --ink: #202124; --mut: #717479; --soft: #f3f4f5; --edge: #e5e6e8; --act: #17181a; --on: white; --radius: 16px; --shadow: 0 2px 5px #00000004; --focus: 0 0 0 3px #1111; --max: 1000px; --chip: #f6f6f7; background: var(--bg); color: var(--ink); font-family: Inter,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif }
+.video15 #head { margin-top: -52px; padding: 0 3.4%; background: none }
+.video15 .brand img { width: 30px; height: 30px }
+.video15 .brand { font-size: 17px }
+.video15 .brand span { font-size: 14px }
+.video15 .brand .tiny { display: none }
+.video15 header .row button { font-size: 13px; padding: 8px 13px; border-radius: 11px }
+.video15 header .row button:hover { background: var(--soft) }
+.video15 header .row .bare { color: var(--mut) }
+.video15 main { padding: clamp(48px,8vh,106px) 0 30px; max-width: none }
+.video15 .intro { margin: 0 0 30px; transition: margin .22s ease }
+.video15 .intro h1 { font-size: clamp(30px,2.6vw,36px); font-weight: 600; letter-spacing: -.035em; line-height: 1.35 }
+.video15 .intro p { color: var(--mut); font-size: 14px; margin-top: 10px; line-height: 1.5 }
+.video15[data-look='1'] .intro p { display: none }
+.video15 .intro h1 svg { margin: 0 9px 0 0; width: 28px; height: 28px; transform: translateY(-3px) }
+.video15 .intro h1 strong { font-weight: inherit }
+.video15 .editor,.video15 .result,.video15 .progress { border-radius: var(--radius); background: var(--paper); border: 1px solid var(--edge); box-shadow: var(--shadow); padding: 21px 24px 20px; transition: box-shadow .2s,border-color .2s }
+.video15 .editor:focus-within { box-shadow: var(--focus),var(--shadow) }
+.video15 .editor .tabs { background: transparent; border-radius: 0; padding: 0; position: relative; isolation: isolate }
+.video15 .editor .tabs button,.video15 .editor .tabs button[aria-pressed=true] { font-size: 14px; background: transparent; box-shadow: none; border-radius: 9px; position: relative; z-index: 1 }
+.video15 .editor .tabs button:hover { color: var(--ink) }
+.video15 .slider { position: absolute; inset: 0 auto 0 0; background: var(--soft); border-radius: 10px; pointer-events: none; transition: transform .21s cubic-bezier(.2,.7,.2,1) }
+.video15[data-look='1'] .slider { top: auto; bottom: -3px; height: 2px; background: var(--ink); border-radius: 0 }
+.video15 .tabs { margin-left: -10px }
+.video15 .editor .prompt textarea { font: 16px/1.85 inherit; font-family: inherit }
+.video15 .editor .prompt textarea:focus-visible { outline: none }
+.video15 .editor .prompt button { color: var(--mut); padding: 5px 9px }
+.video15 .editor .prompt button:hover { color: var(--act) }
+.video15 .prompt .count { visibility: hidden }
+.video15 .prompt:focus-within .count,.video15 .prompt:has(textarea:not(:placeholder-shown)) .count { visibility: visible }
+.video15 .rule { margin: 10px 0 16px }
+.video15 .params { display: flex; align-items: center; gap: 9px }
+.video15 .params .pick,.video15 .params>button:not(.primary) { background: var(--chip); color: var(--ink); height: 38px; min-height: 38px; gap: 8px; border-radius: 12px; font-size: 13px; padding: 0 13px; border: 1px solid transparent; white-space: nowrap }
+.video15[data-look='1'] .params .pick,.video15[data-look='1'] .params>button:not(.primary) { border-color: var(--edge); background: none; border-radius: 30px }
+.video15 .params :is(.pick,button:not(.primary)):hover,.video15 .params .pick[aria-expanded=true] { background: var(--soft); border-color: color-mix(in srgb,var(--act) 22%,var(--edge)) }
+.video15 .params svg { width: 16px; height: 16px; color: var(--mut) }
+.video15 .params .pick svg:last-child { width: 13px; height: 13px }
+.video15 .editor .params .primary { border: 0; background: var(--act); color: var(--on); box-shadow: none; border-radius: 12px; margin-left: auto; padding: 0 20px }
+.video15 .editor .params .primary svg { color: inherit; width: 18px; height: 18px }
+.video15[data-look='1'] .editor .params .primary { border-radius: 30px }
+.video15 .params .extra { gap: 12px; justify-content: start }
+.video15 .extra .pick { flex: 1 }
+.video15 .shape { display: inline-block; width: 17px; border: 1.6px solid currentColor; height: 11px; border-radius: 2.5px; flex: none }
+.video15 .shape.portrait { height: 17px; width: 11px }
+.video15 .shape.square { height: 14px; width: 14px }
+.video15 .shape.classic { height: 12px; width: 16px }
+.video15 .inspire h2 { letter-spacing: .01em }
+.video15 .cards { gap: 16px }
+.video15 .tile { border-radius: 12px; aspect-ratio: 1.58; box-shadow: none; isolation: isolate }
+.video15 .tile em { display: none }
+.video15 .tile span { font-size: 14px; letter-spacing: .03em; font-weight: 500; padding: 38px 16px 14px; background: linear-gradient(transparent,#030817ba) }
+.video15 .tile span svg { opacity: 0; transform: translate(-4px,4px); transition: opacity .18s,transform .18s }
+.video15 .tile:is(:hover,:focus-visible) span svg { opacity: 1; transform: none }
+.video15 .tile:is(:hover,:focus-visible) img { transform: scale(1.035); filter: brightness(.88) }
+.video15 button:active { transform: scale(.98) }
+.video15 .ref button { background: var(--chip); border-color: var(--edge) }
+.video15 .editor .error { color: #bc422e }
+.video15 .selected,.video15 .motionGrid button[aria-pressed=true] { background: var(--soft); color: var(--ink); border-color: var(--act) }
+.video15 .result .still { background: var(--soft) }
+.video15 #modal { box-shadow: 0 20px 80px #0002 }
+.video15 #modal.side { margin: 0 0 0 auto; max-height: none; height: 100dvh; border-radius: 18px 0 0 18px }
+.video15 #modal.side .tile span { font-size: 12px; text-overflow: ellipsis; overflow: hidden }
+.video15 #modal.side .tile svg { display: none }
+.video15 :is(dialog,[data-slot='dialog-content'])::backdrop { background: #1118274a; backdrop-filter: blur(3px) }
+.video15 #picker { position: fixed; z-index: 10; padding: 6px; background: var(--paper); border: 1px solid var(--edge); max-height: 80vh; overflow: auto }
+.video15 #picker button { display: flex; border: 0; width: 100%; justify-content: flex-start; gap: 11px; background: none; min-height: 40px; padding: 8px 11px }
+.video15 #picker button:is(:hover,:focus-visible,[aria-pressed=true]) { background: var(--soft) }
+.video15 #picker button svg:last-child { margin-left: auto; width: 16px }
+.video15 #picker small { display: block; margin: 5px 10px 7px }
+.video15 .extra,.video15 .ref,.video15 .result { animation: video15-pop .2s ease-out }
+@keyframes video15-pop {
+  from { opacity: 0; transform: translateY(5px) }
+}
+@keyframes video15-side {
+  from { transform: translateX(100%) }
+}
+@media(max-height:810px) and (min-width:960px) {
+  .video15 main { padding-top: 36px }
+  .video15 .intro,.video15[data-look='1'] .intro { margin-bottom: 22px }
+  .video15 .editor .prompt textarea { min-height: 96px }
+  .video15 .inspire { margin-top: 28px }
+  .video15 .tile { aspect-ratio: 1.76 }
+}
+@media(max-width:1020px) {
+  .video15 #head { margin: 0 auto; min-height: 60px }
+  .video15 main { padding-top: 27px }
+  .video15 .params { gap: 6px }
+  .video15 .params .pick,.video15 .params>button:not(.primary) { padding: 0 10px }
+  .video15 .editor .params .primary { width: auto }
+  .video15 .cards { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px }
+  .video15 .tile span { padding: 28px 11px 10px }
+  .video15 .tile span svg { opacity: 1; transform: none }
+}
+@media(max-width:820px) {
+  .video15 .params { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 9px }
+  .video15 .editor .params>button { width: 100%; margin: 0; min-width: 0 }
+  .video15 .params .extra { grid-column: 1/-1; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .video15 .cards { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .video15 .editor .tabs { gap: 2px }
+  .video15 .editor .tabs button,.video15 .editor .tabs button[aria-pressed=true] { font-size: 13px; padding: 7px 9px }
+}
+@media(max-width:620px) {
+  .video15 .brand { font-size: 16px }
+  .video15 header .row button { font-size: 12px; padding: 6px 9px }
+  .video15 main { padding-top: 19px }
+  .video15 .intro,.video15[data-look='1'] .intro { margin-bottom: 20px }
+  .video15 .intro h1,.video15[data-look='1'] .intro h1 { font-size: 25px }
+  .video15 .intro p { font-size: 12px; margin-top: 7px }
+  .video15 .intro h1 svg { width: 22px; height: 22px }
+  .video15 .editor,.video15 .result { padding: 13px }
+  .video15 .editor .tabs { margin: 0 }
+  .video15 .editor .prompt textarea { font-size: 16px; min-height: 110px }
+  .video15 .params { gap: 8px; grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .video15 .params .pick,.video15 .params>button:not(.primary) { font-size: 12px; height: 42px; padding: 0 6px; gap: 6px }
+  .video15 .editor .params .primary { padding: 0 8px }
+  .video15 .inspire h2 { font-size: 16px }
+  .video15 .inspire .spread { margin-bottom: 10px }
+  .video15 .tile { aspect-ratio: 1.42 }
+  .video15 .tile span { font-size: 13px }
+  .video15 .footer { font-size: 10px }
+  .video15 .extra .pick { min-width: 0 }
+  .video15 .cards { gap: 10px }
+  .video15 .pair .still { max-height: 260px }
+}
+.video15[data-look='1'] { --ink: #18181b; --act: #18181b; --mut: #68686f; --soft: #f5f5f6; --edge: #e7e7e9; --radius: 21px; --focus: 0 0 0 2px #18181b05; --shadow: 0 4px 16px #18181b06,0 1px 3px #18181b04; --max: 1000px; --input: 126px; --top: clamp(48px,8vh,96px) }
+.video15 #head { padding-inline: 3% }
+.video15 #head .brand i { background: none; width: auto; color: #c2c2c6; font: 16px/18px system-ui; margin: 0 3px }
+.video15 #head .brand i:after { content: '/' }
+.video15 #head .brand span { font-size: 14px }
+.video15 main { padding-top: var(--top); width: min(var(--max),92%); margin: auto }
+.video15[data-look='1'] .intro { margin: 0 auto 26px }
+.video15 .editor { margin: auto }
+.video15 .editor:focus-within { border-color: #a5a5ab }
+.video15 .editor .tabs button svg { display: none }
+.video15 .editor .tabs button,.video15 .editor .tabs button[aria-pressed=true] { font-weight: 500; padding: 6px 10px 9px }
+.video15 .editor .tabs button[aria-pressed=true] { font-weight: 650 }
+.video15 .editor .tabs .slider { bottom: 0; height: 2px; border-radius: 5px }
+.video15 .editor .prompt textarea { height: var(--input); min-height: var(--input); line-height: 1.8 }
+.video15 .editor .prompt textarea::placeholder { opacity: 1 }
+.video15 .editor .prompt .count { visibility: hidden }
+.video15 .editor .prompt .count.near { visibility: visible }
+.video15 .editor .prompt .row button { font-size: 12px }
+.video15 .editor .rule { display: none }
+.video15[data-look='1'] .params>button:not(.primary),.video15[data-look='1'] .params .pick { background: #f5f5f6; border: 0; border-radius: 11px; padding: 0 13px; font-size: 13px; min-height: 38px; gap: 7px }
+.video15[data-look='1'] .editor .params button:not(.primary):is(:hover,[aria-expanded=true]) { background: #eaeaec }
+.video15 .editor .params .primary { min-width: 126px; font-weight: 550 }
+.video15 .editor .params .primary:hover { background: #323235 }
+.video15 .editor .params>.extra { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; position: absolute; z-index: 5; bottom: 74px; right: 150px; width: min(345px,96%); border: 1px solid var(--edge); background: white; padding: 15px; box-shadow: 0 8px 35px #0001,0 2px 7px #0001; border-radius: 16px }
+.video15 .editor .params .extra .pick { height: auto; display: grid; grid-template-columns: auto 1fr auto; text-align: left; gap: 3px 8px; padding: 8px 12px }
+.video15 .extra .pick:before { content: attr(data-label); grid-column: 1/-1; font-size: 11px; color: var(--mut) }
+.video15 .editor .params .extra .pick svg { width: 14px }
+.video15 .editor:has(.extra) { z-index: 3 }
+.video15 #picker button { font-size: 13px }
+.video15 #picker button small { margin: 0 6px; color: var(--mut) }
+.video15 .motionGrid svg { border-radius: 5px }
+.video15 .motionGrid button { border-radius: 10px }
+.video15 .inspire small { display: none }
+.video15 .inspire .spread { margin-bottom: 13px }
+.video15 .inspire .tile { aspect-ratio: 16/9 }
+.video15 .inspire .tile span { opacity: 0; transform: translateY(5px); transition: opacity .2s,transform .2s; padding: 9px 12px }
+.video15 .inspire .tile:is(:hover,:focus-visible) span { opacity: 1; transform: none }
+.video15 .footer { margin-top: 24px }
+.video15 main:has(#output) { padding-top: 15px }
+.video15 main:has(#output) .intro,.video15 main:has(#output) .inspire { display: none }
+.video15 #output { border: none; box-shadow: none; padding: 0; margin: 0 auto 16px; max-width: 960px; display: flex; flex-direction: column }
+.video15 #output>.spread { margin: 0 }
+.video15 #output .pair { order: 1 }
+.video15 #output>.versions { order: 2; margin: 10px 0 0; flex-wrap: nowrap; overflow-x: auto; justify-content: safe center; padding: 4px }
+.video15 #output .versions button { padding: 2px; position: relative; color: white; flex: none }
+.video15 #output .versions img { width: 70px; height: 40px; object-fit: cover; border-radius: 6px }
+.video15 #output .versions span { position: absolute; bottom: 4px; left: 5px; background: #18181baa; border-radius: 4px; padding: 1px 5px; font-size: 10px }
+.video15 #output .versions .selected { outline: 1px solid var(--ink) }
+.video15 #output .pair section>.spread { justify-content: center; font-size: 12px; color: var(--mut) }
+.video15 #output .pair .still { cursor: zoom-in }
+.video15 #output .pair p { max-width: 640px; text-align: center; margin: 6px auto 10px; -webkit-line-clamp: 1; font-size: 13px }
+.video15 #output .pair .row { justify-content: center }
+.video15 #output .pair button { min-height: 32px; padding: 5px 12px; font-size: 12px }
+.video15 #output .pair button.primary { background: var(--soft); color: var(--ink); box-shadow: none }
+.video15 main:has(#output) .editor { --input: 54px; padding-block: 12px; max-width: 960px }
+.video15 main:has(#output) .editor .prompt { margin: 6px 0 }
+.video15 main:has(#output) .editor .params { margin-top: 6px }
+.video15 main:has(#output) .editor .prompt textarea { font-size: 14px }
+.video15 .progress { max-width: 960px; margin: auto auto 18px }
+.video15 .progress h2 { font-size: 16px }
+.video15 .progress progress { height: 6px }
+.video15 .editor .ref button { background: #fafafa }
+.video15 #modal.side .tile span { background: #18181b99; padding: 8px }
+.video15 #modal.side .tile { aspect-ratio: 1.6 }
+.video15 #modal.side .tile span { white-space: nowrap; display: block }
+.video15 #modal .tile em { display: none }
+@media(max-height:810px) and (min-width:960px) {
+  .video15[data-layout] { --top: 38px }
+  .video15 .inspire,.video15[data-layout] .inspire { margin-top: 27px }
+  .video15[data-look='1'] .intro { margin-bottom: 20px }
+  .video15 .editor .prompt { margin-top: 10px }
+  .video15 .footer { margin-top: 13px }
+}
+@media(max-width:1020px) {
+  .video15[data-layout] { --top: 32px }
+  .video15 .editor .params { gap: 6px }
+  .video15[data-look='1'] .params>button:not(.primary) { padding-inline: 10px }
+  .video15 .editor .params .primary { min-width: 114px }
+  .video15 .editor .params>.extra { right: 135px }
+}
+@media(max-width:820px) {
+  .video15 .editor .params>.extra { right: 50%; transform: translateX(50%); bottom: 66px; animation: none }
+  .video15 .editor .params .primary { min-width: 0 }
+  .video15 .inspire .tile span { opacity: 1; transform: none; font-size: 12px; padding: 6px 10px }
+  .video15 .inspire { margin-top: 25px }
+  .video15 .editor .params { gap: 8px }
+}
+@media(max-width:620px) {
+  .video15[data-layout] { --top: 15px; --input: 114px }
+  .video15 main { width: 93% }
+  .video15[data-look='1'] .intro h1 { font-size: 23px }
+  .video15 .editor .tabs button,.video15 .editor .tabs button[aria-pressed=true] { font-size: 13px; padding: 8px 2px }
+  .video15 .editor .params { margin-top: 8px }
+  .video15[data-look='1'] .params>button:not(.primary) { padding-inline: 5px; font-size: 12px }
+  .video15[data-layout] .inspire { margin-top: 25px }
+  .video15[data-layout] .inspire h2 { font-size: 15px }
+  .video15 .inspire .tile { aspect-ratio: 1.5 }
+  .video15 #output .pair .still { max-height: 33vh }
+  .video15 #output .pair .row { gap: 5px }
+  .video15 .editor .params>.extra { gap: 6px; padding: 10px }
+  .video15 #output .pair button { padding-inline: 9px }
+  .video15 .editor .params .primary { min-height: 42px }
+  .video15 .editor .tabs { margin-left: 0 }
+}
+@media(max-width:365px) {
+  .video15[data-look='1'] .editor .params>button { gap: 4px }
+  .video15 .editor .params .primary { padding-inline: 6px }
+  .video15 .editor .params>.extra { width: 99% }
+}
+@media(hover:none) {
+  .video15 .inspire .tile span { opacity: 1; transform: none; padding: 6px 10px }
+}
+.video15[data-layout='2'] { --top: clamp(32px,7vh,88px); --input: 130px; --max: 990px; --mut: #65656c; --edge: #e6e6e8; --radius: 22px; --shadow: 0 2px 4px #18181b03,0 12px 35px -18px #18181b17 }
+.video15 #head { margin: 0; min-height: 72px }
+.video15 #head button { border-radius: 10px }
+.video15 .intro h1 { font-family: inherit }
+.video15 .editor { padding: 21px 25px 20px; cursor: text }
+.video15 .editor .tabs { gap: 16px }
+.video15 .editor .prompt { margin-top: 17px }
+.video15 .editor .prompt textarea { padding: 7px 0; scroll-padding: 14px; max-height: 260px; font-size: 16px }
+.video15 .editor .prompt textarea::placeholder { color: #85858b }
+.video15 .editor .prompt .count { font-size: 11px }
+.video15 .editor .prompt .count.near { color: #9d4318 }
+.video15 .editor .params { margin-top: 10px; gap: 7px; cursor: default }
+.video15[data-look='1'] .editor .params>button:not(.primary) { height: 36px; min-height: 36px; font-size: 13px }
+.video15 .params .pick { max-width: 190px; overflow: hidden; text-overflow: ellipsis }
+.video15 .params>.pick svg,.video15 .params button svg { color: #4d4d52; stroke-width: 1.7 }
+.video15 .params .extra .pick { width: 100% }
+.video15[data-look='1'] .editor .params>button:not(.primary):is(:hover,[aria-expanded=true]) { background: #e9e9ed }
+.video15 .params>button.flash { animation: video15-pulse .55s ease-out }
+.video15 .editor .params .primary { width: 134px; min-height: 42px; max-height: 42px; transition: background .18s,transform .1s }
+.video15 .editor .params .primary.idle { background: #eeeef0; color: #717177; cursor: pointer }
+.video15 .editor .params .primary.idle:hover { background: #e6e6e8 }
+.video15 .editor .params .primary:not(.idle):hover svg { transform: translate(2px,-2px) }
+.video15 .params .primary svg { transition: transform .15s }
+.video15 .editor .params .primary:disabled { background: #333; color: white; opacity: 1 }
+.video15 .editor .params .primary:disabled svg { animation: video15-spin 1.3s linear infinite }
+.video15 .editor .params .extra { bottom: 71px; right: 152px }
+.video15 .editor .error:not(:empty) { display: block; font-size: 12px; margin: 3px 0 0 }
+.video15 .editor .error:not(:empty)+.params { margin-top: 4px }
+.video15 .editor .ref { position: relative; display: flex; align-items: center; margin: 21px 0 5px; cursor: default }
+.video15 .slot { position: relative; display: flex; align-items: center; justify-content: center; width: 143px; height: 92px; overflow: hidden; border-radius: 12px; background: #f7f7f8 }
+.video15 .editor .slot>button { width: 100%; height: 100%; min-height: 0; margin: 0; background: none; border: 1px dashed #d2d2d5; border-radius: 12px; display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: #55555e }
+.video15 .slot small { font-size: 11px }
+.video15 .editor .slot>button:hover { background: #eeeef1; border-color: #929298 }
+.video15 .editor .slot>button.filled { padding: 0; border: 1px solid var(--edge); position: relative }
+.video15 .slot .filled :is(img,video) { width: 100%; height: 100%; object-fit: contain }
+.video15 .slot .filled span { position: absolute; bottom: 4px; left: 4px; color: white; background: #111a; font-size: 10px; padding: 1px 5px; border-radius: 4px }
+.video15 .slot .actions { position: absolute; right: 4px; top: 4px; opacity: 0; display: flex; gap: 4px; transition: opacity .15s }
+.video15 .slot:is(:hover,:focus-within) .actions { opacity: 1 }
+.video15 .editor .ref .actions button,.video15 .editor .ref>button { min-height: 30px; min-width: 30px; padding: 5px; flex: none; background: white; border: 1px solid #e6e6e8; border-radius: 8px; box-shadow: 0 1px 5px #0001 }
+.video15 .editor .ref>button:disabled { opacity: .35 }
+.video15 .editor .ref button:focus-visible { outline-offset: -3px }
+.video15 .editor .ref .actions button:hover,.video15 .editor .ref>button:hover { background: #eee }
+.video15 .slot .actions svg { width: 15px }
+.video15 :is(dialog,[data-slot='dialog-content']) .media { display: block; max-width: 100%; max-height: 65dvh; object-fit: contain; margin: auto; border-radius: 10px }
+.video15 .editor .prompt .row button { gap: 5px }
+.video15 .editor .prompt .row button svg { width: 15px }
+.video15 .editor .prompt .row button:hover { background: var(--soft) }
+.video15 .inspire h2 { font-size: 15px; font-weight: 600 }
+.video15 .inspire .tile span { background: #101011c9; font-size: 12px; letter-spacing: 0; gap: 3px }
+.video15 .inspire .tile span b { font-size: 11px; font-weight: 400; color: white; margin-left: auto }
+.video15 .inspire .tile span svg { width: 14px }
+.video15 .inspire .tile { border-radius: 12px }
+.video15 .footer kbd { border: 1px solid var(--edge); padding: 2px 5px; border-radius: 4px; font: 11px system-ui; background: #fafafa; color: #6a6a71 }
+.video15 #modal.side { padding: 0 20px 25px; animation-duration: .24s }
+.video15 #modal.side>.spread { position: sticky; top: 0; z-index: 2; background: white; padding: 16px 0 10px; margin-bottom: 4px }
+.video15 #modal.side h3 { margin: 20px 0 7px; font-size: 12px; color: var(--mut) }
+.video15 #modal.side .historyItem { display: flex; gap: 13px; align-items: center; justify-content: flex-start; width: 100%; padding: 9px; margin: 0 0 4px; border-color: transparent; text-align: left; white-space: normal; border-radius: 12px }
+.video15 #modal.side .historyItem img { border-radius: 8px }
+.video15 .historyItem span { display: block; min-width: 0 }
+.video15 .historyItem strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-weight: 500; line-height: 1.45 }
+.video15 .historyItem small { display: block; margin-top: 4px; font-size: 11px }
+.video15 #modal.side .historyItem[aria-current=true] { border-color: #b0b0b2 }
+.video15 #modal.side::backdrop { background: #09090d24; backdrop-filter: blur(1px) }
+.video15 #output .pair .still { aspect-ratio: auto!important; width: 100%; height: clamp(235px,38dvh,490px); max-height: none }
+.video15 #output .pair .still img,.video15 :is(dialog,[data-slot='dialog-content']) .still img { object-fit: contain }
+.video15 :is(dialog,[data-slot='dialog-content']) .still { height: min(52vh,460px); aspect-ratio: auto!important; background: #f5f5f6 }
+.video15 #output .pair .still span { font-size: 11px }
+.video15 #output .pair .still:focus-visible { outline: 2px solid #18181b; outline-offset: 2px }
+.video15 #output .pair .row button { border: 0; background: white; font-size: 13px }
+.video15 #output .pair .row button:hover { background: #f2f2f2 }
+.video15 #output .pair p { overflow-wrap: anywhere }
+.video15 #output .pair p:hover { -webkit-line-clamp: 3 }
+.video15 #output .versions button img { width: 66px; height: 38px }
+.video15 #output .versions button.selected { outline-width: 1.5px }
+.video15 #output .versions button:focus-visible { outline: 2px dashed #222 }
+.video15 main:has(#output) .editor:has(textarea:focus) { --input: 105px }
+.video15 main:has(#output) .editor textarea { max-height: 174px }
+.video15 .editor textarea.polished { animation: video15-pulse .7s ease-out }
+.video15 .progress { padding: 16px 18px }
+.video15 .progress progress { margin: 10px auto }
+.video15 .motionGrid svg { filter: none; background: #fafafa }
+.video15 .motionGrid g { stroke: #35353a; stroke-width: 1.25; fill: none }
+.video15 .motionGrid svg g>* { fill: none }
+.video15 .motionGrid svg>path { stroke: #111; stroke-width: 1.3 }
+.video15 .motionGrid button { background: white }
+.video15 .motionGrid button b { font-size: 13px; font-weight: 500 }
+.video15 .motionGrid button[aria-pressed=true] { border-color: #18181b }
+.video15 .params button:active,.video15 #head button:active { transition-duration: .1s }
+.video15 #picker { min-width: 180px }
+.video15 #picker button { height: 40px }
+.video15 #picker button:focus-visible { outline-offset: -2px }
+.video15 .editor .prompt button:focus-visible,.video15 .params button:focus-visible { outline-offset: 2px }
+.video15 #toast { font-size: 13px; text-align: center; width: max-content; max-width: 90% }
+@keyframes video15-pulse {
+  from { background: #dfdfe4 }
+  to { background: transparent }
+}
+@keyframes video15-spin {
+  to { transform: rotate(360deg) }
+}
+@media(max-height:810px) {
+  .video15[data-layout='2'] { --top: 28px; --input: 105px }
+  .video15[data-look='1'] .intro { margin-bottom: 21px }
+  .video15 .inspire { margin-top: 29px }
+  .video15 .editor .prompt { margin-top: 10px }
+}
+@media(max-width:870px) {
+  .video15 .editor .params { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)) }
+  .video15 .editor .params>button,.video15 .editor .params .primary { width: 100%; max-width: none; min-width: 0 }
+  .video15 .editor .params .extra { right: 50%; transform: translateX(50%); bottom: 64px; animation: none }
+  .video15 .editor .params .pick { max-width: none }
+  .video15 .editor .params>button:not(.primary) svg:last-child { display: inline-block }
+  .video15 .editor .params .extra .pick { min-width: 0 }
+  .video15 .inspire .tile span b { display: none }
+}
+@media(min-width:871px) {
+  .video15 .editor .params [data-a=more] span { display: none }
+}
+@media(max-width:620px) {
+  .video15[data-layout='2'] { --top: 23px; --input: 118px }
+  .video15 #head { min-height: 60px }
+  .video15 .editor { padding: 14px }
+  .video15 .editor .tabs { gap: 0 }
+  .video15 .editor .prompt { margin-top: 12px }
+  .video15 .editor .params { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px }
+  .video15[data-look='1'] .editor .params>button:not(.primary) { min-height: 42px; padding: 0 7px; font-size: 12px }
+  .video15 .editor .params>.extra { right: 50%; bottom: 64px; width: 97% }
+  .video15 .editor .ref { gap: 6px }
+  .video15 .slot { flex: 1; min-width: 0; height: 90px }
+  .video15 .editor .slot>button { padding: 3px }
+  .video15 .slot .actions { opacity: 1 }
+  .video15 .editor .params .extra .pick { padding: 6px 8px; font-size: 12px }
+  .video15 .editor .params .extra .pick svg:last-child { display: none }
+  .video15 .footer kbd,.video15 .footer .shortcut { display: none }
+  .video15 #output .pair:not(.one) { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px }
+  .video15 #output .pair:not(.one) .still { margin: 4px auto }
+  .video15 #output .pair:not(.one) .still span { display: none }
+  .video15 #output .pair:not(.one) .row { gap: 0 }
+  .video15 #output .pair:not(.one) .row button { padding-inline: 6px; font-size: 11px }
+  .video15 #output .pair:not(.one) .row svg { display: none }
+  .video15 #output .pair:not(.one) .spread { min-height: 40px; gap: 0; margin: 3px auto }
+  .video15 #output .pair:not(.one) .spread>* { width: 100%; text-align: center; font-size: 11px }
+  .video15 .editor .prompt textarea { max-height: 175px }
+  .video15 .inspire { margin-top: 25px }
+  .video15 .inspire .tile span { padding: 6px 9px }
+  .video15 main:has(#output) .editor:has(textarea:focus) { --input: 85px }
+  .video15 .editor .prompt .row button { padding: 6px 4px }
+  .video15 .brand img { width: 27px; height: 27px }
+}
+@media(hover:none) {
+  .video15 .slot .actions { opacity: 1 }
+  .video15 .editor .ref .actions button { min-width: 34px; min-height: 34px }
+}
+@media(max-width:870px) {
+  .video15 .editor .params { position: relative }
+  .video15 main:has(#output) .editor .params { position: static }
+  .video15 .editor .params>.extra { bottom: calc(100% + 8px); width: min(345px,100%); right: 50%; transform: translateX(50%); animation: none; max-height: 45dvh; overflow-y: auto }
+  .video15 .editor .params .extra .pick { height: auto; min-height: 46px }
+  .video15 #output .pair .still { height: clamp(152px,25dvh,260px) }
+}
+@media(max-width:620px) {
+  .video15:has(#output) #head { min-height: 48px }
+  .video15 main:has(#output) { padding-top: 4px }
+  .video15 #output { margin-bottom: 8px }
+  .video15 #output .pair.one .still { height: clamp(135px,22dvh,210px); margin: 3px auto }
+  .video15 #output .pair.one section>.spread { margin: 2px auto }
+  .video15 #output .pair.one p { margin: 2px auto; font-size: 12px }
+  .video15 #output .pair .row button { min-height: 32px }
+  .video15 #output .spread button { min-height: 32px; padding: 5px 9px }
+  .video15 #output>.versions { margin-top: 2px; padding-block: 3px }
+  .video15 main:has(#output) .editor { padding: 9px 12px 12px; --input: 48px }
+  .video15 main:has(#output) .editor .prompt { margin: 3px 0 }
+  .video15 main:has(#output) .editor .prompt textarea { font-size: 16px; line-height: 1.5; padding-block: 3px }
+  .video15 main:has(#output) .editor .prompt:not(:focus-within) textarea { max-height: 56px }
+  .video15 main:has(#output) .editor .params { gap: 6px 8px }
+  .video15 main:has(#output) .editor .ref { margin: 8px 0 0 }
+  .video15 main:has(#output) .editor .slot { height: 68px }
+  .video15 main:has(#output) .editor .tabs button { padding: 5px 2px }
+}
+.video15 #output>.versions:has(button:only-child) { display: none }
+@media(min-width:871px) {
+  .video15 #output:has(.versions button + button) .pair .still { height: clamp(185px,100dvh - 545px,38dvh) }
+}
+.video15 .editor { transition: box-shadow .18s,border-color .18s }
+.video15 .editor .tabs .slider { transition: transform .2s cubic-bezier(.2,.75,.3,1) }
+.video15 button { transition: background-color .12s,color .12s,transform .08s }
+.video15 button:not(:disabled):active { transform: scale(.98) }
+.video15 .editor .prompt #count:not(.near) { visibility: hidden }
+.video15 .editor .prompt textarea { resize: none }
+.video15 .editor .prompt textarea.polished { animation: video15-inputGlow .65s ease-out }
+@keyframes video15-inputGlow {
+  from { background: #eeeef1 }
+  to { background: transparent }
+}
+.video15 .editor .slot.drag { outline: 2px solid #25252a; outline-offset: 3px; background: #e7e7ea }
+.video15 .editor .slot.drag>* { pointer-events: none }
+.video15[data-look='1'] .editor .params>button.custom:not(.primary),.video15 .extra .pick.custom { background: #efeff1; color: #141418; font-weight: 550 }
+.video15 .editor .params [data-a=more] { position: relative }
+.video15 .editor [data-a=more].custom:after { content: ''; width: 5px; height: 5px; position: absolute; right: 6px; top: 6px; background: currentColor; border-radius: 50% }
+.video15 .editor .params .primary { gap: 4px; padding-inline: 6px; font-size: 13px; white-space: nowrap }
+.video15 #picker { border-radius: 15px; max-width: calc(100vw - 20px); box-shadow: 0 12px 36px -10px #16162526,0 2px 5px #16162508; animation: video15-pop .16s ease-out }
+.video15 #picker button { border-radius: 9px }
+.video15 #picker[data-kind=model] { width: 238px }
+.video15 #picker[data-kind=model] button { height: 57px; text-align: left }
+.video15 #picker[data-kind=model] button span { font-weight: 550 }
+.video15 #picker[data-kind=model] button small { display: block; font-size: 11px; margin: 3px 0 0; font-weight: 400 }
+.video15 #picker[data-kind=time]:not([hidden]) { display: grid; grid-template-columns: repeat(3,1fr); width: 246px; gap: 3px }
+.video15 #picker[data-kind=time]>small { grid-column: 1/-1 }
+.video15 #picker[data-kind=time] button { justify-content: center; white-space: nowrap; padding: 6px; gap: 4px }
+.video15 #picker[data-kind=time] button[aria-pressed=true] { background: #222226; color: white }
+.video15 #picker[data-kind=time] svg { display: none }
+.video15 #picker[data-kind=ratio] .shape { width: 24px; height: 14px }
+.video15 #picker[data-kind=ratio] .portrait { width: 14px; height: 24px; margin-inline: 5px }
+.video15 #picker[data-kind=ratio] .square { width: 18px; height: 18px; margin-inline: 3px }
+.video15 #picker[data-kind=ratio] .classic { width: 20px; height: 15px; margin-inline: 2px }
+.video15 .inspire { transition: opacity .2s,margin .2s }
+.video15 .inspire.quiet:not(:hover,:focus-within) { opacity: .76 }
+.video15 .inspire.compact { margin-top: 22px }
+.video15 .inspire.compact .tile { aspect-ratio: 2.1 }
+.video15 .inspire .tile img { transition: transform .25s,filter .25s }
+.video15 .inspire .tile:is(:hover,:focus-visible) img { transform: scale(1.03) }
+.video15 .inspire .tile.chosen { outline: 2px solid #303036; outline-offset: 3px }
+.video15 .inspire .tile span { flex-wrap: wrap; white-space: normal; text-align: left }
+.video15 .inspire .tile span small { display: none }
+@media(min-width:871px) and (hover:hover) {
+  .video15 .inspire .tile span small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; width: 100%; color: #ececf0; font-size: 11px; overflow: hidden; line-height: 1.5; font-weight: 400 }
+}
+.video15 #output,.video15 .editor .extra { animation: none }
+.video15 #output.arrived .still img,.video15 #output.loading .waiting { animation: video15-appear13 .22s ease-out }
+@keyframes video15-appear13 {
+  from { opacity: .2 }
+  to { opacity: 1 }
+}
+.video15 #output.loading .waiting { display: grid; place-items: center; container-type: size }
+.video15 .waiting .ghost { width: min(100cqw,calc(100cqh * var(--ratio13))); max-height: 100%; background: #e9e9ec; display: grid; place-items: center; border-radius: 8px; animation: video15-breathe 1.3s ease-in-out infinite alternate }
+.video15 .waiting .ghost svg { width: 24px; height: 24px; color: #93939b }
+@keyframes video15-breathe {
+  to { opacity: .48 }
+}
+.video15 #output .progress { order: 2; margin: 0; padding: 0; border: 0; box-shadow: none; width: 100%; height: 0; position: relative }
+.video15 #output .progress progress { position: absolute; bottom: 10px; left: 25%; width: 50%; height: 5px; margin: 0 }
+.video15 #output .waitLine { height: 32px }
+.video15 #output.loading.multi .progress { height: 62px }
+.video15 #output.loading.multi .progress progress { bottom: 50% }
+.video15 #output .versions button:not(.selected,:hover) { opacity: .68 }
+.video15 #output .versions { position: relative }
+.video15 #output .pair section>.spread { min-width: 0; flex-wrap: nowrap }
+.video15 #output .pair section>.spread b { white-space: nowrap; font-weight: 550 }
+.video15 #output .diff { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; color: #222227; font-weight: 550; background: #f2f2f4; padding: 2px 6px; border-radius: 5px }
+.video15 #output .pair:not(.one) section[data-selected=true] .still { outline-offset: 1px }
+.video15 .editor .prompt #draftStatus { font-size: 12px; color: #66666d; margin-right: auto; white-space: nowrap }
+.video15 #draftStatus.dirty:before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin: 0 6px 2px 0; background: #9c6320 }
+.video15 #draftStatus~.count:not(.near) { display: none }
+.video15 #modal.side .historyItem { position: relative }
+.video15 #modal.side .historyItem>span { flex: 1 }
+.video15 #modal.side .historyItem strong { white-space: normal; overflow-wrap: anywhere }
+.video15 #modal.side .historyItem>svg { width: 16px; color: var(--mut); opacity: 0; transition: opacity .15s }
+.video15 #modal.side .historyItem:is(:hover,:focus-visible,[aria-current=true])>svg { opacity: 1 }
+.video15 #modal.side { animation: video15-appear13 .16s ease-out }
+.video15 #output.loading .waiting { cursor: default; pointer-events: none }
+.video15 #output .pair button.still { display: block; padding: 0; border: 0; cursor: zoom-in }
+@media(max-width:870px) {
+  .video15 #picker button { min-height: 44px }
+  .video15 .inspire .tile span { opacity: 1; transform: none }
+  .video15 #modal.side .historyItem>svg { opacity: 1 }
+}
+@media(max-width:620px) {
+  .video15 #output .pair:not(.one) section>.spread { flex-wrap: wrap; align-content: center }
+  .video15 #output .pair:not(.one) .spread b { overflow: hidden; text-overflow: ellipsis }
+  .video15 #output.loading.multi .progress { height: 46px }
+  .video15 #output h2 { font-size: 15px }
+  .video15 #output .spread h2 small { font-size: 11px }
+  .video15 .editor .prompt #draftStatus { font-size: 11px }
+  .video15 #draftStatus~.count.near { order: 2 }
+  .video15 .editor .params .primary { font-size: 12px; gap: 3px }
+  .video15 .editor .params .primary svg { width: 14px }
+  .video15 main { padding-bottom: calc(24px + env(safe-area-inset-bottom)) }
+  .video15 html:has(#settingsSheet[open]) { overflow: hidden }
+  .video15 #settingsSheet { position: fixed; inset: auto 0 0; margin: 0; width: 100%; max-width: 100%; max-height: none; border: 0; padding: 12px 16px calc(18px + env(safe-area-inset-bottom)); border-radius: 22px 22px 0 0; overflow: visible; background: white; transform: none; animation: none }
+  .video15 #settingsSheet[open] { animation: video15-sheet13 .2s ease-out }
+  @keyframes video15-sheet13 {
+  from { opacity: 0; translate: 0 12px }
+  to { opacity: 1; translate: 0 0 }
+}
+  .video15 #settingsSheet::backdrop { background: #13131a40; backdrop-filter: none }
+  .video15 .sheetBar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; font-size: 16px }
+  .video15 .sheetBar button { min-height: 42px; border: 0; background: #f5f5f7; border-radius: 12px; padding: 0 16px }
+  .video15 #settingsSheet .extra { display: grid; position: static; transform: none; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; padding: 0; width: 100%; box-shadow: none; border: 0; animation: none }
+  .video15 #settingsSheet .extra button { display: grid; grid-template-columns: auto 1fr auto; gap: 5px 7px; min-width: 0; text-align: left; min-height: 64px; font-size: 13px; padding: 9px 12px; background: #f5f5f6; border: 1px solid transparent; border-radius: 13px }
+  .video15 #settingsSheet .extra button.custom { border-color: #c5c5ca }
+  .video15 #settingsSheet .extra button[aria-expanded=true] { border-color: #29292e }
+  .video15 #settingsSheet .extra button svg { width: 15px }
+  .video15 #settingsSheet #picker { max-height: calc(100dvh - 245px); min-height: 80px }
+  .video15 #settingsSheet #picker button { min-height: 44px }
+  .video15 #settingsSheet #picker small { font-size: 12px }
+}
+@media(prefers-reduced-motion:reduce) {
+  .video15 * { scroll-behavior: auto!important }
+}
+.video15 #head .row button { font-size: 13px; font-weight: 500 }
+.video15 #head .row .bare { color: #585860 }
+.video15 #head .brand { letter-spacing: -.02em }
+.video15[data-look='1'] .intro h1 { font-weight: 550; letter-spacing: -.03em; font-size: clamp(25px,2.25vw,32px) }
+.video15[data-look='1'] .intro { margin-bottom: 28px }
+.video15 .editor { border-color: #e4e4e7; box-shadow: 0 2px 5px #15151a03,0 10px 36px -14px #16161b12 }
+.video15 .editor:hover { border-color: #d1d1d6 }
+.video15 .editor:has(textarea:focus) { border-color: #aaaab2; box-shadow: 0 0 0 3px #19192105,0 10px 30px -14px #18182319 }
+.video15 .editor .tabs button { color: #73737a }
+.video15 .editor .tabs button[aria-pressed=true] { color: #18181b }
+.video15[data-look='1'] .editor .params>button:not(.primary) { background: transparent; color: #606069; border-radius: 9px; gap: 7px; padding-inline: 11px; font-weight: 450 }
+.video15[data-look='1'] .editor .params>button.custom:not(.primary),.video15[data-look='1'] .editor .params>[data-pick=model]:not(.primary) { color: #1b1b20; background: transparent; font-weight: 550 }
+.video15[data-look='1'] .editor .params>button:not(.primary):is(:hover,:focus-visible,[aria-expanded=true]) { background: #f1f1f3; color: #111115 }
+.video15 .editor .params>button:not(.primary) svg { width: 16px; height: 16px; color: inherit }
+.video15[data-look='1'] .editor .params>[data-pick=time] svg.durationIcon { display: inline-block; flex: none; stroke: currentColor; fill: none }
+.video15 .editor .params>.primary { gap: 7px; border-radius: 12px; font-weight: 550 }
+.video15 .editor .params>[data-a=more].custom:after { right: 3px; top: 5px }
+.video15 .inspire .cards { gap: 18px }
+.video15 .inspire { margin-top: 34px }
+.video15 .footer { font-size: 11px; color: #717179; letter-spacing: 0 }
+.video15 .editor .ref { gap: 14px }
+.video15 .editor .slot:has(.filled) { width: clamp(84px,calc(var(--asset-ratio,1.55) * 92px),186px); background: #f4f4f6 }
+.video15 .editor .slot .filled img,.video15 .editor .slot .filled video { animation: video15-appear13 .18s ease-out }
+.video15 .editor .ref [data-a=swap]:enabled { color: white; background: #202026; border-color: #202026 }
+.video15 .editor .ref [data-a=swap]:enabled:hover { background: #393941 }
+.video15 .editor .slot.drag:after { content: attr(data-drop); position: absolute; inset: 0; background: #24242cda; color: #fff; display: grid; place-items: center; font-size: 13px; pointer-events: none }
+.video15 .editor .slot:has(.restore)>button:first-child { padding-bottom: 26px; gap: 1px }
+.video15 .editor .slot:has(.restore) small { display: none }
+.video15 .editor .slot button.restore { position: absolute; bottom: 3px; left: 4px; right: 4px; width: calc(100% - 8px); min-height: 25px; height: 28px; color: white; background: #25252b; border: none; padding: 0 4px; flex-direction: row; font-size: 11px; border-radius: 8px; gap: 3px }
+.video15 .editor .slot button.restore:hover { background: #37373f }
+.video15 .editor .slot button.restore svg { width: 12px }
+.video15 #proposal { margin: 12px 0 16px; border: 1px solid #e7e7eb; background: #f9f9fa; padding: 15px 16px 12px; border-radius: 15px; cursor: default; animation: video15-appear13 .16s ease-out }
+.video15 #proposal strong { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600 }
+.video15 #proposal svg { width: 15px; height: 15px }
+.video15 #proposal p { white-space: pre-wrap; max-height: 170px; overflow: auto; color: #5c5c65; line-height: 1.8; margin: 8px 0 12px; font-size: 14px; overflow-wrap: anywhere }
+.video15 #proposal mark,.video15 .comparison14 mark { color: #15151a; background: #ebe7db; border-radius: 3px }
+.video15 #proposal .row { justify-content: flex-end; gap: 5px }
+.video15 #proposal button { font-size: 13px; padding: 6px 13px; border-radius: 10px; min-height: 34px }
+.video15 #modal.side .workLine { display: flex; align-items: center; border-radius: 13px; margin: 2px 0; transition: background .14s }
+.video15 #modal.side .workLine:is(:hover,.current,:focus-within) { background: #f5f5f6 }
+.video15 #modal.side .workLine .historyItem { background: none; border: 0; margin: 0; flex: 1; min-width: 0; padding: 10px; gap: 12px }
+.video15 #modal.side .historyItem img { width: clamp(78px,26vw,114px); height: auto; aspect-ratio: 16/10; object-fit: cover }
+.video15 #modal.side .historyItem small { white-space: normal; font-size: 11px }
+.video15 #modal.side .historyItem small b { color: #222227; font-weight: 600 }
+.video15 #modal.side .quickUse { background: none; border: 0; width: 34px; padding: 6px; margin-right: 6px; opacity: 0; transition: opacity .12s }
+.video15 #modal.side .quickUse:hover { background: #e8e8ec }
+.video15 #modal.side .workLine:is(:hover,:focus-within) .quickUse { opacity: 1 }
+@media(min-width:871px) {
+  .video15 main:not(:has(#output)) .editor { padding: 22px 28px 21px }
+  .video15 .editor .params { gap: 3px; margin-left: -9px }
+  .video15 .editor .params>[data-pick=model] { position: relative; margin-right: 14px; overflow: visible }
+  .video15 .editor .params>[data-pick=model]:after { content: ''; position: absolute; top: 10px; bottom: 10px; width: 1px; background: #dedee2; right: -9px }
+  .video15 .editor .params>[data-pick=model] svg:last-child { width: 12px }
+  .video15 .editor .tabs { gap: 19px }
+  .video15 .editor .params [data-a=more] { width: 39px }
+  .video15 main:has(#output) .editor .prompt textarea { max-height: 156px; transition: max-height .16s ease-out }
+  .video15 main:has(#output) .editor:not(.writing) .prompt textarea:not(:focus) { max-height: 62px }
+  .video15 main:has(#output) .editor.writing { --input: 105px }
+}
+@media(max-width:870px) {
+  .video15 .inspire .cards { gap: 12px }
+  .video15 .editor .params { border-top: 1px solid #ededf0; padding-top: 7px; gap: 4px }
+  .video15 #modal.side .quickUse { opacity: 1; min-height: 40px }
+  .video15 .editor .ref { gap: 8px }
+}
+@media(max-width:620px) {
+  .video15[data-look='1'] .intro { margin-bottom: 19px }
+  .video15[data-look='1'] .editor .params>button:not(.primary) { padding-inline: 5px; gap: 5px }
+  .video15 .editor .params>.primary { gap: 3px; font-size: 12px }
+  .video15 .editor .params>button:not(.primary) svg { width: 15px; height: 15px }
+  .video15 .editor .slot:has(.filled) { width: auto; min-width: 0 }
+  .video15 .inspire .cards { gap: 10px }
+  .video15 #proposal { padding: 12px }
+  .video15 #proposal button { min-height: 40px }
+  .video15 main:has(#output) .editor.writing .prompt textarea { max-height: 166px }
+  .video15 main:has(#output) .editor.writing { --input: 85px }
+  .video15 .editor .slot:has(.restore)>button:first-child svg { display: none }
+}
+@media(hover:none) {
+  .video15 #modal.side .quickUse { opacity: 1 }
+}
+.video15 #output>.spread { min-height: 36px; gap: 4px; flex-wrap: nowrap }
+.video15 #output>.spread h2 { display: flex; align-items: center; gap: 10px; white-space: nowrap; font-size: 16px; font-weight: 600 }
+.video15 #output>.spread h2 small { color: #777780; font-size: 12px; font-weight: 400 }
+.video15 #output .switches,.video15 #output .retry14 { gap: 6px; flex-wrap: nowrap; justify-content: flex-end }
+.video15 #output .switches button { height: 34px; border-radius: 10px; font-weight: 500 }
+.video15 #output .retry14 progress { width: 88px; height: 5px; accent-color: #292930 }
+.video15 #output .retry14 button:hover,.video15 #output .switches button:hover { background: #f3f3f5 }
+.video15 #output .pair section>.spread { min-height: 34px; margin: 2px auto; gap: 10px }
+.video15 #output .pair .still { background: #f5f5f7; border-radius: 14px; margin: 5px auto 6px }
+.video15 #output .pair .still span { opacity: 0; transition: opacity .16s }
+.video15 #output .pair .still:is(:hover,:focus-visible) span { opacity: 1 }
+.video15 #output .pair section>.row { gap: 10px }
+.video15 #output .pair section>.row button { font-weight: 450; color: #45454c; border-radius: 9px; gap: 6px }
+.video15 #output .pair section>.row button svg { width: 15px }
+.video15 #output .pair section>.row button:hover { background: #f4f4f6; color: #111115 }
+.video15 #output .versions button { transition: opacity .14s; scroll-snap-align: center; border-radius: 9px }
+.video15 #output .versions { gap: 9px; scroll-snap-type: x proximity; scrollbar-width: thin; max-width: 100%; margin: 6px 0 1px; padding: 4px }
+.video15 #output .versions .peer { outline: 1px solid #a6a6af; opacity: .95 }
+.video15 #output .versions button.selected { outline: 2px solid #27272d }
+.video15 #output .versionChoice { position: relative; display: inline-flex; align-items: center; flex: none }
+.video15 #output .versionChoice select { appearance: auto; cursor: pointer; font-family: inherit; font-size: 13px; font-weight: 600; color: #242428; background: #f3f3f5; border: 0; border-radius: 9px; padding: 0 5px 0 9px; min-width: 62px; height: 32px; width: auto }
+.video15 #output .versionChoice select:hover { background: #e9e9ed }
+.video15 #output .now14 { color: #45454e; font-size: 11px; white-space: nowrap }
+.video15 #output .pair:not(.one) .spread small { min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
+.video15 #output .pair .spread small.diff { color: #292930 }
+.video15 #output .pair:not(.one) section[data-selected=true] .still { outline: 1.5px solid #303036 }
+.video15 #output .pair:not(.one) .spread .versionChoice:only-of-type { justify-self: center }
+.video15 .comparison14 p { font-size: 13px; color: var(--mut); margin: 0 0 10px }
+.video15 .comparison14 table { border-collapse: collapse; width: 100%; table-layout: fixed; color: #67676f; font-size: 13px; text-align: left }
+.video15 .comparison14 th,.video15 .comparison14 td { padding: 9px 12px; border-bottom: 1px solid #ededf0; vertical-align: top; overflow-wrap: anywhere; line-height: 1.6 }
+.video15 .comparison14 th:first-child { width: 23%; font-weight: 450 }
+.video15 .comparison14 thead,.video15 .comparison14 .changed { color: #18181c; background: #f5f5f6 }
+.video15 .comparison14 thead th { font-weight: 600 }
+.video15 .comparison14 .texts td { white-space: pre-wrap }
+.video15 #modal:has(.comparison14)>.spread { position: sticky; top: -1px; z-index: 1; background: #fff }
+@media(min-width:871px) {
+  .video15 #output.multi .pair .still { height: clamp(180px,100dvh - 550px,40dvh) }
+}
+@media(max-width:620px) {
+  .video15 #output>.spread h2 { font-size: 15px; gap: 6px }
+  .video15 #output .switches,.video15 #output .retry14 { gap: 2px }
+  .video15 #output>.spread .switches button { padding-inline: 8px; font-size: 12px; white-space: nowrap }
+  .video15 #output .retry14 progress { width: 48px }
+  .video15 #output .retry14 small { font-size: 11px }
+  .video15 #output .pair.one section>.spread { min-height: 24px }
+  .video15 #output .pair:not(.one) section>.spread { display: grid; grid-template-columns: auto auto; gap: 1px 6px; min-height: 54px; justify-content: center; justify-items: center }
+  .video15 #output .pair:not(.one) .spread .versionChoice { width: auto; grid-column: 1 }
+  .video15 #output .pair:not(.one) .spread .now14 { grid-column: 2; width: auto }
+  .video15 #output .pair:not(.one) .spread small { grid-column: 1/-1; max-width: calc(50vw - 26px); height: 20px; line-height: 16px; padding-block: 2px }
+  .video15 #output .pair:not(.one) .still { height: clamp(116px,100dvh - 589px,182px) }
+  .video15 #output .pair:not(.one) section>.row { gap: 0 }
+  .video15 #output .pair:not(.one) section>.row button { padding: 4px 5px; min-height: 34px; font-size: 11px; white-space: nowrap }
+  .video15 #output .pair.one section>.row { gap: 4px }
+  .video15 #output .versions { margin-top: 5px }
+  .video15 #output .versions button img { width: 55px; height: 31px }
+  .video15 .comparison14 th,.video15 .comparison14 td { padding: 7px 5px; font-size: 12px }
+  .video15 #modal:has(.comparison14) { padding-inline: 14px }
+}
+@media(max-width:365px) {
+  .video15 #output>.spread h2 small,.video15 #output .switches button svg { display: none }
+  .video15 #output .pair:not(.one) section>.row button { padding-inline: 4px }
+}
+@media(prefers-reduced-motion:reduce) {
+  .video15 * { animation: none!important; transition: none!important }
+}
+.video15 { --grey15: #65656e; --line15: #e6e6e9; --bare15: #f5f5f7; --paper15: #fff; --ink15: #222227; --glass15: #ffffffed; --halo15: 0 2px 9px #10101817; --warn15: #92501d }
+.video15 #save15,.video15 #files15 { font-size: 12px; color: var(--grey15); font-weight: 400 }
+.video15 #save15 { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; margin-right: 8px }
+.video15 #save15:before { content: ''; display: block; width: 9px; height: 5px; border-left: 1.5px solid; border-bottom: 1.5px solid; transform: translateY(-1px) rotate(-45deg) }
+.video15 #save15.problem,.video15 #files15 { color: var(--warn15) }
+.video15 #save15.problem:before,.video15 #save15~.count:not(.near) { display: none }
+.video15 #files15 { display: block; text-align: center; overflow-wrap: anywhere }
+.video15 #output .screen15 { position: relative }
+.video15 .frameTools15 { position: absolute; inset: 9px 9px auto; display: flex; gap: 6px; justify-content: space-between; pointer-events: none }
+.video15 #output .frameTools15 button,.video15 #modal .grid15 article>.icon15 { background: var(--glass15); color: var(--ink15); border: 0; box-shadow: var(--halo15); height: 34px; min-height: 34px; border-radius: 50%; width: 34px; padding: 0; pointer-events: auto; flex: none }
+.video15 #output .frameTools15 button.name15 { border-radius: 18px; flex: 0 1 auto; width: auto; min-width: 0; padding: 0 12px; gap: 6px }
+.video15 #output .frameTools15 button.name15 span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 18em }
+.video15 .name15 svg { width: 14px; height: 14px; flex: none }
+.video15 .icon15[aria-pressed=true] svg,.video15 #modal .icon15[aria-pressed=true] svg { fill: currentColor }
+.video15 #output .versions .starred15:after { content: ''; position: absolute; top: 5px; right: 5px; width: 12px; height: 12px; background: var(--paper15); clip-path: polygon(50% 0,65% 34%,100% 38%,74% 63%,81% 100%,50% 82%,19% 100%,26% 63%,0 38%,35% 34%) }
+.video15 .pop15 svg { animation: video15-pop15 .22s ease-out }
+@keyframes video15-pop15 {
+  50% { transform: scale(1.22) rotate(8deg) }
+}
+.video15 #output.arrived .screen15 .still img { animation: video15-reveal15 .2s ease-out }
+@keyframes video15-reveal15 {
+  from { opacity: .55; filter: blur(2px) }
+  to { opacity: 1; filter: blur(0) }
+}
+.video15 #modal.side { width: min(480px,100%); padding-inline: 22px; overscroll-behavior: contain }
+.video15 #modal.side .filters15 .row { gap: 16px; margin-top: 10px; border-bottom: 1px solid var(--line15) }
+.video15 #modal.side .filters15 button { font-size: 14px; color: var(--grey15); padding: 10px 2px; border: 0; border-bottom: 2px solid transparent; border-radius: 0 }
+.video15 #modal.side .filters15 button[aria-pressed=true] { color: var(--ink15); border-color: currentColor; font-weight: 600; background: transparent }
+.video15 #modal :is(#query15,#name15) { width: 100%; box-sizing: border-box; padding: 10px 14px; min-height: 42px; font: inherit; font-size: 14px; background: var(--bare15); border: 1px solid transparent; border-radius: 12px; color: var(--ink15) }
+.video15 #modal :is(#query15,#name15):focus { outline: 1px solid var(--grey15); background: var(--paper15) }
+.video15 #modal.side .grid15 { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px }
+.video15 .grid15 article { position: relative; min-width: 0 }
+.video15 #modal .open15 { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 0; position: relative; white-space: normal }
+.video15 #modal .open15 img { display: block; aspect-ratio: 16/10; object-fit: cover; width: 100%; border-radius: 12px; margin-bottom: 9px }
+.video15 #modal .open15[aria-current=true] img { outline: 2px solid var(--ink15); outline-offset: 2px }
+.video15 #modal .open15 b { position: absolute; top: 9px; left: 9px; font-size: 11px; font-weight: 500; border-radius: 6px; background: #17171bc9; color: var(--paper15); padding: 3px 6px }
+.video15 #modal .open15 strong,.video15 #modal .open15 small { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 14px; line-height: 1.65; font-weight: 550 }
+.video15 #modal .open15 small { color: var(--grey15); font-weight: 400; font-size: 12px }
+.video15 #modal .grid15 article>.icon15 { position: absolute; top: 7px; right: 7px }
+.video15 #modal .bar15 { display: flex; gap: 4px; margin-top: 3px }
+.video15 #modal .bar15 button { width: 36px; height: 36px; padding: 0; background: none; color: var(--grey15); border: none }
+.video15 #modal .bar15 button:hover { background: var(--bare15); color: var(--ink15) }
+.video15 #modal .bar15 svg { width: 16px }
+.video15 #modal .draft15 { background: var(--bare15); padding: 16px; margin-top: 20px; border-radius: 14px }
+.video15 #modal .draft15 strong { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7em }
+.video15 #modal .draft15 span { display: flex; gap: 6px; margin-top: 16px; align-items: center; font-size: 13px }
+.video15 #modal .empty15,.video15 #modal .note15 { font-size: 13px; color: var(--grey15); text-align: center; padding: 42px 0 }
+.video15 #modal .note15 { font-size: 12px; padding: 16px 0 }
+.video15 #modal #undo15:not(:empty) { display: flex; align-items: center; justify-content: space-between; background: var(--bare15); border-radius: 12px; padding: 4px 12px; margin-top: 12px; font-size: 13px }
+.video15 #modal:has(#rename15) { width: min(400px,94%) }
+.video15 #rename15 label { font-size: 13px; display: block; margin: 16px 0 8px; color: var(--grey15) }
+.video15 #rename15 .row { margin-top: 20px; justify-content: flex-end }
+@media(hover:hover) and (min-width:871px) {
+  .video15 #output .screen15:not(:hover,:focus-within) .name15:not(.named) { opacity: 0 }
+  .video15 #output .frameTools15 .name15 { transition: opacity .15s }
+  .video15 #modal .bar15 { opacity: 0; transition: opacity .15s }
+  .video15 #modal article:is(:hover,:focus-within) .bar15 { opacity: 1 }
+}
+@media(max-width:620px) {
+  .video15 #modal.side { padding-inline: 14px }
+  .video15 #modal.side .grid15 { gap: 12px }
+  .video15 #modal .bar15 button { height: 40px; width: 40px }
+  .video15 #modal :is(#query15,#name15) { font-size: 16px }
+  .video15 .frameTools15 { inset: 5px 5px auto }
+  .video15 #output .pair:not(.one) .name15 { padding-inline: 8px; gap: 3px }
+  .video15 #output .pair:not(.one) .name15 span { font-size: 11px }
+  .video15 #save15 { font-size: 11px; margin-right: 3px }
+  .video15 #modal .open15 small { font-size: 11px }
+}
