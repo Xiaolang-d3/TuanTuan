@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 from ag_ui.core import RunAgentInput
 from fastapi import HTTPException, Query, Request
@@ -59,10 +59,12 @@ def generated_image_file(asset_id: str):
 
 
 @router.get("/chat-assets/{asset_id}/thumbnail")
-def generated_image_thumbnail(asset_id: str):
+def generated_image_thumbnail(asset_id: str, size: Literal['480', '1600'] | None = None):
+    """按资源 ID 和可选长边返回 WebP 预览，资源不可用时返回 404。"""
     from ..chat.image_assets import asset_thumbnail
     try:
-        return Response(asset_thumbnail(asset_id), media_type="image/webp", headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+        data = asset_thumbnail(asset_id, size=int(size) if size else None)
+        return Response(data, media_type="image/webp", headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=404, detail="生成图片预览不可用") from exc
 

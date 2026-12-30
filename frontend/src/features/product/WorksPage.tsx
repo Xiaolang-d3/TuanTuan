@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Archive,
   ChevronLeft,
@@ -21,7 +21,7 @@ import { AlertDialog, DialogClose, DialogContent, DialogDescription, DialogTitle
 import { PageLoading } from "../../components/PageLoading";
 import { downloadBlob } from "../chat/result-files";
 import "./ImageWorkspace.css";
-import { layoutImageHistory } from "./imageHistoryLayout";
+import { layoutImageHistory, type HistoryTile } from "./imageHistoryLayout";
 import type { StudioConnection } from "./ImageWorkspacePage";
 import { createProjectsApi, type Project } from "./projectsApi";
 import { canChooseCover, WorkCoverPicker, WorkPreview, type WorkCover } from "./WorkPreview";
@@ -31,8 +31,48 @@ import { createWorksApi, downloadFilename, type WorkItem, type WorkKind, type Wo
 import "./WorksPage.css";
 
 type WorkFilter = WorkKind | "all";
+type GalleryTile = { work: WorkItem; tile: HistoryTile | null };
+type GalleryWindow = { top: number; bottom: number; columns: number; rowHeight: number; gap: number };
+
+// 瀑布流沿用绝对坐标。普通网格只裁剪完整行，合并连续空行并保留原行距。
+function visibleCards(tiles: GalleryTile[], viewport: GalleryWindow, focus: string, pointer: string) {
+  const { top, bottom, columns, rowHeight, gap } = viewport;
+  const focused = focus ? tiles.findIndex(item => item.work.key === focus) : -1;
+  const held = pointer ? tiles.findIndex(item => item.work.key === pointer) : -1;
+  const result: (GalleryTile | { spacer: number; height: number })[] = [];
+  for (let i = 0; i < tiles.length; i += columns) {
+    const { tile } = tiles[i];
+    const y = tile ? tile.y : i / columns * (rowHeight + gap);
+    // 保留拖选起点、焦点及前后卡片，使 Tab 可以跨过窗口边界。
+    if ((y <= bottom && y + (tile?.height ?? rowHeight) >= top)
+      || (focused >= 0 && focused >= i - 1 && focused <= i + columns) || (held >= i && held < i + columns)) {
+      result.push(...tiles.slice(i, i + columns));
+      continue;
+    }
+    if (tile) continue;
+    const last = result.at(-1);
+    if (last && "spacer" in last) {
+      last.height += rowHeight + gap;
+      continue;
+    }
+    result.push({ spacer: i, height: rowHeight });
+  }
+  return result;
+}
 const filters: Record<WorkFilter, string> = { all: "全部", image: "图片", presentation: "PPT", video: "视频" };
 
+
+const CardTitle = memo(function CardTitle({ work, trashMode, grid }: { work: WorkItem; trashMode: boolean; grid: boolean }) {
+  return <span className="studio-card-body studio-gallery-title">
+    <strong>{work.title}</strong>
+    {!trashMode && <span className="works-file-meta">
+      {filters[work.kind]}
+      {work.kind === "image" && work.versions.length > 1 && ` · ${work.versions.length} 个版本`}
+      {work.kind === "presentation" && work.slides.length > 0 && ` · ${work.slides.length} 页`}
+      {!grid && work.size_bytes != null && ` · ${formatWorkBytes(work.size_bytes)}`}
+    </span>}
+  </span>;
+});
 
 // 按本地日历计算日期边界，避免时区和夏令时导致跨日。
 function queryFilters({ sort, starredOnly, period, from, to }: WorksFilters, query: string) {
@@ -58,6 +98,7 @@ function queryFilters({ sort, starredOnly, period, from, to }: WorksFilters, que
   };
 }
 const PAGE_SIZE = 24;
+const SNAPSHOT_KEY = "works.snapshot.v3";
 
 type WorksSnapshot = {
   created: number;
@@ -139,9 +180,14 @@ export function WorksPage({
   const [offset, setOffset] = useState(0);
   const [retry, setRetry] = useState(0);
 
-  const canUseSnapshot = ready && !linkedWork && !embedded && filter === "all" && !period && !starredOnly && !trashMode && !query && sort === "newest" && offset === 0;
-  const [initialSnapshot] = useState(() => (canUseSnapshot ? memory?.get("works.snapshot.v3") as WorksSnapshot | undefined : undefined));
-  const snapshotRef = useRef(initialSnapshot);
+  // 分类各自缓存默认首页，创作入口仍可用同一个页面内存键清空全部分类。
+  const snapshots = useMemo(() => {
+    const saved = memory?.get(SNAPSHOT_KEY) as { scope: string; pages: Map<WorkFilter, WorksSnapshot> } | undefined;
+    return saved?.scope === cacheScope ? saved.pages : new Map<WorkFilter, WorksSnapshot>();
+  }, [memory, cacheScope]);
+  const canUseSnapshot = ready && !linkedWork && !embedded && !period && !starredOnly && !trashMode && !query && sort === "newest" && offset === 0;
+  const initialSnapshot = canUseSnapshot ? snapshots.get(filter) : undefined;
+  const previousView = useRef({ filter, snapshots });
 
   const [items, setItems] = useState<WorkItem[]>(initialSnapshot?.response.items ?? []);
   const [total, setTotal] = useState(initialSnapshot?.response.total ?? 0);
@@ -214,6 +260,9 @@ export function WorksPage({
   }
   const timelineHost = useRef<HTMLDivElement>(null);
   const [gallerySize, setGallerySize] = useState({ width: 0, gap: 8 });
+  const [windows, setWindows] = useState(() => new Map<string, GalleryWindow>());
+  const [focusedCard, setFocusedCard] = useState("");
+  const pointerCard = useRef("");
 
   const showToast = useCallback((message: string, undoKeys?: string[]) => {
     window.clearTimeout(toastTimer.current);
@@ -249,7 +298,7 @@ export function WorksPage({
     });
     observer.observe(host);
     return () => observer.disconnect();
-  }, [filter, trashMode, items.length]);
+  }, []);
 
   useEffect(() => {
     if (!batchProjectOpen) return;
@@ -299,35 +348,52 @@ export function WorksPage({
   }, [active, hasMore, loading, loadingMore, error, items.length, scroll]);
 
   const invalidateSnapshot = useCallback(() => {
-    snapshotRef.current = undefined;
-    if (!embedded) memory?.delete("works.snapshot.v3");
-  }, [embedded, memory]);
+    snapshots.clear();
+    memory?.delete(SNAPSHOT_KEY);
+  }, [memory, snapshots]);
 
   useEffect(() => {
     if (!active || !ready) return;
-    const freshSnapshot = snapshotRef.current;
-    const defaultView = filter === "all" && !period && !starredOnly && !trashMode && !query && sort === "newest" && offset === 0 && !linkedWork;
-    if (freshSnapshot && defaultView && !retry && Date.now() - freshSnapshot.created < 15_000) {
-      setLoading(false);
-      setHasLoadedOnce(true);
-      return;
+    const snapshot = canUseSnapshot ? snapshots.get(filter) : undefined;
+    const scopeChanged = previousView.current.snapshots !== snapshots;
+    const changedView = previousView.current.filter !== filter || scopeChanged;
+    previousView.current = { filter, snapshots };
+    setError("");
+    setLoadingMore(offset > 0);
+
+    function applyPage(result: WorksListResponse) {
+      setItems(previous => (offset === 0 ? result.items : [...new Map([...previous, ...result.items].map(item => [item.key, item])).values()]));
+      setTotal(result.total);
+      setHasMore(result.has_more);
+      setCounts({ ...result.counts, video: result.counts.video ?? 0 });
     }
-    snapshotRef.current = undefined;
+
+    if (snapshot) {
+      applyPage(snapshot.response);
+      setHasLoadedOnce(true);
+      if (Date.now() - snapshot.created < 15_000) {
+        setLoading(false);
+        return;
+      }
+    }
+    if (changedView && !snapshot) {
+      setItems([]);
+      setHasMore(false);
+      setHasLoadedOnce(false);
+      if (scopeChanged) setCounts({ image: 0, presentation: 0, video: 0, trash: 0 });
+    }
 
     const controller = new AbortController();
-    if (offset === 0) setLoading(true);
-    else setLoadingMore(true);
-    setError("");
+    setLoading(offset === 0);
 
     api.list({ kind: filter, ...queryFilters(options, query), trashed: trashMode, limit: PAGE_SIZE, offset, signal: controller.signal })
       .then(result => {
-        if (controller.signal.aborted) return;
-        setItems(previous => (offset === 0 ? result.items : [...new Map([...previous, ...result.items].map(item => [item.key, item])).values()]));
-        setTotal(result.total);
-        setHasMore(result.has_more);
-        setCounts({ ...result.counts, video: result.counts.video ?? 0 });
-        if (defaultView && !embedded) {
-          memory?.set("works.snapshot.v3", { created: Date.now(), response: result } satisfies WorksSnapshot);
+        // 刷新期间的重命名、收藏等操作已使旧快照失效，不能用迟到的结果覆盖。
+        if (controller.signal.aborted || (snapshot && snapshot !== snapshots.get(filter))) return;
+        applyPage(result);
+        if (canUseSnapshot) {
+          snapshots.set(filter, { created: Date.now(), response: result });
+          memory?.set(SNAPSHOT_KEY, { scope: cacheScope, pages: snapshots });
         }
       })
       .catch(caught => {
@@ -342,7 +408,7 @@ export function WorksPage({
       });
 
     return () => controller.abort();
-  }, [active, ready, api, filter, options, period, starredOnly, trashMode, query, sort, offset, retry, linkedWork, embedded, memory]);
+  }, [active, ready, api, filter, options, trashMode, query, offset, retry, linkedWork, canUseSnapshot, snapshots, cacheScope, memory]);
 
   useEffect(() => {
     if (!active || !ready || !linkedWork) {
@@ -655,6 +721,51 @@ export function WorksPage({
   const groups = useMemo(() => sort === "name" || sort === "size"
     ? items.length ? [{ label: "全部作品", items }] : []
     : groupByTimeline(items), [items, sort]);
+  const galleries = useMemo(() => groups.map(group => {
+    const layout = masonry && gallerySize.width >= 100
+      ? layoutImageHistory(group.items.map(item => item.width && item.height ? item.width / item.height : 0),
+        gallerySize.width, { gap: gallerySize.gap, captionHeight: 0 }) : null;
+    const tiles = layout ? layout.tiles.map(tile => ({ work: group.items[tile.index], tile }))
+      : group.items.map(work => ({ work, tile: null }));
+    return { ...group, layout, tiles };
+  }), [groups, masonry, gallerySize]);
+  const virtual = items.length >= PAGE_SIZE && (masonry ? gallerySize.width >= 100 : !trashMode);
+  useLayoutEffect(() => {
+    const root = scroll.current;
+    const host = timelineHost.current;
+    if (!virtual || !root || !host) return;
+    const grids = [...host.querySelectorAll<HTMLElement>("[data-gallery]")];
+    // 分组头、搜索提示和折叠会改变网格起点，以滚动容器为基准一次测量。
+    let lastTop = -Infinity;
+    const measure = () => {
+      const height = root.clientHeight;
+      if (!height) return;
+      const top = root.getBoundingClientRect().top;
+      const next = new Map<string, GalleryWindow>();
+      const sample = host.querySelector<HTMLElement>(".works-card");
+      const rowHeight = masonry ? 0 : sample?.getBoundingClientRect().height ?? 0;
+      const style = !masonry && grids.length ? getComputedStyle(grids[0]) : null;
+      const columns = style ? style.gridTemplateColumns.split(" ").length : 1;
+      const gap = Number.parseFloat(style?.rowGap ?? "") || 0;
+      for (const grid of grids) {
+        const start = top - grid.getBoundingClientRect().top;
+        next.set(grid.dataset.gallery!, { top: start - 360, bottom: start + height + 360, columns, rowHeight, gap });
+      }
+      lastTop = root.scrollTop;
+      setWindows(next);
+    };
+    // 预留上下各 360px，滚动跨过约半个缓冲区时才更新渲染窗口。
+    const update = () => { if (Math.abs(root.scrollTop - lastTop) >= 160) measure(); };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    observer?.observe(root);
+    observer?.observe(host);
+    root.addEventListener("scroll", update, { passive: true });
+    return () => {
+      observer?.disconnect();
+      root.removeEventListener("scroll", update);
+    };
+  }, [virtual, galleries, scroll, masonry, display, folded, searching, options, query]);
   const hasActiveFilters = starredOnly || period !== 0 || query.trim().length > 0;
   const selected = items.filter(item => selectedIds.has(item.key));
   const allStarred = selected.length > 0 && selected.every(item => item.starred);
@@ -850,18 +961,17 @@ export function WorksPage({
           </div>
         ) : null}
 
-        <div ref={timelineHost} className={`works-timeline-host${loading && items.length ? " is-refreshing" : ""}`}>
-          {groups.map((group, index) => {
-            const layout = masonry && gallerySize.width >= 100
-              ? layoutImageHistory(
-                group.items.map(item => (item.width && item.height ? item.width / item.height : 0)),
-                gallerySize.width,
-                { gap: gallerySize.gap, captionHeight: 0 },
-              )
-              : null;
-            const tiles = layout
-              ? layout.tiles.map(tile => ({ work: group.items[tile.index], tile }))
-              : group.items.map(work => ({ work, tile: null }));
+        <div ref={timelineHost} className={`works-timeline-host${loading && items.length ? " is-refreshing" : ""}`}
+          onFocusCapture={event => setFocusedCard(event.target.closest<HTMLElement>("[data-work]")?.dataset.work ?? "")}
+          onBlurCapture={() => setFocusedCard("")}
+          onPointerDownCapture={event => { pointerCard.current = (event.target as HTMLElement).closest<HTMLElement>("[data-work]")?.dataset.work ?? ""; }}
+          onPointerUpCapture={() => { pointerCard.current = ""; }}
+          onPointerCancelCapture={() => { pointerCard.current = ""; }}>
+          {galleries.map((group, index) => {
+            const layout = group.layout;
+            const viewport = virtual && windows.get(group.label);
+            const tiles = viewport && (layout || viewport.rowHeight)
+              ? visibleCards(group.tiles, viewport, focusedCard, pointerCard.current) : group.tiles;
 
             const collapsed = folded.includes(group.label);
             const picked = group.items.every(item => selectedIds.has(item.key));
@@ -885,9 +995,12 @@ export function WorksPage({
 
                 {!collapsed && <div
                   className={`studio-grid ${masonry ? "studio-image-gallery" : trashMode ? "works-ppt-grid" : `works-gallery is-${display}`}${layout ? " studio-image-gallery-packed" : ""}`}
+                  data-gallery={group.label}
                   style={layout ? { height: layout.height } : undefined}
                 >
-                  {tiles.map(({ work, tile }) => {
+                  {tiles.map(entry => {
+                    if ("spacer" in entry) return <div key={`spacer-${entry.spacer}`} aria-hidden="true" style={{ gridColumn: "1 / -1", height: entry.height }} />;
+                    const { work, tile } = entry;
                     const selected = selectedIds.has(work.key);
                     const verCount = work.versions.length;
                     const confirmArmed = confirmKey === work.key;
@@ -974,19 +1087,11 @@ export function WorksPage({
                           }}
                         >
                           <span className="studio-card-cover">
-                            <WorkPreview work={work} load={api.blob} cacheScope={cacheScope} cover={covers[work.key]}
+                            <WorkPreview work={work} apiBase={apiBase} accessToken={accessToken} load={api.blob} cacheScope={cacheScope} cover={covers[work.key]}
                               compact={trashMode || selectMode || Boolean(coverWork || openedWork)} />
                           </span>
                           {!masonry && !(trashMode && work.kind === "image") && (
-                            <span className="studio-card-body studio-gallery-title">
-                              <strong>{work.title}</strong>
-                              {!trashMode && <span className="works-file-meta">
-                                {filters[work.kind]}
-                                {work.kind === "image" && verCount > 1 && ` · ${verCount} 个版本`}
-                                {work.kind === "presentation" && work.slides.length > 0 && ` · ${work.slides.length} 页`}
-                                {!grid && work.size_bytes != null && ` · ${formatWorkBytes(work.size_bytes)}`}
-                              </span>}
-                            </span>
+                            <CardTitle work={work} trashMode={trashMode} grid={grid} />
                           )}
                         </button>
                         {quickKey === work.key && !trashMode && !selectMode && <div className="works-quick">
@@ -1170,6 +1275,8 @@ export function WorksPage({
 
       {active && openedWork && (
         <WorkLightbox
+          apiBase={apiBase}
+          accessToken={accessToken}
           work={openedWork}
           covers={covers}
           items={openedIndex >= 0 ? items : [openedWork]}
@@ -1204,7 +1311,7 @@ export function WorksPage({
         />
       )}
       {active && coverWork && (
-        <WorkCoverPicker work={coverWork} load={api.blob} cacheScope={cacheScope} cover={covers[coverWork.key]}
+        <WorkCoverPicker work={coverWork} apiBase={apiBase} accessToken={accessToken} load={api.blob} cacheScope={cacheScope} cover={covers[coverWork.key]}
           onChange={cover => { setCovers({ ...covers, [coverWork.key]: cover }); showToast("列表封面已更新"); }}
           onClose={() => setCoverWork(null)} />
       )}

@@ -18,6 +18,7 @@ export type WorkVersion = {
   size_bytes: number | null;
   created_at: string;
   thumbnail_path: string;
+  preview_path?: string;
   file_path: string;
 };
 
@@ -25,6 +26,8 @@ export type WorkSlide = {
   index: number;
   label: string;
   preview_path: string;
+  display_path?: string;
+  thumbnail_path?: string;
 };
 
 export type WorkProjectRef = {

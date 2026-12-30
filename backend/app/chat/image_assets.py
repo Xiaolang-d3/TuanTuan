@@ -5,21 +5,27 @@ import base64
 import json
 import re
 import uuid
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import cache, partial
 from hashlib import sha256
 from io import BytesIO
 from itertools import islice
+from os import stat_result
 from pathlib import Path
+from threading import BoundedSemaphore, Lock
 from typing import Any, Literal
 
 from PIL import Image, UnidentifiedImageError
 
 from ..db import connect, json_dump
 from ..domain import AgentRunResult, ModelResponse, ToolError, ToolEvent
+from ..execution.workspace_files import WorkspaceFiles
 from ..model_protocol import resolve_model_protocol
 from ..models import ModelProviderError
 from ..observability.model_context import public_model_selection
-from ..workspace import resolve_document_dir
+from ..workspace import bind_workspace, current_workspace_root, resolve_document_dir
 
 
 ImageIntent = Literal['direct', 'mixed', 'text']
@@ -657,7 +663,6 @@ def persist_images(operation_id: str, response: ModelResponse, model_name: str, 
                     (run_started_at,),
                 ).fetchone()[0]
             conn.execute("UPDATE chat_image_operations SET status='done',result_json=? WHERE id=?", (json_dump(result), operation_id))
-        return result
     except OSError as exc:
         for path in written:
             path.unlink(missing_ok=True)
@@ -666,6 +671,13 @@ def persist_images(operation_id: str, response: ModelResponse, model_name: str, 
         for path in written:
             path.unlink(missing_ok=True)
         raise
+
+    # 仅在提交后为发布者自己的工作区预热，跨库调用不向当前用户写入缓存。
+    if db_path is not None and resolve_document_dir(db_path) != current_workspace_root():
+        return result
+    for asset in assets:
+        warm_thumbnails(lambda asset_id=asset['id']: asset_file(asset_id, db_path)[0], (480, 1600))
+    return result
 
 
 def with_generation_prompts(messages: list[dict], conversation_id: int, db_path=None) -> list[dict]:
@@ -709,20 +721,114 @@ def asset_file(asset_id: str, db_path=None) -> tuple[Path, str, str]:
     return path, metadata["original_filename"], metadata["content_type"]
 
 
-def asset_thumbnail(asset_id: str, db_path=None) -> bytes:
-    return image_file_thumbnail(asset_file(asset_id, db_path)[0])
+# 按源路径哈希首位分成 16 个目录，未命中时只清理当前目录。
+_THUMBNAILS_PER_BUCKET = 32
+_THUMBNAIL_MAX_BYTES = 4 * 1024 * 1024
+_WARMUP_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix='thumbnail')
+_WARMUP_SLOTS = BoundedSemaphore(16)
+_THUMBNAIL_LOCK = Lock()
+_THUMBNAIL_PENDING: dict[tuple[Path, str], Future[bytes]] = {}
 
 
-def image_file_thumbnail(path: Path) -> bytes:
+def warm_thumbnails(resolve: Callable[[], Path], sizes: tuple[int, ...]) -> None:
+    """在发布者工作区重新授权获取原图并异步预热指定长边，队满或失败时留给下次请求生成。"""
+    workspace = current_workspace_root()
+    slots = _WARMUP_SLOTS
+    if workspace is None or not slots.acquire(blocking=False):
+        return
+
+    def warm():
+        path = resolve()
+        # 各尺寸共用同一源版本，避免将已解码的旧像素写进替换后的文件缓存。
+        source = path.stat()
+        decoded = cache(partial(_decode_thumbnail, path))
+        for size in sizes:
+            _thumbnail(path, source, size, workspace, lambda: decoded().copy())
+
+    try:
+        task = _WARMUP_POOL.submit(bind_workspace(warm))
+    except RuntimeError:
+        # 线程池关闭时图片或成果已经发布成功。
+        slots.release()
+        return
+    task.add_done_callback(lambda _: slots.release())
+
+
+def asset_thumbnail(asset_id: str, db_path=None, *, size: int | None = None) -> bytes:
+    """按当前工作区或指定库查找图片，返回限边 WebP，原图不可用时抛出 ValueError。"""
+    return image_file_thumbnail(asset_file(asset_id, db_path)[0], size=size, db_path=db_path)
+
+
+def image_file_thumbnail(path: Path, *, size: int | None = None, db_path=None) -> bytes:
+    """为已授权原图返回工作区内缓存的 WebP。size 限制长边，读取失败抛出 OSError 或 ValueError。"""
+    return _thumbnail(path, path.stat(), size, resolve_document_dir(db_path), partial(_decode_thumbnail, path))
+
+
+def _thumbnail(path: Path, source: stat_result, size: int | None, workspace: Path,
+               load: Callable[[], Image.Image]) -> bytes:
+    bounds = (size, size) if size is not None else (960, 640)
+    # 路径和版本信息都折入摘要，避免 Windows 深层工作区下清理文件时超长。
+    key = sha256(str(path).encode())
+    bucket = key.hexdigest()[0]
+    key.update(f'\0{source.st_mtime_ns}:{source.st_size}:{bounds}'.encode())
+    name = f'{key.hexdigest()[:32]}.webp'
+    # 预热和在线请求仅共享同一工作区、同一源版本和尺寸的结果。锁不覆盖文件读写或编码。
+    identity = (workspace, name)
+    with _THUMBNAIL_LOCK:
+        pending = _THUMBNAIL_PENDING.get(identity)
+        if pending is None:
+            _THUMBNAIL_PENDING[identity] = future = Future()
+    if pending is not None:
+        return pending.result()
+    try:
+        data = _cached_thumbnail(workspace, bucket, name, load, bounds)
+        future.set_result(data)
+        return data
+    except BaseException as exc:
+        future.set_exception(exc)
+        raise
+    finally:
+        with _THUMBNAIL_LOCK:
+            del _THUMBNAIL_PENDING[identity]
+
+
+def _cached_thumbnail(workspace, bucket, name, load, bounds) -> bytes:
+    try:
+        cache = WorkspaceFiles(workspace / '.thumbnails' / bucket, boundary=workspace)
+    except (OSError, ValueError):
+        return _render_thumbnail(load(), bounds)
+    try:
+        return cache.read(name, limit=_THUMBNAIL_MAX_BYTES)
+    except (OSError, ValueError):
+        pass
+
+    data = _render_thumbnail(load(), bounds)
+    try:
+        cache.write(name, data, limit=_THUMBNAIL_MAX_BYTES)
+        entries = [entry for entry in cache.root.glob('*.webp') if entry.name != name]
+        if len(entries) >= _THUMBNAILS_PER_BUCKET:
+            entries.sort(key=lambda entry: entry.lstat().st_mtime_ns, reverse=True)
+            for expired in entries[_THUMBNAILS_PER_BUCKET - 1:]:
+                expired.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        # 缓存写入或清理失败不影响本次预览。
+        pass
+    return data
+
+
+def _decode_thumbnail(path: Path) -> Image.Image:
     with Image.open(path) as img:
         if img.width * img.height > 40_000_000:
             raise ValueError("图片尺寸过大")
         from PIL import ImageOps
-        img = ImageOps.exif_transpose(img)
-        img.thumbnail((960, 640))
-        output = BytesIO()
-        img.save(output, "WEBP", quality=82)
-        return output.getvalue()
+        return ImageOps.exif_transpose(img)
+
+
+def _render_thumbnail(img: Image.Image, bounds: tuple[int, int]) -> bytes:
+    img.thumbnail(bounds)
+    output = BytesIO()
+    img.save(output, "WEBP", quality=82)
+    return output.getvalue()
 
 
 def delete_images(

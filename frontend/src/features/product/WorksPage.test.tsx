@@ -5,8 +5,10 @@ import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { createApiClient } from "../../api/client";
+import { PageMemory } from "../../app/pageMemory";
 import { downloadBlob } from "../chat/result-files";
 import type { WorkItem, WorksListResponse } from "./worksApi";
+import * as historyLayout from "./imageHistoryLayout";
 import { WorksPage } from "./WorksPage";
 
 vi.mock("../chat/result-files", () => ({ downloadBlob: vi.fn() }));
@@ -117,6 +119,7 @@ describe("WorksPage upgraded interactions", () => {
     end.setDate(end.getDate() - 7);
     expect(params.get("created_from")).toBe(end.toISOString());
     fireEvent.click(screen.getByLabelText("退出搜索"));
+    expect(fetchJson).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByLabelText("搜索作品"));
     fireEvent.click(screen.getByLabelText("移除该记录 最近生成的 PPT"));
     expect(screen.queryByText("最近搜索")).toBeNull();
@@ -726,6 +729,162 @@ describe("WorksPage upgraded interactions", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(dlg).toBeVisible();
     expect(dlg.querySelector(".work-lightbox-stage.is-fullscreen-slide")).toBeNull();
+  });
+
+  it("restores each default first page on tab switch and re-entry, revalidating stale data in place", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
+    const memory = new Map<string, unknown>();
+    const image = makeImageWork({ thumbnail_path: null });
+    const video = makeImageWork({ key: "video_task:1", kind: "video", title: "日出", thumbnail_path: null, download_path: null, versions: [] });
+    const ppt = makePresentationWork({ thumbnail_path: null, slides: [] });
+    const page = (...items: WorkItem[]) => ({ items, total: items.length, has_more: false, counts: { image: 1, video: 1, presentation: 1, trash: 0 } });
+    const request = vi.fn().mockResolvedValueOnce(page(image, ppt, video)).mockResolvedValueOnce(page(image))
+      .mockResolvedValueOnce(page(video)).mockResolvedValueOnce(page(ppt)).mockResolvedValueOnce(page({ ...ppt, title: "新版.pptx" }))
+      .mockResolvedValue(page(ppt));
+    const visit = (userScope: string) => render(
+      <PageMemory.Provider value={memory}>
+        <WorksPage ready apiBase="/api" accessToken="" userScope={userScope} fetchJson={request} onOpenImages={vi.fn()} />
+      </PageMemory.Provider>,
+    );
+    const tab = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    const first = visit("first");
+    await screen.findByLabelText("打开 海报.png");
+    tab("图片");
+    expect(screen.queryByLabelText("打开 日出")).toBeNull();
+    await screen.findByLabelText("打开 海报.png");
+    tab("视频");
+    await screen.findByLabelText("打开 日出");
+    tab("PPT");
+    await screen.findByLabelText("打开 季度汇报.pptx");
+    first.unmount();
+
+    const back = visit("first");
+    expect(screen.getByLabelText("打开 季度汇报.pptx")).toBeVisible();
+    tab("全部");
+    expect(screen.getAllByLabelText(/^打开 /)).toHaveLength(3);
+    tab("图片");
+    expect(screen.getByLabelText("打开 海报.png")).toBeVisible();
+    expect(screen.queryByLabelText("打开 日出")).toBeNull();
+    tab("视频");
+    expect(screen.getByLabelText("打开 日出")).toBeVisible();
+    expect(request).toHaveBeenCalledTimes(4);
+
+    clock.mockReturnValue(116_000);
+    tab("PPT");
+    expect(screen.getByLabelText("打开 季度汇报.pptx")).toBeVisible();
+    await screen.findByLabelText("打开 新版.pptx");
+    back.unmount();
+    visit("second");
+    expect(screen.queryByLabelText("打开 新版.pptx")).toBeNull();
+    await screen.findByLabelText("打开 季度汇报.pptx");
+    expect(request).toHaveBeenCalledTimes(6);
+  });
+
+  it.each([["按名称排序", "sort=name"], ["近 7 天", "created_from="]])("清除%s后立即恢复默认首页", async (label, parameter) => {
+    const request = vi.fn(async (path: string) => ({
+      items: [makeImageWork({ title: path.includes(parameter) ? "A.png" : "海报.png", thumbnail_path: null })],
+      total: 1, has_more: false, counts: { image: 1, presentation: 0, trash: 0 },
+    }));
+    render(<WorksPage ready apiBase="/api" accessToken="" fetchJson={request as ReturnType<typeof createApiClient>} onOpenImages={vi.fn()} />);
+    await screen.findByLabelText("打开 海报.png");
+    fireEvent.click(screen.getByLabelText("作品菜单"));
+    fireEvent.click(screen.getByText("筛选与排序"));
+    fireEvent.click(screen.getByText(label));
+    fireEvent.click(screen.getByRole("button", { name: /^查看.*作品$/ }));
+    await screen.findByLabelText("打开 A.png");
+    fireEvent.click(screen.getByText(`${label} ×`));
+    expect(screen.getByLabelText("打开 海报.png")).toBeVisible();
+    expect(request.mock.calls.filter(([path]) => path.includes("limit=24"))).toHaveLength(2);
+  });
+
+  it("keeps filtered results separate and invalidates all and image pages on mutation", async () => {
+    const image = makeImageWork({ thumbnail_path: null });
+    const page = { items: [image], total: 1, has_more: false, counts: { image: 1, presentation: 0, trash: 0 } };
+    const request = vi.fn().mockResolvedValueOnce(page).mockResolvedValueOnce(page).mockResolvedValueOnce({ ...page, items: [], total: 0 })
+      .mockResolvedValueOnce({ ...image, starred: true }).mockResolvedValue({ ...page, items: [{ ...image, starred: true }] });
+    render(<WorksPage ready apiBase="/api" accessToken="" fetchJson={request} onOpenImages={vi.fn()} />);
+    await screen.findByLabelText("打开 海报.png");
+    fireEvent.click(screen.getByRole("button", { name: "图片" }));
+    await screen.findByLabelText("打开 海报.png");
+    fireEvent.click(screen.getByLabelText("作品菜单"));
+    fireEvent.click(screen.getByText("只看收藏"));
+    await screen.findByText("没有符合条件的作品");
+    fireEvent.click(screen.getByText("只看收藏 ×"));
+    expect(request).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByLabelText("收藏 海报.png"));
+    await screen.findByLabelText("取消收藏 海报.png");
+    fireEvent.click(screen.getByRole("button", { name: "全部" }));
+    await screen.findByLabelText("取消收藏 海报.png");
+    fireEvent.click(screen.getByRole("button", { name: "图片" }));
+    await screen.findByLabelText("取消收藏 海报.png");
+    expect(request).toHaveBeenCalledTimes(6);
+  });
+
+  it.each(["masonry", "comfortable", "dual"])("虚拟化 %s 长列表并保留分页、焦点和跨屏选择", async view => {
+    const layout = vi.spyOn(historyLayout, "layoutImageHistory");
+    const memory = new Map<string, unknown>([["works.filter", "image"], ["works.view", view]]);
+    const images = Array.from({ length: 48 }, (_, index) => makeImageWork({
+      key: `image_asset:${index}`, title: `${index}.png`, thumbnail_path: null, width: 200, height: 200,
+    }));
+    const request = vi.fn(async (path: string) => {
+      const offset = Number(new URL(path, "https://example.org").searchParams.get("offset"));
+      return { items: images.slice(offset, offset + 24), total: 48, has_more: !offset, counts: { image: 48, presentation: 0, trash: 0 } };
+    });
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: (entries: { contentRect: DOMRect }[]) => void) {}
+      observe(node: HTMLElement) { this.callback([{ contentRect: node.getBoundingClientRect() }]); }
+      disconnect() {}
+    });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const top = this.classList.contains("studio-grid") ? 43 - this.closest(".studio-scroll")!.scrollTop : 0;
+      return new DOMRect(0, top, 408, this.classList.contains("works-card") ? 200 : 320);
+    });
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(320);
+    const visit = () => render(<PageMemory.Provider value={memory}>
+      <WorksPage ready apiBase="/api" accessToken="" fetchJson={request as ReturnType<typeof createApiClient>} onOpenImages={vi.fn()} />
+    </PageMemory.Provider>);
+    const { container, unmount } = visit();
+    const first = await screen.findByLabelText("打开 0.png");
+    const grid = container.querySelector<HTMLElement>(".studio-grid")!;
+    grid.style.gridTemplateColumns = view === "dual" ? "200px 200px" : "408px";
+    grid.style.rowGap = "8px";
+    fireEvent.click(screen.getByText(/加载更多作品/));
+    await screen.findByText("已展示 48 / 48 项");
+    expect(screen.queryByLabelText("打开 47.png")).toBeNull();
+    const rows = view === "comfortable" ? 48 : 24;
+    const columns = 48 / rows;
+    const renderedHeight = () => {
+      if (view === "masonry") return Number.parseFloat(grid.style.height);
+      const cards = grid.querySelectorAll("article").length;
+      const spacers = [...grid.querySelectorAll<HTMLElement>(":scope > [aria-hidden]")];
+      return Math.ceil(cards / columns) * 208 + spacers.reduce((sum, node) => sum + Number.parseFloat(node.style.height) + 8, 0) - 8;
+    };
+    expect(renderedHeight()).toBe(rows * 208 - 8);
+    const layouts = layout.mock.calls.length;
+    const dragStart = screen.getByLabelText("打开 3.png");
+    fireEvent.pointerDown(dragStart);
+    first.focus();
+    const scroller = container.querySelector<HTMLElement>(".studio-scroll")!;
+    fireEvent.scroll(scroller, { target: { scrollTop: rows * 208 - 320 } });
+    const last = await screen.findByLabelText("打开 47.png");
+    expect(first).toHaveFocus();
+    expect(screen.queryByLabelText("打开 24.png")).toBeNull();
+    expect(renderedHeight()).toBe(rows * 208 - 8);
+    expect(dragStart).toBeInTheDocument();
+    fireEvent.pointerCancel(dragStart);
+    fireEvent.click(first, { ctrlKey: true });
+    fireEvent.click(last, { shiftKey: true });
+    expect(screen.getByText("已选 48")).toBeVisible();
+    expect(layout).toHaveBeenCalledTimes(layouts);
+    unmount();
+
+    if (view === "comfortable") {
+      memory.set("scroll.works.image:comfortable", 4300);
+      visit();
+      expect(screen.getByLabelText("打开 22.png")).toBeVisible();
+      expect(screen.queryByLabelText("打开 0.png")).toBeNull();
+      expect(request).toHaveBeenCalledTimes(2);
+    }
   });
 
   it("keeps light and dark theme tokens safe with zero undefined CSS variables", () => {

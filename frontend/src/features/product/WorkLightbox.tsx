@@ -30,6 +30,8 @@ import { downloadBlob } from "../chat/result-files";
 import type { Project, ProjectItem } from "./projectsApi";
 import { WorkPreview, type WorkCover } from "./WorkPreview";
 import { StudioDialog, StudioOriginal, StudioThumb, useStudioBlob } from "./StudioMedia";
+import { loadSharedStudioBlob, peekCachedStudioBlob } from "./studioBlobCache";
+import { useWorkVideo } from "./useWorkVideo";
 import { failureMessage } from "./useImageWorkspace";
 import { downloadFilename, type WorkItem } from "./worksApi";
 
@@ -76,6 +78,8 @@ type WorkLightboxProps = {
   index: number;
   total: number;
   cacheScope?: string;
+  apiBase?: string;
+  accessToken?: string;
   initialRename?: boolean;
   loadBlob: (path: string, signal?: AbortSignal) => Promise<Blob>;
   projects: Project[] | null;
@@ -110,6 +114,8 @@ export function WorkLightbox({
   index,
   total,
   cacheScope,
+  apiBase,
+  accessToken,
   initialRename = false,
   loadBlob,
   projects,
@@ -154,6 +160,13 @@ export function WorkLightbox({
   const infoId = useId();
   const infoButton = useRef<HTMLButtonElement>(null);
   const stripRef = useRef<HTMLDivElement>(null);
+  const [stripCenter, setStripCenter] = useState(index);
+  // 拖动时保留当前焦点按钮，空白区用外边距补齐，维持完整滚动距离。
+  const stripStart = Math.max(0, stripCenter - 12);
+  const stripEnd = Math.min(items.length, stripCenter + 13);
+  const stripIndices = Array.from({ length: stripEnd - stripStart }, (_, i) => stripStart + i);
+  if (index < stripStart) stripIndices.unshift(index);
+  if (index >= stripEnd) stripIndices.push(index);
   const stripDrag = useRef<{ startX: number; scroll: number; moved: boolean } | null>(null);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
@@ -186,6 +199,7 @@ export function WorkLightbox({
     // 等 StudioDialog 打开后再测量缩略图宽度。
     const strip = stripRef.current;
     if (!strip) return;
+    setStripCenter(index);
     strip.scrollLeft = index * strip.children[0].clientWidth;
     if (strip.contains(document.activeElement)) {
       strip.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus({ preventScroll: true });
@@ -283,10 +297,42 @@ export function WorkLightbox({
   const originVersion = work.kind === "image" && work.versions.length > 1 ? work.versions[0] : undefined;
   const activeSlide = work.kind === "presentation" ? work.slides[slideIdx] : undefined;
 
-  const primaryPath = work.kind !== "presentation"
-    ? (activeVersion?.file_path ?? work.download_path ?? undefined)
-    : activeSlide?.preview_path;
-  const primaryBlob = useStudioBlob(primaryPath, loadBlob, work.kind === "video" ? undefined : cacheScope);
+  const originalPath = activeVersion?.file_path ?? work.download_path ?? undefined;
+  const movie = useWorkVideo(work.kind === "video" ? originalPath : undefined, loadBlob, apiBase, accessToken);
+  const cached = (path?: string | null) => cacheScope && path ? peekCachedStudioBlob(cacheScope, path) : null;
+  function imagePreview(version?: WorkItem["versions"][number]) {
+    if (!version || Math.max(version.width ?? 0, version.height ?? 0) <= 1600 || cached(version.file_path)) return;
+    return version.preview_path;
+  }
+  function slidePreview(slide?: WorkItem["slides"][number]) {
+    return slide && !fullscreenSlide && !cached(slide.preview_path) ? slide.display_path : undefined;
+  }
+  const previewPath = activeSlide ? slidePreview(activeSlide)
+    : !compareMode && zoomLevel === 1 ? imagePreview(activeVersion) : undefined;
+  const preview = useStudioBlob(previewPath, loadBlob, cacheScope);
+  const usePreview = previewPath && !preview.error;
+  const primaryPath = usePreview ? undefined : work.kind === "image" ? originalPath : activeSlide?.preview_path;
+  const full = useStudioBlob(primaryPath, loadBlob, cacheScope);
+  const primaryBlob = usePreview ? preview : full;
+  // 仅使用当前版本或当前页的缓存作占位，自选封面可能属于另一版本或另一页。
+  const placeholder = activeSlide ? cached(activeSlide.display_path) ?? cached(slideIdx === 0 ? work.thumbnail_path : activeSlide.thumbnail_path)
+    : cached(activeVersion?.preview_path) ?? cached(activeVersion?.thumbnail_path ?? work.thumbnail_path);
+  const displayed = primaryBlob.file || !placeholder ? primaryBlob : { ...primaryBlob, file: placeholder };
+  const original = work.kind === "video" ? movie.file : cached(originalPath) ?? (work.kind === "image" ? full.file : null);
+
+  // 当前资源就绪后才拉取相邻页，大图只预读受限尺寸的预览，不下载相邻视频。
+  function adjacent(delta: number) {
+    if (!cacheScope || !primaryBlob.file) return;
+    if (activeSlide) {
+      const slide = work.slides[slideIdx + delta];
+      return slidePreview(slide) ?? slide?.preview_path;
+    }
+    const item = items[index + delta];
+    if (item?.kind !== "image") return;
+    return imagePreview(item.versions[item.versions.length - 1]);
+  }
+  useStudioBlob(adjacent(-1), loadBlob, cacheScope, "prefetch");
+  useStudioBlob(adjacent(1), loadBlob, cacheScope, "prefetch");
   const originBlob = useStudioBlob(compareMode && originVersion ? originVersion.file_path : undefined, loadBlob, cacheScope);
 
   const canCompare = work.kind === "image" && work.versions.length > 1 && versionIdx > 0;
@@ -529,18 +575,21 @@ export function WorkLightbox({
     }
   }
 
+  function loadOriginal(path: string) {
+    return cacheScope ? loadSharedStudioBlob(cacheScope, path, loadBlob) : loadBlob(path);
+  }
+
   async function downloadCurrent() {
     const outName = downloadFilename(work.title, work.filename, work.kind === "image" ? ".png" : work.kind === "video" ? ".mp4" : ".pptx");
-    if (work.kind !== "presentation" && primaryBlob.file) {
-      downloadBlob(primaryBlob.file.blob, outName);
+    if (original) {
+      downloadBlob(original.blob, outName);
       return;
     }
-    if (!work.download_path) return;
+    if (!originalPath) return;
     setBusyAction("download");
     setError("");
     try {
-      const blob = await loadBlob(work.download_path);
-      downloadBlob(blob, outName);
+      downloadBlob(await loadOriginal(originalPath), outName);
     } catch (caught) {
       setError(failureMessage(caught));
     } finally {
@@ -554,11 +603,8 @@ export function WorkLightbox({
     setError("");
     try {
       let attached: File | undefined;
-      if (work.kind === "image" && primaryBlob.file) {
-        const name = downloadFilename(work.title, work.filename, ".png");
-        attached = new File([primaryBlob.file.blob], name, { type: primaryBlob.file.blob.type || "image/png" });
-      } else if (work.download_path) {
-        const blob = await loadBlob(work.download_path);
+      if (originalPath) {
+        const blob = original?.blob ?? await loadOriginal(originalPath);
         const name = downloadFilename(work.title, work.filename, work.kind === "image" ? ".png" : ".pptx");
         attached = new File([blob], name, { type: blob.type || "application/octet-stream" });
       }
@@ -574,9 +620,9 @@ export function WorkLightbox({
   }
 
   async function copyImage() {
-    if (!primaryBlob.file) return;
+    if (!originalPath) return;
     try {
-      const ok = await copyImageBlobToClipboard(primaryBlob.file.blob);
+      const ok = await copyImageBlobToClipboard(original?.blob ?? await loadOriginal(originalPath));
       if (ok) {
         markCopied("image");
         onNotify("已复制图片到剪贴板");
@@ -734,19 +780,19 @@ export function WorkLightbox({
                   }}
                 >
                   <div style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoomLevel})`, transformOrigin: "center center" }}>
-                    <StudioOriginal image={primaryBlob} name={work.title} />
+                    <StudioOriginal image={displayed} name={work.title} />
                   </div>
                 </div>
               )
             ) : work.kind === "video" ? (
-              primaryBlob.error ? (
-                <div><p role="alert">{primaryBlob.error}</p><button type="button" onClick={primaryBlob.retry}>重新加载视频</button></div>
-              ) : primaryBlob.file ? (
-                <video key={work.key} controls playsInline src={primaryBlob.file.url} aria-label={work.title} className="work-video-preview" />
+              movie.error ? (
+                <div><p role="alert">{movie.error}</p><button type="button" onClick={movie.retry}>重新加载视频</button></div>
+              ) : movie.src ? (
+                <video key={work.key} controls playsInline preload="metadata" src={movie.src} onError={movie.onError} poster={covers?.[work.key]?.frame?.src ?? cached(work.thumbnail_path)?.url} aria-label={work.title} className="work-video-preview" />
               ) : <p role="status">正在加载视频…</p>
             ) : work.slides.length > 0 ? (
               <div className="work-slide-preview">
-                <StudioOriginal image={primaryBlob} name={`${work.title} 第 ${slideIdx + 1} 页`} />
+                <StudioOriginal image={displayed} name={`${work.title} 第 ${slideIdx + 1} 页`} />
               </div>
             ) : (
               <div className="work-slide-fallback">
@@ -803,6 +849,11 @@ export function WorkLightbox({
               className="work-gallery-strip"
               role="group"
               aria-label="作品缩略图"
+              onScroll={event => {
+                const strip = event.currentTarget;
+                const width = strip.children[0].clientWidth;
+                if (width) setStripCenter(Math.max(0, Math.min(items.length - 1, Math.round(strip.scrollLeft / width))));
+              }}
               onDragStart={event => event.preventDefault()}
               onPointerDown={event => {
                 if (event.button !== 0) return;
@@ -814,6 +865,7 @@ export function WorkLightbox({
                 if (!drag || !event.buttons) return;
                 const delta = event.clientX - drag.startX;
                 if (!drag.moved && Math.abs(delta) < 5) return;
+                if (!drag.moved) event.currentTarget.setPointerCapture?.(event.pointerId);
                 drag.moved = true;
                 event.currentTarget.scrollLeft = drag.scroll - delta;
               }}
@@ -830,9 +882,13 @@ export function WorkLightbox({
                 event.currentTarget.scrollLeft = index * event.currentTarget.children[0].clientWidth;
               }}
             >
-              {items.map((item, i) => (
-                <button
+              {stripIndices.map((i, position) => {
+                const item = items[i];
+                const before = i - (stripIndices[position - 1] ?? -1) - 1;
+                const after = position === stripIndices.length - 1 ? items.length - i - 1 : 0;
+                return <button
                   key={item.key}
+                  style={{ marginLeft: before * 46, marginRight: after * 46 }}
                   type="button"
                   aria-label={`第 ${i + 1} 件作品 ${item.title}`}
                   title={item.title}
@@ -846,8 +902,8 @@ export function WorkLightbox({
                   {item.thumbnail_path || covers?.[item.key]
                     ? <WorkPreview work={item} load={loadBlob} compact cacheScope={cacheScope} cover={covers?.[item.key]} />
                     : item.kind === "image" ? <ImageIcon /> : item.kind === "video" ? <Video /> : <Presentation />}
-                </button>
-              ))}
+                </button>;
+              })}
             </div>
           </div>
           <div className="work-viewer-nav">
@@ -979,7 +1035,7 @@ export function WorkLightbox({
                   {work.kind === "image" && work.versions.length > 0 && !fullscreenSlide && (
                     <div className="work-filmstrip-wrap">
                       <div className="work-history-preview">
-                        <StudioOriginal image={primaryBlob} name={work.title} />
+                        <StudioOriginal image={displayed} name={work.title} />
                         <span>V{versionIdx + 1} · {versionIdx === work.versions.length - 1 ? "最新版" : "历史版本"}</span>
                       </div>
                       <div className="work-filmstrip" role="group" aria-label="编辑版本谱系">
@@ -1037,7 +1093,7 @@ export function WorkLightbox({
                           aria-pressed={idx === slideIdx}
                           onClick={() => setSlideIdx(idx)}
                         >
-                          <StudioThumb id={slide.preview_path} load={loadBlob} showPlaceholderText={false} cacheScope={cacheScope} />
+                          <StudioThumb id={slide.thumbnail_path ?? slide.preview_path} load={loadBlob} showPlaceholderText={false} cacheScope={cacheScope} />
                           <span>{slide.label}</span>
                         </button>
                       ))}
@@ -1074,7 +1130,7 @@ export function WorkLightbox({
                   {(work.kind === "image" || work.download_path) && (
                     <button
                       type="button"
-                      disabled={work.kind === "presentation" ? busyAction === "download" : !primaryBlob.file}
+                      disabled={!originalPath || busyAction === "download"}
                       onClick={() => void downloadCurrent()}
                     >
                       <Download size={15} aria-hidden="true" />
@@ -1082,7 +1138,7 @@ export function WorkLightbox({
                     </button>
                   )}
                   {work.kind === "image" && (
-                    <button type="button" disabled={!primaryBlob.file} onClick={() => void copyImage()}>
+                    <button type="button" disabled={!originalPath} onClick={() => void copyImage()}>
                       {copiedState === "image"
                         ? <><Check size={15} aria-hidden="true" />已复制</>
                         : <><Copy size={15} aria-hidden="true" />复制图片</>}

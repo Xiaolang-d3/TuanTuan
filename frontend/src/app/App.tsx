@@ -126,7 +126,8 @@ const VideoPage = lazy(() => import("../features/product/ProductPages").then((mo
   default: module.VideoPage
 })));
 
-const WorksPage = lazy(() => import("../features/product/ProductPages").then((module) => ({
+const loadWorksPage = () => import("../features/product/WorksPage");
+const WorksPage = lazy(() => loadWorksPage().then((module) => ({
   default: module.WorksPage
 })));
 
@@ -156,7 +157,7 @@ const pagePrefetcher = createPagePrefetcher({
   account: () => Promise.all([loadSettingsWorkspace(), loadAccountSettingsPage()]),
   memory: () => Promise.all([loadSettingsWorkspace(), loadMemorySettingsPage()]),
   dashboard: loadHomePage,
-  works: () => import("../features/product/ProductPages"),
+  works: loadWorksPage,
   skills: () => import("../features/extensions/SkillsCenterPage"),
   settings: loadSettingsWorkspace
 });
@@ -238,9 +239,8 @@ export function App({
   usePageScroll(pageMemory, appRoute.section === "settings" ? "settings." + appRoute.page : activeView, pageContent);
   useEffect(() => {
     // 创作入口可能产生新作品，下次进入列表要重新获取。
-    if (["images", "chat", "dashboard"].includes(activeView)) {
-      pageMemory.delete("works.snapshot");
-      pageMemory.delete("works.snapshot.v2");
+    if (["images", "video", "files", "chat", "dashboard"].includes(activeView)) {
+      pageMemory.delete("works.snapshot.v3");
     }
   }, [activeView, pageMemory]);
   const [worksImageDraft, setWorksImageDraft] = useState<ImageCreationDraft | undefined>(undefined);

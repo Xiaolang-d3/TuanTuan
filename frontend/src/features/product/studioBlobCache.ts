@@ -1,4 +1,36 @@
 const MAX_CACHE_ENTRIES = 120;
+const MAX_CACHE_BYTES = 64 * 1024 * 1024;
+let cacheBytes = 0;
+// 共享下载最多 6 路，缩略图和预读至多占用 4 路，给当前详情和原文件保留余量。
+const limits = { active: 6, thumbnail: 4, prefetch: 3 };
+/** 当前预览优先于封面，空闲时才加载相邻页。 */
+export type StudioPriority = keyof typeof limits;
+type Download = {
+  scope: string;
+  controller: AbortController;
+  result: Promise<Blob>;
+  refs: number;
+  priority: StudioPriority;
+  start?: () => void;
+};
+const pending = new Map<string, Download>();
+
+function scheduleDownloads() {
+  let running = 0;
+  const queue: Download[] = [];
+  for (const task of pending.values()) {
+    if (!task.start) running++;
+    if (task.start && task.refs) queue.push(task);
+  }
+  queue.sort((a, b) => limits[b.priority] - limits[a.priority]);
+  for (const task of queue) {
+    if (running >= limits[task.priority]) break;
+    running++;
+    const start = task.start!;
+    task.start = undefined;
+    start();
+  }
+}
 
 export type CachedStudioBlob = {
   id: string;
@@ -18,12 +50,53 @@ function cacheKey(scope: string, id: string) {
   return `${scope}\0${id}`;
 }
 
+/** 同一用户和资源共享下载，最后一个使用者离开后取消。加载失败由调用方处理。 */
+export function loadSharedStudioBlob(
+  scope: string, id: string, load: (id: string, signal?: AbortSignal) => Promise<Blob>, signal?: AbortSignal,
+  priority: StudioPriority = "active",
+) {
+  const key = cacheKey(scope, id);
+  const request = pending.get(key) ?? createDownload();
+  function createDownload(): Download {
+    const controller = new AbortController();
+    let start: () => void;
+    const result = new Promise<Blob>((resolve, reject) => {
+      const cancel = () => reject(controller.signal.reason);
+      controller.signal.addEventListener("abort", cancel, { once: true });
+      start = () => {
+        controller.signal.removeEventListener("abort", cancel);
+        resolve(load(id, controller.signal));
+      };
+    }).finally(() => {
+      if (pending.get(key)?.controller === controller) pending.delete(key);
+      scheduleDownloads();
+    });
+    return { scope, controller, refs: 0, priority, result, start: start! };
+  }
+  if (limits[priority] > limits[request.priority]) request.priority = priority;
+  pending.set(key, request);
+  request.refs += 1;
+  scheduleDownloads();
+  signal?.addEventListener("abort", () => {
+    request.refs -= 1;
+    // 翻页时预读组件和主图在同一轮提交中交接请求。
+    queueMicrotask(() => {
+      if (request.refs || pending.get(key) !== request) return;
+      pending.delete(key);
+      request.controller.abort();
+      scheduleDownloads();
+    });
+  }, { once: true });
+  return request.result;
+}
+
 function evictIdleEntries() {
-  if (cache.size <= MAX_CACHE_ENTRIES) return;
+  if (cache.size <= MAX_CACHE_ENTRIES && cacheBytes <= MAX_CACHE_BYTES) return;
   for (const [key, slot] of cache.entries()) {
-    if (cache.size <= MAX_CACHE_ENTRIES) break;
+    if (cache.size <= MAX_CACHE_ENTRIES && cacheBytes <= MAX_CACHE_BYTES) break;
     if (slot.refs > 0) continue;
     cache.delete(key);
+    cacheBytes -= slot.entry.blob.size;
     URL.revokeObjectURL(slot.entry.url);
   }
 }
@@ -61,11 +134,13 @@ export function putAndRetainStudioBlob(
       return previous.entry;
     }
     cache.delete(key);
+    cacheBytes -= previous.entry.blob.size;
     if (previous.refs === 0) {
       URL.revokeObjectURL(previous.entry.url);
     }
   }
   const entry: CachedStudioBlob = { id, blob, url: URL.createObjectURL(blob) };
+  cacheBytes += blob.size;
   cache.set(key, { scope, entry, refs: (previous?.refs ?? 0) + 1 });
   evictIdleEntries();
   return entry;
@@ -82,9 +157,16 @@ export function releaseStudioBlob(scope: string, id: string) {
 
 /** 清除指定作用域或全部会话缓存，并强制释放所有 ObjectURL（如退出登录）。 */
 export function clearStudioBlobCache(scope?: string) {
+  for (const [key, request] of pending) {
+    if (scope !== undefined && request.scope !== scope) continue;
+    pending.delete(key);
+    request.controller.abort();
+  }
+  scheduleDownloads();
   for (const [key, value] of cache.entries()) {
     if (scope !== undefined && value.scope !== scope) continue;
     cache.delete(key);
+    cacheBytes -= value.entry.blob.size;
     URL.revokeObjectURL(value.entry.url);
   }
 }

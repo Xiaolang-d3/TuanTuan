@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from api_client import create_authenticated_client, register_authenticated_client
-from app import db
+from app import db, works_service
 from app.artifacts.service import ArtifactService
 from app.chat.conversations import create_conversation
 from app.chat.image_assets import begin_generation, persist_images
@@ -134,6 +134,7 @@ def test_video_works_include_imports_and_keep_one_entry_after_archive(clients):
     assert owner.patch("/works/item/video_task:sun", json={"title": "朝阳", "starred": True}).status_code == 200
     archived = owner.post("/video-studio/works/sun").json()["id"]
     assert owner.get("/works?kind=video").json()["total"] == 2
+    assert owner.get("/works").json()["counts"]["video"] == 2
     with use_workspace(1), db.connect() as conn:
         conn.execute("DELETE FROM video_studio_tasks WHERE id = 'sun'")
     item, = owner.get("/works?kind=video&starred=true&q=朝阳").json()["items"]
@@ -223,10 +224,47 @@ def test_works_sort_by_name_or_size_and_filter_by_local_time(clients):
     day = owner.get("/works", params={"kind": "all", "created_from": start, "created_to": end}).json()
     assert [item["title"] for item in day["items"]] == ["apple"]
     assert day["counts"]["video"] == day["total"] == 1
+    assert owner.get("/works", params={"created_from": start, "created_to": end}).json()["counts"] == day["counts"]
     assert owner.get("/works", params={"kind": "all", "created_from": start}).json()["total"] == 2
     assert owner.get("/works", params={"kind": "all", "created_to": end}).json()["total"] == 2
     assert owner.get("/works?created_from=2026-12-16T00:00:00").status_code == 422
     assert owner.get("/works?created_to=invalid").status_code == 422
+
+
+def test_works_expand_only_visible_slides_after_search_sort_and_pagination(clients, monkeypatch):
+    owner, _, _ = clients
+    with use_workspace(1):
+        cid = create_conversation("作品分页")["id"]
+        image, _ = _seed_image("op-page", cid, prompt="海报", created_at="2026-12-16 09:00:00.000")
+        for idx, name in enumerate(["C", "A", "B"], 1):
+            _seed_ppt(name, cid, key=f"ppt-page-{name}", ppt_bytes=b"x" * idx)
+
+    # 只有实际展示的幻灯片需要对文件名做自然排序。
+    sorted_names = []
+    natural_key = works_service._natural_key
+
+    def track_sort(name):
+        sorted_names.append(name)
+        return natural_key(name)
+
+    monkeypatch.setattr(works_service, "_natural_key", track_sort)
+    assert owner.get(f"/works/item/image_asset:{image['id']}").status_code == 200
+    assert owner.get("/works").json()["counts"]["presentation"] == 3
+    assert owner.get("/works", params={"q": "PPT 汇报.pptx"}).json()["counts"]["presentation"] == 3
+    assert sorted_names == []
+    page = owner.get("/works?kind=presentation&sort=name&limit=1&offset=1").json()
+    assert page["total"] == 3 and page["has_more"]
+    item, = page["items"]
+    assert item["title"] == "B" and item["size_bytes"] == 3
+    assert len(sorted_names) == len(item["slides"]) == 2
+    assert owner.get("/works?kind=all&sort=size&limit=1&offset=1").json()["items"] == [item]
+    assert len(sorted_names) == 4
+    assert owner.get(f"/works/item/{item['key']}").json() == item
+    assert len(sorted_names) == 6
+    archive = owner.post("/works/batch/download", json={"keys": [item["key"]]})
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+        assert zipped.read(zipped.namelist()[0]) == b"xxx"
+    assert len(sorted_names) == 6
 
 
 def test_works_lineage_slides_mutations_zip_and_isolation(clients):
@@ -254,6 +292,12 @@ def test_works_lineage_slides_mutations_zip_and_isolation(clients):
     assert [item["key"] for item in img_res["items"]] == [f"image_work:{archived_img['id']}", f"image_asset:{a3['id']}"]
     stacked = img_res["items"][0]
     assert [v["label"] for v in stacked["versions"]] == ["v1 原图", "v2 编辑"]
+    thumbnails = [f"/chat-assets/{a1['id']}/thumbnail", f"/image-studio/works/{archived_img['id']}/thumbnail"]
+    assert stacked["thumbnail_path"] == thumbnails[1] + "?size=480"
+    for version, path in zip(stacked["versions"], thumbnails, strict=True):
+        assert version["thumbnail_path"] == path + "?size=480"
+        assert version["preview_path"] == path + "?size=1600"
+        assert version["file_path"].endswith("/file")
     assert stacked["projects"] == [{"id": proj["id"], "name": "品牌升级"}]
 
     # Presentation listing merges final_work with job slides & conversation_id without duplicate cards.
@@ -263,6 +307,14 @@ def test_works_lineage_slides_mutations_zip_and_isolation(clients):
     assert ppt["key"] == f"final_work:{archived_ppt['id']}"
     assert ppt["conversation_id"] == cid
     assert [s["label"] for s in ppt["slides"]] == ["第 1 页", "第 2 页"]
+    assert ppt["thumbnail_path"] == ppt["slides"][0]["preview_path"].removesuffix("file") + "thumbnail?size=480"
+    for slide in ppt["slides"]:
+        assert slide["preview_path"].endswith("/file")
+        assert slide["display_path"] == slide["preview_path"].removesuffix("file") + "thumbnail?size=1600"
+        assert slide["thumbnail_path"] == slide["preview_path"].removesuffix("file") + "thumbnail?size=240"
+    assert owner.get(f"/works/item/presentation:{job_id}").json() == ppt
+    assert ppt_res["counts"] == img_res["counts"]
+    assert owner.get("/works", params={"kind": "video", "q": "图片 初始"}).json()["counts"]["image"] == 1
 
     # Search, sort, and pagination.
     assert len(owner.get("/works", params={"kind": "image", "q": "暖色"}).json()["items"]) == 1
@@ -303,6 +355,9 @@ def test_works_lineage_slides_mutations_zip_and_isolation(clients):
     live_after_trash = owner.get("/works", params={"kind": "image"}).json()
     assert [i["key"] for i in live_after_trash["items"]] == [f"image_asset:{a3['id']}"]
     assert live_after_trash["counts"]["trash"] == 1
+    assert owner.get("/works?kind=video&q=收藏&trashed=true").json()["counts"] == {
+        "image": 1, "presentation": 0, "video": 0, "trash": 1,
+    }
     assert len(owner.get("/works", params={"kind": "image", "trashed": True}).json()["items"]) == 1
 
     # Undo restore.

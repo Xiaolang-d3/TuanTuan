@@ -67,6 +67,46 @@ def test_local_execution_status_never_falls_back_to_docker(clients, monkeypatch,
     assert owner.get("/execution/status?backend=unknown").status_code == 422
 
 
+@pytest.mark.parametrize('kind', ['ppt.generate', 'ppt.quick_generate', 'test'])
+def test_slide_thumbnail_checks_owner_and_version_before_serving_cache(clients, monkeypatch, kind):
+    import hashlib
+    from concurrent.futures import ThreadPoolExecutor
+    from app.chat import image_assets
+    from io import BytesIO
+    from PIL import Image
+    from app.artifacts.service import ArtifactService
+
+    owner, other = clients
+    user_id = owner.get('/auth/me').json()['user']['id']
+    with use_workspace(user_id, ensure_workspace(user_id)) as workspace:
+        context = ExtensionContext.current()
+        jobs = JobService()
+        job = jobs.repository.enqueue(kind, {}, {}, context, 'slide-preview')
+        claim = jobs.repository.claim(context)
+        source = workspace / 'jobs' / job['id'] / '01.png'
+        source.parent.mkdir(parents=True)
+        Image.new('RGB', (1920, 1080), 'blue').save(source)
+        original = source.read_bytes()
+        service = ArtifactService(jobs.repository)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            monkeypatch.setattr(image_assets, '_WARMUP_POOL', pool)
+            item = service.publish(job['id'], claim['owner_token'], '01.png', '01.png', hashlib.sha256(original).hexdigest(), context)
+        published = service.resolve(item['id'], item['version'], context)
+    path = f"/artifacts/{item['id']}/versions/{item['version']}"
+    expected = [] if kind == 'test' else [240, 480, 1600]
+    assert sorted(Image.open(p).width for p in workspace.rglob('*.webp')) == expected
+    for width in (240, 480, 1600):
+        preview = owner.get(f'{path}/thumbnail?size={width}')
+        assert preview.headers['content-type'] == 'image/webp'
+        assert preview.headers['cache-control'] == 'no-store'
+        assert Image.open(BytesIO(preview.content)).size == (width, width * 9 // 16)
+    assert owner.get(f'{path}/file').content == original
+    assert owner.get(f'{path}/thumbnail?size=10000').status_code == 422
+    assert other.get(f'{path}/thumbnail?size=240').status_code == 404
+    published.write_bytes(b'changed')
+    assert owner.get(f'{path}/thumbnail?size=240').status_code == 404
+
+
 def test_versioned_artifact_download_requires_own_account(clients, monkeypatch):
     import hashlib
     from app.api import artifacts as artifact_api
@@ -91,3 +131,4 @@ def test_versioned_artifact_download_requires_own_account(clients, monkeypatch):
     assert response.content == b"real-file-bytes" and response.headers["content-type"] == "application/octet-stream"
     assert "attachment" in response.headers["content-disposition"]
     assert other.get(path).status_code == 404
+    assert owner.get(f"/artifacts/{artifact['id']}/versions/{artifact['version']}/thumbnail?size=240").status_code == 400
