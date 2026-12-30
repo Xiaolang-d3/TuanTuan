@@ -60,11 +60,12 @@ def save_work(asset_id: str):
 
 
 @router.get('/image-studio/works/{work_id}/thumbnail')
-def work_thumbnail(work_id: str):
+def work_thumbnail(work_id: str, size: Literal['480', '1600'] | None = None):
+    """按归档作品 ID 和可选长边返回 WebP 预览，作品不可用时返回 404。"""
     from ..chat.image_assets import image_file_thumbnail
     try:
         path, _, _ = work_file(work_id)
-        data = image_file_thumbnail(path)
+        data = image_file_thumbnail(path, size=int(size) if size else None)
     except (ValueError, OSError) as exc:
         raise HTTPException(404, '作品预览不可用') from exc
     return Response(data, media_type='image/webp',

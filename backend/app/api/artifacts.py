@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException, Response
 from fastapi.responses import FileResponse
 
@@ -32,6 +34,25 @@ def job_artifacts(job_id: str, response: Response):
 def artifact_detail(artifact_id: str, version: int, response: Response):
     response.headers["Cache-Control"] = "no-store"
     return execute(lambda context: public_artifact(artifacts.get(artifact_id, version, context)))
+
+
+@router.get("/artifacts/{artifact_id}/versions/{version}/thumbnail")
+def artifact_thumbnail(artifact_id: str, version: int, size: Literal['240', '480', '1600']):
+    """按成果版本和长边返回 PNG 页的 WebP 缩略图，非 PNG 返回 400，文件不可用返回 404。"""
+    from ..chat.image_assets import image_file_thumbnail
+
+    def resolve(context):
+        item = artifacts.get(artifact_id, version, context)
+        if item["media_type"] != "image/png":
+            raise ValueError("仅支持 PNG 成果预览")
+        path = artifacts.resolve(artifact_id, version, context)
+        try:
+            data = image_file_thumbnail(path, size=int(size))
+        except (OSError, ValueError) as exc:
+            raise FileNotFoundError("成果预览不可用") from exc
+        return Response(data, media_type="image/webp", headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+    return execute(resolve)
 
 
 @router.get("/artifacts/{artifact_id}/versions/{version}/file")

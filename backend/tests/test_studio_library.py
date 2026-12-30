@@ -295,6 +295,140 @@ def test_chat_image_generates_directly_and_stays_server_owned(clients, monkeypat
     assert len(provider_calls) == 2
 
 
+def test_chat_and_studio_thumbnail_sizes_preserve_private_originals(clients):
+    owner, other = clients
+    with use_workspace(1):
+        cid = create_conversation('图片预览')['id']
+        asset, original = _image('preview', cid, dimensions=(1800, 1350))
+    work = owner.post(f"/image-studio/works/{asset['id']}").json()
+    for base in (f"/chat-assets/{asset['id']}", f"/image-studio/works/{work['id']}"):
+        for query, expected in [
+            ('?size=1600', (1600, 1200)), ('?size=480', (480, 360)), ('', (853, 640)),
+        ]:
+            preview = owner.get(f'{base}/thumbnail{query}')
+            assert preview.headers['content-type'] == 'image/webp'
+            assert preview.headers['cache-control'] == 'no-store'
+            assert Image.open(BytesIO(preview.content)).size == expected
+        assert owner.get(f'{base}/thumbnail?size=9999').status_code == 422
+        assert other.get(f'{base}/thumbnail?size=1600').status_code == 404
+        assert owner.get(f'{base}/file').content == original
+    assert owner.delete(f'/conversations/{cid}').status_code == 200
+    assert owner.get(f"/chat-assets/{asset['id']}/thumbnail?size=480").status_code == 404
+
+
+def test_image_warmup_drops_overflow_without_delaying_generation(clients, monkeypatch):
+    from threading import BoundedSemaphore, Event
+    from app.chat import image_assets
+
+    # 占住预热线程，先让两次真实生成返回，再允许它读取已提交的图片。
+    release = Event()
+    opened = []
+    original_open = Image.open
+
+    def track_open(source, *args, **kwargs):
+        if getattr(source, 'suffix', None) == '.png' and root in source.parents:
+            opened.append(source)
+        return original_open(source, *args, **kwargs)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        monkeypatch.setattr(image_assets, '_WARMUP_POOL', pool)
+        monkeypatch.setattr(image_assets, '_WARMUP_SLOTS', BoundedSemaphore(1))
+        blocked = pool.submit(release.wait, 10)
+        try:
+            with use_workspace(1) as root:
+                cid = create_conversation('预热')['id']
+                _image('warm', cid, dimensions=(960, 540))
+                _image('overflow', cid, dimensions=(300, 200))
+            assert not blocked.done()
+            assert not list(root.rglob('*.webp'))
+            monkeypatch.setattr(Image, 'open', track_open)
+        finally:
+            release.set()
+    assert len(opened) == 1
+    assert sorted(Image.open(p).size for p in root.rglob('*.webp')) == [(480, 270), (960, 540)]
+
+
+def test_image_warmup_never_copies_explicit_db_assets_to_active_workspace(clients, monkeypatch):
+    from app.chat import image_assets
+
+    with use_workspace(2):
+        db_path = resolve_db_path()
+        begin_generation('explicit', create_conversation('独立库')['id'], {'model_name': 'test'})
+    buf = BytesIO()
+    Image.new('RGB', (120, 80)).save(buf, 'PNG')
+    response = ModelResponse(images=[ModelImageOutput(item_id='output', base64_data=base64.b64encode(buf.getvalue()).decode())])
+    with use_workspace(1) as root, ThreadPoolExecutor(max_workers=1) as pool:
+        monkeypatch.setattr(image_assets, '_WARMUP_POOL', pool)
+        result = persist_images('explicit', response, 'test', db_path)
+    assert image_assets.asset_file(result['assets'][0]['id'], db_path)[0].read_bytes() == buf.getvalue()
+    assert not list(root.rglob('*.webp'))
+
+
+def test_warmup_does_not_cache_old_pixels_under_new_file_version(tmp_path, monkeypatch):
+    from app.chat import image_assets
+
+    path = tmp_path / 'page.png'
+    Image.new('RGB', (200, 100)).save(path)
+    original = image_assets._render_thumbnail
+
+    def replace_after_first_size(image, bounds):
+        if bounds == (480, 480):
+            Image.new('RGB', (320, 180)).save(path)
+        return original(image, bounds)
+
+    monkeypatch.setattr(image_assets, '_render_thumbnail', replace_after_first_size)
+    with use_workspace(1, tmp_path):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            monkeypatch.setattr(image_assets, '_WARMUP_POOL', pool)
+            image_assets.warm_thumbnails(lambda: path, (480, 1600))
+        preview = image_assets.image_file_thumbnail(path, size=1600)
+        assert Image.open(BytesIO(preview)).size == (320, 180)
+
+
+def test_concurrent_thumbnail_requests_encode_once(tmp_path, monkeypatch):
+    from threading import Barrier
+    from app.chat import image_assets
+
+    path = tmp_path / 'concurrent.png'
+    Image.new('RGB', (1800, 1200), 'red').save(path)
+    start = Barrier(4)
+    rendered = []
+    original = image_assets._decode_thumbnail
+
+    def decode(source):
+        if source == path:
+            rendered.append(source)
+        return original(source)
+
+    def preview(_):
+        with use_workspace(1, tmp_path):
+            start.wait(timeout=5)
+            return image_assets.image_file_thumbnail(path, size=480)
+
+    monkeypatch.setattr(image_assets, '_decode_thumbnail', decode)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert len(set(pool.map(preview, range(4)))) == 1
+    assert rendered == [path]
+
+
+def test_thumbnail_cache_reuses_webp_and_invalidates_changed_source(tmp_path, monkeypatch):
+    from app.chat import image_assets
+
+    with use_workspace(1, tmp_path):
+        path = tmp_path / 'page.png'
+        Image.new('RGB', (100, 50), 'red').save(path)
+        first = image_assets.image_file_thumbnail(path)
+        assert [entry.read_bytes() for entry in tmp_path.rglob('*.webp')] == [first]
+        with monkeypatch.context() as patch:
+            patch.setattr(Image, 'open', lambda *_: pytest.fail('缓存命中不应解码原图'))
+            assert image_assets.image_file_thumbnail(path) == first
+        monkeypatch.setattr(image_assets, '_THUMBNAILS_PER_BUCKET', 1)
+        Image.new('RGB', (200, 100), 'blue').save(path)
+        updated = image_assets.image_file_thumbnail(path)
+        assert Image.open(BytesIO(updated)).size == (200, 100)
+        assert [entry.read_bytes() for entry in tmp_path.rglob('*.webp')] == [updated]
+
+
 def test_studio_history_edit_archive_and_isolation(clients):
     owner, other = clients
     with use_workspace(1):

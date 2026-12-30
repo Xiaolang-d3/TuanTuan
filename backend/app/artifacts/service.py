@@ -111,7 +111,8 @@ class ArtifactService:
         return restored
 
     def publish(self, job_id: str, token: str, relative_path: str, filename: str, expected_hash: str, context: ExtensionContext, *, on_publish=None) -> dict:
-        self.jobs.get(job_id, context)
+        """验证作业权限及摘要后发布文件版本，返回收据；权限、租约或文件无效时抛出异常。"""
+        kind = self.jobs.get(job_id, context)["kind"]
         if not re.fullmatch(r"[a-f0-9]{64}", expected_hash):
             raise ValueError("成果需要有效的 SHA-256 收据")
         if not filename.strip() or len(filename) > 180 or any(character in filename for character in "/\\:\r\n\x00") or filename in {".", ".."}:
@@ -166,7 +167,6 @@ class ArtifactService:
                 stage.rename(final.parent)
                 recorded = recorded or self._record_receipt(receipt, context, conn)
                 self.jobs.event(conn, job_id, "artifact_published", {"artifact_id": artifact_id, "version": version})
-                return recorded
         finally:
             # Only this call's validated staging directory may be removed.
             if stage.exists():
@@ -174,3 +174,7 @@ class ArtifactService:
                 if stage.resolve().parent != staging_root.resolve() or not re.fullmatch(r"[a-f0-9]{32}", stage.name):
                     raise ValueError("拒绝清理不属于本次发布的目录")
                 shutil.rmtree(stage)
+        if kind in {"ppt.generate", "ppt.quick_generate"} and recorded["media_type"] == "image/png":
+            from ..chat.image_assets import warm_thumbnails
+            warm_thumbnails(lambda: self.resolve(artifact_id, version, context), (240, 480, 1600))
+        return recorded

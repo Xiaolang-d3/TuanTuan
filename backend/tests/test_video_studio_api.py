@@ -199,6 +199,10 @@ def test_video_generation_lifecycle_files_archive_and_delete(video_client, monke
     file_resp = client.get(f"/video-studio/tasks/{req_id}/file")
     assert file_resp.status_code == 200
     assert file_resp.content == _FAKE_MP4
+    partial = client.get(f"/video-studio/tasks/{req_id}/file", headers={"Range": "bytes=4-11"})
+    assert partial.status_code == 206
+    assert partial.headers["content-range"] == f"bytes 4-11/{len(_FAKE_MP4)}"
+    assert partial.content == _FAKE_MP4[4:12]
     assert file_resp.headers["cache-control"] == "no-store"
     assert file_resp.headers["x-content-type-options"] == "nosniff"
     assert "media-src 'self' blob:" in file_resp.headers["content-security-policy"]
@@ -215,6 +219,9 @@ def test_video_generation_lifecycle_files_archive_and_delete(video_client, monke
     assert client.get(f"/video-studio/tasks/{req_id}").json()["archived"] is True
     assert client.get("/video-studio/works").json()["items"][0]["id"] == work_id
     assert client.get(f"/video-studio/works/{work_id}/file").content == _FAKE_MP4
+    tail = client.get(f"/video-studio/works/{work_id}/file", headers={"Range": "bytes=-4"})
+    assert tail.status_code == 206
+    assert tail.content == _FAKE_MP4[-4:]
 
     # Delete task removes task and refuses request_id replay, while keeping archived work
     assert client.delete(f"/video-studio/tasks/{req_id}").status_code == 204

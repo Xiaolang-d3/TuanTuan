@@ -153,6 +153,7 @@ _PUBLIC_FRONTEND_FILES = {
     "/favicon.ico",
     "/vite.svg",
     "/theme-init.js",
+    "/works-video.js",
     "/tuantuan-legacy-mark-v2.png",
     "/tuantuan-logo.png",
     "/tuantuan-favicon.png",

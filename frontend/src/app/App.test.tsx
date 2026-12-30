@@ -143,8 +143,7 @@ vi.mock("../features/home/HomePage", () => ({
   }
 }));
 vi.mock("../features/product/ProductPages", () => ({
-  VideoPage: ({ initialTaskId }: { initialTaskId?: string }) => <h1>视频 {initialTaskId}</h1>,
-  WorksPage: () => <h1>我的作品</h1>
+  VideoPage: ({ initialTaskId }: { initialTaskId?: string }) => <h1>视频 {initialTaskId}</h1>
 }));
 
 function renderApp() {
@@ -187,6 +186,7 @@ beforeEach(() => {
     if (path === "/agent/model-connections") return { connections: [], profiles: [], default_profile_id: null };
     if (path === "/agent/capabilities" || path === "/attachments/config") return {};
     if (path.startsWith("/creation-records")) return { items: [], has_more: false };
+    if (path.startsWith("/works?")) return { items: [], total: 0, has_more: false, counts: { image: 0, presentation: 0, trash: 0 } };
     throw new Error(`Unexpected mocked request: ${path}`);
   });
   localStorage.clear();
@@ -218,6 +218,21 @@ it("opens the selected video creation record without starting a chat", async () 
 });
 
 describe("App performance gates", () => {
+  it("opens the standalone gallery and refreshes it after visiting chat", async () => {
+    const listRequests = () => api.fetchJson.mock.calls.filter(([path]) => path.startsWith("/works?"));
+    renderApp();
+    await screen.findByTestId("mock-home-page");
+    fireEvent.click(screen.getAllByRole("link", { name: "我的作品" })[0]);
+    await screen.findByText("还没有作品");
+    expect(listRequests()).toHaveLength(1);
+    expect(state.chatWorkspaceMounts).toBe(0);
+    fireEvent.click(screen.getAllByRole("link", { name: "对话" })[0]);
+    await screen.findByTestId("mock-chat-workspace");
+    fireEvent.click(screen.getAllByRole("link", { name: "我的作品" })[0]);
+    await screen.findByText("还没有作品");
+    expect(listRequests()).toHaveLength(2);
+  });
+
   it("defers ChatWorkspace mount until chat is opened, keeps it mounted across navigation, and memoizes props", async () => {
     const view = renderApp();
     expect(await screen.findByTestId("mock-home-page")).toHaveAttribute("data-active", "true");

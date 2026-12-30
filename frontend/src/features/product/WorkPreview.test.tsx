@@ -1,5 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { useStudioBlob } from "./StudioMedia";
+import { clearStudioBlobCache, putAndRetainStudioBlob } from "./studioBlobCache";
 import { canChooseCover, WorkCoverPicker, WorkPreview } from "./WorkPreview";
 import type { WorkItem } from "./worksApi";
 
@@ -16,10 +18,26 @@ const slides = [1, 2].map(index => ({ index, label: String(index), preview_path:
 
 afterEach(() => {
   cleanup();
+  clearStudioBlobCache();
   load.mockClear();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("切换用户时首帧不显示上一用户同路径的图片", () => {
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: () => "blob:first", revokeObjectURL: vi.fn() }));
+  putAndRetainStudioBlob("first", "/thumbnail", new Blob(["first"]));
+  const frames: string[] = [];
+  function Thumb({ scope }: { scope: string }) {
+    const { file } = useStudioBlob("/thumbnail", load, scope);
+    if (file) frames.push(`${scope}:${file.url}`);
+    return null;
+  }
+  const { rerender } = render(<Thumb scope="first" />);
+  rerender(<Thumb scope="second" />);
+  expect(frames).toContain("first:blob:first");
+  expect(frames).not.toContain("second:blob:first");
 });
 
 it("四种取景共享同一张真实图片，点击即应用", async () => {
@@ -54,6 +72,14 @@ it("按幻灯片实际预览路径选择封面，没有幻灯片时隐藏入口"
   expect(load).toHaveBeenLastCalledWith("/slides/2", expect.anything());
   expect(document.querySelectorAll(".work-preview-paper")).toHaveLength(2);
   expect(onChange).toHaveBeenCalledWith({ slide: 1 });
+});
+
+it("封面、选页和自选封面只读取缩略图", () => {
+  const work = { ...image, kind: "presentation" as const, slides: slides.map(slide => ({ ...slide, thumbnail_path: `/thumb/${slide.index}` })) };
+  const { rerender } = render(<WorkPreview work={work} load={load} />);
+  rerender(<WorkPreview work={work} load={load} cover={{ slide: 1 }} />);
+  render(<WorkCoverPicker work={work} load={load} onChange={vi.fn()} onClose={vi.fn()} />);
+  expect(load.mock.calls.map(([path]) => path)).toEqual(["/thumbnail", "/thumb/2", "/thumb/1", "/thumb/2"]);
 });
 
 it("横移预览其他页，移出时恢复自选封面", () => {
@@ -107,6 +133,25 @@ it("仅在定位完成后保存当前视频帧，并按比例缩小至 200 像�
   fireEvent.click(screen.getByRole("button", { name: `${times[2].toFixed(1)} 秒` }));
   expect(drawImage).toHaveBeenCalledWith(player, 0, 0, 113, 200);
   expect(onChange).toHaveBeenCalledWith({ frame: { src: "data:image/webp;base64,Zm9v", time: times[2], duration: 75 } });
+});
+
+it("再次悬停时不复用上一次已经失效的回退状态", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
+  const controller = { scriptURL: `${location.origin}/works-video.js` };
+  vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { serviceWorker: Object.assign(new EventTarget(), { controller }) }));
+  const { container } = render(<WorkPreview work={movie} load={load} />);
+  const preview = container.querySelector(".work-preview")!;
+  fireEvent.mouseEnter(preview);
+  await act(() => vi.advanceTimersByTimeAsync(600));
+  fireEvent.error(container.querySelector("video")!);
+  expect(load).toHaveBeenCalledOnce();
+  fireEvent.mouseLeave(preview);
+  fireEvent.mouseEnter(preview);
+  await act(() => vi.advanceTimersByTimeAsync(600));
+  expect(container.querySelector("video")?.src).toContain("/works-video/");
+  expect(load).toHaveBeenCalledOnce();
 });
 
 it("窗口失焦取消待播，卡片离开视口或页面隐藏中断预览", () => {

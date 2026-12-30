@@ -560,6 +560,12 @@ def test_theme_init_script_is_public_and_not_blocked_by_login_middleware() -> No
     assert response.status_code != 401
 
 
+def test_video_worker_script_is_public_but_media_still_requires_login() -> None:
+    client = TestClient(app)
+    assert client.get("/works-video.js").status_code != 401
+    assert client.get("/video-studio/tasks/example/file", headers={"Range": "bytes=0-3"}).status_code == 401
+
+
 def test_disabled_user_request_returns_403_with_disabled_header_and_clears_cookie() -> None:
     browser = TestClient(app, base_url="https://testserver")
     admin = browser.post("/auth/bootstrap", json={"email": "admin@example.com", "password": PASSWORD}).raise_for_status().json()

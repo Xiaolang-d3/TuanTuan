@@ -2,17 +2,20 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "../../components/ui/Dialog";
 import { ChevronLeft, ChevronRight, Image as ImageIcon, Maximize, Minimize, X } from "lucide-react";
 import {
+  loadSharedStudioBlob,
   peekCachedStudioBlob,
   putAndRetainStudioBlob,
   releaseStudioBlob,
   retainStudioBlob,
   type CachedStudioBlob,
+  type StudioPriority,
 } from "./studioBlobCache";
 import { failureMessage } from "./useImageWorkspace";
 
 type BlobLoader = (id: string, signal?: AbortSignal) => Promise<Blob>;
 
-export function useStudioBlob(id: string | undefined, load: BlobLoader, cacheScope?: string) {
+/** 按资源标识读取受保护的文件，提供预览地址、错误和重试操作，传入作用域时共享缓存。 */
+export function useStudioBlob(id: string | undefined, load: BlobLoader, cacheScope?: string, priority: StudioPriority = "active") {
   const cached = id && cacheScope ? peekCachedStudioBlob(cacheScope, id) : null;
   const [file, setFile] = useState<CachedStudioBlob | null>(cached);
   const [error, setError] = useState("");
@@ -41,7 +44,8 @@ export function useStudioBlob(id: string | undefined, load: BlobLoader, cacheSco
       }
     }
     setFile(null);
-    load(id, c.signal).then(blob => {
+    const result = cacheScope ? loadSharedStudioBlob(cacheScope, id, load, c.signal, priority) : load(id, c.signal);
+    result.then(blob => {
       if (c.signal.aborted) return;
       if (cacheScope) {
         const entry = putAndRetainStudioBlob(cacheScope, id, blob, attempt > 0);
@@ -60,9 +64,10 @@ export function useStudioBlob(id: string | undefined, load: BlobLoader, cacheSco
       if (retainedScope) releaseStudioBlob(retainedScope, retainedId);
       if (ownedUrl) URL.revokeObjectURL(ownedUrl);
     };
-  }, [id, load, attempt, cacheScope]);
+  }, [id, load, attempt, cacheScope, priority]);
 
-  const activeFile = cached ?? (file?.id === id ? file : null);
+  // 作用域变化时，同路径的旧状态仍可能保留一帧，只显示当前用户的缓存。
+  const activeFile = cacheScope ? cached : file?.id === id ? file : null;
   return {
     file: activeFile,
     error,
@@ -89,18 +94,18 @@ export function StudioThumb({
   const ref = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
   useEffect(() => {
-    if (visible || !ref.current) return;
+    if (!ref.current || typeof IntersectionObserver === "undefined") return;
     const io = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) {
-        setVisible(true);
-        io.disconnect();
-      }
+      const inRange = entries[entries.length - 1].isIntersecting;
+      // 作品缩略图离开缓冲区就释放引用，返回时直接复用缓存。
+      setVisible(inRange);
+      if (inRange && !cacheScope) io.disconnect();
     }, { rootMargin: "160px" });
     io.observe(ref.current);
     return () => io.disconnect();
-  }, [visible]);
+  }, [cacheScope]);
 
-  const image = useStudioBlob(visible ? id : undefined, load, cacheScope);
+  const image = useStudioBlob(visible ? id : undefined, load, cacheScope, "thumbnail");
   const hasDimensions = width && height && width > 0 && height > 0;
   return <span className="studio-thumb" ref={ref}>
     {image.file && !image.error ? <img src={image.file.url} alt="" width={hasDimensions ? width : undefined} height={hasDimensions ? height : undefined} onError={image.invalid} /> :

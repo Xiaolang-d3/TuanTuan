@@ -1,6 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { memo, useEffect, useState, type ReactNode } from "react";
 import { Film, Image, Play, Presentation } from "lucide-react";
 import { StudioDialog, StudioThumb, useStudioBlob } from "./StudioMedia";
+import { useWorkVideo } from "./useWorkVideo";
 import { formatTimecode } from "./videoStudioApi";
 import type { WorksApi, WorkItem } from "./worksApi";
 import "./WorkPreview.css";
@@ -11,7 +12,7 @@ type Frame = { src: string; time: number; duration: number };
 /** 可随页面状态保存的构图、从零开始的页码或视频缩略帧。 */
 export type WorkCover = { focus?: keyof typeof framing; slide?: number; frame?: Frame };
 
-type Props = { work: WorkItem; load: WorksApi["blob"]; cacheScope?: string; cover?: WorkCover };
+type Props = { apiBase?: string; accessToken?: string; work: WorkItem; load: WorksApi["blob"]; cacheScope?: string; cover?: WorkCover };
 type PickerProps = Props & { onChange: (value: WorkCover) => void; onClose: () => void };
 
 /** 根据作品的可用资源判断能否更换封面。 */
@@ -67,14 +68,17 @@ function Poster({ work, cover, src, page, children }: {
 }
 
 /** 在作品按钮中渲染真实封面，桌面端停留 600 毫秒后允许翻页或静音播放。 */
-export function WorkPreview({ work, load, cacheScope, cover, compact }: Props & { compact?: boolean }) {
+export const WorkPreview = memo(function WorkPreview({ work, load, cacheScope, cover, compact, apiBase, accessToken }: Props & { compact?: boolean }) {
   const [page, setPage] = useState<number>();
   const [active, setActive] = useState(false);
   const [hovered, setHovered] = useState<HTMLSpanElement>();
   const video = work.kind === "video";
   const count = work.slides.length;
-  const path = work.slides[page ?? cover?.slide ?? 0]?.preview_path ?? work.thumbnail_path;
-  const movie = useStudioBlob(video && active ? work.download_path ?? undefined : undefined, load);
+  const selected = page ?? cover?.slide ?? 0;
+  const slide = work.slides[selected];
+  const path = selected === 0 && slide?.thumbnail_path && work.thumbnail_path
+    ? work.thumbnail_path : slide?.thumbnail_path ?? slide?.preview_path ?? work.thumbnail_path;
+  const movie = useWorkVideo(video && active ? work.download_path ?? undefined : undefined, load, apiBase, accessToken);
 
   function stop() {
     setHovered(undefined);
@@ -119,16 +123,16 @@ export function WorkPreview({ work, load, cacheScope, cover, compact }: Props & 
     <Poster work={work} cover={cover} page={page} src={cover?.frame?.src}>
       {path && !cover?.frame && <StudioThumb id={path} load={load} cacheScope={cacheScope} />}
     </Poster>
-    {movie.file && <video src={movie.file.url} muted playsInline autoPlay
+    {movie.src && <video src={movie.src} muted playsInline autoPlay
       onLoadedMetadata={event => { if (cover?.frame) event.currentTarget.currentTime = cover.frame.time; }}
-      onPlaying={event => event.currentTarget.classList.add("is-playing")} onEnded={stop} onError={stop} />}
+      onPlaying={event => event.currentTarget.classList.add("is-playing")} onEnded={stop} onError={movie.onError ?? stop} />}
   </span>;
-}
+});
 
 const samplePoints = [0.08, 0.28, 0.5, 0.72, 0.92];
 
-function VideoOptions({ work, load, cover, onChange }: Props & { onChange: PickerProps["onChange"] }) {
-  const movie = useStudioBlob(work.download_path ?? undefined, load);
+function VideoOptions({ work, load, cover, onChange, apiBase, accessToken }: Props & { onChange: PickerProps["onChange"] }) {
+  const movie = useWorkVideo(work.download_path ?? undefined, load, apiBase, accessToken);
   const [samples, setSamples] = useState<{ frame: Frame; score: number }[]>([]);
   const frames = samples.filter(item => item.score > 0);
   const best = Math.max(...frames.map(item => item.score));
@@ -136,7 +140,7 @@ function VideoOptions({ work, load, cover, onChange }: Props & { onChange: Picke
   const complete = samples.length === samplePoints.length;
   const [failed, setFailed] = useState(false);
 
-  // 单次加载原视频，逐帧等待 seeked 后再绘制，避免抓到前一次定位的画面。
+  // 逐帧等待 seeked 后再绘制，避免抓到前一次定位的画面。
   function capture(media: HTMLVideoElement) {
     const canvas = document.createElement("canvas");
     const scale = Math.min(1, 200 / Math.max(media.videoWidth, media.videoHeight));
@@ -157,11 +161,11 @@ function VideoOptions({ work, load, cover, onChange }: Props & { onChange: Picke
   }
 
   return <>
-    {movie.file && !complete && <video hidden muted playsInline src={movie.file.url} aria-label="封面帧预览"
+    {movie.src && !complete && <video hidden muted playsInline src={movie.src} aria-label="封面帧预览"
       onLoadedMetadata={({ currentTarget }) => {
         if (!Number.isFinite(currentTarget.duration) || !currentTarget.duration) return setFailed(true);
-        currentTarget.currentTime = currentTarget.duration * samplePoints[0];
-      }} onSeeked={event => capture(event.currentTarget)} onError={() => setFailed(true)} />}
+        currentTarget.currentTime = currentTarget.duration * samplePoints[samples.length];
+      }} onSeeked={event => capture(event.currentTarget)} onError={movie.onError ?? (() => setFailed(true))} />}
     {frames.map(({ frame }) => <button type="button" key={frame.time} aria-pressed={selectedTime === frame.time}
       onClick={() => onChange({ frame })}>
       <Poster work={work} src={frame.src} />{frame.time.toFixed(1)} 秒
@@ -173,7 +177,7 @@ function VideoOptions({ work, load, cover, onChange }: Props & { onChange: Picke
 }
 
 /** 点击真实取景图、幻灯片或视频帧，立即回传列表封面并关闭弹窗。 */
-export function WorkCoverPicker({ work, load, cacheScope, cover, onChange, onClose }: PickerProps) {
+export function WorkCoverPicker({ work, load, cacheScope, cover, onChange, onClose, apiBase, accessToken }: PickerProps) {
   const image = useStudioBlob(work.kind === "image" ? work.thumbnail_path ?? undefined : undefined, load, cacheScope);
   function apply(value: WorkCover) {
     onChange(value);
@@ -191,10 +195,10 @@ export function WorkCoverPicker({ work, load, cacheScope, cover, onChange, onClo
         {work.kind === "presentation" && work.slides.map((slide, index) =>
           <button key={slide.index} type="button" aria-label={`第 ${index + 1} 页`} aria-pressed={(cover?.slide ?? 0) === index}
             onClick={() => apply({ slide: index })}>
-            <Poster work={work} page={index}><StudioThumb id={slide.preview_path} load={load} cacheScope={cacheScope} /></Poster>
+            <Poster work={work} page={index}><StudioThumb id={slide.thumbnail_path ?? slide.preview_path} load={load} cacheScope={cacheScope} /></Poster>
             第 {index + 1} 页
           </button>)}
-        {work.kind === "video" && <VideoOptions work={work} load={load} cover={cover} onChange={apply} />}
+        {work.kind === "video" && <VideoOptions apiBase={apiBase} accessToken={accessToken} work={work} load={load} cover={cover} onChange={apply} />}
       </div>
       <p>点击应用，仅改变作品列表的预览。</p>
     </div>
