@@ -134,7 +134,7 @@ function CameraPicker({ portal, value, choose }: { portal: Portal; value: string
 
 function MoreSettings({ draft, model, portal, onChange, cost }: PickProps & { cost: string }) {
   const mobile = useMediaQuery("(max-width: 620px)");
-  const custom = draft.count > 1 || (draft.style && draft.style !== "none") || draft.negativePrompt || draft.seed
+  const custom = draft.count > 1 || (draft.style && draft.style !== "none") || draft.negativePrompt || (!model?.publicMediaUpload && draft.seed)
     || draft.motionLevel !== "normal" || (model && draft.resolution !== model.resolutions[0]) || draft.withAudio;
   const trigger = {
     "data-a": "more", title: "更多设置", "aria-label": custom ? "更多设置，已调整" : "更多设置",
@@ -156,7 +156,7 @@ function MoreSettings({ draft, model, portal, onChange, cost }: PickProps & { co
       {model?.supportsMotionLevel && <Pick kind="level" title="运动强度" value={draft.motionLevel} icon={<Activity />} portal={portal}
         options={(["gentle", "normal", "dynamic"] as const).map(value => ({ label: VIDEO_MOTION_TEXT[value], value }))}
         choose={({ value }) => onChange({ motionLevel: value })} />}
-      <label>随机种子<input value={draft.seed} placeholder="随机" onChange={event => onChange({ seed: event.target.value })} /></label>
+      {!model?.publicMediaUpload && <label>随机种子<input value={draft.seed} placeholder="随机" onChange={event => onChange({ seed: event.target.value })} /></label>}
       <label>负面提示词<input value={draft.negativePrompt} placeholder="不希望出现的内容" onChange={event => onChange({ negativePrompt: event.target.value })} /></label>
       <small role="status">{draft.count === 2 ? "2 个版本 · 调用模型 2 次" : "1 个版本"} · {cost}</small>
     </div>

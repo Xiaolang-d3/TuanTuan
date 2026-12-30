@@ -526,7 +526,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     setReferenceVideo(undefined);
     setBoundaryConfirmed(false);
     return () => { videoSelection.current += 1; };
-  }, [selectedModel?.id]);
+  }, [selectedModel?.id, selectedModel?.publicMediaUpload, selectedModel?.serviceName]);
 
   // 持久化当前草稿与参数到 sessionStorage。
   useEffect(() => {
@@ -623,7 +623,8 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
           setTasks(prev => [
             ...prev.filter(task => creating && !result.items.some(item => item.id === task.id) &&
               (versionIds.includes(task.id) || task.status === "queued" || task.status === "running")),
-            ...result.items,
+            // 查询、归档或取消可能先于历史请求完成，保留这些更新。
+            ...result.items.map(item => prev.find(task => task.id === item.id && !tasks.includes(task)) ?? item),
           ]);
           setServiceReady(result.serviceReady);
         })
@@ -714,19 +715,25 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     if (!enabled || !serviceReady || !activePollSignature) return;
     const ids = activePollSignature.split(",");
     const controller = new AbortController();
+    // 各任务独立等待上一次查询完成，避免慢请求覆盖后来的结果。
+    const pending = new Set<string>();
     const timer = window.setInterval(() => {
       void Promise.all(ids.map(async id => {
+        if (pending.has(id)) return;
+        pending.add(id);
         try {
           const updated = await api.task(id, controller.signal);
           if (controller.signal.aborted) return;
-          setTasks(prev => prev.map(item => (item.id === id ? updated : item)));
+          setTasks(prev => prev.map(item => (item.id === id && (item.status === "running" || item.status === "queued") ? updated : item)));
           syncToastForTask(updated);
           notifyFinished(updated);
         } catch (error) {
           if (controller.signal.aborted) return;
-          setTasks(prev => prev.map(item => (item.id === id
+          setTasks(prev => prev.map(item => (item.id === id && (item.status === "running" || item.status === "queued")
             ? { ...item, status: "uncertain", error: `暂未确认结果：${videoFailureMessage(error)}。请查询状态，系统不会自动重发。` }
             : item)));
+        } finally {
+          pending.delete(id);
         }
       }));
     }, POLL_INTERVAL_MS);
@@ -870,16 +877,28 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       const updated = await api.cancel(taskId);
       setTasks(prev => prev.map(item => (item.id === taskId ? updated : item)));
       syncToastForTask(updated);
-      setNotice("已取消视频生成任务。");
+      setNotice(updated.status === "cancelled"
+        ? "已在本地取消任务，服务商可能仍会继续生成并计费，不保证退款。"
+        : `任务当前状态：${VIDEO_STATUS_TEXT[updated.status]}`);
     } catch (error) {
       setNotice(`取消失败：${videoFailureMessage(error)}`);
     }
   }
 
-  async function verifyUncertainTask(taskId: string) {
-    const updated = await api.task(taskId);
-    setTasks(prev => prev.map(item => (item.id === taskId ? updated : item)));
-    setNotice(`已查询最新状态：${VIDEO_STATUS_TEXT[updated.status]}`);
+  const verifying = useRef(new Map<string, Promise<void>>());
+  function verifyUncertainTask(taskId: string) {
+    const ongoing = verifying.current.get(taskId);
+    if (ongoing) return ongoing;
+    const request = api.task(taskId).then(updated => {
+      setTasks(prev => prev.map(item => (item.id === taskId && item.status === "uncertain" ? updated : item)));
+      setNotice(`已查询最新状态：${VIDEO_STATUS_TEXT[updated.status]}`);
+    }).finally(() => verifying.current.delete(taskId));
+    verifying.current.set(taskId, request);
+    return request;
+  }
+
+  function checkTaskStatus(taskId: string) {
+    void verifyUncertainTask(taskId).catch(error => setNotice(`查询失败：${videoFailureMessage(error)}。可再次查询原任务。`));
   }
 
   function applyDraftImmediately(next: { prompt: string; mode: VideoMode }) {
@@ -990,7 +1009,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       frameLabel: videoEditing ? undefined : firstFrame?.label,
       style: stylePreset,
       enhanceMode: nextMode,
-      withAudio: Boolean(selectedModel?.supportsAudio && withAudio),
+      withAudio: Boolean(selectedModel?.nativeAudio || (selectedModel?.supportsAudio && withAudio)),
     }));
     const modeInfo = VIDEO_ENHANCE_MODES.find(item => item.id === nextMode);
     setNotice(`已按「${modeInfo?.label ?? "综合润色"}」优化画面描述，如需恢复可点击“撤销润色”。`);
@@ -1080,6 +1099,8 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   const reference = videoEditing ? referenceVideo : firstFrame;
   const needsBoundaryCheck = mode === "image_to_video" && !!reference && Boolean(selectedModel?.requiresBoundaryConfirmation);
   const missingReference = mode === "image_to_video" && !reference;
+  const endFrameWarning = mode === "image_to_video" && lastFrame && selectedModel?.endFrameResolution && resolution !== selectedModel.endFrameResolution
+    ? `使用尾帧时，请将清晰度切换到 ${selectedModel.endFrameResolution}。` : "";
   // 空闲时折叠成单行输入；有草稿、参考素材或图生视频时保持展开，避免藏起必填项。
   const composerExpanded = composerOpen
     || mode === "image_to_video"
@@ -1092,11 +1113,19 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     && !submitting
     && !atConcurrencyLimit
     && !!prompt.trim()
-    && !missingReference
+    && !missingReference && !endFrameWarning
     && (!needsBoundaryCheck || boundaryConfirmed);
 
   const quantity = creating ? count : 1;
   const overLimit = activeTasks.length + quantity > MAX_ACTIVE_TASKS;
+  const boundaryCheck = needsBoundaryCheck && selectedModel && (
+    <label className="video-boundary-confirmation">
+      <input type="checkbox" checked={boundaryConfirmed} disabled={submitting} onChange={event => setBoundaryConfirmed(event.target.checked)} />
+      {selectedModel.publicMediaUpload
+        ? `我同意将${lastFrame ? "首尾帧" : "首帧"}上传至「${selectedModel.serviceName}」用于本次生成。上传后会产生公网可访问的链接，任何获得链接的人都能查看图片。`
+        : `我同意将${videoEditing ? "参考视频" : "参考图"}发送到「${selectedModel.serviceName}」用于此次视频生成。`}
+    </label>
+  );
   async function submitGeneration(event?: FormEvent) {
     event?.preventDefault();
     if (!canSubmit || !selectedModel || overLimit) return;
@@ -1108,6 +1137,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     const description = creating && camera && !cleanPrompt.includes(camera) ? `${cleanPrompt}，采用${camera}镜头` : cleanPrompt;
 
     setSubmitting(true);
+    if (selectedModel.publicMediaUpload) setBoundaryConfirmed(false);
     setNotice("");
     try {
       // 两版共享提交时的草稿快照，每次调用使用独立请求标识。
@@ -1124,7 +1154,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
         ...(videoEditing ? { reference_video: referenceVideo?.url } : {
           negative_prompt: negativePrompt.trim() || undefined,
           motion_level: selectedModel.supportsMotionLevel ? motionLevel : undefined,
-          seed: seed.trim() || undefined,
+          seed: selectedModel.publicMediaUpload ? undefined : seed.trim() || undefined,
           parent_task_id: mode === "image_to_video" ? parentTaskId : undefined,
           first_frame: mode === "image_to_video" && firstFrame
             ? { label: firstFrame.label, data_url: firstFrame.url, width: firstFrame.width, height: firstFrame.height }
@@ -1180,7 +1210,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   );
   const hasAdvancedParams = Boolean(
     negativePrompt.trim()
-    || seed.trim()
+    || (!selectedModel?.publicMediaUpload && seed.trim())
     || (selectedModel?.supportsMotionLevel && motionLevel !== "normal"),
   );
   const modelUnverified = Boolean(selectedModel)
@@ -1331,7 +1361,10 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     if (patch.motionLevel) setMotionLevel(patch.motionLevel);
     if (patch.negativePrompt !== undefined) setNegativePrompt(patch.negativePrompt);
     if (patch.seed !== undefined) setSeed(patch.seed);
-    if (patch.count) setCount(patch.count);
+    if (patch.count) {
+      setCount(patch.count);
+      setBoundaryConfirmed(false);
+    }
     if (patch.camera !== undefined) setCamera(patch.camera);
     if (patch.style) setStylePreset(patch.style);
   }
@@ -1480,7 +1513,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
             {!composerExpanded && (
               <span className="video-composer-mini" aria-hidden="true">
                 <Sparkles size={15} />
-                <span>{selectedModel?.name ?? "未选模型"} · {aspectRatio} · {durationSec}s · {resolution}</span>
+                <span>{selectedModel?.name ?? "未选模型"} · {followsFirstFrame ? "跟随首帧" : aspectRatio} · {durationSec}s · {resolution}</span>
                 <kbd>Ctrl + Enter 生成</kbd>
               </span>
             )}
@@ -1525,6 +1558,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                       onClick={() => {
                         setFirstFrame(lastFrame);
                         setLastFrame(firstFrame);
+                        setBoundaryConfirmed(false);
                       }}
                     >
                       <ArrowLeftRight size={13} aria-hidden="true" />
@@ -1539,7 +1573,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                         setLastFrame(frame);
                         setBoundaryConfirmed(false);
                       }}
-                      onClear={() => setLastFrame(undefined)}
+                      onClear={() => { setLastFrame(undefined); setBoundaryConfirmed(false); }}
                     />
                   </>
                 )}
@@ -1813,16 +1847,8 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
             </div>
           )}
 
-          {needsBoundaryCheck && selectedModel && (
-            <label className="video-boundary-confirmation">
-              <input
-                type="checkbox"
-                checked={boundaryConfirmed}
-                onChange={event => setBoundaryConfirmed(event.target.checked)}
-              />
-              我同意将{videoEditing ? "参考视频" : "参考图"}发送到「{selectedModel.serviceName}」用于此次视频生成。
-            </label>
-          )}
+          {boundaryCheck}
+          {endFrameWarning && <p className="studio-error" role="alert">{endFrameWarning}</p>}
 
           {!videoEditing && <section className="vu-motion">
             <strong>镜头运动</strong>
@@ -1942,7 +1968,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                     />
                   </label>
 
-                  <label>
+                  {!selectedModel?.publicMediaUpload && <label>
                     随机种子 (Seed)
                     <input
                       type="text"
@@ -1951,7 +1977,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                       value={seed}
                       onChange={event => setSeed(event.target.value)}
                     />
-                  </label>
+                  </label>}
                 </PopoverContent>
               </Popover.Root>
             </div>}
@@ -2004,7 +2030,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   );
 
   const latest = tasks.find(task => task.id === versionIds.at(-1));
-  const disabledReason = modelsError || serviceStatusMessage || (!enabled ? "请先登录"
+  const disabledReason = modelsError || serviceStatusMessage || endFrameWarning || (!enabled ? "请先登录"
     : modelsLoading ? "正在加载模型" : !selectedModel ? "请先配置视频模型"
     : !executionReady ? "正在核对模型资格" : overLimit ? "同时最多生成 2 个视频，请减少数量或等待任务完成"
     : missingReference ? (videoEditing ? "请添加参考视频" : "请添加首帧")
@@ -2020,11 +2046,11 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       <VideoResults15 accountKey={String(accountKey ?? "default")} api={api} tasks={tasks}
         versionIds={versionIds} comparisonIds={comparisonIds} historyOpen={historyOpen}
         onCloseHistory={() => setHistoryOpen(false)} onOpenStudio={() => openProfessional()}
-        draft={prompt.trim() ? { title: prompt, summary: `${selectedModel?.name ?? ""} · ${aspectRatio} · ${durationSec}s` } : null}
+        draft={prompt.trim() ? { title: prompt, summary: `${selectedModel?.name ?? ""} · ${followsFirstFrame ? "跟随首帧" : aspectRatio} · ${durationSec}s` } : null}
         onEditDraft={focusDraft} onReuse={restoreTask} onProfessional={openProfessional}
         onContinue={task => replaceDraft("使用作品尾帧续拍并替换当前草稿？", () => void extendFromCard(task))}
         onCancel={task => void cancelTask(task.id)}
-        onRetry={task => task.status === "uncertain" ? void verifyUncertainTask(task.id) : restoreTask(task)} />
+        onRetry={task => task.status === "uncertain" ? checkTaskStatus(task.id) : restoreTask(task)} />
       <VideoComposer15 models={models} draft={{ mode: videoEditing ? "video_edit" : mode, prompt,
         modelId: selectedModel?.id ?? modelId, durationSec, aspectRatio, resolution, withAudio, motionLevel,
         negativePrompt, seed, camera, count, style: stylePreset }} onChange={changeDraft}
@@ -2075,10 +2101,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
           </div>
         ))}
         {missingReference && initialDraft.reselect && <small>刷新后请重新选择本地素材</small>}
-        {needsBoundaryCheck && selectedModel && <label className="video-boundary-confirmation">
-          <input type="checkbox" checked={boundaryConfirmed} onChange={event => setBoundaryConfirmed(event.target.checked)} />
-          我同意将{videoEditing ? "参考视频" : "参考图"}发送到「{selectedModel.serviceName}」用于此次视频生成。
-        </label>}
+        {boundaryCheck}
       </VideoComposer15>
       {enabled && !modelsLoading && !selectedModel && <div className="row setup15">
         <h2>{modelsError || "尚未配置视频模型"}</h2>
@@ -2492,7 +2515,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                         >
                           <Film aria-hidden="true" />
                           {task.error && <small className="video-card-error-brief">{task.error}</small>}
-                          {failureHint(task.error) && <small className="video-card-hint">{failureHint(task.error)}</small>}
+                          {task.status === "failed" && failureHint(task.error) && <small className="video-card-hint">{failureHint(task.error)}</small>}
                         </span>
                       )}
 
@@ -2535,8 +2558,8 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                             </button>
                           </>
                         )}
-                        {task.status === "uncertain" && (
-                          <button type="button" onClick={() => void verifyUncertainTask(task.id)}>
+                        {task.status === "uncertain" && task.canQuery !== false && (
+                          <button type="button" onClick={() => checkTaskStatus(task.id)}>
                             <RefreshCw size={12} aria-hidden="true" />查询状态
                           </button>
                         )}
@@ -2660,7 +2683,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                 onChange={event => setNegativePrompt(event.target.value)}
               />
             </label>
-            <label>
+            {!selectedModel?.publicMediaUpload && <label>
               <span>随机种子 (Seed)</span>
               <input
                 type="text"
@@ -2669,7 +2692,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                 value={seed}
                 onChange={event => setSeed(event.target.value)}
               />
-            </label>
+            </label>}
           </div>
         </DialogContent>
       </Dialog>

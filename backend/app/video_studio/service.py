@@ -9,10 +9,12 @@ import os
 import re
 import shutil
 import threading
+from fractions import Fraction
 from pathlib import Path
 from sqlite3 import Connection, Row
 from time import monotonic
 from typing import Any, Literal
+from weakref import WeakValueDictionary
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -38,6 +40,7 @@ log = logging.getLogger(__name__)
 MAX_ACTIVE_TASKS = 2
 POLL_INTERVAL_SECONDS = 3.0
 MAX_POLL_SECONDS = 900.0
+FASTAITOKEN_POLL_INTERVAL_SECONDS = 10.0
 _MAX_TRANSIENT_POLL_ERRORS = 3
 
 _TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
@@ -46,6 +49,7 @@ _UNCERTAIN_MESSAGE = "暂未确认上游生成结果，可稍后点击「查询�
 
 _active: dict[tuple[Path, str], asyncio.Task[None]] = {}
 _lock = threading.RLock()
+_refresh_locks: WeakValueDictionary[tuple[Path, str], asyncio.Lock] = WeakValueDictionary()
 
 
 class VideoStudioConflict(ValueError):
@@ -154,8 +158,8 @@ def _task_to_dict(row: Row | dict[str, Any], *, is_live: bool = True) -> dict[st
     last_frame = json.loads(data["last_frame_json"]) if data.get("last_frame_json") else None
     status = _display_status(data["status"], bool(data.get("upstream_job_id")), is_live)
     error = data.get("error") or ""
-    if status != data["status"] and not error:
-        error = _UNCERTAIN_MESSAGE
+    if status == "uncertain" and not data.get("upstream_job_id"):
+        error = "未收到上游任务编号，无法查询生成结果。请先到服务商核对任务和扣费记录，避免重复提交。"
     item: dict[str, Any] = {
         "id": data["id"],
         "mode": data["mode"],
@@ -173,6 +177,8 @@ def _task_to_dict(row: Row | dict[str, Any], *, is_live: bool = True) -> dict[st
         "serviceName": data["service_name"] or "模型连接",
         "archived": bool(data.get("work_id") and not data.get("work_trashed")),
     }
+    if status == "uncertain":
+        item["canQuery"] = bool(data.get("upstream_job_id"))
     if data.get("negative_prompt"):
         item["negativePrompt"] = data["negative_prompt"]
     if data.get("motion_level"):
@@ -260,17 +266,6 @@ def _request_digest(
     return hashlib.sha256(json_dump(payload).encode("utf-8")).hexdigest()
 
 
-def _load_saved_frames(task_dir: Path) -> tuple[VideoFrameInput | None, VideoFrameInput | None]:
-    def read_one(prefix: str) -> VideoFrameInput | None:
-        for ext, mime in ((".png", "image/png"), (".jpg", "image/jpeg"), (".webp", "image/webp")):
-            candidate = task_dir / f"{prefix}{ext}"
-            if candidate.is_file():
-                return VideoFrameInput(data=candidate.read_bytes(), mime_type=mime)
-        return None
-
-    return read_one("first_frame"), read_one("last_frame")
-
-
 def _mark_terminal_error(
     task_id: str,
     *,
@@ -286,7 +281,7 @@ def _mark_terminal_error(
             """UPDATE video_studio_tasks
                SET status = ?, error = ?, elapsed_sec = MAX(elapsed_sec, ?),
                    updated_at = CURRENT_TIMESTAMP
-               WHERE id = ? AND status IN ('queued', 'running')""",
+               WHERE id = ? AND status IN ('queued', 'running', 'uncertain')""",
             (status, cleaned, elapsed_sec, task_id),
         )
 
@@ -297,28 +292,22 @@ async def _finalize_video(
     job_id: str,
     download_url: str | None,
     inline_bytes: bytes | None,
-    declared_mime: str | None,
-    aspect_ratio: str,
-    fallback_frame: bytes | None,
     elapsed_sec: int,
     db_path: Path,
 ) -> None:
     if inline_bytes is not None:
         video_bytes = inline_bytes
-        raw_mime = declared_mime or "video/mp4"
     else:
-        video_bytes, raw_mime = await provider.download_video(job_id, download_url)
+        video_bytes, _ = await provider.download_video(job_id, download_url)
 
-    mime_type, ext = sniff_video_mime(video_bytes, raw_mime)
+    try:
+        mime_type, ext = sniff_video_mime(video_bytes)
+        thumb_bytes = await asyncio.to_thread(extract_video_thumbnail, video_bytes, ext)
+    except ValueError as exc:
+        raise VideoRequestError('invalid_video', str(exc), definitely_rejected=False) from exc
     task_dir = _task_dir(task_id, db_path, create=True)
     video_file_path = task_dir / f"video{ext}"
     await asyncio.to_thread(_write_atomic, video_file_path, video_bytes)
-    thumb_bytes = await asyncio.to_thread(
-        extract_video_thumbnail,
-        video_file_path,
-        fallback_frame=fallback_frame,
-        aspect_ratio=aspect_ratio,
-    )
     thumb_file_path = task_dir / "thumbnail.webp"
     await asyncio.to_thread(_write_atomic, thumb_file_path, thumb_bytes)
 
@@ -353,17 +342,18 @@ async def _poll_until_settled(
     task_id: str,
     provider,
     job_id: str,
-    aspect_ratio: str,
-    fallback_frame: bytes | None,
     db_path: Path,
     started_monotonic: float,
     initial_elapsed: int = 0,
 ) -> None:
+    gateway = provider.protocol == 'fastaitoken'
+    interval = FASTAITOKEN_POLL_INTERVAL_SECONDS if gateway else POLL_INTERVAL_SECONDS
+    timeout = provider.poll_timeout_seconds if gateway else MAX_POLL_SECONDS
     transient_failures = 0
     while True:
         elapsed = initial_elapsed + max(0, int(monotonic() - started_monotonic))
         # 手动恢复查询后重新计时，累计耗时仅用于展示。
-        if elapsed - initial_elapsed > MAX_POLL_SECONDS:
+        if elapsed - initial_elapsed > timeout:
             _mark_terminal_error(
                 task_id,
                 status="uncertain",
@@ -373,18 +363,17 @@ async def _poll_until_settled(
             )
             return
 
-        await asyncio.sleep(POLL_INTERVAL_SECONDS)
+        await asyncio.sleep(interval)
         elapsed = initial_elapsed + max(0, int(monotonic() - started_monotonic))
         try:
             polled = await provider.poll_video(job_id)
             transient_failures = 0
         except VideoRequestError as exc:
-            if exc.definitely_rejected:
-                _mark_terminal_error(task_id, status="failed", error=str(exc), elapsed_sec=elapsed, db_path=db_path)
-                return
             transient_failures += 1
-            if transient_failures >= _MAX_TRANSIENT_POLL_ERRORS:
-                _mark_terminal_error(task_id, status="uncertain", error=_UNCERTAIN_MESSAGE, elapsed_sec=elapsed, db_path=db_path)
+            # 查询被拒仅说明本次查询失败，不能推断上游生成任务已失败。
+            if exc.definitely_rejected or transient_failures >= _MAX_TRANSIENT_POLL_ERRORS:
+                _mark_terminal_error(task_id, status='uncertain', error=f'{exc}。{_UNCERTAIN_MESSAGE}',
+                                     elapsed_sec=elapsed, db_path=db_path)
                 return
             continue
 
@@ -427,9 +416,6 @@ async def _poll_until_settled(
             job_id,
             polled.download_url,
             polled.inline_bytes,
-            polled.mime_type,
-            aspect_ratio,
-            fallback_frame,
             elapsed,
             db_path,
         )
@@ -463,13 +449,10 @@ async def _run_video_task(
                        WHERE id = ? AND status IN ('queued', 'running')""",
                     (created.status, created.progress, provider.protocol, job_id, task_id),
                 )
-            fallback_frame = params.first_frame.data if params.first_frame else None
             await _poll_until_settled(
                 task_id,
                 provider,
                 job_id,
-                params.aspect_ratio,
-                fallback_frame,
                 db_path,
                 started,
             )
@@ -496,8 +479,8 @@ async def _run_video_task(
         elapsed = max(0, int(monotonic() - started))
         _mark_terminal_error(
             task_id,
-            status="failed" if exc.definitely_rejected else "uncertain",
-            error=str(exc) if exc.definitely_rejected else _UNCERTAIN_MESSAGE,
+            status="failed" if not job_id and exc.definitely_rejected else "uncertain",
+            error=f'{exc}。{_UNCERTAIN_MESSAGE}' if job_id else str(exc),
             elapsed_sec=elapsed,
             db_path=db_path,
         )
@@ -517,8 +500,6 @@ async def _resume_polling_task(
     task_id: str,
     connection: dict[str, Any],
     job_id: str,
-    aspect_ratio: str,
-    fallback_frame: bytes | None,
     initial_elapsed: int,
     db_path: Path,
 ) -> None:
@@ -529,8 +510,6 @@ async def _resume_polling_task(
                 task_id,
                 provider,
                 job_id,
-                aspect_ratio,
-                fallback_frame,
                 db_path,
                 started,
                 initial_elapsed=initial_elapsed,
@@ -552,8 +531,8 @@ async def _resume_polling_task(
         elapsed = initial_elapsed + max(0, int(monotonic() - started))
         _mark_terminal_error(
             task_id,
-            status="failed" if exc.definitely_rejected else "uncertain",
-            error=str(exc) if exc.definitely_rejected else _UNCERTAIN_MESSAGE,
+            status='uncertain',
+            error=f'{exc}。{_UNCERTAIN_MESSAGE}',
             elapsed_sec=elapsed,
             db_path=db_path,
         )
@@ -654,17 +633,23 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
         if value not in options[key]:
             allowed = '、'.join(str(item) for item in options[key])
             raise ValueError(f'当前模型不支持此{label}，可选值为 {allowed}，请重新选择或调整模型设置')
-    if request.with_audio and not options['supportsAudio']:
+    if options.get('publicMediaUpload') and request.seed.strip():
+        raise ValueError('当前模型不支持指定随机种子')
+    if request.with_audio and not options['supportsAudio'] and not options.get('nativeAudio'):
         raise ValueError('当前模型不支持生成音频')
     if request.motion_level and not options['supportsMotionLevel']:
         raise ValueError('当前模型不支持运动强度')
     if request.last_frame and (request.mode != 'image_to_video' or not options['supportsEndFrame']):
         raise ValueError('当前模式或模型不支持尾帧')
+    if request.last_frame and options.get('endFrameResolution') and request.resolution != options['endFrameResolution']:
+        raise ValueError(f"当前模型使用尾帧时仅支持 {options['endFrameResolution']} 分辨率")
     if request.first_frame and request.mode != 'image_to_video':
         raise ValueError('请切换到图生视频后使用首帧')
     configured_base = str(connection.get("connection_configured_base_url") or "").strip()
     if request.first_frame or clip:
-        if configured_base and not _is_local_endpoint(configured_base) and not request.confirm_data_boundary:
+        if not request.confirm_data_boundary and (options.get('publicMediaUpload') or (
+            configured_base and not _is_local_endpoint(configured_base)
+        )):
             raise VideoStudioConflict(
                 "发送参考素材到外部模型服务前，请先确认数据边界提示",
                 code="video_data_boundary_confirmation_required",
@@ -683,15 +668,21 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
         else None
     )
 
+    aspect_ratio = request.aspect_ratio
+    if first_decoded and options.get('followsFirstFrame'):
+        # 历史记录使用与实际首帧最接近的画幅，网关不接收图片模式的比例参数。
+        ratio = Fraction(first_decoded[2], first_decoded[3])
+        aspect_ratio = min(options[ratio_key], key=lambda value: abs(Fraction(value.replace(':', '/')) - ratio))
     params = VideoGenerationParams(
+        request_id=task_id,
         mode=request.mode,
         prompt=request.prompt,
         negative_prompt=request.negative_prompt.strip(),
-        aspect_ratio=request.aspect_ratio,
+        aspect_ratio=aspect_ratio,
         duration_sec=request.duration_sec,
         resolution=request.resolution,
         size_format=options['sizeFormat'],
-        with_audio=request.with_audio,
+        with_audio=request.with_audio or bool(options.get('nativeAudio')),
         motion_level=request.motion_level,
         seed=request.seed.strip(),
         first_frame=VideoFrameInput(data=first_decoded[0], mime_type=first_decoded[1]) if first_decoded else None,
@@ -720,9 +711,9 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
                     request.prompt,
                     request.negative_prompt.strip(),
                     clip[1] if clip else request.duration_sec,
-                    clip[2] if clip else request.aspect_ratio,
+                    clip[2] if clip else params.aspect_ratio,
                     request.resolution,
-                    int(request.with_audio),
+                    int(params.with_audio),
                     request.motion_level,
                     request.seed.strip(),
                     connection["profile_id"],
@@ -774,12 +765,20 @@ def list_history(
 async def get_task_with_refresh(task_id: str) -> dict[str, Any] | None:
     """Return latest task state; probe upstream read-only status for orphaned/uncertain tasks."""
     db_path = resolve_db_path()
+    # 同一工作区、同一任务只允许一个请求拉取结果，后续请求重读已落盘的状态。
+    lock = _refresh_locks.setdefault((db_path, task_id), asyncio.Lock())
+    waiting = lock.locked()
+    async with lock:
+        return await _refresh_task(task_id, db_path, query_upstream=not waiting)
+
+
+async def _refresh_task(task_id: str, db_path: Path, *, query_upstream: bool) -> dict[str, Any] | None:
     with connect(db_path) as conn:
         row = _read_task_row(conn, task_id)
     if row is None:
         return None
     is_live = _is_task_live(db_path, task_id)
-    if is_live or row["status"] not in {"queued", "running", "uncertain"} or not row["upstream_job_id"]:
+    if not query_upstream or is_live or row["status"] not in {"queued", "running", "uncertain"} or not row["upstream_job_id"]:
         return _task_to_dict(row, is_live=is_live)
 
     try:
@@ -791,17 +790,12 @@ async def get_task_with_refresh(task_id: str) -> dict[str, Any] | None:
         async with build_video_provider(connection) as provider:
             polled = await provider.poll_video(row["upstream_job_id"])
             if polled.status == "done":
-                task_dir = _task_dir(task_id, db_path, create=False)
-                first_frame, _ = _load_saved_frames(task_dir) if task_dir.is_dir() else (None, None)
                 await _finalize_video(
                     task_id,
                     provider,
                     row["upstream_job_id"],
                     polled.download_url,
                     polled.inline_bytes,
-                    polled.mime_type,
-                    row["aspect_ratio"],
-                    first_frame.data if first_frame else None,
                     int(row["elapsed_sec"] or 0),
                     db_path,
                 )
@@ -823,14 +817,15 @@ async def get_task_with_refresh(task_id: str) -> dict[str, Any] | None:
             else:
                 with connect(db_path) as conn:
                     conn.execute("BEGIN IMMEDIATE")
-                    conn.execute(
+                    updated = conn.execute(
                         """UPDATE video_studio_tasks
                            SET status=?, progress=MAX(progress, ?), error='', updated_at=CURRENT_TIMESTAMP
-                           WHERE id=?""",
+                           WHERE id=? AND status IN ('queued', 'running', 'uncertain')""",
                         (polled.status, polled.progress, task_id),
                     )
-                task_dir = _task_dir(task_id, db_path, create=False)
-                first_frame, _ = _load_saved_frames(task_dir) if task_dir.is_dir() else (None, None)
+                    if not updated.rowcount:
+                        current = _read_task_row(conn, task_id)
+                        return _task_to_dict(current) if current else None
                 with _lock:
                     if (db_path, task_id) not in _active and _active_count_for_workspace(db_path) < MAX_ACTIVE_TASKS:
                         bg = asyncio.create_task(
@@ -838,8 +833,6 @@ async def get_task_with_refresh(task_id: str) -> dict[str, Any] | None:
                                 task_id,
                                 connection,
                                 row["upstream_job_id"],
-                                row["aspect_ratio"],
-                                first_frame.data if first_frame else None,
                                 int(row["elapsed_sec"] or 0),
                                 db_path,
                             ),
@@ -848,14 +841,16 @@ async def get_task_with_refresh(task_id: str) -> dict[str, Any] | None:
                         _active[(db_path, task_id)] = bg
                         bg.add_done_callback(lambda finished: _retire_task(db_path, task_id, finished))
     except VideoRequestError as exc:
-        if exc.definitely_rejected:
-            _mark_terminal_error(
-                task_id,
-                status="failed",
-                error=str(exc),
-                elapsed_sec=int(row["elapsed_sec"] or 0),
-                db_path=db_path,
-            )
+        _mark_terminal_error(
+            task_id,
+            status='uncertain',
+            error=f'{exc}。{_UNCERTAIN_MESSAGE}',
+            elapsed_sec=int(row['elapsed_sec'] or 0),
+            db_path=db_path,
+        )
+    except OSError:
+        _mark_terminal_error(task_id, status='uncertain', error=f'视频保存失败。{_UNCERTAIN_MESSAGE}',
+                             elapsed_sec=int(row['elapsed_sec'] or 0), db_path=db_path)
 
     with connect(db_path) as conn:
         updated = _read_task_row(conn, task_id)

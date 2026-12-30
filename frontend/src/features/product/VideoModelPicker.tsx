@@ -26,9 +26,11 @@ function modelRows(models: VideoModelOption[]) {
     const ids = groups.get(key(model))!;
     const suffix = ids.length > 1 ? `配置 ${ids.indexOf(model.id) + 1}` : "";
     const label = [model.name, suffix].filter(Boolean).join(" · ");
+    const durations = model.durations;
+    const continuous = durations.length > 5 && durations.every((sec, i) => sec === durations[0] + i);
     const specs = [
       model.resolutions.join("/"),
-      model.durations.length ? `${model.durations.join("/")}s` : "",
+      continuous ? `${durations[0]}–${durations.at(-1)}s` : durations.length ? `${durations.join("/")}s` : "",
       model.nativeAudio ? "原生音频" : model.supportsAudio ? "可选声音" : "无声",
       model.supportsReferenceVideo && "参考视频",
       model.supportsEndFrame && "首尾帧",

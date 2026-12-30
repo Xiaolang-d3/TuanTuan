@@ -4,7 +4,6 @@ from __future__ import annotations
 import base64
 import re
 from io import BytesIO
-from pathlib import Path
 
 import av
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -12,13 +11,6 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 MAX_FRAME_BYTES = 20 * 1024 * 1024
 
 _DATA_URL_RE = re.compile(r"^data:(image/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE | re.DOTALL)
-
-_ASPECT_THUMB_SIZES: dict[str, tuple[int, int]] = {
-    "16:9": (640, 360),
-    "9:16": (360, 640),
-    "1:1": (480, 480),
-    "21:9": (660, 280), "9:21": (280, 660), "4:3": (560, 420), "3:4": (420, 560),
-}
 
 
 def decode_reference_video(data_url: str) -> tuple[bytes, int, str]:
@@ -88,8 +80,8 @@ def make_frame_preview_data_url(raw: bytes, max_side: int = 360) -> str:
     return "data:image/webp;base64," + base64.b64encode(out.getvalue()).decode("ascii")
 
 
-def sniff_video_mime(data: bytes, declared_mime: str = "") -> tuple[str, str]:
-    """Inspect magic bytes and return canonical (mime_type, file_extension)."""
+def sniff_video_mime(data: bytes) -> tuple[str, str]:
+    """按生成视频的文件头返回 MIME 与后缀，无法识别时抛出 ValueError。"""
     if not data:
         raise ValueError("生成的视频文件为空")
     if data.startswith(b"\x1a\x45\xdf\xa3"):
@@ -98,12 +90,7 @@ def sniff_video_mime(data: bytes, declared_mime: str = "") -> tuple[str, str]:
         if data[8:12] == b"qt  ":
             return "video/quicktime", ".mov"
         return "video/mp4", ".mp4"
-    clean_declared = declared_mime.split(";", 1)[0].strip().lower()
-    if clean_declared == "video/webm":
-        return "video/webm", ".webm"
-    if clean_declared == "video/quicktime":
-        return "video/quicktime", ".mov"
-    return "video/mp4", ".mp4"
+    raise ValueError("下载内容不是支持的视频文件")
 
 
 def _encode_webp_thumbnail(image: Image.Image) -> bytes:
@@ -114,27 +101,14 @@ def _encode_webp_thumbnail(image: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def extract_video_thumbnail(
-    video_path: Path,
-    *,
-    fallback_frame: bytes | None = None,
-    aspect_ratio: str = "16:9",
-) -> bytes:
-    """Extract the first video frame as WebP via PyAV, falling back to reference frame or placeholder."""
+def extract_video_thumbnail(data: bytes, ext: str) -> bytes:
+    """按识别出的容器格式解码视频并返回 WebP 首帧，损坏时抛出 ValueError。"""
     try:
-        with av.open(str(video_path)) as container:
+        with av.open(BytesIO(data), format=ext[1:], options={'protocol_whitelist': ''}) as container:
             if container.streams.video:
-                for frame in container.decode(video=0):
+                frame = next(container.decode(video=0), None)
+                if frame is not None and not frame.is_corrupt:
                     return _encode_webp_thumbnail(frame.to_image())
-    except Exception:
-        pass
-
-    if fallback_frame:
-        try:
-            with Image.open(BytesIO(fallback_frame)) as image:
-                return _encode_webp_thumbnail(ImageOps.exif_transpose(image))
-        except Exception:
-            pass
-
-    size = _ASPECT_THUMB_SIZES.get(aspect_ratio, (640, 360))
-    return _encode_webp_thumbnail(Image.new("RGB", size, (18, 22, 30)))
+    except av.FFmpegError as exc:
+        raise ValueError('下载的视频文件损坏') from exc
+    raise ValueError('下载的视频没有可解码的首帧')

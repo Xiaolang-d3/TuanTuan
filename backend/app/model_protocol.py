@@ -7,7 +7,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 ModelProtocol = Literal["auto", "openai", "responses", "images", "anthropic", "gemini", "ollama"]
 ResolvedModelProtocol = Literal["openai", "responses", "images", "anthropic", "gemini", "ollama"]
-VideoWireProtocol = Literal["openai_videos", "gemini_veo", "runway", "kling", "luma", "minimax", "wan"]
+VideoWireProtocol = Literal["fastaitoken", "openai_videos", "gemini_veo", "runway", "kling", "luma", "minimax", "wan"]
 
 _VIDEO_ENDPOINTS: dict[str, tuple[VideoWireProtocol, tuple[str, ...], tuple[str, ...]]] = {
     "api.dev.runwayml.com": ("runway", ("gen4.5", "gen4_turbo", "klingO3_pro"), ("", "/v1")),
@@ -139,6 +139,12 @@ def video_wire_protocol(
     # 按完整服务地址匹配，避免将兼容网关的同名模型切换到官方接口。
     endpoint = urlsplit(base_url.strip())
     host = endpoint.hostname or ""
+    if host == 'video.fastaitoken.com':
+        if (protocol in {'auto', 'openai', 'responses'} and endpoint.scheme == 'https'
+                and endpoint.netloc.lower() == host and endpoint.path.rstrip('/') in {'', '/v1'}
+                and not endpoint.query and not endpoint.fragment):
+            return 'fastaitoken'
+        return None
     # 原生视频接口只匹配官方根路径，兼容网关沿用原协议。
     if protocol == "auto" and endpoint.scheme == "https" and endpoint.netloc == host and not endpoint.query and not endpoint.fragment:
         path = endpoint.path.rstrip("/")

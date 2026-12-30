@@ -184,6 +184,8 @@ export type VideoOptions = {
   imageAspectRatios?: VideoAspect[];
   unavailableReason?: string;
   followsFirstFrame?: boolean;
+  publicMediaUpload?: boolean;
+  endFrameResolution?: VideoOptions["resolutions"][number];
   nativeAudio?: boolean;
   supportsReferenceVideo?: boolean;
   fixedParameters?: boolean;

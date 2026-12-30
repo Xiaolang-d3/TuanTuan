@@ -336,7 +336,7 @@ export function VideoTaskDetail({
             <dd><time dateTime={task.createdAt}>{createdText}</time></dd>
           </dl>
 
-          {task.status === "uncertain" && (
+          {task.status === "uncertain" && task.canQuery !== false && (
             <p className="video-detail-hint" role="status">
               暂未确认生成结果，请先查询任务状态。系统不会自动重新提交，避免重复计费。
             </p>
@@ -348,7 +348,7 @@ export function VideoTaskDetail({
           {actionMessage && <p className="video-detail-notice" role="status">{actionMessage}</p>}
 
           <div className="studio-actions">
-            {task.status === "uncertain" && (
+            {task.status === "uncertain" && task.canQuery !== false && (
               <button
                 type="button"
                 className="studio-primary"

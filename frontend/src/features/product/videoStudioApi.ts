@@ -60,6 +60,7 @@ export type VideoTask = {
   prompt: string;
   negativePrompt?: string;
   status: VideoStatus;
+  canQuery?: boolean;
   progress: number;
   elapsedSec: number;
   createdAt: string;
@@ -273,7 +274,7 @@ export function inferVideoModelOption(profile: ModelProfile, connection?: ModelC
     name: profile.model_name,
     serviceName: connection?.name || "模型连接",
     summary: options.supportsReferenceVideo ? "视频编辑" : tags.filter(Boolean).join(" · "),
-    requiresBoundaryConfirmation: !local && Boolean(baseUrl),
+    requiresBoundaryConfirmation: Boolean(options.publicMediaUpload || (!local && baseUrl)),
     usdPerSec720p: local ? 0 : null,
     usdPerSec1080p: local ? 0 : null,
     audioMultiplier: 1.2,

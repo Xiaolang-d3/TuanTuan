@@ -185,10 +185,10 @@ function Results(props: Props) {
   function status(task: VideoTask) {
     const busy = task.status === "queued" || task.status === "running";
     return <div key={task.id} className="row retry14">
-      <small role="status">{VIDEO_STATUS_TEXT[task.status]} · {task.modelName} {busy ? `${task.progress}%` : task.error} {failureHint(task.error)}</small>
+      <small role="status">{VIDEO_STATUS_TEXT[task.status]} · {task.modelName} {busy ? `${task.progress}%` : task.error} {task.status === "failed" && failureHint(task.error)}</small>
       {busy && <><progress value={task.progress} max={100} aria-label="生成进度" />
         <button className="bare" onClick={() => act(() => props.onCancel(task))}><X />取消</button></>}
-      {task.status === "uncertain" && <button onClick={() => act(() => props.onRetry(task))}>查询状态</button>}
+      {task.status === "uncertain" && task.canQuery !== false && <button onClick={() => act(() => props.onRetry(task))}>查询状态</button>}
       {task.status === "failed" && <button disabled={pending.length > 0} onClick={() => act(() => props.onRetry(task))}><RotateCcw />重试</button>}
     </div>;
   }
