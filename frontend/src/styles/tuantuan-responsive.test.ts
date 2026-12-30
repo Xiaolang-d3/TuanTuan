@@ -79,7 +79,9 @@ describe("responsive application shell styles", () => {
     expect(phoneStyles).toContain("calc(var(--chat-visible-height, 100dvh) - 58px)");
     expect(tabletStyles).toContain(":root[data-keyboard-open]");
     expect(tabletStyles).toContain("--chat-visible-height: var(--keyboard-viewport, 100dvh)");
-    expect(tabletStyles).toMatch(/:root\[data-keyboard-open\] \.content\.chat-content,[^{]*\{[^}]*position: fixed;[^}]*top: var\(--keyboard-top, 0px\)/);
+    const assistantTablet = mediaBlocks(assistantSurfaceStyles, "(max-width: 820px)").join("\n");
+    expect(assistantTablet).toContain(":root[data-keyboard-open] .app-shell.chat-focused .chat-dock.assistant-page { top: var(--keyboard-top, 0px); bottom: auto; height: var(--keyboard-viewport, 100dvh); }");
+    expect(assistantTablet).toContain(":root[data-keyboard-open] .assistant-page .chat-workspace .chat-composer { padding-bottom: 12px; }");
   });
 
   it("uses shared desktop spacing for settings and drops it with the mobile top bar", () => {

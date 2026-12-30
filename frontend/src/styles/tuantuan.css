@@ -986,11 +986,6 @@ button.composer-context-status {
   }
   :root[data-keyboard-open] .content.chat-content,
   :root[data-keyboard-open] .sidebar.collapsed + .content.chat-content {
-    /* 键盘弹出时浏览器会平移可视视口（offsetTop），文档流内的对话区会随之偏离键盘上沿，改为固定到可视视口。 */
-    position: fixed;
-    top: var(--keyboard-top, 0px);
-    left: 0;
-    width: 100%;
     height: var(--chat-visible-height, 100dvh);
     max-height: var(--chat-visible-height, 100dvh);
   }
