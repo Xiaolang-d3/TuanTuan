@@ -79,6 +79,7 @@ describe("responsive application shell styles", () => {
     expect(phoneStyles).toContain("calc(var(--chat-visible-height, 100dvh) - 58px)");
     expect(tabletStyles).toContain(":root[data-keyboard-open]");
     expect(tabletStyles).toContain("--chat-visible-height: var(--keyboard-viewport, 100dvh)");
+    expect(tabletStyles).toMatch(/:root\[data-keyboard-open\] \.content\.chat-content,[^{]*\{[^}]*position: fixed;[^}]*top: var\(--keyboard-top, 0px\)/);
   });
 
   it("uses shared desktop spacing for settings and drops it with the mobile top bar", () => {
