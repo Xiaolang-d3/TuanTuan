@@ -537,6 +537,7 @@ describe("VideoWorkspace", () => {
 
     fireEvent.click(within(row).getByRole("button", { name: "取消" }));
     await waitFor(() => expect(api.cancel).toHaveBeenCalledWith("task-run"));
+    expect(await screen.findByText(/服务商可能仍会继续生成并计费，不保证退款/)).toBeInTheDocument();
   });
 
   it("toggles camera motions from the motion library into the prompt", async () => {
@@ -779,6 +780,72 @@ describe("VideoWorkspace 创作视图", () => {
     return { ...view, input: screen.getByRole<HTMLTextAreaElement>("textbox", { name: "画面描述" }) };
   }
 
+  const gateway = () => inferVideoModelOption({
+    id: "p-veo", connection_id: "gateway", model_name: "kling-4.0-time", enabled: true, revision: 1,
+    video_options: {
+      ...makeModels()[0], publicMediaUpload: true, fixedParameters: true, followsFirstFrame: true,
+      supportsAudio: false, nativeAudio: true, supportsMotionLevel: false, supportsEndFrame: true,
+      durations: Array.from({ length: 28 }, (_, index) => index + 3),
+    },
+  });
+
+  it("公网素材上传须明确确认，交换首尾帧和再次提交时重新确认", async () => {
+    const { firstFrame, lastFrame } = makeTasks()[1];
+    sessionStorage.setItem(key, JSON.stringify({ mode: "image_to_video", firstFrame, lastFrame, prompt: "落日", seed: "42" }));
+    const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([gateway()]) });
+    const { input } = await openCreate(api);
+    const consent = screen.getByRole("checkbox", { name: /公网可访问/ });
+    expect(screen.getByRole("button", { name: "跟随首帧" })).toBeDisabled();
+    expect(generate()).toBeDisabled();
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    expect(api.generate).not.toHaveBeenCalled();
+    fireEvent.click(consent);
+    expect(generate()).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "交换首尾帧" }));
+    expect(consent).not.toBeChecked();
+    fireEvent.click(consent);
+    await act(async () => fireEvent.click(generate()));
+    expect(api.generate).toHaveBeenCalledTimes(1);
+    const request = vi.mocked(api.generate).mock.calls[0][0];
+    expect(request).toMatchObject({ confirm_data_boundary: true, with_audio: false,
+      first_frame: { label: lastFrame?.label }, last_frame: { label: firstFrame?.label } });
+    expect(request.seed).toBeUndefined();
+    expect(consent).not.toBeChecked();
+    expect(generate()).toBeDisabled();
+  });
+
+  it("模型限制尾帧分辨率时提示切换清晰度，禁止提交不兼容的请求", async () => {
+    const { firstFrame, lastFrame } = makeTasks()[1];
+    sessionStorage.setItem(key, JSON.stringify({ mode: "image_to_video", firstFrame, lastFrame, prompt: "落日", resolution: "720p" }));
+    const model = { ...gateway(), name: "kling-2.5", endFrameResolution: "1080p" };
+    const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([model]) });
+    const { input } = await openCreate(api);
+    fireEvent.click(screen.getByRole("checkbox", { name: /公网可访问/ }));
+    expect(generate()).toBeDisabled();
+    expect(screen.getByText(/尾帧.*切换到 1080p/)).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    expect(api.generate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /更多设置/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "清晰度 720p" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "1080p" }));
+    expect(generate()).toBeEnabled();
+  });
+
+  it("网关时长可选到 30 秒，显示原生音频并隐藏随机种子", async () => {
+    const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([gateway()]) });
+    await openCreate(api);
+    fireEvent.click(screen.getByRole("button", { name: /视频模型 kling/ }));
+    const option = await screen.findByRole("option", { name: /kling/ });
+    expect(option).toHaveTextContent("3–30s · 原生音频");
+    fireEvent.click(option);
+    fireEvent.click(screen.getByRole("button", { name: /时长/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "30 秒" }));
+    expect(screen.getByRole("button", { name: "时长 30 秒" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: /更多设置/ }));
+    expect(await screen.findByRole("button", { name: "声音 原生音频" })).toBeDisabled();
+    expect(screen.queryByLabelText("随机种子")).not.toBeInTheDocument();
+  });
+
   it("双版使用不同请求标识和同一份提交快照，完成后保留下一稿与焦点", async () => {
     sessionStorage.setItem(key, JSON.stringify({ prompt: "夜幕降临", count: 2, seed: "123" }));
     let finish!: (item: VideoTask) => void;
@@ -972,6 +1039,37 @@ describe("VideoWorkspace 创作视图", () => {
 
 describe("VideoWorkspace 等待与提示词体验", () => {
   const runningTask = (): VideoTask => ({ ...makeTasks()[0], id: "task-run", prompt: "进行中的城市延时", status: "running", progress: 40, elapsedSec: 30 });
+
+  it("未拿到任务编号时提示去服务商核对，不建议重复提交", async () => {
+    const task = { ...runningTask(), status: "uncertain", canQuery: false, error: "创建超时，请去服务商核对" };
+    const api = makeFakeApi({ history: vi.fn().mockResolvedValue({ items: [task], serviceReady: true }) });
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    expect(await screen.findByText(/请去服务商核对/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "查询状态" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/用原参数重试/)).not.toBeInTheDocument();
+  });
+
+  it("慢查询不重叠，待确认任务只查询原编号并支持失败后恢复", async () => {
+    vi.useFakeTimers();
+    const task = runningTask();
+    const api = makeFakeApi({ history: vi.fn().mockResolvedValue({ items: [task], serviceReady: true }) });
+    let finish!: (item: VideoTask) => void;
+    vi.mocked(api.task).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    await act(async () => vi.advanceTimersByTimeAsync(9000));
+    expect(api.task).toHaveBeenCalledTimes(1);
+    await act(async () => finish({ ...task, status: "uncertain", error: "请核对分组" }));
+    const check = screen.getByRole("button", { name: "查询状态" });
+    vi.mocked(api.task).mockRejectedValueOnce(new Error("网络断开"));
+    await act(async () => { fireEvent.click(check); fireEvent.click(check); });
+    expect(api.task).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(/查询失败.*网络断开/)).toBeInTheDocument();
+    await act(async () => fireEvent.click(check));
+    expect(api.task).toHaveBeenLastCalledWith(task.id);
+    expect(screen.queryByRole("button", { name: "查询状态" })).not.toBeInTheDocument();
+    expect(api.generate).not.toHaveBeenCalled();
+  });
 
   it("formats the card creation time relative to today", () => {
     const now = new Date(2026, 11, 20, 12, 0);

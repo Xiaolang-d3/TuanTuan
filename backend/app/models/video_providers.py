@@ -68,6 +68,7 @@ class VideoGenerationParams:
     first_frame: VideoFrameInput | None = None
     last_frame: VideoFrameInput | None = None
     reference_video: bytes | None = None
+    request_id: str = ''
 
 
 @dataclass(frozen=True)
@@ -423,6 +424,129 @@ class OpenAIVideosProvider(_BaseVideoProvider):
             return
 
 
+_FASTAI_HINTS = {
+    'missing_api_key': '请配置视频生成分组的密钥',
+    'invalid_api_key': '密钥无效，请核对视频生成分组的密钥',
+    'api_key_disabled': '密钥已停用', 'account_disabled': '账号已停用',
+    'api_key_expired': '密钥已过期', 'api_key_ip_restricted': '请核对服务端出口 IP 白名单',
+    'api_key_group_unavailable': '请核对密钥所属的视频生成分组是否可用',
+    'subscription_invalid': '请检查套餐有效期', 'subscription_media_unavailable': '请检查套餐的视频生成权限与剩余次数',
+    'insufficient_balance': '余额不足', 'subscription_quota_exceeded': '套餐额度已用完',
+    'api_key_quota_exhausted': '密钥额度已用完', 'reference_media_unavailable': '素材链接不可用，请重新上传',
+    'unsupported_model': '请核对模型名称和可用性', 'unsupported_mode': '请核对生成模式与素材数量',
+    'invalid_image_count': '请检查首尾帧数量', 'invalid_image_url': '请重新上传参考图片',
+    'resolution_unavailable': '当前分辨率暂不可用，请切换分辨率',
+    'content_policy_violation': '请检查提示词和素材是否符合内容要求',
+    'invalid_resolution': '请核对分辨率',
+    'invalid_ratio': '请核对画面比例', 'invalid_duration': '请核对视频时长',
+    'idempotency_conflict': '请求编号已被使用，请核对原任务',
+    'model_unavailable': '模型暂不可用', 'pricing_unavailable': '模型尚未配置价格',
+    'settlement_reserve_failed': '预扣失败，请核对模型名称和计费设置',
+}
+
+
+def _fastai_error(response: httpx.Response, payload: dict, stage: str) -> VideoRequestError:
+    # 上游原文可能包含出口 IP、签名地址或密钥，只展示已知原因。
+    error = payload.get('error')
+    code = str(error.get('code') if isinstance(error, dict) else payload.get('error_code'))
+    status = response.status_code
+    hint = _FASTAI_HINTS.get(code) or {
+        401: '请核对视频生成分组的密钥', 403: '请检查分组、IP 白名单和套餐权限',
+        429: '服务限流，请稍后再试', 400: '请核对模型参数和参考素材',
+    }.get(status, '请在视频网关核对任务及模型参数' if response.is_success else f'网关返回 HTTP {status}')
+    rejected = (stage == '上传素材' or payload.get('status') == 'failed' or
+                (400 <= status < 500 and status not in {408, 429}) or
+                (stage == '创建任务' and (status == 429 or code in _FASTAI_HINTS)))
+    return VideoRequestError(code if code in _FASTAI_HINTS else 'video_gateway_error',
+                             f'{stage}失败，{hint}', definitely_rejected=rejected)
+
+
+class _FastAITokenVideoProvider(OpenAIVideosProvider):
+    """视频网关使用独立的素材上传路径，成片下载复用同源鉴权规则。"""
+
+    protocol: VideoWireProtocol = 'fastaitoken'
+
+    @property
+    def poll_timeout_seconds(self) -> int:
+        """按模型返回网关建议的最短轮询窗口，单位为秒。"""
+        return 3600 if self._model == 'seedance-2.6-time' else 1200
+
+    async def _request(self, request: httpx.Request, stage: str) -> dict:
+        try:
+            response = await self._client.send(request)
+        except httpx.HTTPError as exc:
+            raise VideoRequestError('video_gateway_unavailable', f'{stage}时连接异常，请核对任务状态',
+                                    definitely_rejected=stage == '上传素材') from exc
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        if not response.is_success:
+            raise _fastai_error(response, payload if isinstance(payload, dict) else {}, stage)
+        if not isinstance(payload, dict):
+            raise VideoRequestError('invalid_provider_response', f'{stage}时网关响应格式无效',
+                                    definitely_rejected=stage == '上传素材')
+        if payload.get('status') == 'failed' and stage != '查询任务':
+            raise _fastai_error(response, payload, stage)
+        return payload
+
+    async def create_video(self, params: VideoGenerationParams) -> UpstreamVideoCreate:
+        started = perf_counter()
+        body: dict[str, object] = {
+            'model': self._model, 'duration': params.duration_sec, 'resolution': params.resolution,
+            'prompt': f'{params.prompt}\nAvoid: {params.negative_prompt}' if params.negative_prompt else params.prompt,
+            'mode': 'first_last_frame' if params.last_frame else params.mode,
+        }
+        if self._model == 'seedance-2.6-time':
+            body['generate_audio'] = params.with_audio
+        images = []
+        try:
+            for frame in (params.first_frame, params.last_frame):
+                if not frame:
+                    continue
+                file = ('frame' + _EXT_BY_MIME[frame.mime_type], frame.data, frame.mime_type)
+                uploaded = await self._request(self._client.build_request(
+                    'POST', urljoin(self._base_url, '/api/v1/uploads'), files={'file': file}), '上传素材')
+                url = uploaded.get('url')
+                try:
+                    validate_public_model_url(url if isinstance(url, str) else '')
+                except ValueError as exc:
+                    raise VideoRequestError('invalid_upload', '上传素材后未获得可用的公网 HTTPS 地址',
+                                            definitely_rejected=True) from exc
+                images.append(url)
+            body.update({'images': images} if images else {'ratio': params.aspect_ratio})
+            # 同一任务只发送一次创建请求，幂等键不能替代状态查询。
+            payload = await self._request(self._client.build_request(
+                'POST', f'{self._base_url}/videos/generations', json=body,
+                headers={'Idempotency-Key': params.request_id} if params.request_id else {}), '创建任务')
+            job_id = payload.get('task_id') or payload.get('id')
+            if not isinstance(job_id, str) or not job_id.strip():
+                raise VideoRequestError('invalid_provider_response', '网关未返回任务编号，请先核对生成记录',
+                                        definitely_rejected=False)
+        except VideoRequestError as exc:
+            self._record('video_create', started, status='error', error_code=exc.code)
+            raise
+        self._record('video_create', started)
+        return UpstreamVideoCreate(job_id, 'running', _clamp_progress(payload.get('progress'), 0))
+
+    async def poll_video(self, job_id: str) -> UpstreamVideoStatus:
+        payload = await self._request(self._client.build_request(
+            'GET', f"{self._base_url}/videos/{quote(job_id, safe='')}"), '查询任务')
+        if payload.get('status') == 'failed':
+            hint = _FASTAI_HINTS.get(str(payload.get('error_code')), '请在视频网关查看失败原因')
+            return UpstreamVideoStatus('failed', error=f'视频生成失败，{hint}')
+        if payload.get('status') in {'canceled', 'cancelled'}:
+            return UpstreamVideoStatus('cancelled')
+        if payload.get('status') == 'completed':
+            url = payload.get('video_url') or payload.get('download_url') or payload.get('result_url')
+            return UpstreamVideoStatus('done', 100, download_url=url)
+        return UpstreamVideoStatus('running', _clamp_progress(payload.get('progress'), 0))
+
+    async def cancel_video(self, job_id: str) -> None:
+        # 网关未提供远程取消接口，工作台只停止本地跟踪。
+        return
+
+
 class GeminiVeoProvider(_BaseVideoProvider):
     """Gemini Veo `:predictLongRunning` async video generation provider."""
 
@@ -776,8 +900,9 @@ def build_video_provider(
             base_url=connection.get("model_base_url"),
             transport=transport,
         )
-    if protocol == "openai_videos":
-        return OpenAIVideosProvider(
+    if protocol in {'openai_videos', 'fastaitoken'}:
+        provider = _FastAITokenVideoProvider if protocol == 'fastaitoken' else OpenAIVideosProvider
+        return provider(
             api_key=connection.get("api_key", ""),
             model=connection["model_name"],
             base_url=connection.get("model_base_url"),

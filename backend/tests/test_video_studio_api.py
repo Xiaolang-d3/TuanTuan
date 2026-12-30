@@ -23,7 +23,17 @@ from app.db import DB_SCHEMA_VERSION, connect, init_db
 from app.persistence.upgrades import initialize_workspace
 from app.video_studio import service as video_service
 
-_FAKE_MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+
+@pytest.fixture(scope='module')
+def mp4():
+    buffer = BytesIO()
+    with av.open(buffer, 'w', format='mp4') as container:
+        stream = container.add_stream('mpeg4', rate=1)
+        stream.width, stream.height = 720, 1280
+        frame = av.VideoFrame.from_image(Image.new('RGB', (720, 1280), 'blue'))
+        for packet in [*stream.encode(frame), *stream.encode()]:
+            container.mux(packet)
+    return buffer.getvalue()
 
 
 def _png_data_url(color: str = "royalblue") -> str:
@@ -140,7 +150,7 @@ def test_h3_rejects_stale_parameters_before_creating_tasks(video_client, monkeyp
     assert len(sent) == 1 and b'name="size"' not in sent[0] and b'name="resolution"' not in sent[0]
 
 
-def test_video_generation_lifecycle_files_archive_and_delete(video_client, monkeypatch):
+def test_video_generation_lifecycle_files_archive_and_delete(video_client, monkeypatch, mp4):
     client, profiles = video_client
     poll_calls = 0
 
@@ -154,7 +164,7 @@ def test_video_generation_lifecycle_files_archive_and_delete(video_client, monke
                 return httpx.Response(200, json={"id": "up-1", "status": "in_progress", "progress": 60})
             return httpx.Response(200, json={"id": "up-1", "status": "completed"})
         if request.method == "GET" and str(request.url).endswith("/videos/up-1/content"):
-            return httpx.Response(200, content=_FAKE_MP4, headers={"Content-Type": "video/mp4"})
+            return httpx.Response(200, content=mp4, headers={"Content-Type": "video/mp4"})
         return httpx.Response(404)
 
     real_build = video_service.build_video_provider
@@ -198,11 +208,13 @@ def test_video_generation_lifecycle_files_archive_and_delete(video_client, monke
     # Video stream, thumbnail, CSP media-src, no-store headers
     file_resp = client.get(f"/video-studio/tasks/{req_id}/file")
     assert file_resp.status_code == 200
-    assert file_resp.content == _FAKE_MP4
+    with av.open(BytesIO(file_resp.content)) as saved:
+        assert next(saved.decode(video=0)).width == 720
+    assert file_resp.content == mp4
     partial = client.get(f"/video-studio/tasks/{req_id}/file", headers={"Range": "bytes=4-11"})
     assert partial.status_code == 206
-    assert partial.headers["content-range"] == f"bytes 4-11/{len(_FAKE_MP4)}"
-    assert partial.content == _FAKE_MP4[4:12]
+    assert partial.headers["content-range"] == f"bytes 4-11/{len(mp4)}"
+    assert partial.content == mp4[4:12]
     assert file_resp.headers["cache-control"] == "no-store"
     assert file_resp.headers["x-content-type-options"] == "nosniff"
     assert "media-src 'self' blob:" in file_resp.headers["content-security-policy"]
@@ -218,10 +230,10 @@ def test_video_generation_lifecycle_files_archive_and_delete(video_client, monke
     assert client.post(f"/video-studio/works/{req_id}").json()["id"] == work_id
     assert client.get(f"/video-studio/tasks/{req_id}").json()["archived"] is True
     assert client.get("/video-studio/works").json()["items"][0]["id"] == work_id
-    assert client.get(f"/video-studio/works/{work_id}/file").content == _FAKE_MP4
+    assert client.get(f"/video-studio/works/{work_id}/file").content == mp4
     tail = client.get(f"/video-studio/works/{work_id}/file", headers={"Range": "bytes=-4"})
     assert tail.status_code == 206
-    assert tail.content == _FAKE_MP4[-4:]
+    assert tail.content == mp4[-4:]
 
     # Delete task removes task and refuses request_id replay, while keeping archived work
     assert client.delete(f"/video-studio/tasks/{req_id}").status_code == 204
@@ -330,7 +342,7 @@ def test_boundary_confirmation_busy_limit_and_history_filters(video_client, monk
     assert client.post(f"/video-studio/tasks/{t2}/cancel").json()["status"] == "cancelled"
 
 
-def test_uncertain_task_recovers_on_status_query(video_client, monkeypatch):
+def test_uncertain_task_recovers_on_status_query(video_client, monkeypatch, mp4):
     client, profiles = video_client
     poll_state = {"complete": False}
 
@@ -342,7 +354,7 @@ def test_uncertain_task_recovers_on_status_query(video_client, monkeypatch):
                 return httpx.Response(502, json={"error": {"message": "bad gateway"}})
             return httpx.Response(200, json={"id": "up-recover", "status": "completed"})
         if request.method == "GET" and str(request.url).endswith("/videos/up-recover/content"):
-            return httpx.Response(200, content=_FAKE_MP4, headers={"Content-Type": "video/mp4"})
+            return httpx.Response(200, content=mp4, headers={"Content-Type": "video/mp4"})
         return httpx.Response(404)
 
     real_build = video_service.build_video_provider
@@ -375,7 +387,158 @@ def test_uncertain_task_recovers_on_status_query(video_client, monkeypatch):
     recovered = client.get(f"/video-studio/tasks/{tid}")
     assert recovered.status_code == 200
     assert recovered.json()["status"] == "done"
-    assert client.get(f"/video-studio/tasks/{tid}/file").content == _FAKE_MP4
+    assert client.get(f"/video-studio/tasks/{tid}/file").content == mp4
+
+
+@pytest.mark.parametrize('content', [b'<html>error</html>', b'', b'\0\0\0\x18ftypmp42'])
+def test_invalid_video_retries_original_job_once_on_concurrent_refresh(video_client, monkeypatch, mp4, content):
+    client, profiles = video_client
+    calls = []
+
+    async def handler(request):
+        calls.append(request.url.path)
+        if request.method == 'POST':
+            return httpx.Response(202, json={'id': 'original', 'status': 'queued'})
+        if request.url.path.endswith('/content'):
+            await asyncio.sleep(0)
+            return httpx.Response(200, content=content, headers={'Content-Type': 'video/mp4'})
+        return httpx.Response(200, json={'id': 'original', 'status': 'completed'})
+
+    build = video_service.build_video_provider
+    monkeypatch.setattr(video_service, 'build_video_provider', lambda c: build(c, transport=httpx.MockTransport(handler)))
+    task = str(uuid4())
+
+    async def run():
+        await video_service.submit_video(video_service.VideoGenerateIn(
+            request_id=task, mode='text_to_video', prompt='湖面', profile_id=profiles['external'],
+        ))
+        await video_service._active[video_service.resolve_db_path(), task]
+        item = video_service.list_history()['items'][0]
+        assert item['status'] == 'uncertain' and '视频' in item['error']
+        assert not list(video_service._task_dir(task).glob('video.*'))
+        pending = await asyncio.gather(*(video_service.get_task_with_refresh(task) for _ in range(2)))
+        assert all(item['status'] == 'uncertain' for item in pending)
+        nonlocal content
+        content = mp4
+        result = await asyncio.gather(*(video_service.get_task_with_refresh(task) for _ in range(2)))
+        assert all(item['status'] == 'done' for item in result)
+
+    asyncio.run(run())
+    assert calls == ['/v1/videos'] + ['/v1/videos/original', '/v1/videos/original/content'] * 3
+    assert client.get(f'/video-studio/tasks/{task}/file').content == mp4
+
+
+@pytest.mark.parametrize('status', ['failed', 'cancelled'])
+def test_rejected_query_keeps_original_job_until_confirmed(video_client, monkeypatch, status):
+    client, profiles = video_client
+    calls = []
+    rejected = True
+
+    def handler(request):
+        calls.append(request.method)
+        if request.method == 'POST':
+            return httpx.Response(202, json={'id': 'keep', 'status': 'queued'})
+        assert request.url.path == '/v1/videos/keep'
+        if rejected:
+            return httpx.Response(403)
+        return httpx.Response(200, json={'id': 'keep', 'status': status})
+
+    build = video_service.build_video_provider
+    monkeypatch.setattr(video_service, 'build_video_provider', lambda c: build(c, transport=httpx.MockTransport(handler)))
+    task = str(uuid4())
+    response = client.post('/video-studio/generate', json={
+        'request_id': task, 'mode': 'text_to_video', 'prompt': '云', 'profile_id': profiles['external'],
+    })
+    assert response.status_code == 202
+    pending = _wait_until_settled(client, task)
+    assert pending['status'] == 'uncertain' and '查询' in pending['error']
+    rejected = False
+    assert client.get(f'/video-studio/tasks/{task}').json()['status'] == status
+    assert calls.count('POST') == 1
+
+
+def _gateway_profile_id(model):
+    service = create_model_connection({
+        'name': '视频网关', 'api_key': 'test', 'model_base_url': 'https://video.fastaitoken.com/v1',
+        'model_protocol': 'auto', 'model_name': model,
+    })
+    return next(p['id'] for p in get_model_catalog()['profiles'] if p['connection_id'] == service['id'])
+
+
+def test_gateway_create_timeout_requires_external_check(video_client, monkeypatch):
+    client, _ = video_client
+    calls = []
+
+    def timeout(request):
+        calls.append(request.url.path)
+        raise httpx.ReadTimeout('timeout')
+
+    build = video_service.build_video_provider
+    monkeypatch.setattr(video_service, 'build_video_provider', lambda c: build(c, transport=httpx.MockTransport(timeout)))
+    task = str(uuid4())
+    body = dict(request_id=task, mode='text_to_video', profile_id=_gateway_profile_id('kling-4.0-time'), prompt='湖面')
+    assert client.post('/video-studio/generate', json=body).status_code == 202
+    item = _wait_until_settled(client, task)
+    assert item['status'] == 'uncertain' and item['canQuery'] is False
+    assert '服务商' in item['error'] and '重复' in item['error']
+    assert client.post('/video-studio/generate', json=body).json()['canQuery'] is False
+    assert calls == ['/v1/videos/generations']
+
+
+def test_gateway_native_audio_consent_and_seed(video_client, monkeypatch):
+    client, _ = video_client
+    profile_id = _gateway_profile_id('kling-4.0-time')
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if request.url.path.endswith('/uploads'):
+            return httpx.Response(200, json={'url': 'https://example.test/frame.png'})
+        return httpx.Response(202, json={'id': 'job', 'status': 'failed'})
+
+    build = video_service.build_video_provider
+    monkeypatch.setattr(video_service, 'build_video_provider', lambda c: build(c, transport=httpx.MockTransport(handler)))
+    task = str(uuid4())
+    body = dict(request_id=task, mode='image_to_video', profile_id=profile_id, prompt='湖', duration_sec=3,
+                aspect_ratio='9:16', first_frame=dict(data_url=_png_data_url(), width=64, height=36))
+    submit = '/video-studio/generate'
+    assert client.post(submit, json=body).status_code == 409
+    body['confirm_data_boundary'] = True
+    assert client.post(submit, json={**body, 'seed': '5'}).status_code == 400
+    assert not calls
+    result = client.post(submit, json=body)
+    assert result.status_code == 202
+    assert result.json()['withAudio'] and result.json()['aspectRatio'] == '16:9'
+    assert _wait_until_settled(client, task)['status'] == 'failed'
+    assert client.get('/video-studio/history').json()['items'][0]['withAudio']
+    assert [r.url.path for r in calls] == ['/api/v1/uploads', '/v1/videos/generations']
+    assert calls[-1].headers['Idempotency-Key'] == task
+
+
+def test_gateway_end_frame_resolution_checked_before_upload(video_client):
+    client, _ = video_client
+    profile_id = _gateway_profile_id('kling-2.5-time')
+    frame = dict(data_url=_png_data_url(), width=64, height=36)
+    response = client.post('/video-studio/generate', json={
+        'request_id': str(uuid4()), 'mode': 'image_to_video', 'profile_id': profile_id,
+        'prompt': '湖面', 'first_frame': frame, 'last_frame': frame, 'resolution': '720p',
+    })
+    assert response.status_code == 400 and '1080p' in response.json()['detail']
+
+
+@pytest.mark.parametrize('window', [1200, 3600])
+def test_gateway_poll_window_and_interval(tmp_path, monkeypatch, window):
+    db_file = tmp_path / 'poll.db'
+    initialize_workspace(db_file)
+    provider = AsyncMock(protocol='fastaitoken', poll_timeout_seconds=window)
+    provider.poll_video.return_value.status = 'cancelled'
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, 'sleep', sleep)
+    monkeypatch.setattr(video_service, 'monotonic', lambda: window)
+    asyncio.run(video_service._poll_until_settled('id', provider, 'original', db_file, 1))
+    asyncio.run(video_service._poll_until_settled('id', provider, 'expired', db_file, -1))
+    sleep.assert_awaited_once_with(10)
+    provider.poll_video.assert_awaited_once_with('original')
 
 
 def test_resumed_polling_gets_new_timeout_window(tmp_path, monkeypatch):
@@ -385,22 +548,15 @@ def test_resumed_polling_gets_new_timeout_window(tmp_path, monkeypatch):
     provider = AsyncMock()
     provider.poll_video.return_value.status = "cancelled"
     asyncio.run(video_service._poll_until_settled(
-        str(uuid4()), provider, "original-job", "16:9", None, db_file,
+        str(uuid4()), provider, "original-job", db_file,
         time.monotonic(), initial_elapsed=int(video_service.MAX_POLL_SECONDS) + 1,
     ))
     provider.poll_video.assert_awaited_once_with("original-job")
 
 
-def test_reference_video_validation_and_submission(video_client, monkeypatch):
+def test_reference_video_validation_and_submission(video_client, monkeypatch, mp4):
     client, profiles = video_client
-    buffer = BytesIO()
-    with av.open(buffer, 'w', format='mp4') as container:
-        stream = container.add_stream('mpeg4', rate=1)
-        stream.width, stream.height = 720, 1280
-        frame = av.VideoFrame.from_image(Image.new('RGB', (720, 1280), 'blue'))
-        for packet in [*stream.encode(frame), *stream.encode()]:
-            container.mux(packet)
-    data_url = 'data:video/mp4;base64,' + base64.b64encode(buffer.getvalue()).decode()
+    data_url = 'data:video/mp4;base64,' + base64.b64encode(mp4).decode()
     body = dict(request_id=str(uuid4()), mode='image_to_video', prompt='雨天', profile_id=profiles['external'],
                 duration_sec=5, resolution='1080p', reference_video=data_url)
     submit = '/video-studio/generate'
@@ -422,7 +578,7 @@ def test_reference_video_validation_and_submission(video_client, monkeypatch):
     assert result.json()['aspectRatio'] == '9:16'
     assert result.json()['durationSec'] == 1
     assert client.post(submit, json=body).status_code == 202
-    assert received == [buffer.getvalue()]
+    assert received == [mp4]
 
 
 @pytest.mark.parametrize('model, url, ratio, hint', [
