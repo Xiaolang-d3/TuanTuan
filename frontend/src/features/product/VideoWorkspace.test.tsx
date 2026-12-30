@@ -806,6 +806,51 @@ describe("VideoWorkspace 创作视图", () => {
     expect(JSON.parse(sessionStorage.getItem(key)!)).toMatchObject({ prompt: "清晨的海岸", versionIds: ["first", "second"] });
   });
 
+  it("同名模型按配置区分，键盘焦点从当前项开始，选择保留真实档案 ID", async () => {
+    const api = makeFakeApi();
+    const base = makeModels()[0];
+    vi.mocked(api.listModels).mockResolvedValue([{ ...base, id: "b" }, { ...base, id: "a" }]);
+    sessionStorage.setItem(key, JSON.stringify({ modelId: "a", prompt: "夜景" }));
+    await openCreate(api);
+    const trigger = screen.getByRole("button", { name: /视频模型 veo/ });
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    const current = await screen.findByRole("option", { selected: true });
+    expect(current).toHaveTextContent("配置 1");
+    expect(current).toHaveTextContent("1080p");
+    await waitFor(() => expect(current).toHaveFocus());
+    fireEvent.keyDown(current, { key: "ArrowUp" });
+    const other = screen.getByRole("option", { name: /配置 2/ });
+    expect(other).toHaveFocus();
+    expect(current).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(other);
+    await waitFor(() => expect(within(trigger).getByText("配置 2")).toBeVisible());
+    expect(JSON.parse(sessionStorage.getItem(key)!).modelId).toBe("b");
+    expect(api.generate).not.toHaveBeenCalled();
+  });
+
+  it("长列表可按服务搜索，保留禁用原因和管理入口，关闭重开清空搜索", async () => {
+    const api = makeFakeApi();
+    const base = makeModels()[0];
+    vi.mocked(api.listModels).mockResolvedValue(Array.from({ length: 8 }, (_, i) => ({
+      ...base, id: `p${i}`, name: `video-${i}`, serviceName: i ? "Studio" : "Cloud",
+      unavailableReason: i ? undefined : "暂不可用",
+    })));
+    await openCreate(api);
+    const trigger = screen.getByRole("button", { name: /视频模型 video/ });
+    fireEvent.click(trigger);
+    const search = await screen.findByRole("searchbox", { name: "搜索视频模型" });
+    fireEvent.change(search, { target: { value: "cloud" } });
+    expect(screen.getByRole("option", { name: /暂不可用/ })).toBeDisabled();
+    fireEvent.change(search, { target: { value: "missing" } });
+    expect(screen.getByText("没有匹配的模型")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "管理模型" })).toBeEnabled();
+    fireEvent.keyDown(search, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("searchbox")).toBeNull());
+    fireEvent.click(trigger);
+    expect(await screen.findByRole("searchbox")).toHaveValue("");
+    expect(screen.getAllByRole("option")).toHaveLength(8);
+  });
+
   it("首次打开直接采用模型可用时长，恢复不兼容草稿时仍提醒核对", async () => {
     const { unmount } = await openCreate();
     expect(screen.queryByText(/调整不支持的参数/)).toBeNull();

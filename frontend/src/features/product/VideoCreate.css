@@ -664,10 +664,6 @@
 .video15 .editor .params .primary { gap: 4px; padding-inline: 6px; font-size: 13px; white-space: nowrap }
 .video15 #picker { border-radius: 15px; max-width: calc(100vw - 20px); box-shadow: 0 12px 36px -10px #16162526,0 2px 5px #16162508; animation: video15-pop .16s ease-out }
 .video15 #picker button { border-radius: 9px }
-.video15 #picker[data-kind=model] { width: 238px }
-.video15 #picker[data-kind=model] button { height: 57px; text-align: left }
-.video15 #picker[data-kind=model] button span { font-weight: 550 }
-.video15 #picker[data-kind=model] button small { display: block; font-size: 11px; margin: 3px 0 0; font-weight: 400 }
 .video15 #picker[data-kind=time]:not([hidden]) { display: grid; grid-template-columns: repeat(3,1fr); width: 246px; gap: 3px }
 .video15 #picker[data-kind=time]>small { grid-column: 1/-1 }
 .video15 #picker[data-kind=time] button { justify-content: center; white-space: nowrap; padding: 6px; gap: 4px }

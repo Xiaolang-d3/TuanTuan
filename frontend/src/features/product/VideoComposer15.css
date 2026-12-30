@@ -10,7 +10,6 @@
 }
 .video15 .composerPortal15 #picker button[data-highlighted] { background: var(--soft); }
 .video15 .composerPortal15 #picker button[data-disabled] { opacity: .55; cursor: not-allowed; }
-.video15 .composerPortal15 #picker[data-kind=model] button { min-height: 57px; height: auto; }
 .video15 .composerPortal15 #picker button span { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 .video15 .composerPortal15 #picker button svg, .video15 .params button svg { flex: none; }
 .video15 .composerPortal15 #picker[data-kind=ratio] button span { display: flex; align-items: center; }
