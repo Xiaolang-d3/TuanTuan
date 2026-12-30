@@ -10,14 +10,11 @@
 .video15 .primary:hover { filter: brightness(1.08) }
 .video15 .bare { background: none; border-color: transparent; padding-inline: 8px }
 .video15 .bare:hover { border-color: transparent }
-.video15 .row,.video15 header,.video15 .tabs,.video15 .brand,.video15 .spread { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+.video15 .row,.video15 header,.video15 .tabs,.video15 .spread { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
 .video15 .spread,.video15 header { justify-content: space-between }
 .video15 svg { width: 17px; height: 17px; flex: none; vertical-align: middle; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
 .video15 header { padding: 12px 3.5%; border-bottom: 1px solid var(--edge) }
-.video15 .brand { font-weight: 700; gap: 9px }
-.video15 .brand img { border-radius: 9px }
-.video15 .brand i { height: 18px; width: 1px; background: var(--edge); margin: 0 7px }
-.video15 .brand span { font-weight: 500 }
+.video15 .video-title { font-size: 17px; font-weight: 700; letter-spacing: -.02em }
 .video15 h1,.video15 h2,.video15 h3,.video15 p { margin: 0 }
 .video15 h2 { font-size: 18px }
 .video15 h3 { font-size: 15px }
@@ -82,8 +79,7 @@
 }
 @media(max-width:720px) {
   .video15 header { min-height: 64px; padding: 10px 4% }
-  .video15 .brand { font-size: 16px }
-  .video15 .brand span,.video15 .brand i,.video15 .hide { display: none }
+  .video15 .hide { display: none }
   .video15 header button { padding: 7px 9px; font-size: 12px }
   .video15 header .primary { padding-inline: 10px }
   .video15 main { padding-top: 29px }
@@ -106,7 +102,6 @@
   .video15 :is(dialog,[data-slot='dialog-content']) { padding: 15px }
   .video15 .result button { padding-inline: 10px }
   .video15 .tile em { font-size: 10px }
-  .video15 .brand img { width: 28px; height: 28px }
 }
 .video15 { color-scheme: light; min-height: 0; flex: 1; overflow: auto; }
 .video15 .setup15 { margin: 20px auto; justify-content: center; }
@@ -176,7 +171,6 @@
 .video15 .prompt textarea { padding: 10px 3px }
 .video15 .prompt textarea:focus-visible { outline: 1px solid #e5e9fb }
 .video15 .params>label:first-child select { min-width: 145px }
-.video15 .brand .tiny { font-size: 12px }
 .video15 .params .extra:empty { display: none }
 .video15 .params>.primary { white-space: nowrap }
 .video15 .params .extra { order: 3 }
@@ -205,7 +199,6 @@
   .video15 .editor .tabs button { padding-inline: 10px }
 }
 @media(max-width:620px) {
-  .video15 .brand .tiny { display: none }
   .video15 .intro h1 { font-size: 27px }
   .video15 .intro { margin-bottom: 18px }
   .video15 main { padding: 18px 12px 30px }
@@ -227,7 +220,6 @@
   .video15 .editor .params label select { width: 100% }
   .video15 .editor .params .extra { gap: 8px }
   .video15 .editor .params .extra label { min-width: 75px }
-  .video15 .brand { gap: 6px }
   .video15 header .row { gap: 2px }
   .video15 .editor .tabs button { min-width: 0 }
   .video15 .editor .ref button { flex-direction: column; font-size: 12px }
@@ -244,10 +236,6 @@
 }
 .video15 { --paper: white; --bg: #fff; --ink: #202124; --mut: #717479; --soft: #f3f4f5; --edge: #e5e6e8; --act: #17181a; --on: white; --radius: 16px; --shadow: 0 2px 5px #00000004; --focus: 0 0 0 3px #1111; --max: 1000px; --chip: #f6f6f7; background: var(--bg); color: var(--ink); font-family: Inter,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif }
 .video15 #head { margin-top: -52px; padding: 0 3.4%; background: none }
-.video15 .brand img { width: 30px; height: 30px }
-.video15 .brand { font-size: 17px }
-.video15 .brand span { font-size: 14px }
-.video15 .brand .tiny { display: none }
 .video15 header .row button { font-size: 13px; padding: 8px 13px; border-radius: 11px }
 .video15 header .row button:hover { background: var(--soft) }
 .video15 header .row .bare { color: var(--mut) }
@@ -344,7 +332,7 @@
   .video15 .editor .tabs button,.video15 .editor .tabs button[aria-pressed=true] { font-size: 13px; padding: 7px 9px }
 }
 @media(max-width:620px) {
-  .video15 .brand { font-size: 16px }
+  .video15 .video-title { font-size: 16px }
   .video15 header .row button { font-size: 12px; padding: 6px 9px }
   .video15 main { padding-top: 19px }
   .video15 .intro,.video15[data-look='1'] .intro { margin-bottom: 20px }
@@ -368,9 +356,6 @@
 }
 .video15[data-look='1'] { --ink: #18181b; --act: #18181b; --mut: #68686f; --soft: #f5f5f6; --edge: #e7e7e9; --radius: 21px; --focus: 0 0 0 2px #18181b05; --shadow: 0 4px 16px #18181b06,0 1px 3px #18181b04; --max: 1000px; --input: 126px; --top: clamp(48px,8vh,96px) }
 .video15 #head { padding-inline: 3% }
-.video15 #head .brand i { background: none; width: auto; color: #c2c2c6; font: 16px/18px system-ui; margin: 0 3px }
-.video15 #head .brand i:after { content: '/' }
-.video15 #head .brand span { font-size: 14px }
 .video15 main { padding-top: var(--top); width: min(var(--max),92%); margin: auto }
 .video15[data-look='1'] .intro { margin: 0 auto 26px }
 .video15 .editor { margin: auto }
@@ -625,7 +610,6 @@
   .video15 .inspire .tile span { padding: 6px 9px }
   .video15 main:has(#output) .editor:has(textarea:focus) { --input: 85px }
   .video15 .editor .prompt .row button { padding: 6px 4px }
-  .video15 .brand img { width: 27px; height: 27px }
 }
 @media(hover:none) {
   .video15 .slot .actions { opacity: 1 }
@@ -779,7 +763,6 @@
 }
 .video15 #head .row button { font-size: 13px; font-weight: 500 }
 .video15 #head .row .bare { color: #585860 }
-.video15 #head .brand { letter-spacing: -.02em }
 .video15[data-look='1'] .intro h1 { font-weight: 550; letter-spacing: -.03em; font-size: clamp(25px,2.25vw,32px) }
 .video15[data-look='1'] .intro { margin-bottom: 28px }
 .video15 .editor { border-color: #e4e4e7; box-shadow: 0 2px 5px #15151a03,0 10px 36px -14px #16161b12 }

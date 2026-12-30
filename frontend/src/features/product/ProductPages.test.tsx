@@ -37,7 +37,11 @@ describe("product pages", () => {
         fetchJson={fetchJson as ReturnType<typeof createApiClient>}
       />,
     );
-    expect(screen.getByRole("region", { name: "视频创作工作台" })).toBeInTheDocument();
+    const workspace = screen.getByRole("region", { name: "视频创作工作台" });
+    const header = workspace.querySelector("header");
+    expect(header).toHaveTextContent("视频创作");
+    expect(header).not.toHaveTextContent("团团");
+    expect(header?.querySelector("img")).toBeNull();
     expect(screen.getByRole("heading", { name: "你想创作怎样的视频？", level: 1 })).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "尚未配置视频模型" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "生成视频" })).toBeDisabled();
