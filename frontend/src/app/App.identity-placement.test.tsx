@@ -368,7 +368,7 @@ describe("App identity placement", () => {
     ["#/resources/works", "我的作品", "我的作品", "#/works"],
     ["#/skills", "技能中心", "技能中心", "#/skills"],
     ["#/images", "图片创作", null, "#/images"],
-    ["#/video", "视频创作", null, "#/video"]
+    ["#/video", "你想创作怎样的视频？", null, "#/video"]
   ])("opens %s as an addressable product page", async (hash, heading, label, expectedHash) => {
     window.history.replaceState(null, "", hash);
     const { container } = renderApp();
@@ -376,6 +376,7 @@ describe("App identity placement", () => {
     const navigation = within(screen.getByRole("navigation", { name: "主导航" }));
     if (label) expect(navigation.getByRole("link", { name: label })).toHaveAttribute("aria-current", "page");
     else expect(navigation.queryByRole("link", { current: "page" })).not.toBeInTheDocument();
+    if (expectedHash === "#/video") expect(container.querySelector("header.app-topbar")).toBeNull();
     if (expectedHash === "#/works" || expectedHash === "#/skills") {
       expect(container.querySelector("header.app-topbar")).toBeNull();
       const scope = expectedHash === "#/works" ? screen.getByRole("region", { name: "我的作品" }) : container.querySelector<HTMLElement>(".skills-center")!;

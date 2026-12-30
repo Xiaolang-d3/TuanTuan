@@ -31,6 +31,7 @@ export function VideoWorkspacePage({
   return (
     <VideoWorkspace
       key={actions.accountKey}
+      initialView="create"
       {...actions}
       api={api}
       enabled={ready && active && Boolean(accessToken)}

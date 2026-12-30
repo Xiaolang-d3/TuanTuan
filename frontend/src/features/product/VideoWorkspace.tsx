@@ -84,6 +84,10 @@ import "./ImageWorkspace.css";
 import "./VideoWorkspace.css";
 import { VideoScreen } from "./VideoScreen";
 import "./VideoUltra.css";
+import "./VideoCreate.css";
+import { VideoComposer15, type VideoDraft15 } from "./VideoComposer15";
+import { VideoResults15 } from "./VideoResults15";
+import { VideoCreate, inspirations } from "./VideoCreate";
 
 type GalleryLayout = "grid" | "natural";
 type ModeFilter = VideoMode | "";
@@ -108,6 +112,11 @@ function formatEstimateDuration(seconds: number): string {
 }
 
 type PersistedVideoDraft = {
+  versionIds?: string[];
+  comparisonIds?: string[];
+  camera?: string;
+  count?: number;
+  reselect?: boolean;
   mode: VideoMode;
   modelId: string;
   prompt: string;
@@ -134,7 +143,7 @@ function readStoredVideoDraft(key: string): Partial<PersistedVideoDraft> {
 }
 
 function serializeFrameForStorage(frame: VideoFrameRef | undefined): VideoFrameRef | undefined {
-  if (!frame || frame.url.startsWith("blob:")) return undefined;
+  if (!frame || frame.url.startsWith("blob:") || frame.url.startsWith("data:")) return undefined;
   return frame;
 }
 
@@ -148,8 +157,9 @@ function writeStoredVideoDraft(key: string, draft: PersistedVideoDraft) {
         lastFrame: serializeFrameForStorage(draft.lastFrame),
       }),
     );
+    return true;
   } catch {
-    // 浏览器禁用或配额受限时忽略本地草稿写入。
+    return false;
   }
 }
 
@@ -402,6 +412,7 @@ function FrameSlotPopover({ api, enabled, slotLabel, frame, disabled, onSelect, 
 }
 
 export type VideoWorkspaceProps = {
+  initialView?: "create" | "studio";
   api: VideoStudioApi;
   enabled: boolean;
   accountKey?: string | number;
@@ -416,12 +427,21 @@ export type VideoWorkspaceProps = {
  * 视频创作工作台：连接真实模型能力、作品/资料库素材与视频任务接口。
  * @param props 视频 API 客户端、就绪状态与页面导航回调。
  */
-export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpenSettings, onOpenWorks }: VideoWorkspaceProps) {
+export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpenSettings, onOpenWorks, initialView }: VideoWorkspaceProps) {
   const feedback = useContext(Feedback);
   const promptInputRef = useRef<HTMLTextAreaElement>(null);
   const storageKey = `tuantuan:video-studio:draft:${accountKey ?? "default"}`;
   const [initialDraft] = useState<Partial<PersistedVideoDraft>>(() => readStoredVideoDraft(storageKey));
 
+  const [creating, setCreating] = useState(initialView === "create");
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [versionIds, setVersions] = useState(initialDraft.versionIds ?? []);
+  const [comparisonIds, setComparison] = useState(initialDraft.comparisonIds);
+  const [camera, setCamera] = useState(initialDraft.camera ?? "");
+  const [count, setCount] = useState(initialDraft.count === 2 ? 2 : 1);
+  const [saved, setSaved] = useState(true);
+  const [confirmAction, setConfirmAction] = useState<{ title: string; apply: () => void }>();
+  const [undoFrames, setUndoFrames] = useState<{ first?: VideoFrameRef; last?: VideoFrameRef }>();
   const [models, setModels] = useState<VideoModelOption[]>([]);
   const [modelsLoading, setModelsLoading] = useState(true);
   const [modelsError, setModelsError] = useState("");
@@ -510,7 +530,9 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
 
   // 持久化当前草稿与参数到 sessionStorage。
   useEffect(() => {
-    writeStoredVideoDraft(storageKey, {
+    setSaved(writeStoredVideoDraft(storageKey, {
+      versionIds, comparisonIds, camera, count,
+      reselect: Boolean(referenceVideo || firstFrame || lastFrame || (initialDraft.reselect && mode === "image_to_video")),
       mode,
       modelId: selectedModel?.id ?? modelId,
       prompt,
@@ -524,8 +546,9 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       seed,
       firstFrame,
       lastFrame,
-    });
+    }));
   }, [
+    versionIds, comparisonIds, camera, count, referenceVideo, initialDraft.reselect,
     aspectRatio,
     durationSec,
     firstFrame,
@@ -596,7 +619,12 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       })
         .then(result => {
           if (controller.signal.aborted) return;
-          setTasks(result.items);
+          // 历史请求可能晚于提交返回，保留本次新增、尚未出现在列表中的任务。
+          setTasks(prev => [
+            ...prev.filter(task => creating && !result.items.some(item => item.id === task.id) &&
+              (versionIds.includes(task.id) || task.status === "queued" || task.status === "running")),
+            ...result.items,
+          ]);
           setServiceReady(result.serviceReady);
         })
         .catch(error => {
@@ -742,6 +770,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   }, [freshTaskId]);
 
   // 草稿恢复、目录刷新、模型切换和历史复用都可能带入当前模型不再支持的参数。
+  const initializingDefaults = useRef(initialView === "create" && !Object.keys(initialDraft).length);
   const validMode = selectedModel?.modes.includes(mode);
   const availableRatios = (mode === "image_to_video" ? selectedModel?.imageAspectRatios : undefined)
     ?? selectedModel?.aspectRatios ?? [];
@@ -759,9 +788,11 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     if (!validResolution) setResolution(selectedModel.resolutions[0]);
     if (!selectedModel.supportsAudio) setWithAudio(false);
     if (!selectedModel.supportsEndFrame) setLastFrame(undefined);
-    if (!validMode || !validRatio || !validDuration || !validResolution) {
+    // 空稿首次匹配模型属于初始化，只有更改已有规格时才需要用户核对。
+    if (!initializingDefaults.current && (!validMode || !validRatio || !validDuration || !validResolution)) {
       setNotice(`已根据 ${selectedModel.name} 调整不支持的参数，请核对后再生成。`);
     }
+    initializingDefaults.current = false;
   }, [selectedModel, validMode, validRatio, validDuration, validResolution, availableRatios]);
 
   function handleModeChange(nextMode: VideoMode) {
@@ -981,6 +1012,8 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     const dataUrl = await blobToDataUrl(file);
     const dims = await probeImageDimensions(dataUrl);
     setMode("image_to_video");
+    setParentTaskId(undefined);
+    setUndoFrames(undefined);
     setFirstFrame({
       id: `img-${Date.now()}`,
       label: file.name || sourceLabel,
@@ -1025,7 +1058,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     }
   }
 
-  function handleDrop(event: DragEvent<HTMLFormElement>) {
+  function handleDrop(event: DragEvent<HTMLElement>) {
     event.preventDefault();
     setIsDragging(false);
     if (videoEditing) return void selectReferenceVideo(event.dataTransfer.files[0]);
@@ -1033,7 +1066,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     if (file) void adoptImageFileAsFirstFrame(file, "拖入图片");
   }
 
-  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+  function handlePaste(event: ClipboardEvent<HTMLElement>) {
     if (videoEditing) return;
     const item = Array.from(event.clipboardData?.items ?? []).find(entry => entry.type.startsWith("image/"));
     const file = item?.getAsFile();
@@ -1062,22 +1095,26 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     && !missingReference
     && (!needsBoundaryCheck || boundaryConfirmed);
 
-  async function submitGeneration(event: FormEvent) {
-    event.preventDefault();
-    if (!canSubmit || !selectedModel) return;
+  const quantity = creating ? count : 1;
+  const overLimit = activeTasks.length + quantity > MAX_ACTIVE_TASKS;
+  async function submitGeneration(event?: FormEvent) {
+    event?.preventDefault();
+    if (!canSubmit || !selectedModel || overLimit) return;
     const activeStyle = VIDEO_STYLE_PRESETS.find(item => item.id === stylePreset);
     const cleanPrompt = activeStyle?.promptTag && !prompt.includes(activeStyle.promptTag)
       ? `${prompt.trim()}，${activeStyle.promptTag}`
       : prompt.trim();
     const requestId = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `vid-${Date.now()}`;
+    const description = creating && camera && !cleanPrompt.includes(camera) ? `${cleanPrompt}，采用${camera}镜头` : cleanPrompt;
 
     setSubmitting(true);
     setNotice("");
     try {
-      const created = await api.generate({
-        request_id: requestId,
+      // 两版共享提交时的草稿快照，每次调用使用独立请求标识。
+      const results = await Promise.allSettled(Array.from({ length: quantity }, (_, index) => api.generate({
+        request_id: index ? `${requestId}-${index}` : requestId,
         mode,
-        prompt: cleanPrompt,
+        prompt: description,
         profile_id: selectedModel.id,
         aspect_ratio: aspectRatio,
         duration_sec: durationSec,
@@ -1096,8 +1133,19 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
             ? { label: lastFrame.label, data_url: lastFrame.url, width: lastFrame.width, height: lastFrame.height }
             : undefined,
         }),
-      });
-      setTasks(prev => [created, ...prev]);
+      })));
+      const accepted = results.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+      const failed = results.find(result => result.status === "rejected");
+      if (failed) setNotice(`${accepted.length ? "已提交一版，另一版" : ""}提交失败：${videoFailureMessage(failed.reason)}`);
+      if (!accepted.length) return;
+      setTasks(prev => [...accepted, ...prev.filter(task => !accepted.some(item => item.id === task.id))]);
+      const created = accepted[0];
+      if (creating) {
+        const ids = accepted.map(task => task.id);
+        setVersions(prev => [...prev, ...ids]);
+        setComparison(ids.length === 2 ? ids : undefined);
+        return;
+      }
       setFreshTaskId(created.id);
       setShotId(created.id);
       setDrawer(false);
@@ -1262,6 +1310,64 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     if (!last) setFirstFrame(frame);
     setNotice(last ? "已设为尾帧" : "已设为首帧");
   };
+  function changeDraft(patch: Partial<VideoDraft15>) {
+    if (patch.mode) {
+      const targetMode = patch.mode === "video_edit" ? "image_to_video" : patch.mode;
+      const target = [selectedModel, ...models].find(item => item && !item.unavailableReason
+        && item.modes.includes(targetMode) && Boolean(item.supportsReferenceVideo) === (patch.mode === "video_edit"));
+      if (!target) return setNotice("暂无支持该模式的模型，请在设置中配置。");
+      setMode(targetMode);
+      setModelId(target.id);
+      setParentTaskId(undefined);
+      setBoundaryConfirmed(false);
+    }
+    if (patch.mode || patch.modelId) setUndoFrames(undefined);
+    if (patch.modelId) setModelId(patch.modelId);
+    if (patch.prompt !== undefined) setPrompt(patch.prompt);
+    if (patch.durationSec) setDurationSec(patch.durationSec);
+    if (patch.aspectRatio) setAspectRatio(patch.aspectRatio);
+    if (patch.resolution) setResolution(patch.resolution);
+    if (patch.withAudio !== undefined) setWithAudio(patch.withAudio);
+    if (patch.motionLevel) setMotionLevel(patch.motionLevel);
+    if (patch.negativePrompt !== undefined) setNegativePrompt(patch.negativePrompt);
+    if (patch.seed !== undefined) setSeed(patch.seed);
+    if (patch.count) setCount(patch.count);
+    if (patch.camera !== undefined) setCamera(patch.camera);
+    if (patch.style) setStylePreset(patch.style);
+  }
+
+  function focusDraft() {
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".video15 #prompt")?.focus());
+  }
+
+  function replaceDraft(title: string, apply: () => void) {
+    if (prompt.trim() || firstFrame || lastFrame || referenceVideo) return setConfirmAction({ title, apply });
+    apply();
+  }
+
+  function useExample(text: string) {
+    if (prompt === text) return focusDraft();
+    const fill = () => { setPrompt(text); focusDraft(); };
+    if (!prompt.trim()) return fill();
+    replaceDraft("用灵感示例替换当前描述？", fill);
+  }
+
+  function restoreTask(task: VideoTask) {
+    replaceDraft("用作品参数和描述替换当前草稿？", () => {
+      reuseTask(task);
+      setCamera("");
+      setCount(1);
+      setUndoFrames(undefined);
+      focusDraft();
+    });
+  }
+
+  function openProfessional(task?: VideoTask) {
+    if (task) setShotId(task.id);
+    setHistoryOpen(false);
+    setCreating(false);
+  }
+
   const previewSource = (mode === "image_to_video" && firstFrame?.url) || motionPoster.file?.url;
   const specPreview = previewSource && <div className="vu-spec-preview">
     <img src={previewSource} alt="画幅构图预览" style={{ aspectRatio: followsFirstFrame ? "auto" : aspectRatio.replace(":", " / ") }} />
@@ -1897,7 +2003,105 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       </footer>
   );
 
+  const latest = tasks.find(task => task.id === versionIds.at(-1));
+  const disabledReason = modelsError || serviceStatusMessage || (!enabled ? "请先登录"
+    : modelsLoading ? "正在加载模型" : !selectedModel ? "请先配置视频模型"
+    : !executionReady ? "正在核对模型资格" : overLimit ? "同时最多生成 2 个视频，请减少数量或等待任务完成"
+    : missingReference ? (videoEditing ? "请添加参考视频" : "请添加首帧")
+    : needsBoundaryCheck && !boundaryConfirmed ? "请先确认素材发送范围" : "");
+  const createView = creating && (
+    <VideoCreate onHistory={() => setHistoryOpen(true)} onPaste={handlePaste} onDrop={handleDrop}
+      onExample={useExample} onNew={() => replaceDraft("新建视频并清空当前草稿？", () => {
+        setPrompt(""); setNegativePrompt(""); setSeed(""); setCamera(""); setStylePreset("none");
+        setFirstFrame(undefined); setLastFrame(undefined); setUndoFrames(undefined);
+        void selectReferenceVideo(); setParentTaskId(undefined); setVersions([]); setComparison(undefined);
+        setCount(1); focusDraft();
+      })}>
+      <VideoResults15 accountKey={String(accountKey ?? "default")} api={api} tasks={tasks}
+        versionIds={versionIds} comparisonIds={comparisonIds} historyOpen={historyOpen}
+        onCloseHistory={() => setHistoryOpen(false)} onOpenStudio={() => openProfessional()}
+        draft={prompt.trim() ? { title: prompt, summary: `${selectedModel?.name ?? ""} · ${aspectRatio} · ${durationSec}s` } : null}
+        onEditDraft={focusDraft} onReuse={restoreTask} onProfessional={openProfessional}
+        onContinue={task => replaceDraft("使用作品尾帧续拍并替换当前草稿？", () => void extendFromCard(task))}
+        onCancel={task => void cancelTask(task.id)}
+        onRetry={task => task.status === "uncertain" ? void verifyUncertainTask(task.id) : restoreTask(task)} />
+      <VideoComposer15 models={models} draft={{ mode: videoEditing ? "video_edit" : mode, prompt,
+        modelId: selectedModel?.id ?? modelId, durationSec, aspectRatio, resolution, withAudio, motionLevel,
+        negativePrompt, seed, camera, count, style: stylePreset }} onChange={changeDraft}
+        onGenerate={() => void submitGeneration()} busy={submitting} disabledReason={disabledReason}
+        onSettings={onOpenSettings} onExample={() => useExample(inspirations[(inspirations.findIndex(item => item.prompt === prompt) + 1) % inspirations.length].prompt)}
+        saveStatus={!saved ? "草稿保存失败" : prompt ? "草稿已保存" : ""}
+        hasOutput={Boolean(latest)}>
+        {mode === "image_to_video" && (videoEditing ? (
+          <div className="ref">
+            <input ref={videoInputRef} hidden type="file" accept="video/mp4" aria-label="上传参考视频" onChange={event => {
+              void selectReferenceVideo(event.target.files?.[0]); event.target.value = "";
+            }} />
+            <div className="slot">
+              <button className={referenceVideo ? "filled" : ""} onClick={() => videoInputRef.current?.click()}>
+                {referenceVideo ? <video muted preload="metadata" src={referenceVideo.url} /> : <Upload />}
+                <span>{referenceVideo ? "更换参考视频" : "上传参考视频"}</span>
+              </button>
+            </div>
+            {referenceVideo && <button aria-label="移除参考视频" onClick={() => void selectReferenceVideo()}><X /></button>}
+            <small>MP4 · 最长 10 秒 · ≤ 32 MiB</small>
+          </div>
+        ) : (
+          <div className="ref">
+            <div className="slot">
+              <FrameSlotPopover api={api} enabled={enabled} slotLabel="首帧" frame={firstFrame} disabled={!enabled}
+                onSelect={frame => { setUndoFrames(undefined); editFrame(frame, false); }}
+                onCrop={() => setCroppingFirstFrame(true)} onClear={() => {
+                  setUndoFrames({ first: firstFrame, last: lastFrame }); setFirstFrame(undefined);
+                  setBoundaryConfirmed(false); setParentTaskId(undefined);
+                }} />
+            </div>
+            {selectedModel?.supportsEndFrame && <>
+              <button aria-label="交换首尾帧" disabled={!firstFrame && !lastFrame} onClick={() => {
+                setUndoFrames({ first: firstFrame, last: lastFrame }); setFirstFrame(lastFrame); setLastFrame(firstFrame);
+                setBoundaryConfirmed(false); setParentTaskId(undefined);
+              }}>⇄</button>
+              <div className="slot">
+                <FrameSlotPopover api={api} enabled={enabled} slotLabel="尾帧" frame={lastFrame} disabled={!enabled}
+                  onSelect={frame => { setUndoFrames(undefined); editFrame(frame, true); }}
+                  onClear={() => {
+                    setUndoFrames({ first: firstFrame, last: lastFrame }); setLastFrame(undefined); setBoundaryConfirmed(false);
+                  }} />
+              </div>
+            </>}
+            {undoFrames && <button onClick={() => {
+              setFirstFrame(undoFrames.first); setLastFrame(undoFrames.last); setUndoFrames(undefined); setBoundaryConfirmed(false);
+            }}>撤销</button>}
+          </div>
+        ))}
+        {missingReference && initialDraft.reselect && <small>刷新后请重新选择本地素材</small>}
+        {needsBoundaryCheck && selectedModel && <label className="video-boundary-confirmation">
+          <input type="checkbox" checked={boundaryConfirmed} onChange={event => setBoundaryConfirmed(event.target.checked)} />
+          我同意将{videoEditing ? "参考视频" : "参考图"}发送到「{selectedModel.serviceName}」用于此次视频生成。
+        </label>}
+      </VideoComposer15>
+      {enabled && !modelsLoading && !selectedModel && <div className="row setup15">
+        <h2>{modelsError || "尚未配置视频模型"}</h2>
+        <button onClick={onOpenSettings}>配置模型</button>
+        {onOpenWorks && <button onClick={onOpenWorks}>我的作品</button>}
+      </div>}
+      {notice && <p role="status">{notice}</p>}
+      {historyError && <p role="alert">{historyError}<button onClick={() => setRefreshTick(n => n + 1)}>重新加载</button></p>}
+      <Dialog open={!!confirmAction} onOpenChange={open => { if (!open) setConfirmAction(undefined); }}>
+        <DialogContent className="action-dialog is-delete" backdropClassName="action-dialog-backdrop">
+          <DialogTitle>{confirmAction?.title}</DialogTitle>
+          <div className="action-dialog-actions">
+          <button onClick={() => setConfirmAction(undefined)}>取消</button>
+          <button onClick={() => { confirmAction?.apply(); setConfirmAction(undefined); }}>确认</button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </VideoCreate>
+  );
+
   return (
+    <>
+    {creating ? createView : (
     <section className={`studio video-studio vu-workspace${cinema ? " vu-cinema" : ""}${collapsed ? " vu-closed" : ""}${gallery ? " vu-gallery" : ""}`} aria-label="视频创作工作台">
       <header className="studio-head">
         <div className="video-head-title">
@@ -1905,6 +2109,9 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
           <Film size={19} /><h1>视频创作</h1><small>ULTRA</small>
         </div>
         <div className="vu-tabs" role="group" aria-label="工作区模式">
+          {initialView === "create" && <button onClick={() => {
+            setQuery(""); setModeFilter(""); setStatusFilter(""); setCreating(true);
+          }}>返回创作</button>}
           <button aria-pressed={!cinema} onClick={() => { setCinema(false); setLibrary(false); setDrawer(false); }}>
             <Wand2 size={15} />专业创作
           </button>
@@ -2467,6 +2674,8 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
         </DialogContent>
       </Dialog>
 
+    </section>
+    )}
       {croppingFirstFrame && firstFrame && (
         <VideoFrameCropDialog
           frame={firstFrame}
@@ -2507,6 +2716,6 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
           onOpenWorks={onOpenWorks}
         />
       )}
-    </section>
+    </>
   );
 }
