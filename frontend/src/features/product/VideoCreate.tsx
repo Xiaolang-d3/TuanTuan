@@ -25,7 +25,7 @@ export function VideoCreate(props: {
   return (
     <section className="video15" data-look="1" data-layout="2" aria-label="视频创作工作台">
       <header id="head">
-        <div className="brand"><img src="/tuantuan-favicon.png" alt="" />团团<i /><span>视频创作</span></div>
+        <strong className="video-title">视频创作</strong>
         <div className="row">
           <button className="bare" onClick={props.onHistory}><History />历史作品</button>
           <button onClick={props.onNew}><Plus />新建视频</button>
