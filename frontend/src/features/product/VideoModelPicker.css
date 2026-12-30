@@ -1,0 +1,92 @@
+.video15 .video-model-picker {
+  display: flex;
+  flex-direction: column;
+  width: min(332px, calc(100vw - 20px));
+  max-height: min(440px, var(--available-height, 75dvh));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--edge);
+  border-radius: 15px;
+  box-shadow: 0 12px 36px -10px #16162526, 0 2px 5px #16162508;
+}
+.video15 .model-number {
+  flex: none;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--grey15);
+}
+/* 搜索时保持弹层高度，避免结果变少触发上下翻转。 */
+.video15 .video-model-picker[data-searchable=true] { height: 440px; }
+.video15 .video-model-picker[data-searchable=true] [role=listbox]:not(:empty),
+.video15 .video-model-picker [role=status] { flex: 1; }
+.video15 .video-model-picker .model-heading {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.video15 .model-heading span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--grey15);
+  font-size: 12px;
+  font-weight: 400;
+}
+.video15 .video-model-picker input {
+  flex: none;
+  margin: 2px 4px 6px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--edge);
+  background: var(--soft);
+  min-width: 0;
+}
+.video15 .video-model-picker [role=listbox] {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 4px;
+}
+.video15 .video-model-picker button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  background: transparent;
+  border: none;
+  padding: 7px 10px;
+  min-height: 44px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.video15 .video-model-picker button span { overflow-wrap: anywhere; min-width: 0; }
+.video15 .video-model-picker button small {
+  display: block;
+  margin-top: 2px;
+  color: var(--grey15);
+  font-size: 12px;
+  font-weight: 400;
+}
+.video15 .video-model-picker button:enabled:hover { background: var(--soft); }
+.video15 .video-model-picker button[aria-selected=true] {
+  background: color-mix(in srgb, var(--ink) 9%, var(--paper));
+}
+.video15 .video-model-picker [role=option] svg { flex: none; margin-left: auto; stroke-width: 2.4; }
+.video15 .video-model-picker .model-settings {
+  flex: none;
+  margin-top: 4px;
+  border-top: 1px solid var(--edge);
+  border-radius: 0 0 9px 9px;
+  font-weight: 500;
+}
+.video15 .video-model-picker [role=status] { padding: 18px 10px; text-align: center; color: var(--grey15); }
+@media (max-width: 620px) {
+  .video15 .video-model-picker input { font-size: 16px; }
+}

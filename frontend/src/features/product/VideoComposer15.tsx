@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
-  Activity, Aperture, ArrowUpRight, Check, ChevronDown, Clock, Copy, Film, Image, Layers,
+  Activity, Aperture, ArrowUpRight, Check, ChevronDown, Clock, Copy, Film, Image,
   RefreshCw, RotateCcw, ScanLine, SlidersHorizontal, Type, Video, WandSparkles, X,
 } from "lucide-react";
 import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "../../components/ui/Dialog";
@@ -12,6 +12,7 @@ import {
   type VideoAspectRatio, type VideoMode, type VideoModelOption, type VideoMotionLevel, type VideoResolution,
   VIDEO_STYLE_PRESETS, type VideoStylePreset,
 } from "./videoStudioApi";
+import { VideoModelPicker } from "./VideoModelPicker";
 import "./VideoComposer15.css";
 
 /** 编辑中的视频描述与参数。视频编辑模式由工作区按参考视频接口提交。 */
@@ -66,7 +67,7 @@ function shape(value: string) {
 type Portal = React.RefObject<HTMLDivElement | null>;
 
 type Choice = { label: string; value: string | number | boolean; detail?: string; disabled?: boolean };
-function Pick<T extends Choice>({ kind, title, icon, value, options, custom, portal, choose, settings, disabled }: {
+function Pick<T extends Choice>({ kind, title, icon, value, options, custom, portal, choose, disabled }: {
   kind: string;
   title: string;
   icon: ReactNode;
@@ -75,14 +76,13 @@ function Pick<T extends Choice>({ kind, title, icon, value, options, custom, por
   custom?: boolean;
   portal: Portal;
   choose: (option: T) => void;
-  settings?: () => void;
   disabled?: boolean;
 }) {
-  const current = options.find(option => option.value === value)?.label ?? (kind === "model" ? "选择模型" : String(value));
+  const current = options.find(option => option.value === value)?.label ?? String(value);
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger data-pick={kind} data-label={title} title={title} aria-label={`${title} ${current}`}
-        className={`pick${custom ? " custom" : ""}`} disabled={disabled || (!options.length && !settings)}>
+        className={`pick${custom ? " custom" : ""}`} disabled={disabled || !options.length}>
         {icon}<span>{kind === "time" ? `${value}s` : current}</span>
         {kind !== "time" && kind !== "ratio" && <ChevronDown />}
       </DropdownMenu.Trigger>
@@ -91,12 +91,11 @@ function Pick<T extends Choice>({ kind, title, icon, value, options, custom, por
         {options.map(option => (
           <DropdownMenu.Item key={String(option.value)} render={<button type="button" />} nativeButton
             aria-pressed={option.value === value} disabled={option.disabled} onClick={() => choose(option)}>
-            {kind === "model" && <Layers />}{kind === "ratio" && shape(option.label)}
+            {kind === "ratio" && shape(option.label)}
             <span>{option.label}{option.detail && <small>{option.detail}</small>}</span>
             {option.value === value && <Check />}
           </DropdownMenu.Item>
         ))}
-        {settings && <DropdownMenu.Item render={<button type="button" />} nativeButton onClick={settings}>管理模型</DropdownMenu.Item>}
       </DropdownMenuContent>
     </DropdownMenu.Root>
   );
@@ -302,9 +301,8 @@ export function VideoComposer15({
         <div id="err" className="error" role="alert">{error || (!busy && reason)}</div>
         <div className="rule" />
         <div className="params">
-          <Pick title="视频模型" kind="model" value={draft.modelId} icon={<Layers />} portal={portal} settings={onSettings}
-            options={available.map(item => ({ value: item.id, label: item.name, detail: item.unavailableReason || `${item.serviceName} · ${item.summary}`, disabled: !!item.unavailableReason }))}
-            choose={({ value }) => onChange({ modelId: value })} />
+          <VideoModelPicker models={available} value={draft.modelId} portal={portal} onSettings={onSettings}
+            onSelect={modelId => onChange({ modelId })} />
           {followsFrame ? <button type="button" className="pick" disabled title="画幅跟随首帧">跟随首帧</button> : <Pick
             title="画幅" kind="ratio" value={draft.aspectRatio} icon={shape(draft.aspectRatio)} portal={portal}
             disabled={ratios?.length === 1}
