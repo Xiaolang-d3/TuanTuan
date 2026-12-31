@@ -85,33 +85,31 @@ export function VideoScreen({
   const [scale, setScale] = useState(19);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(selected.durationSec);
-  const [range, setRange] = useState<[number, number]>();
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState("");
   const [audio, setAudio] = useState<boolean>();
   const [favorites, setFavorites] = useState(false);
   const [bookmarks, setBookmarks] = useState(() => new Set(readStorageItem(storageKey + ":stars")?.split("|").filter(Boolean)));
-  const [masters, setMasters] = useState(() => new Set(readStorageItem(storageKey + ":main")?.split("|").filter(Boolean)));
   const transport = useRef<StageTransport>(null);
   const strip = useRef<HTMLDivElement>(null);
   const [autoId, setAutoId] = useState("");
   const ready = selected.status === "done";
   const clips = tasks.filter(task => task.status === "done");
-  const group = family(selected, clips);
-  const mainId = group.find(item => masters.has(item.id))?.id;
-  const visible = favorites && !cinema ? tasks.filter(item => bookmarks.has(item.id)) : tasks;
-  const total = clips.reduce((sum, item) => sum + item.durationSec, 0);
+  // 续拍得到的是下一个镜头，同一序列按创建先后排列，不是彼此可替换的版本。
+  const sequence = family(selected, clips);
+  const shot = sequence.indexOf(selected);
+  const next = sequence[shot + 1];
+  const visible = cinema ? sequence : favorites ? tasks.filter(item => bookmarks.has(item.id)) : tasks;
+  const total = sequence.reduce((sum, item) => sum + item.durationSec, 0);
   const position = tasks.indexOf(selected);
-  const title = !ready ? "镜头 " + (position + 1) : selected.prompt.split(/[，。\n,]/)[0].slice(0, 8);
+  const title = !ready ? `第 ${position + 1} 条` : selected.prompt.split(/[，。\n,]/)[0].slice(0, 8);
   const video = transport.current?.video();
   const source = ready && loaded === selected.id ? video?.currentSrc : undefined;
-  const [start, end] = range ?? [0, duration];
 
   useEffect(() => {
     setTime(0);
     setDuration(selected.durationSec);
     setAudio(undefined);
-    setRange(undefined);
     setPanel(null);
     setError("");
     setZoom(1);
@@ -163,7 +161,7 @@ export function VideoScreen({
   return (
     <div className={"vu-screen" + (focus ? " vu-focus" : "")}>
       <div className="vu-top">
-        <h2>{title}</h2><small>镜头 {position + 1} / {tasks.length}</small>
+        <h2>{title}</h2><small>第 {position + 1} / {tasks.length} 条</small>
         <div className="vu-tools">
           <button onClick={() => setZoom(zoom === 2 ? 1 : zoom + 0.5)}>{zoom === 1 ? "适应" : zoom + "×"}</button>
           <select value={guide} aria-label="构图辅助" onChange={e => setGuide(e.target.value)}>
@@ -173,8 +171,10 @@ export function VideoScreen({
             <option>环境光</option><option>纯黑</option><option>中灰</option>
           </select>
         </div>
-        <button disabled={!ready} onClick={() => setPanel("compare")}><Columns2 size={15} />版本对比</button>
-        <button disabled={!ready} aria-label="版本时间线" onClick={() => setPanel("history")}><History size={15} />V{String(group.indexOf(selected) + 1).padStart(2, "0")}</button>
+        <button disabled={!ready} onClick={() => setPanel("compare")}><Columns2 size={15} />对比</button>
+        {sequence.length > 1 && <button aria-label="镜头序列" title="查看续拍序列" onClick={() => setPanel("history")}>
+          <History size={15} />镜头 {shot + 1}/{sequence.length}
+        </button>}
         <button aria-label="收藏镜头" aria-pressed={bookmarks.has(selected.id)} onClick={() => {
           const next = new Set(bookmarks);
           if (!next.delete(selected.id)) next.add(selected.id);
@@ -188,8 +188,7 @@ export function VideoScreen({
           hasAudio={audio} onAudioChange={setAudio} transport={transport}
           suspended={suspended || !!panel} autoPlay={autoId === selected.id}
           onProgress={(sec, length) => { setLoaded(selected.id); setTime(sec); setDuration(length); }}
-          range={cinema ? range : undefined}
-          onAdvance={cinema && continuous && clips.length > 1 ? () => choose(clips[(clips.indexOf(selected) + 1) % clips.length].id, true) : undefined}
+          onAdvance={cinema && continuous && next ? () => choose(next.id, true) : undefined}
           overlay={<>
             {background === "环境光" && <div className="vu-ambient"><ClipCover task={selected} api={api} /></div>}
             <div className="vu-guide" data-guide={guide} />
@@ -203,12 +202,7 @@ export function VideoScreen({
         </div>}
       </div>
       <div className="vu-bar">
-        {cinema && ready ? <>
-          <strong>{time.toFixed(2)}s</strong>
-          <button disabled={time >= end - 0.05} title="设置预览入点" onClick={() => setRange([time, end])}>入 {start.toFixed(2)}</button>
-          <button disabled={time <= start + 0.05} title="设置预览出点" onClick={() => setRange([start, time])}>出 {end.toFixed(2)}</button>
-          <button aria-label="重置预览区间" onClick={() => setRange(undefined)}><RotateCcw size={14} /></button>
-        </> : <small>{selected.resolution.toUpperCase()}　·　{selected.aspectRatio}　·　{selected.modelName}</small>}
+        <small>{selected.resolution.toUpperCase()}　·　{selected.aspectRatio}　·　{selected.modelName}</small>
         <span className="vu-spacer" />
         <button onClick={() => onDetail(selected)}>镜头详情</button>
         <button disabled={!source} aria-label="下载原片" onClick={async () => {
@@ -219,10 +213,10 @@ export function VideoScreen({
       {error && <button className="vu-error" onClick={() => setError("")}>{error} <X size={14} /></button>}
       <section className="vu-reel">
         <div className="vu-reel-head">
-          <b>{cinema ? "时间线" : "作品库"}</b><small>{cinema ? formatTimecode(total) : String(visible.length).padStart(2, "0")}</small>
+          <b>{cinema ? "镜头序列" : "作品库"}</b><small>{cinema ? formatTimecode(total) : String(visible.length).padStart(2, "0")}</small>
           <span className="vu-spacer" />
           {cinema ? <>
-            <button aria-pressed={continuous} onClick={() => setContinuous(!continuous)}>连续播放</button>
+            <button aria-pressed={continuous} disabled={sequence.length < 2} title="按续拍顺序依次播放" onClick={() => setContinuous(!continuous)}>连续播放</button>
             <input aria-label="时间线缩放" type="range" min="14" max="40" value={scale} onChange={e => setScale(+e.target.value)} />
           </> : <>
             <button aria-pressed={!favorites} onClick={() => setFavorites(false)}>全部</button>
@@ -235,9 +229,9 @@ export function VideoScreen({
           </button>)}
         </div>
         <div className="vu-strip" ref={strip}>
-          {!visible.length && <small>点击画布上方的书签收藏镜头</small>}
+          {!visible.length && <small>{cinema ? "当前视频尚未生成完成" : "点击画布上方的书签收藏视频"}</small>}
           {visible.map((clip, i) => <button key={clip.id} aria-current={selected === clip}
-            aria-label={"切换镜头 " + (i + 1)} title={clip.prompt} onClick={event => {
+            aria-label={cinema ? `切换到镜头 ${i + 1}` : `切换到第 ${i + 1} 条`} title={clip.prompt} onClick={event => {
               if (cinema && clip === selected && event.detail) {
                 const bounds = event.currentTarget.getBoundingClientRect();
                 transport.current?.seek(duration * (event.clientX - bounds.left) / bounds.width);
@@ -251,24 +245,16 @@ export function VideoScreen({
               <span>{clip.status === "done" ? formatTimecode(clip.durationSec) : VIDEO_STATUS_TEXT[clip.status]}</span>
               {cinema && selected === clip && <i style={{ left: time / duration * 100 + "%" }} />}
             </div>
-            <small>{masters.has(clip.id) ? "★ " : ""}{String(i + 1).padStart(2, "0")}　{clip.prompt.split(/[，。\n,]/)[0].slice(0, 8)}</small>
+            <small>{String(i + 1).padStart(2, "0")}　{clip.prompt.split(/[，。\n,]/)[0].slice(0, 8)}</small>
           </button>)}
         </div>
       </section>
       {panel === "frames" && video && <FramePicker video={video} canEnd={canEnd} onClose={() => setPanel(null)}
         onFrame={(frame, last) => { setPanel(null); onFrame(frame, last); }} />}
       {(panel === "compare" || panel === "history") && <VideoReview api={api} active={selected} clips={clips}
-        group={group} history={panel === "history"} mainId={mainId} onClose={() => setPanel(null)}
+        sequence={sequence} history={panel === "history"} onClose={() => setPanel(null)}
         onReuse={clip => { setPanel(null); onReuse(clip); }}
-        onAdopt={clip => {
-          const next = new Set(masters);
-          family(clip, clips).forEach(item => next.delete(item.id));
-          next.add(clip.id);
-          setMasters(next);
-          writeStorageItem(storageKey + ":main", [...next].join("|"));
-          setPanel(null);
-          choose(clip.id);
-        }} />}
+        onSelect={clip => { setPanel(null); choose(clip.id); }} />}
     </div>
   );
 }

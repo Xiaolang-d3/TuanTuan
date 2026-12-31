@@ -203,25 +203,26 @@ describe("VideoWorkspace", () => {
     vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
     sessionStorage.setItem("tuantuan:video-studio:draft:default", JSON.stringify({ prompt: "保留这段描述" }));
     const { container } = render(<VideoWorkspace api={makeFakeApi()} enabled onOpenSettings={vi.fn()} />);
-    fireEvent.click(await screen.findByRole("button", { name: "切换镜头 2" }));
+    fireEvent.click(await screen.findByRole("button", { name: "切换到第 2 条" }));
     expect(screen.queryByRole("textbox", { name: "画面描述" })).toBeNull();
     await waitFor(() => expect(container.querySelector(".vu-canvas video")).toBeInTheDocument());
     const film = container.querySelector(".vu-canvas video")!;
     fireEvent.click(screen.getByRole("button", { name: "影院模式" }));
     expect(screen.getByRole("button", { name: "影院模式" })).toHaveAttribute("aria-pressed", "true");
     expect(container.querySelector(".vu-canvas video")).toBe(film);
-    expect(screen.getByRole("button", { name: "切换镜头 2" })).toHaveAttribute("aria-current", "true");
+    fireEvent.click(screen.getByRole("button", { name: "影院模式" }));
+    expect(screen.getByRole("button", { name: "切换到第 2 条" })).toHaveAttribute("aria-current", "true");
     fireEvent.click(within(screen.getByRole("group", { name: "视频工作区" })).getByRole("button", { name: "创作" }));
     expect(await screen.findByRole("textbox", { name: "画面描述" })).toHaveValue("保留这段描述");
     fireEvent.click(within(screen.getByRole("group", { name: "视频工作区" })).getByRole("button", { name: "审片" }));
-    expect(await screen.findByRole("button", { name: "切换镜头 2" })).toHaveAttribute("aria-current", "true");
+    expect(await screen.findByRole("button", { name: "切换到第 2 条" })).toHaveAttribute("aria-current", "true");
   });
 
-  it("compares only completed clips and adopts a real selection without generating", async () => {
+  it("compares only completed clips and shows the chosen one on the canvas without generating", async () => {
     const api = makeFakeApi();
     render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
-    fireEvent.click(await screen.findByRole("button", { name: "版本对比" }));
-    const compare = within(await screen.findByRole("dialog", { name: "版本对比" }));
+    fireEvent.click(await screen.findByRole("button", { name: "对比" }));
+    const compare = within(await screen.findByRole("dialog", { name: "视频对比" }));
     expect(within(compare.getByLabelText("B 片段")).getAllByRole("option")).toHaveLength(2);
     fireEvent.click(compare.getByRole("button", { name: "滑动" }));
     fireEvent.change(compare.getByLabelText("滑动分界"), { target: { value: "25" } });
@@ -229,18 +230,59 @@ describe("VideoWorkspace", () => {
     fireEvent.click(compare.getByRole("button", { name: "参数差异" }));
     expect(compare.getByRole("table")).toHaveTextContent("描述");
     fireEvent.click(compare.getByRole("button", { name: "左右" }));
-    fireEvent.click(compare.getByRole("button", { name: /镜头 2 ·/ }));
-    fireEvent.click(compare.getByRole("button", { name: "采用镜头 2" }));
-    expect(screen.getByRole("button", { name: "切换镜头 2" })).toHaveAttribute("aria-current", "true");
+    fireEvent.click(compare.getByRole("button", { name: /缓慢推镜/ }));
+    expect(compare.queryByRole("button", { name: /主版本|采用/ })).toBeNull();
+    fireEvent.click(compare.getByRole("button", { name: "在画布查看" }));
+    expect(screen.getByRole("button", { name: "切换到第 2 条" })).toHaveAttribute("aria-current", "true");
     expect(api.generate).not.toHaveBeenCalled();
   });
 
   it("keeps a single real clip in the comparison empty state", async () => {
     const api = makeFakeApi({ history: vi.fn().mockResolvedValue({ items: [makeTasks()[0]], serviceReady: true, has_more: false }) });
     render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
-    fireEvent.click(await screen.findByRole("button", { name: "版本对比" }));
+    fireEvent.click(await screen.findByRole("button", { name: "对比" }));
     expect(await screen.findByText(/只有一条可播放的视频/)).toBeInTheDocument();
     expect(screen.queryByLabelText("B 片段")).toBeNull();
+  });
+
+  it("treats continuations as an ordered shot sequence instead of alternative versions", async () => {
+    vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: () => "blob:film", revokeObjectURL: vi.fn() }));
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    const [city, fox] = makeTasks();
+    const other = { ...city, id: "other", prompt: "无关的城市夜景", aspectRatio: "9:16" as const };
+    const first = { ...fox, id: "shot-1", prompt: "第一镜，小狐狸抬头", aspectRatio: "16:9" as const, createdAt: "2026-12-16T17:00:00+08:00" };
+    const second = { ...fox, id: "shot-2", prompt: "第二镜，小狐狸奔跑", aspectRatio: "16:9" as const, createdAt: "2026-12-16T17:30:00+08:00", parentTaskId: "shot-1" };
+    const api = makeFakeApi({ history: vi.fn().mockResolvedValue({ items: [other, second, first], has_more: false, serviceReady: true }) });
+    const { container } = render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    await screen.findByRole("button", { name: "切换到第 1 条" });
+    expect(screen.queryByRole("button", { name: "镜头序列" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "切换到第 2 条" }));
+    expect(screen.getByRole("button", { name: "镜头序列" })).toHaveTextContent("镜头 2/2");
+    fireEvent.click(screen.getByRole("button", { name: "对比" }));
+    // 默认对比同画幅的另一条，而不是列表里紧邻的竖屏视频。
+    expect(within(await screen.findByRole("dialog", { name: "视频对比" })).getByLabelText("B 片段")).toHaveValue("shot-1");
+    fireEvent.click(screen.getByRole("button", { name: "关闭审片" }));
+    fireEvent.click(screen.getByRole("button", { name: "镜头序列" }));
+    const sequence = within(await screen.findByRole("dialog", { name: "镜头序列" }));
+    expect(sequence.getAllByRole("button", { name: /^镜头 \d/ }).map(item => item.textContent)).toEqual([
+      expect.stringContaining("镜头 1"), expect.stringContaining("镜头 2 · veo-3.1 · 当前"),
+    ]);
+    expect(sequence.queryByRole("button", { name: /主版本/ })).toBeNull();
+    fireEvent.click(sequence.getByRole("button", { name: "关闭审片" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "影院模式" }));
+    expect(screen.getAllByRole("button", { name: /^切换到镜头/ }).map(item => item.getAttribute("title"))).toEqual([first.prompt, second.prompt]);
+    expect(screen.queryByRole("button", { name: /^入 / })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "切换到镜头 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "连续播放" }));
+    await waitFor(() => expect(container.querySelector(".vu-canvas video")).toBeInTheDocument());
+    fireEvent.ended(container.querySelector(".vu-canvas video")!);
+    expect(screen.getByRole("button", { name: "切换到镜头 2" })).toHaveAttribute("aria-current", "true");
+    await waitFor(() => expect(container.querySelector(".vu-canvas video")).toBeInTheDocument());
+    fireEvent.ended(container.querySelector(".vu-canvas video")!);
+    expect(screen.getByRole("button", { name: "切换到镜头 2" })).toHaveAttribute("aria-current", "true");
   });
 
   it("keeps hover silent but lets historical videos play audio regardless of generation settings", async () => {

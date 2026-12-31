@@ -145,14 +145,13 @@ export function VideoStagePlayer({
   autoPlay = true,
   onSaveFrame,
   onDownloadFrame,
-  transport, overlay, suspended, onProgress, onAdvance, range,
+  transport, overlay, suspended, onProgress, onAdvance,
 }: {
   transport?: Ref<StageTransport>;
   overlay?: ReactNode;
   suspended?: boolean;
   onProgress?: (time: number, duration: number) => void;
   onAdvance?: () => void;
-  range?: [number, number];
   task: VideoTask;
   loadVideo: VideoStudioApi["videoFile"];
   loadThumbnail: VideoStudioApi["thumbnail"];
@@ -200,7 +199,7 @@ export function VideoStagePlayer({
     const video = videoRef.current;
     if (!video || !media.file) return;
     video.playbackRate = speed;
-    video.loop = loop && !onAdvance && !range;
+    video.loop = loop && !onAdvance;
     if (comparingFirst || !playing) {
       video.pause?.();
       return;
@@ -209,7 +208,7 @@ export function VideoStagePlayer({
     void video.play?.()?.catch(error => {
       if (error.name === "NotAllowedError" && videoRef.current === video) setPlaying(false);
     });
-  }, [comparingFirst, loop, media.file, playing, speed, Boolean(onAdvance), Boolean(range)]);
+  }, [comparingFirst, loop, media.file, playing, speed, Boolean(onAdvance)]);
 
   function detectAudio(video: HTMLVideoElement & {
     audioTracks?: { length: number };
@@ -359,18 +358,9 @@ export function VideoStagePlayer({
               const time = event.currentTarget.currentTime;
               setCurrentSec(time);
               onProgress?.(time, duration);
-              if (playing && range && (time >= range[1] || time < range[0] - 0.05)) {
-                if (time >= range[1] && !loop) setPlaying(false);
-                seekTo(range[0]);
-              }
             }}
-            onEnded={event => {
+            onEnded={() => {
               if (onAdvance) return onAdvance();
-              if (loop && range) {
-                seekTo(range[0]);
-                void event.currentTarget.play().catch(() => setPlaying(false));
-                return;
-              }
               if (!loop) setPlaying(false);
             }}
           />

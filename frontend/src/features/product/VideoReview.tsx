@@ -3,15 +3,19 @@ import { Check, Download, Pause, Play, X, ZoomIn } from "lucide-react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "../../components/ui/Dialog";
 import { downloadBlob } from "../chat/result-files";
 import { useStudioBlob } from "./StudioMedia";
-import { formatTimecode, type VideoFrameRef, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
+import { formatCreatedAt, formatTimecode, type VideoFrameRef, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
 
 const layouts = ["四宫格", "左右", "上下", "滑动", "A/B"] as const;
 type Layout = typeof layouts[number];
 
-function CompareFilm({ api, task, index, selected, choose }: {
+/** 对比选项用创建时间和描述开头区分，同一模型的多条视频也能分清。 */
+function clipName(task: VideoTask) {
+  return `${formatCreatedAt(task.createdAt)} · ${task.prompt.split(/[，。\n,]/)[0].slice(0, 12)}`;
+}
+
+function CompareFilm({ api, task, selected, choose }: {
   api: VideoStudioApi;
   task: VideoTask;
-  index: number;
   selected: boolean;
   choose: () => void;
 }) {
@@ -19,8 +23,8 @@ function CompareFilm({ api, task, index, selected, choose }: {
   return (
     <button className="vu-pane" aria-pressed={selected} onClick={choose}>
       {media.file ? <video muted playsInline src={media.file.url} /> : <span>{media.error || "正在读取视频…"}</span>}
-      <b>{selected && <Check size={14} />} 镜头 {index + 1} · {task.modelName}</b>
-      <small>{task.aspectRatio} · {task.resolution} · {task.durationSec}s</small>
+      <b>{selected && <Check size={14} />} {clipName(task)}</b>
+      <small>{task.modelName} · {task.aspectRatio} · {task.resolution} · {task.durationSec}s</small>
     </button>
   );
 }
@@ -29,20 +33,23 @@ type ReviewProps = {
   api: VideoStudioApi;
   clips: VideoTask[];
   active: VideoTask;
-  group: VideoTask[];
-  mainId?: string;
+  sequence: VideoTask[];
   onClose: () => void;
-  onAdopt: (task: VideoTask) => void;
+  onSelect: (task: VideoTask) => void;
   onReuse: (task: VideoTask) => void;
   history: boolean;
 };
 
-/** 对比已完成的真实任务。关闭时销毁播放器，采用与恢复草稿分别由父级处理。 */
-export function VideoReview({ api, clips, active, group, mainId, onClose, onAdopt, onReuse, history }: ReviewProps) {
+/** 对比已完成的视频，或按创建顺序查看续拍序列。关闭时销毁播放器，查看与复用参数由父级处理。 */
+export function VideoReview({ api, clips, active, sequence, onClose, onSelect, onReuse, history }: ReviewProps) {
   const [log, setLog] = useState(history);
   const [layout, setLayout] = useState<Layout>("左右");
   const [a, setA] = useState(active.id);
-  const [b, setB] = useState(() => [...group, ...clips].find(item => item.id !== active.id)?.id);
+  // 默认配同画幅的视频，避免横竖屏叠在一起对比。
+  const [b, setB] = useState(() => {
+    const others = clips.filter(item => item.id !== active.id);
+    return (others.find(item => item.aspectRatio === active.aspectRatio) ?? others[0])?.id;
+  });
   const [chosen, setChosen] = useState(active.id);
   const [wipe, setWipe] = useState(50);
   const [held, setHeld] = useState(false);
@@ -55,7 +62,7 @@ export function VideoReview({ api, clips, active, group, mainId, onClose, onAdop
   const left = clips.find(item => item.id === a) ?? active;
   const right = clips.find(item => item.id === b && item !== left) ?? clips.find(item => item !== left);
   const pair = right ? [left, right] : [left];
-  const visible = layout === "四宫格" ? [...new Set([...pair, ...group, ...clips])].slice(0, 4) : pair;
+  const visible = layout === "四宫格" ? [...new Set([...pair, ...sequence, ...clips])].slice(0, 4) : pair;
   const duration = Math.min(...visible.map(item => item.durationSec));
   const ids = JSON.stringify(visible.map(item => item.id));
   const poster = useStudioBlob(log ? selected.id : undefined, api.thumbnail);
@@ -126,7 +133,7 @@ export function VideoReview({ api, clips, active, group, mainId, onClose, onAdop
     <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
       <DialogContent backdropClassName="vu-shade" className={log ? "vu-modal vu-history" : "vu-modal"}>
         <header>
-          <DialogTitle>{log ? "版本时间线" : "版本对比"}</DialogTitle>
+          <DialogTitle>{log ? "镜头序列" : "视频对比"}</DialogTitle>
           {!log && right && <div className="vu-tabs">{layouts.map(label =>
             <button key={label} aria-pressed={layout === label} onClick={() => {
               setLayout(label);
@@ -137,12 +144,12 @@ export function VideoReview({ api, clips, active, group, mainId, onClose, onAdop
           <DialogClose aria-label="关闭审片"><X size={16} /></DialogClose>
         </header>
         {log && <>
-          {poster.file && <img className="vu-big" src={poster.file.url} alt="所选版本封面" />}
+          {poster.file && <img className="vu-big" src={poster.file.url} alt="所选镜头封面" />}
           <p>{selected.prompt}</p>
-          <small>原片与续拍 · 当前作品库内共 {group.length} 条</small>
-          <div className="vu-log">{group.map((clip, index) =>
+          <small>按续拍先后排列 · 共 {sequence.length} 个镜头 · 合计 {formatTimecode(sequence.reduce((sum, item) => sum + item.durationSec, 0))}</small>
+          <div className="vu-log">{sequence.map((clip, index) =>
             <button key={clip.id} aria-pressed={selected === clip} onClick={() => setChosen(clip.id)}>
-              <b>V{String(index + 1).padStart(2, "0")} · {clip.modelName} {clip.id === mainId && " · 主版本"}</b>
+              <b>镜头 {index + 1} · {clip.modelName}{clip.id === active.id && " · 当前"}</b>
               <small>{new Date(clip.createdAt).toLocaleString()} · {clip.durationSec}s · {clip.resolution}</small>
               <span>{clip.prompt}</span>
             </button>)}</div>
@@ -151,7 +158,7 @@ export function VideoReview({ api, clips, active, group, mainId, onClose, onAdop
         {!log && right && <>
           <div ref={wall} className="vu-wall" data-layout={layout} data-a={held}
             style={{ "--wipe": wipe + "%" } as React.CSSProperties}>
-            {visible.map(clip => <CompareFilm key={clip.id} task={clip} api={api} index={clips.indexOf(clip)}
+            {visible.map(clip => <CompareFilm key={clip.id} task={clip} api={api}
               selected={selected === clip} choose={() => {
                 if (!pair.includes(clip)) setB(clip.id);
                 setChosen(clip.id);
@@ -167,7 +174,7 @@ export function VideoReview({ api, clips, active, group, mainId, onClose, onAdop
           {error && <p role="alert">{error}</p>}
           <div className="vu-sides">{pair.map((clip, i) =>
             <select key={i} aria-label={i ? "B 片段" : "A 片段"} value={clip.id} onChange={e => side(!i, e.target.value)}>
-              {clips.map((item, n) => <option key={item.id} value={item.id}>{i ? "B" : "A"} · {n + 1} {item.modelName}</option>)}
+              {clips.map(item => <option key={item.id} value={item.id}>{i ? "B" : "A"} · {clipName(item)} · {item.aspectRatio}</option>)}
             </select>)}
             {layout === "A/B" && <button onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); setHeld(true); }}
               onLostPointerCapture={() => setHeld(false)} onKeyDown={e => { if (e.key === " ") setHeld(true); }}
@@ -184,9 +191,9 @@ export function VideoReview({ api, clips, active, group, mainId, onClose, onAdop
           {log && <button onClick={() => {
             if (selected !== active) setB(selected.id);
             setLog(false);
-          }}>对比片段</button>}
+          }}>对比镜头</button>}
           <button onClick={() => onReuse(selected)}>恢复参数</button>
-          <button className="vu-primary" onClick={() => onAdopt(selected)}><Check size={15} />{log ? "设为主版本" : "采用镜头 " + (clips.indexOf(selected) + 1)}</button>
+          <button className="vu-primary" onClick={() => onSelect(selected)}><Check size={15} />在画布查看</button>
         </footer>
       </DialogContent>
     </Dialog>

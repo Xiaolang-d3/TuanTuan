@@ -143,12 +143,9 @@
 .vu-screen .vu-error { position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%); z-index: 4; }
 .vu-workspace .vu-dock button:hover { background: #fff3; }
 .vu-bar, .vu-reel-head { flex-wrap: wrap; gap: 6px; }
-.vu-bar strong { font: 600 13px monospace; color: var(--vu-accent); }
 .vu-spacer { flex: 1; }
 .vu-bar button, .vu-reel-head button { background: transparent; border-color: transparent; min-height: 28px; }
 .vu-cinema .vu-bar button { background: #1b1c20; border-color: #292b30; }
-.vu-screen button.vu-primary { background: var(--vu-accent); color: var(--vu-on); padding: 8px 14px; font-weight: 600; }
-.vu-screen button.vu-primary:hover { background: var(--color-brand-strong); }
 .vu-wait { display: grid; align-content: center; justify-items: center; gap: 14px; color: white; }
 .vu-wait button { background: #242529; color: white; border-color: #fff3; }
 .vu-reel { min-width: 0; border-top: 1px solid var(--color-border); padding-top: 10px; }
@@ -262,7 +259,6 @@
   .vu-bar button { padding: 5px 6px; min-height: 32px; }
   .vu-bar small { flex: 1; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
   .vu-cinema .vu-bar .vu-spacer { flex-basis: 100%; }
-  .vu-bar .vu-primary { margin-left: auto; }
   .vu-reel-head { gap: 3px; }
   .vu-reel-head button { padding: 6px; }
   .vu-reel-head input[type="range"] { width: 52px; }
