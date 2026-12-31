@@ -351,8 +351,11 @@ def get_service_connection(connection_id: str, db_path: str | Path | None = None
     return resolved | fields
 
 
-def get_profile_connection(profile_id: str | None = None, db_path: str | Path | None = None, selection: dict[str, Any] | None = None, *, resolve_credentials: bool = True) -> dict[str, Any]:
-    """按档案或运行快照解析连接，独立返回视频选项；凭证不可用或快照失效时抛出异常。"""
+def get_profile_connection(profile_id: str | None = None, db_path: str | Path | None = None, selection: dict[str, Any] | None = None, *, resolve_credentials: bool = True, check_quota: bool = True) -> dict[str, Any]:
+    """按档案或运行快照解析连接，独立返回视频选项；凭证不可用或快照失效时抛出异常。
+
+    check_quota 为 False 时不检查平台模型额度，只用于查询、取消已提交的任务。
+    """
     if selection is not None and not resolve_credentials:
         raise ValueError("恢复运行必须校验实际凭证，不能使用配置预览")
     _ensure_catalog(db_path)
@@ -362,7 +365,7 @@ def get_profile_connection(profile_id: str | None = None, db_path: str | Path | 
         # 用户没有自己的默认模型时回落到平台默认；平台档案 id 带前缀，回平台库解析。
         profile_id = profile_id or platform_models.platform_default_profile_id() or ""
         if platform_models.is_platform_id(profile_id):
-            return platform_models.resolve_platform_profile(profile_id, selection, resolve_credentials)
+            return platform_models.resolve_platform_profile(profile_id, selection, resolve_credentials, check_quota)
         profile = _profile(conn, profile_id)
         connection = _connection(conn, profile["connection_id"])
         if not profile["enabled"] or not connection["enabled"]:
