@@ -41,7 +41,7 @@ import { VideoTaskDetail } from "./VideoTaskDetail";
 import {
   aspectRatioFromDimensions,
   VIDEO_FRAME_SIZES,
-  estimateGenerationSeconds,
+  defaultVideoResolution,
   failureHint,
   formatCreatedAt,
   formatTimecode,
@@ -891,8 +891,9 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     }
     if (!validRatio) setAspectRatio(availableRatios[0]);
     if (!validDuration) setDurationSec(selectedModel.durations[0]);
-    if (!validResolution || (selectedModel.supportsOmni && !initialDraft.resolution && firstModelLoad.current)) {
-      setResolution(selectedModel.resolutions[0]);
+    // 新草稿和不再支持的分辨率都改用模型默认值，与编辑器判断「已调整」用的是同一条规则。
+    if (!validResolution || (!initialDraft.resolution && firstModelLoad.current)) {
+      setResolution(defaultVideoResolution(selectedModel));
     }
     if (!selectedModel.supportsAudio) setWithAudio(false);
     // 空稿首次匹配模型属于初始化，只有更改已有规格时才需要用户核对。
@@ -1329,15 +1330,6 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   const modelUnverified = Boolean(selectedModel)
     && !videoEditing
     && (selectedModel?.source === "default" || selectedModel?.source === "inferred" || selectedModel?.sizeFormat === "auto");
-  const earliestStartSec = tasks.reduce<number | null>((earliest, task) => {
-    const taskModel = models.find(item => item.id === task.modelId);
-    if (task.status !== "running" || !taskModel) return earliest;
-    const remaining = Math.max(
-      0,
-      estimateGenerationSeconds(taskModel, task.durationSec, task.resolution, taskModel.supportsAudio && task.withAudio) - task.elapsedSec,
-    );
-    return earliest === null ? remaining : Math.min(earliest, remaining);
-  }, null);
   const focusedIndex = focusedTask ? tasks.findIndex(item => item.id === focusedTask.id) : -1;
 
   function toggleTaskSelected(taskId: string) {
@@ -1415,7 +1407,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   function chooseModel(id: string) {
     if (selectedModel?.id === id) return;
     const model = models.find(item => item.id === id);
-    if (model?.supportsOmni) setResolution(model.resolutions[0]);
+    if (model?.supportsOmni) setResolution(defaultVideoResolution(model));
     setModelId(id);
     setBoundaryConfirmed(false);
   }
@@ -1520,7 +1512,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
         setPrompt(""); setNegativePrompt(""); setSeed(""); setCamera(""); setStylePreset("none");
         setFirstFrame(undefined); setLastFrame(undefined); setUndoFrames(undefined); setOmniFiles([]); setMixedReference(false); setMissingMedia("");
         void selectReferenceVideo(); setParentTaskId(undefined); setVersions([]); setComparison(undefined);
-        if (selectedModel?.supportsOmni) setResolution(selectedModel.resolutions[0]);
+        if (selectedModel?.supportsOmni) setResolution(defaultVideoResolution(selectedModel));
         setCount(1); focusDraft();
       })}>
       <VideoResults15 accountKey={String(accountKey ?? "default")} api={api} tasks={tasks}
@@ -1946,10 +1938,6 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
               const inProgress = task.status === "queued" || task.status === "running";
               const isFailedLike = task.status === "failed" || task.status === "cancelled";
               const isSelected = selectedIds.has(task.id);
-              const cardModel = models.find(item => item.id === task.modelId);
-              const remainingSec = cardModel
-                ? estimateGenerationSeconds(cardModel, task.durationSec, task.resolution, cardModel.supportsAudio && task.withAudio) - task.elapsedSec
-                : null;
               return (
                 <article
                   className={`studio-card video-card is-${task.status}${isSelected ? " is-batch-selected" : ""}`}
@@ -1981,19 +1969,8 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                               </svg>
                               <strong>{task.status === "queued" ? "排队" : `${task.progress}%`}</strong>
                             </span>
+                            {/* 只显示服务商返回的进度和实际耗时，不估算剩余时间。 */}
                             <span>{task.status === "queued" ? "等待空闲通道" : `已耗时 ${formatTimecode(task.elapsedSec)}`}</span>
-                            {task.status === "queued" && earliestStartSec !== null && (
-                              <span>{earliestStartSec < 60 ? "最早不到 1 分钟后开始" : `最早约 ${Math.ceil(earliestStartSec / 60)} 分钟后开始`}</span>
-                            )}
-                            {task.status === "running" && remainingSec !== null && (
-                              <span>
-                                {remainingSec <= 0
-                                  ? "即将完成"
-                                  : remainingSec < 60
-                                    ? "预计还需不到 1 分钟"
-                                    : `预计还需约 ${Math.ceil(remainingSec / 60)} 分钟`}
-                              </span>
-                            )}
                           </div>
                         </div>
                       ) : task.status === "done" ? (

@@ -30,7 +30,7 @@ export type VideoReferenceCandidate = {
   loadOriginal: (signal?: AbortSignal) => Promise<Blob>;
 };
 
-/** 可供视频工作区选择的模型参数、来源与计费信息。 */
+/** 可供视频工作区选择的模型参数与来源。远程服务没有单价数据，只有本地服务能确定不计费。 */
 export type VideoModelOption = VideoOptions & {
   id: string;
   name: string;
@@ -38,9 +38,6 @@ export type VideoModelOption = VideoOptions & {
   summary: string;
   requiresBoundaryConfirmation: boolean;
   gatewayConnection?: string;
-  usdPerSec720p: number | null;
-  usdPerSec1080p: number | null;
-  audioMultiplier: number;
   isLocalFree?: boolean;
 };
 
@@ -243,11 +240,16 @@ export function inferVideoModelOption(profile: ModelProfile, connection?: ModelC
     gatewayConnection: `${profile.connection_id}:${connection?.revision ?? 0}`,
     summary: options.supportsReferenceVideo ? "视频编辑" : tags.filter(Boolean).join(" · "),
     requiresBoundaryConfirmation: Boolean(options.publicMediaUpload || (!local && baseUrl)),
-    usdPerSec720p: local ? 0 : null,
-    usdPerSec1080p: local ? 0 : null,
-    audioMultiplier: 1.2,
     isLocalFree: local,
   };
+}
+
+/**
+ * 新草稿使用的分辨率：混合参考模型和不支持 1080p 的模型取列表第一项，其余默认 1080p。
+ * 编辑器据此判断「设置」是否被调整过，工作区据此给新草稿赋值。
+ */
+export function defaultVideoResolution(model: Pick<VideoOptions, "resolutions" | "supportsOmni">): VideoResolution {
+  return model.supportsOmni || !model.resolutions.includes("1080p") ? model.resolutions[0] : "1080p";
 }
 
 /** 参考帧裁剪与续拍预览使用的各画幅像素尺寸。 */
@@ -275,43 +277,6 @@ export function formatTimecode(seconds: number): string {
   const min = Math.floor(safe / 60);
   const sec = safe % 60;
   return `${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
-}
-
-/** 根据模型、时长、分辨率与音频开关估算生成所需秒数。 */
-export function estimateGenerationSeconds(
-  model: VideoModelOption,
-  durationSec: number,
-  resolution: VideoResolution,
-  withAudio: boolean,
-): number {
-  const base = model.isLocalFree ? 35 : 45;
-  const durationFactor = durationSec * (resolution === "1080p" ? 6 : 4);
-  const audioFactor = model.supportsAudio && withAudio ? 12 : 0;
-  return base + durationFactor + audioFactor;
-}
-
-/** 根据模型单价元数据计算预估费用（无单价时返回 null，本地模型返回 0）。 */
-export function estimateGenerationCostUsd(
-  model: VideoModelOption,
-  durationSec: number,
-  resolution: VideoResolution,
-  withAudio: boolean,
-): number | null {
-  if (model.isLocalFree) return 0;
-  const perSec = resolution === "1080p" ? model.usdPerSec1080p : resolution === "720p" ? model.usdPerSec720p : null;
-  if (perSec === null) return null;
-  const multiplier = model.supportsAudio && withAudio ? model.audioMultiplier : 1;
-  return Number((perSec * durationSec * multiplier).toFixed(2));
-}
-
-/** 格式化费用展示文案，并标记高规格消耗阈值。 */
-export function formatEstimatedCost(usd: number | null): { text: string; isHighCost: boolean } {
-  if (usd === null) return { text: "费用以服务商为准", isHighCost: false };
-  if (usd === 0) return { text: "本地免费", isHighCost: false };
-  return {
-    text: `约 $${usd.toFixed(2)}`,
-    isHighCost: usd >= 0.6,
-  };
 }
 
 /** 按任务 ID 生成确定性的轻量音频波形柱高度数组（0.18–1.0）。 */

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Toast } from "@base-ui/react/toast";
 import { ApiError } from "../../api/client";
 import { Feedback } from "../../components/ui/Feedback";
-import { aspectRatioFromDimensions, createVideoStudioApi, estimateGenerationCostUsd, failureHint, formatCreatedAt, inferVideoModelOption, type VideoModelOption, type VideoReferenceCandidate, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
+import { aspectRatioFromDimensions, createVideoStudioApi, failureHint, formatCreatedAt, inferVideoModelOption, type VideoModelOption, type VideoReferenceCandidate, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
 import { VideoWorkspace } from "./VideoWorkspace";
 
 const SAMPLE_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -401,7 +401,8 @@ describe("VideoWorkspace", () => {
     const runningCard = screen.getByText("进行中的城市延时").closest("article")!;
     expect(runningCard.querySelector(".video-progress-ring")).toBeInTheDocument();
     expect(within(runningCard).getByText("40%")).toBeInTheDocument();
-    expect(within(runningCard).getByText(/预计还需/)).toBeInTheDocument();
+    expect(within(runningCard).getByText("已耗时 00:30")).toBeInTheDocument();
+    expect(within(runningCard).queryByText(/预计|即将完成/)).toBeNull();
     expect(within(runningCard).getByRole("button", { name: "关注进度" })).toBeInTheDocument();
 
     const queuedCard = screen.getByText("排队中的海岸").closest("article")!;
@@ -1007,13 +1008,14 @@ describe("VideoWorkspace 创作视图", () => {
     },
   );
 
-  it("灵感仅填入草稿，润色可撤销，刷新恢复描述", async () => {
+  it("灵感仅填入草稿，补充镜头细节可撤销，刷新恢复描述", async () => {
     const api = makeFakeApi();
     const { input, unmount } = await openCreate(api);
     fireEvent.click(screen.getByRole("button", { name: "换个灵感" }));
     const text = input.value;
     expect(text.trim()).not.toBe("");
-    fireEvent.click(screen.getByRole("button", { name: "润色提示词" }));
+    expect(screen.queryByRole("button", { name: /润色/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "补充镜头细节" }));
     expect(input).toHaveValue(text);
     expect(screen.getByRole("button", { name: "采用建议" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: /景深 ·/ }));
@@ -1217,7 +1219,6 @@ describe("VideoWorkspace 创作视图", () => {
     fireEvent.change(input, { target: { value: "花朵绽放" } });
     expect(generate()).toBeDisabled();
     expect(screen.getByText("请添加首帧")).toBeInTheDocument();
-    expect(estimateGenerationCostUsd({ ...model, usdPerSec720p: 0.2 }, 3, "480p", false)).toBeNull();
   });
 
   it("图生视频可用专用画幅，切回文生视频时恢复通用画幅", async () => {
@@ -1347,11 +1348,13 @@ describe("VideoWorkspace 等待与提示词体验", () => {
     expect(localStorage.getItem("tuantuan:video-studio:notify:default")).toBeNull();
   });
 
-  it("shows the earliest start time on queued cards from running estimates", async () => {
+  it("shows queued cards as waiting without fabricated start estimates", async () => {
     const queued: VideoTask = { ...runningTask(), id: "task-queued", prompt: "排队中的海边日出", status: "queued", progress: 0, elapsedSec: 0 };
     const api = makeFakeApi({ history: vi.fn().mockResolvedValue({ items: [queued, runningTask()], has_more: false, serviceReady: true }) });
     render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
-    expect(await screen.findByText(/最早.*后开始/)).toBeInTheDocument();
+    const card = (await screen.findByText("排队中的海边日出")).closest("article")!;
+    expect(within(card).getByText("等待空闲通道")).toBeInTheDocument();
+    expect(screen.queryByText(/最早|预计|即将完成/)).toBeNull();
   });
 
   it("maps provider errors to a next-step hint", () => {
