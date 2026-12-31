@@ -35,8 +35,9 @@
   white-space: nowrap;
 }
 .video15 .model-heading span {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: right;
   color: var(--grey15);
   font-size: 12px;
   font-weight: 400;
@@ -89,4 +90,5 @@
 .video15 .video-model-picker [role=status] { padding: 18px 10px; text-align: center; color: var(--grey15); }
 @media (max-width: 620px) {
   .video15 .video-model-picker input { font-size: 16px; }
+  .video15 .editor .params > [data-pick=model] { grid-column: 1 / -1; }
 }
