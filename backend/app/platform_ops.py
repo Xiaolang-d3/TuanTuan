@@ -14,14 +14,19 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator, Literal
+
+from openai import APIError
 
 from . import platform_models, secret_store
 from .db import connect
 from .models import ModelProviderError
-from .workspace import auth_db_path, data_dir, workspace_db_path, workspace_root_for, workspaces_dir
+from .models.image_errors import ImageRequestError, image_request_error
+from .models.video_providers import VideoRequestError
+from .workspace import auth_db_path, current_user_id, data_dir, workspace_db_path, workspace_root_for, workspaces_dir
 
 _BIZ_TZ = timezone(timedelta(hours=8))
 
@@ -73,6 +78,31 @@ CREATE TABLE IF NOT EXISTS platform_alert_events (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_platform_alert_events_created ON platform_alert_events(created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS platform_media_prices (
+    profile_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    unit_price_usd REAL NOT NULL,
+    PRIMARY KEY (profile_id, kind)
+);
+
+CREATE TABLE IF NOT EXISTS platform_media_charges (
+    operation_id TEXT PRIMARY KEY,
+    day TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    quantity INTEGER NOT NULL,
+    cost_usd REAL
+);
+CREATE INDEX IF NOT EXISTS idx_platform_media_charges_day ON platform_media_charges(day, user_id);
+
+CREATE VIEW IF NOT EXISTS platform_usage_all AS
+SELECT day, user_id, profile_id, model_name, calls, errors, input_tokens, output_tokens,
+       cost_usd, latency_ms_sum, success_calls FROM platform_usage_daily
+UNION ALL
+SELECT day, user_id, profile_id, model_name, 0, 0, 0, 0, cost_usd, 0, 0 FROM platform_media_charges;
 """
 
 DEFAULT_POLICY: dict[str, Any] = {
@@ -84,6 +114,10 @@ DEFAULT_POLICY: dict[str, Any] = {
     "global_daily_cost_limit_usd": None,
     "user_daily_call_limit": None,
     "user_daily_token_limit": None,
+    "global_daily_image_limit": None,
+    "global_daily_video_limit": None,
+    "user_daily_image_limit": None,
+    "user_daily_video_limit": None,
     "announcement_enabled": False,
     "announcement_title": "",
     "announcement_body": "",
@@ -259,6 +293,10 @@ def _normalize_policy(
         "global_daily_cost_limit_usd": _opt_pos_float(merged.get("global_daily_cost_limit_usd"), "global_daily_cost_limit_usd"),
         "user_daily_call_limit": _opt_pos_int(merged.get("user_daily_call_limit"), "user_daily_call_limit"),
         "user_daily_token_limit": _opt_pos_int(merged.get("user_daily_token_limit"), "user_daily_token_limit"),
+        "global_daily_image_limit": _opt_pos_int(merged.get("global_daily_image_limit"), "global_daily_image_limit"),
+        "global_daily_video_limit": _opt_pos_int(merged.get("global_daily_video_limit"), "global_daily_video_limit"),
+        "user_daily_image_limit": _opt_pos_int(merged.get("user_daily_image_limit"), "user_daily_image_limit"),
+        "user_daily_video_limit": _opt_pos_int(merged.get("user_daily_video_limit"), "user_daily_video_limit"),
         "announcement_enabled": bool(merged["announcement_enabled"]),
         "announcement_title": str(merged.get("announcement_title") or "").strip()[:120],
         "announcement_body": str(merged.get("announcement_body") or "").strip()[:1000],
@@ -493,12 +531,13 @@ def check_platform_quota(user_id: int | None) -> None:
         return
     today = _today_str()
     try:
+        _ensure_ops_schema(path)
         with connect(path) as conn:
             g = conn.execute(
                 """SELECT COALESCE(SUM(calls), 0) AS calls,
                           COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens,
                           COALESCE(SUM(cost_usd), 0.0) AS cost_usd
-                   FROM platform_usage_daily WHERE day = ?""",
+                   FROM platform_usage_all WHERE day = ?""",
                 (today,),
             ).fetchone()
             if policy["global_daily_call_limit"] is not None and int(g["calls"]) >= policy["global_daily_call_limit"]:
@@ -511,7 +550,7 @@ def check_platform_quota(user_id: int | None) -> None:
                 u = conn.execute(
                     """SELECT COALESCE(SUM(calls), 0) AS calls,
                               COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens
-                       FROM platform_usage_daily WHERE day = ? AND user_id = ?""",
+                       FROM platform_usage_all WHERE day = ? AND user_id = ?""",
                     (today, user_id),
                 ).fetchone()
                 if policy["user_daily_call_limit"] is not None and int(u["calls"]) >= policy["user_daily_call_limit"]:
@@ -520,6 +559,95 @@ def check_platform_quota(user_id: int | None) -> None:
                     raise PlatformQuotaExceeded("rate_limited", "您今日平台模型 Token 额度已达上限，请明日再试或配置自有模型")
     except sqlite3.OperationalError:
         return
+
+
+@contextmanager
+def media_charge(connection: dict[str, Any], operation_id: str, kind: Literal["image", "video"], quantity: int) -> Iterator[None]:
+    """在付费媒体调用前占用平台额度并记账，上游确认拒绝时撤销。
+
+    只应包住发给上游的那次调用。自带模型直接放行。超时、5xx、崩溃等结果不明的情况保留记录。
+
+    Args:
+        connection: 本次调用使用的模型连接。
+        operation_id: 图片操作编号或视频任务编号，同一用户同一类型重复占用只记一行。
+        kind: 媒体类型。
+        quantity: 图片张数或视频秒数。
+
+    Raises:
+        PlatformQuotaExceeded: 超过全站或单用户次数上限，或本次费用会越过全站费用上限。
+    """
+    if not platform_models.is_platform_id(connection.get("profile_id")):
+        yield
+        return
+    path = platform_models.platform_db_path()
+    _ensure_ops_schema(path)
+    policy = get_platform_policy()
+    user_id = int(current_user_id() or 0)
+    # 操作编号由客户端提供，加上用户和类型前缀，避免撞号后沿用别人的台账行而免记账。
+    charge_id = f"{user_id}:{kind}:{operation_id}"
+    today = _today_str()
+    with connect(path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        inserted = conn.execute("SELECT 1 FROM platform_media_charges WHERE operation_id = ?", (charge_id,)).fetchone() is None
+        if inserted:
+            price = conn.execute(
+                "SELECT unit_price_usd FROM platform_media_prices WHERE profile_id = ? AND kind = ?",
+                (connection["profile_id"].removeprefix(platform_models.PREFIX), kind),
+            ).fetchone()
+            # 未定价时费用留空：只计次数，不受费用上限拦截。
+            cost = None if price is None else price[0] * quantity
+            used = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(user_id = ?), 0) FROM platform_media_charges WHERE day = ? AND kind = ?",
+                (user_id, today, kind),
+            ).fetchone()
+            label = "生图" if kind == "image" else "视频生成"
+            if policy[f"global_daily_{kind}_limit"] is not None and used[0] >= policy[f"global_daily_{kind}_limit"]:
+                raise PlatformQuotaExceeded("rate_limited", f"今日全站平台模型{label}次数已达上限，请明日再试或配置自有模型")
+            if policy[f"user_daily_{kind}_limit"] is not None and used[1] >= policy[f"user_daily_{kind}_limit"]:
+                raise PlatformQuotaExceeded("rate_limited", f"您今日平台模型{label}次数已达上限，请明日再试或配置自有模型")
+            if policy["global_daily_cost_limit_usd"] is not None and cost is not None and round(conn.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM platform_usage_all WHERE day = ?", (today,),
+            ).fetchone()[0] + cost, 6) > policy["global_daily_cost_limit_usd"]:
+                raise PlatformQuotaExceeded("rate_limited", "今日全站平台模型费用预算不足以完成本次生成，请明日再试或配置自有模型")
+            conn.execute(
+                "INSERT INTO platform_media_charges (operation_id, day, user_id, profile_id, model_name, kind, quantity, cost_usd) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (charge_id, today, user_id, connection["profile_id"], connection["model_name"], kind, quantity, cost),
+            )
+    try:
+        yield
+    except Exception as exc:
+        # 图片适配器把上游错误包成 ModelProviderError，是否确认拒绝要看原始 APIError。
+        cause = exc.__cause__ if isinstance(exc, ModelProviderError) else None
+        error = image_request_error(cause) if isinstance(cause, APIError) else exc
+        # 沿用的旧行可能对应一次已执行的调用，只撤销本次插入的行。
+        if inserted and isinstance(error, (ImageRequestError, VideoRequestError)) and error.definitely_rejected:
+            with connect(path) as conn:
+                conn.execute("DELETE FROM platform_media_charges WHERE operation_id = ?", (charge_id,))
+        raise
+
+
+def list_media_prices() -> list[dict[str, Any]]:
+    """返回平台媒体模型单价：图片按张，视频按秒。"""
+    path = platform_models.ensure_platform_db()
+    _ensure_ops_schema(path)
+    with connect(path) as conn:
+        return [dict(row) for row in conn.execute(
+            "SELECT profile_id, kind, unit_price_usd FROM platform_media_prices ORDER BY profile_id, kind")]
+
+
+def save_media_price(profile_id: str, kind: Literal["image", "video"], unit_price_usd: float | None) -> None:
+    """设置一个平台模型的媒体单价，传 None 表示清除；profile_id 不带 ``platform:`` 前缀。"""
+    path = platform_models.ensure_platform_db()
+    _ensure_ops_schema(path)
+    with connect(path) as conn:
+        if unit_price_usd is None:
+            conn.execute("DELETE FROM platform_media_prices WHERE profile_id = ? AND kind = ?", (profile_id, kind))
+            return
+        conn.execute(
+            "INSERT OR REPLACE INTO platform_media_prices (profile_id, kind, unit_price_usd) VALUES (?, ?, ?)",
+            (profile_id, kind, unit_price_usd),
+        )
 
 
 def record_platform_usage_event(
@@ -793,7 +921,7 @@ def query_usage_report(*, days: int = 30, start: str = "", end: str = "") -> dic
                           COALESCE(SUM(input_tokens), 0) AS input_tokens,
                           COALESCE(SUM(output_tokens), 0) AS output_tokens,
                           SUM(cost_usd) AS cost_usd
-                   FROM platform_usage_daily
+                   FROM platform_usage_all
                    WHERE day >= ? AND day <= ?
                    GROUP BY day
                    ORDER BY day ASC""",
@@ -811,7 +939,7 @@ def query_usage_report(*, days: int = 30, start: str = "", end: str = "") -> dic
                           SUM(cost_usd) AS cost_usd,
                           COALESCE(SUM(latency_ms_sum), 0) AS latency_ms_sum,
                           COALESCE(SUM(success_calls), 0) AS success_calls
-                   FROM platform_usage_daily
+                   FROM platform_usage_all
                    WHERE day >= ? AND day <= ?
                    GROUP BY user_id, profile_id, model_name
                    ORDER BY calls DESC, user_id ASC""",
@@ -896,9 +1024,13 @@ def query_user_usage(user_id: int, days: int = 30) -> dict[str, Any]:
         today = conn.execute(
             """SELECT COALESCE(SUM(calls), 0) AS calls,
                       COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens
-               FROM platform_usage_daily WHERE day = ? AND user_id = ?""",
+               FROM platform_usage_all WHERE day = ? AND user_id = ?""",
             (_today_str(), user_id),
         ).fetchone()
+        media = dict(conn.execute(
+            "SELECT kind, COUNT(*) FROM platform_media_charges WHERE day = ? AND user_id = ? GROUP BY kind",
+            (_today_str(), user_id),
+        ).fetchall())
         rows = [
             {**dict(row), "cost_usd": round(float(row["cost_usd"]), 6) if row["cost_usd"] is not None else None}
             for row in conn.execute(
@@ -908,7 +1040,7 @@ def query_user_usage(user_id: int, days: int = 30) -> dict[str, Any]:
                           SUM(input_tokens) AS input_tokens,
                           SUM(output_tokens) AS output_tokens,
                           SUM(cost_usd) AS cost_usd
-                   FROM platform_usage_daily
+                   FROM platform_usage_all
                    WHERE user_id = ? AND day >= ? AND day <= ?
                    GROUP BY model_name
                    ORDER BY calls DESC""",
@@ -923,6 +1055,10 @@ def query_user_usage(user_id: int, days: int = 30) -> dict[str, Any]:
             "tokens": int(today["tokens"]),
             "call_limit": policy["user_daily_call_limit"],
             "token_limit": policy["user_daily_token_limit"],
+            "images": media.get("image", 0),
+            "videos": media.get("video", 0),
+            "image_limit": policy["user_daily_image_limit"],
+            "video_limit": policy["user_daily_video_limit"],
         },
         "rows": rows,
     }

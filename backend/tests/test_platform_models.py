@@ -509,7 +509,8 @@ def test_admin_user_detail_sessions_usage_and_sorting(clients):
     detail = admin.get("/admin/users/2").json()
     assert detail["email"] == "user@example.com"
     assert "password_hash" not in detail
-    assert detail["usage"]["today"] == {"calls": 1, "tokens": 42, "call_limit": 50, "token_limit": None}
+    assert detail["usage"]["today"] == {"calls": 1, "tokens": 42, "call_limit": 50, "token_limit": None,
+                                        "images": 0, "videos": 0, "image_limit": None, "video_limit": None}
     assert detail["usage"]["rows"][0]["model_name"] == "gpt-4.1"
     assert detail["last_active_at"] is not None
     assert all(not item["current"] for item in detail["sessions"])
@@ -936,3 +937,271 @@ def test_exhausted_quota_is_written_back_to_chat_image_reply(clients, monkeypatc
 
     send("over-quota-run")
     assert_written_back(latest())
+
+
+def _ledger():
+    from app.db import connect
+    from app.platform_models import platform_db_path
+
+    with connect(platform_db_path()) as conn:
+        return [tuple(row) for row in conn.execute(
+            "SELECT user_id, kind, quantity, cost_usd FROM platform_media_charges ORDER BY rowid")]
+
+
+def _set_price(admin, profile, kind, price):
+    response = admin.put(f"/admin/model/media-prices/{profile['id']}", json={"kind": kind, "unit_price_usd": price})
+    assert response.status_code == 200, response.text
+
+
+def test_media_charge_reserves_once_and_only_releases_definite_rejections(clients):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+
+    import httpx
+    from openai import APIStatusError
+
+    from app import platform_ops
+    from app.models import ModelProviderError
+    from app.models.image_errors import ImageRequestError
+    from app.models.video_providers import VideoRequestError
+    from app.workspace import use_workspace, workspace_root_for
+
+    connection = {"profile_id": "platform:p1", "model_name": "image-model"}
+
+    def charge(operation_id, error=None, kind="image", quantity=1, model=connection):
+        with platform_ops.media_charge(model, operation_id, kind, quantity):
+            if error:
+                raise error
+
+    def wrapped(status):
+        upstream = APIStatusError("boom", response=httpx.Response(status, request=httpx.Request("POST", "https://x.test")), body=None)
+        error = ModelProviderError("provider_error", "boom")
+        error.__cause__ = upstream
+        return error
+
+    assert clients["admin"].put("/admin/policy", json={"user_daily_image_limit": 10}).status_code == 200
+    with use_workspace(2, workspace_root_for(2)):
+        charge("own", model={"profile_id": "mine", "model_name": "own"})
+        assert _ledger() == []
+        for operation_id, error in (
+            ("a", ImageRequestError("image_request_rejected", definitely_rejected=True)),
+            ("b", wrapped(400)),
+            ("c", VideoRequestError("rejected", "no", definitely_rejected=True)),
+        ):
+            with pytest.raises(type(error)):
+                charge(operation_id, error)
+        assert _ledger() == []
+        for operation_id, error in (
+            ("d", ImageRequestError("service_unavailable", definitely_rejected=False)),
+            ("e", wrapped(502)),
+            ("f", TimeoutError()),
+        ):
+            with pytest.raises(type(error)):
+                charge(operation_id, error)
+        # 未定价：计次数、费用为空。
+        assert _ledger() == [(2, "image", 1, None)] * 3
+        # 同一编号沿用原行，重试被拒也不删掉此前可能已执行的记录。
+        with pytest.raises(VideoRequestError):
+            charge("d", VideoRequestError("rejected", "no", definitely_rejected=True))
+        assert len(_ledger()) == 3
+
+    assert clients["admin"].put("/admin/policy", json={"global_daily_image_limit": 4}).status_code == 200
+
+    def attempt(operation_id):
+        try:
+            charge(operation_id)
+        except platform_ops.PlatformQuotaExceeded:
+            return False
+        return True
+
+    with use_workspace(2, workspace_root_for(2)), ThreadPoolExecutor(2) as pool:
+        results = [pool.submit(copy_context().run, attempt, name) for name in ("g", "h")]
+        assert sorted(item.result() for item in results) == [False, True]
+
+
+def test_media_cost_shares_the_daily_budget_and_counts_no_calls(clients):
+    from app import platform_ops
+    from app.workspace import use_workspace, workspace_root_for
+
+    admin = clients["admin"]
+    profile = _publish_media(admin, "gpt-image-2", "https://images.example.test/v1", "images")
+    assert clients["user"].put(f"/admin/model/media-prices/{profile['id']}", json={"kind": "image", "unit_price_usd": 1}).status_code == 403
+    assert admin.put("/admin/model/media-prices/missing", json={"kind": "image", "unit_price_usd": 1}).status_code == 404
+    assert admin.put(f"/admin/model/media-prices/{profile['id']}", json={"kind": "image", "unit_price_usd": -1}).status_code == 422
+    _set_price(admin, profile, "image", 0.6)
+    assert admin.get("/admin/model/media-prices").json() == [{"profile_id": profile["id"], "kind": "image", "unit_price_usd": 0.6}]
+    assert admin.get("/admin/audit-logs", params={"action": "media_price.update"}).json()["total"] == 1
+    assert admin.put("/admin/policy", json={"global_daily_cost_limit_usd": 1.2}).status_code == 200
+    connection = {"profile_id": f"platform:{profile['id']}", "model_name": "gpt-image-2"}
+
+    with use_workspace(2, workspace_root_for(2)):
+        platform_ops.record_platform_usage_event(
+            user_id=2, profile_id=connection["profile_id"], model_name="gpt-image-2",
+            status="success", latency_ms=10, input_tokens=0, output_tokens=0, cost_usd=None)
+        with platform_ops.media_charge(connection, "one", "image", 1):
+            pass
+        platform_ops.check_platform_quota(2)
+        with platform_ops.media_charge(connection, "two", "image", 1):
+            pass
+        with pytest.raises(platform_ops.PlatformQuotaExceeded, match="费用预算"):
+            with platform_ops.media_charge(connection, "three", "image", 1):
+                pytest.fail("超过费用上限后不应调用上游")
+        # 图片费用与对话共用同一上限。
+        with pytest.raises(platform_ops.PlatformQuotaExceeded, match="费用预算"):
+            platform_ops.check_platform_quota(2)
+
+    report = admin.get("/admin/usage/report").json()
+    assert report["summary"]["calls"] == 1 and report["summary"]["cost_usd"] == 1.2
+    assert [(row["calls"], row["cost_usd"]) for row in report["rows"]] == [(1, 1.2)]
+    assert "1.200000" in admin.get("/admin/usage/export").text
+    usage = admin.get("/admin/users/2").json()["usage"]
+    assert usage["today"]["images"] == 2 and usage["today"]["videos"] == 0
+    assert usage["rows"][0]["cost_usd"] == 1.2
+
+
+def test_platform_image_call_sites_charge_and_enforce_limits(clients, monkeypatch):
+    import base64
+    import time
+    from io import BytesIO
+    from uuid import uuid4
+
+    import httpx
+    from openai import AsyncOpenAI
+    from PIL import Image
+
+    import app.chat.execution as execution
+    from app.domain import AgentRunResult, AgentStreamEvent
+
+    admin = clients["admin"]
+    profile = _publish_media(admin, "gpt-image-2", "https://images.example.test/v1", "images")
+    _set_price(admin, profile, "image", 0.5)
+    picture = BytesIO()
+    Image.new("RGB", (64, 64), "blue").save(picture, "PNG")
+    upstream = {"status": 200, "calls": 0}
+
+    def handler(request):
+        upstream["calls"] += 1
+        if upstream["status"] != 200:
+            return httpx.Response(upstream["status"], json={"error": {"message": "nope"}})
+        return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(picture.getvalue()).decode()}]})
+
+    monkeypatch.setattr("app.models.openai_compatible.AsyncOpenAI", lambda **kwargs: AsyncOpenAI(
+        api_key=kwargs["api_key"], base_url=kwargs["base_url"], max_retries=0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler))))
+
+    class TextRuntime:
+        async def run_stream(self, text, **kwargs):
+            yield AgentStreamEvent(type="completed", result=AgentRunResult(
+                content="保留这句文案", provider="test", platform="test", rounds=1))
+
+    monkeypatch.setattr(execution, "get_agent_runtime", lambda *a, **k: TextRuntime())
+
+    def limit(value):
+        assert admin.put("/admin/policy", json={"user_daily_image_limit": value}).status_code == 200
+
+    with clients["user"] as user:
+        def settled(task_id):
+            deadline = time.monotonic() + 5
+            while (task := user.get(f"/image-studio/tasks/{task_id}").json())["status"] == "running":
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            return task
+
+        def studio():
+            task_id = str(uuid4())
+            response = user.post("/image-studio/generate", json={
+                "request_id": task_id, "prompt": "日落", "profile_id": f"platform:{profile['id']}"})
+            assert response.status_code == 202, response.text
+            return settled(task_id)
+
+        cid = user.post("/conversations", json={"title": "生图计费"}).json()["id"]
+
+        def chat():
+            run_id = str(uuid4())
+            assert user.post("/ag-ui", json={
+                "threadId": str(cid), "runId": run_id, "state": {}, "tools": [], "context": [], "forwardedProps": {},
+                "messages": [{"id": f"in-{run_id}", "role": "user", "content": "写一句文案，再生成一张猫咪海报"}],
+            }).status_code == 200
+            messages = user.get("/chat/messages", params={"conversation_id": cid}).json()
+            proposal = [m for m in messages if m["role"] == "assistant"][-1]["payload"]["image_proposal"]
+            return settled(proposal["request_id"])
+
+        def edit(asset_id):
+            return user.post(f"/chat-assets/{asset_id}/edits", json={
+                "mode": "edit", "operation_id": str(uuid4()), "prompt": "变橙色", "confirm_data_boundary": True})
+
+        first = studio()
+        assert first["status"] == "done", first
+        asset_id = first["assets"][0]["id"]
+        assert chat()["status"] == "done"
+        assert edit(asset_id).status_code == 200
+        charged = [(2, "image", 1, 0.5)] * 3
+        assert _ledger() == charged
+
+        upstream["status"] = 400
+        assert studio()["status"] == "failed"
+        assert chat()["status"] == "failed"
+        assert edit(asset_id).status_code == 502
+        assert _ledger() == charged
+
+        limit(3)
+        calls = upstream["calls"]
+        for task in (studio(), chat()):
+            assert task["status"] == "failed" and "生图次数已达上限" in task["error"]
+        rejected = edit(asset_id)
+        assert rejected.status_code == 429 and "生图次数已达上限" in rejected.json()["detail"]
+        assert upstream["calls"] == calls and _ledger() == charged
+
+        limit(None)
+        upstream["status"] = 500
+        assert studio()["status"] == "uncertain"
+        assert _ledger() == [*charged, (2, "image", 1, 0.5)]
+
+
+def test_platform_video_call_site_charges_seconds_and_enforces_limit(clients, monkeypatch):
+    import time
+    from uuid import uuid4
+
+    import httpx
+
+    from app.video_studio import service as video_service
+
+    admin = clients["admin"]
+    profile = _publish_media(admin, "sora-2", "https://video.example.test/v1")
+    _set_price(admin, profile, "video", 0.1)
+    upstream = {"status": 400, "posts": 0}
+
+    def handler(request):
+        if request.method == "POST":
+            upstream["posts"] += 1
+            if upstream["status"] != 200:
+                return httpx.Response(upstream["status"], json={"error": {"message": "nope"}})
+            return httpx.Response(200, json={"id": "up-1", "status": "in_progress"})
+        return httpx.Response(200, json={"id": "up-1", "status": "failed", "error": {"message": "上游生成失败"}})
+
+    build = video_service.build_video_provider
+    monkeypatch.setattr(video_service, "build_video_provider", lambda c: build(c, transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(video_service, "POLL_INTERVAL_SECONDS", 0.02)
+
+    with clients["user"] as user:
+        def run():
+            task_id = str(uuid4())
+            assert user.post("/video-studio/generate", json={
+                "request_id": task_id, "mode": "text_to_video", "prompt": "湖面",
+                "profile_id": f"platform:{profile['id']}"}).status_code == 202
+            deadline = time.monotonic() + 3
+            while (task := user.get(f"/video-studio/tasks/{task_id}").json())["status"] in {"queued", "running"}:
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            return task
+
+        assert run()["status"] == "failed"
+        assert _ledger() == []
+        upstream["status"] = 200
+        # 上游受理后生成失败仍记费。
+        assert run()["status"] == "failed"
+        assert _ledger() == [(2, "video", 5, 0.5)]
+        assert admin.put("/admin/policy", json={"user_daily_video_limit": 1}).status_code == 200
+        blocked = run()
+        assert blocked["status"] == "failed" and "视频生成次数已达上限" in blocked["error"]
+        assert upstream["posts"] == 2 and len(_ledger()) == 1

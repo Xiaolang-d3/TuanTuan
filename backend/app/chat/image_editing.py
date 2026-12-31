@@ -20,6 +20,7 @@ from ..domain.agent import ModelImageOutput
 from ..models import ModelProviderError
 from ..models.image_adapters import connection_image_adapter
 from ..observability.model_context import model_call_scope
+from ..platform_ops import PlatformQuotaExceeded, media_charge
 from .image_assets import asset_file, asset_metadata, persist_images
 
 
@@ -211,7 +212,8 @@ async def edit_generated_image(asset_id: str, request: ImageEditIn) -> dict:
                         and cause.status_code in {400, 401, 403, 404, 405, 422})
             uncertain = submitted and not rejected
             status = 'uncertain' if uncertain else 'failed'
-            error = '暂未确认生成结果；未自动重新提交。' if uncertain else '图片编辑未完成，请检查原图和修改要求。'
+            error = ('暂未确认生成结果；未自动重新提交。' if uncertain
+                     else str(exc) if isinstance(exc, PlatformQuotaExceeded) else '图片编辑未完成，请检查原图和修改要求。')
             with connect() as conn:
                 conn.execute('UPDATE image_studio_tasks SET status=?,error=? WHERE id=?', (status,error,operation_id))
         raise
@@ -242,8 +244,10 @@ async def _render_edit(path, request, connection, prompt, mark_submitted, *, siz
             mask = selection_mask(image.size, request.strokes) if request.mode == 'erase' else None
             with model_call_scope(connection, run_id=str(request.operation_id), stage="image.edit"):
                 async with adapter.open_editor(connection) as provider:
-                    mark_submitted()
-                    response = await provider.edit_image(
-                        image_data, prompt, mask=mask, transparent=request.mode == "background", size=size,
-                    )
+                    # 原图文件名是服务端生成的资产编号：删除对话后复用操作编号也不会沿用旧台账行。
+                    with media_charge(connection, f"{path.stem}:{request.operation_id}", "image", 1):
+                        mark_submitted()
+                        response = await provider.edit_image(
+                            image_data, prompt, mask=mask, transparent=request.mode == "background", size=size,
+                        )
     return response

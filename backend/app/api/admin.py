@@ -406,6 +406,30 @@ async def test_profile(
     return result
 
 
+class MediaPriceIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["image", "video"]
+    unit_price_usd: float | None = Field(ge=0, allow_inf_nan=False)
+
+
+@router.get("/model/media-prices")
+def media_prices() -> list[dict[str, Any]]:
+    return platform_ops.list_media_prices()
+
+
+@router.put("/model/media-prices/{profile_id}")
+def update_media_price(profile_id: str, payload: MediaPriceIn, actor: dict[str, Any] = Depends(require_admin)) -> list[dict[str, Any]]:
+    """设置或清除一个平台模型的单价（图片按张，视频按秒），返回全部单价。"""
+    profile = next((item for item in model_catalog.get_model_catalog(platform_models.ensure_platform_db())["profiles"] if item["id"] == profile_id), None)
+    if profile is None:
+        raise HTTPException(status_code=404, detail="模型不存在")
+    platform_ops.save_media_price(profile_id, payload.kind, payload.unit_price_usd)
+    _record_audit(actor, "media_price.update", "profile", profile_id,
+                  f"设置模型「{profile['model_name']}」{'生图' if payload.kind == 'image' else '视频'}单价为 "
+                  f"{'未定价' if payload.unit_price_usd is None else f'${payload.unit_price_usd}'}")
+    return platform_ops.list_media_prices()
+
+
 class PurposeDefaultIn(BaseModel):
     profile_id: str | None
     expected_version: int
@@ -804,6 +828,10 @@ class PlatformPolicyIn(BaseModel):
     global_daily_cost_limit_usd: float | None = None
     user_daily_call_limit: int | None = None
     user_daily_token_limit: int | None = None
+    global_daily_image_limit: int | None = None
+    global_daily_video_limit: int | None = None
+    user_daily_image_limit: int | None = None
+    user_daily_video_limit: int | None = None
     announcement_enabled: bool | None = None
     announcement_title: str | None = None
     announcement_body: str | None = None
