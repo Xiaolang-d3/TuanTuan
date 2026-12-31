@@ -553,7 +553,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     setReferenceVideo(undefined);
     setBoundaryConfirmed(false);
     return () => { videoSelection.current += 1; };
-  }, [selectedModel?.id, selectedModel?.publicMediaUpload, selectedModel?.requiresFastAITokenGateway, selectedModel?.serviceName]);
+  }, [accountKey, selectedModel?.id, selectedModel?.gatewayConnection, selectedModel?.publicMediaUpload, selectedModel?.requiresFastAITokenGateway, selectedModel?.serviceName]);
 
   useEffect(() => {
     if (!modelsLoading && !canUseOmni) setOmniFiles(undefined);
@@ -1144,7 +1144,12 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   const executionReady = !selectedModel?.unavailableReason && hasConfiguredModels && serviceReady && preview?.eligible && preview.profile_id === selectedModel?.id;
   const reference = omni ? omniFiles?.some(file => !file.type.startsWith("audio/")) : videoEditing ? referenceVideo : firstFrame;
   const sendsMedia = mode === "image_to_video" && !!reference;
-  const needsBoundaryCheck = selectedModel?.requiresFastAITokenGateway || (sendsMedia && Boolean(selectedModel?.requiresBoundaryConfirmation));
+  // 同一账号下的模型共享连接授权，连接修订后重新确认。素材上传始终单独判断。
+  const gatewayKey = selectedModel?.requiresFastAITokenGateway && selectedModel.gatewayConnection
+    ? `tuantuan:video-studio:gateway:${accountKey ?? "default"}:${selectedModel.gatewayConnection}` : undefined;
+  const gatewayApproved = Boolean(gatewayKey && readStorageItem(gatewayKey) === "1");
+  const needsGatewayApproval = selectedModel?.requiresFastAITokenGateway && !gatewayApproved;
+  const needsBoundaryCheck = needsGatewayApproval || (sendsMedia && Boolean(selectedModel?.requiresBoundaryConfirmation));
   const missingReference = mode === "image_to_video" && !reference;
   const endFrameWarning = usesFrames && lastFrame && selectedModel?.endFrameResolution && resolution !== selectedModel.endFrameResolution
     ? `使用尾帧时，请将清晰度切换到 ${selectedModel.endFrameResolution}。` : "";
@@ -1166,7 +1171,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   const quantity = creating ? count : 1;
   useEffect(() => setBoundaryConfirmed(false), [quantity]);
   const overLimit = activeTasks.length + quantity > MAX_ACTIVE_TASKS;
-  const confirmationHint = selectedModel?.requiresFastAITokenGateway ? "请先确认本次使用已保存的 API Key 访问视频网关" : "请先确认素材发送范围";
+  const confirmationHint = needsGatewayApproval ? "请确认视频网关授权" : "请先确认素材发送范围";
   const referenceControls = canUseOmni && <div className="video-omni">
     <div role="group" aria-label="参考方式" className="video-param-pills">
       {[false, true].map(mixed => <button key={String(mixed)} type="button" aria-pressed={omni === mixed}
@@ -1203,8 +1208,8 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   const boundaryCheck = needsBoundaryCheck && selectedModel && (
     <label className="video-boundary-confirmation">
       <input type="checkbox" checked={boundaryConfirmed} disabled={submitting} onChange={event => setBoundaryConfirmed(event.target.checked)} />
-      {selectedModel.requiresFastAITokenGateway
-        ? `我同意本次生成使用「${selectedModel.serviceName}」已保存的 API Key 向 video.fastaitoken.com 发送提示词${sendsMedia ? `和${mediaLabel}。上传后会产生公网可访问的链接，任何获得链接的人都能查看${omni ? "素材" : "图片"}` : ""}。`
+      {needsGatewayApproval
+        ? `允许「${selectedModel.serviceName}」使用已保存的 API Key 向 video.fastaitoken.com 发送提示词，并在此浏览器记住授权。${sendsMedia ? `本次还将上传${mediaLabel}，任何获得公网可访问链接的人都能查看。` : ""}`
         : selectedModel.publicMediaUpload
         ? `我同意将${omni ? mediaLabel : lastFrame ? "首尾帧" : "首帧"}上传至「${selectedModel.serviceName}」用于本次生成。上传后会产生公网可访问的链接，任何获得链接的人都能查看${omni ? "素材" : "图片"}。`
         : `我同意将${videoEditing ? "参考视频" : "参考图"}发送到「${selectedModel.serviceName}」用于此次视频生成。`}
@@ -1236,7 +1241,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
         resolution,
         with_audio: selectedModel.supportsAudio && withAudio,
         confirm_data_boundary: sendsMedia && needsBoundaryCheck ? boundaryConfirmed : undefined,
-        confirm_fastaitoken_gateway: selectedModel.requiresFastAITokenGateway ? boundaryConfirmed : undefined,
+        confirm_fastaitoken_gateway: selectedModel.requiresFastAITokenGateway ? gatewayApproved || boundaryConfirmed : undefined,
         ...(videoEditing ? { reference_video: referenceVideo?.url } : {
           negative_prompt: negativePrompt.trim() || undefined,
           motion_level: selectedModel.supportsMotionLevel ? motionLevel : undefined,
@@ -1255,6 +1260,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       const failed = results.find(result => result.status === "rejected");
       if (failed) setNotice(`${accepted.length ? "已提交一版，另一版" : ""}提交失败：${videoFailureMessage(failed.reason)}`);
       if (!accepted.length) return;
+      if (gatewayKey && needsGatewayApproval && boundaryConfirmed) writeStorageItem(gatewayKey, "1");
       setTasks(prev => [...accepted, ...prev.filter(task => !accepted.some(item => item.id === task.id))]);
       const created = accepted[0];
       if (creating) {

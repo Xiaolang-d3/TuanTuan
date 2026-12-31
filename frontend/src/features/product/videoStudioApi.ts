@@ -38,6 +38,7 @@ export type VideoModelOption = VideoOptions & {
   serviceName: string;
   summary: string;
   requiresBoundaryConfirmation: boolean;
+  gatewayConnection?: string;
   usdPerSec720p: number | null;
   usdPerSec1080p: number | null;
   audioMultiplier: number;
@@ -284,6 +285,7 @@ export function inferVideoModelOption(profile: ModelProfile, connection?: ModelC
     id: profile.id,
     name: profile.model_name,
     serviceName: connection?.name || "模型连接",
+    gatewayConnection: `${profile.connection_id}:${connection?.revision ?? 0}`,
     summary: options.supportsReferenceVideo ? "视频编辑" : tags.filter(Boolean).join(" · "),
     requiresBoundaryConfirmation: Boolean(options.publicMediaUpload || (!local && baseUrl)),
     usdPerSec720p: local ? 0 : null,

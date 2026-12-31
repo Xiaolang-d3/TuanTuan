@@ -826,6 +826,8 @@ describe("VideoWorkspace 创作视图", () => {
       omni_media: [`data:image/png;base64,${SAMPLE_PNG_BASE64}`, "data:audio/mpeg;base64,bXAz"] });
     expect(request.first_frame ?? request.last_frame ?? request.reference_video).toBeUndefined();
     expect(consent).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /公网可访问/ })).not.toHaveAccessibleName(/API Key/);
+    expect(generate()).toBeDisabled();
     expect(sessionStorage.getItem(key)).not.toMatch(/data:|lake.png|wave.mp3/);
     fireEvent.click(screen.getByRole("button", { name: "文生视频" }));
     fireEvent.click(screen.getByRole("button", { name: "图生视频" }));
@@ -894,18 +896,30 @@ describe("VideoWorkspace 创作视图", () => {
     expect(api.generate).not.toHaveBeenCalled();
   });
 
-  it("文生视频跨域使用已有密钥须单独确认且不沿用上次同意", async () => {
+  it("网关授权随连接记住，重新打开可直接生成，切换连接需重新授权", async () => {
     const model = { ...gateway(), requiresFastAITokenGateway: true };
     const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([model]) });
-    const { input } = await openCreate(api);
+    const { input, unmount } = await openCreate(api);
     fireEvent.change(input, { target: { value: "湖面" } });
     const consent = screen.getByRole("checkbox", { name: /video\.fastaitoken\.com/ });
-    expect(screen.getByText(/请先确认本次使用已保存的 API Key 访问视频网关/)).toBeVisible();
+    expect(consent).toBeVisible();
     expect(generate()).toBeDisabled();
     fireEvent.click(consent);
     await act(async () => fireEvent.click(generate()));
     expect(vi.mocked(api.generate).mock.calls[0][0].confirm_fastaitoken_gateway).toBe(true);
-    expect(consent).not.toBeChecked();
+    expect(consent).not.toBeInTheDocument();
+    unmount();
+    const reopened = await openCreate(api);
+    expect(screen.queryByRole("checkbox", { name: /fastaitoken/ })).toBeNull();
+    fireEvent.change(reopened.input, { target: { value: "山间" } });
+    await act(async () => fireEvent.click(generate()));
+    expect(vi.mocked(api.generate).mock.calls[1][0].confirm_fastaitoken_gateway).toBe(true);
+    reopened.unmount();
+    const other = await act(async () => render(<VideoWorkspace initialView="create" api={api} enabled accountKey="other" onOpenSettings={vi.fn()} />));
+    expect(screen.getByRole("checkbox", { name: /fastaitoken/ })).not.toBeChecked();
+    other.unmount();
+    await openCreate(makeFakeApi({ listModels: vi.fn().mockResolvedValue([{ ...model, gatewayConnection: "another" }]) }));
+    expect(screen.getByRole("checkbox", { name: /fastaitoken/ })).not.toBeChecked();
   });
 
   it("公网素材上传须明确确认，交换首尾帧和再次提交时重新确认", async () => {
