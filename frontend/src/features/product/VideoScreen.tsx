@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Camera, ChevronLeft, ChevronRight, Clapperboard, Columns2, Download, Expand,
-  History, LayoutGrid, RotateCcw, Scissors, Star, X,
+  History, LayoutGrid, RotateCcw, Scissors, SlidersHorizontal, Star, X,
 } from "lucide-react";
+import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { downloadBlob } from "../chat/result-files";
 import { useStudioBlob } from "./StudioMedia";
 import { VideoStagePlayer, type StageTransport } from "./VideoStagePlayer";
@@ -157,19 +158,30 @@ export function VideoScreen({
     <button aria-label="使用片尾续拍" onClick={extend}><Scissors size={15} />续拍</button>
     <button title="将原参数填回创作页，确认后再提交" onClick={() => onReuse(selected)}><RotateCcw size={14} />复用参数</button>
   </>;
+  // 缩放、构图辅助和画布背景使用较少，收进「画布」弹层，页头只留对比、镜头序列和收藏。
+  const canvasOptions = [
+    { label: "缩放", value: String(zoom), set: (value: string) => setZoom(Number(value)), options: [["1", "适应"], ["1.5", "1.5×"], ["2", "2×"]] },
+    { label: "构图辅助", value: guide, set: setGuide, options: [["", "无"], ["九宫格", "九宫格"], ["安全区", "安全区"], ["中心线", "中心线"]] },
+    { label: "画布背景", value: background, set: setBackground, options: [["环境光", "环境光"], ["纯黑", "纯黑"], ["中灰", "中灰"]] },
+  ];
   return (
     <div className={"vu-screen" + (focus ? " vu-focus" : "")}>
       <div className="vu-top">
         <h2>{title}</h2><small>第 {position + 1} / {tasks.length} 条</small>
-        <div className="vu-tools">
-          <button onClick={() => setZoom(zoom === 2 ? 1 : zoom + 0.5)}>{zoom === 1 ? "适应" : zoom + "×"}</button>
-          <select value={guide} aria-label="构图辅助" onChange={e => setGuide(e.target.value)}>
-            <option value="">构图辅助</option><option>九宫格</option><option>安全区</option><option>中心线</option>
-          </select>
-          <select value={background} aria-label="画布背景" onChange={e => setBackground(e.target.value)}>
-            <option>环境光</option><option>纯黑</option><option>中灰</option>
-          </select>
-        </div>
+        <Popover.Root>
+          <Popover.Trigger render={<button type="button" className="vu-options" />}>
+            <SlidersHorizontal size={15} aria-hidden="true" />画布
+          </Popover.Trigger>
+          <PopoverContent className="video-popover video-filter-popover" aria-label="画布设置" side="bottom" align="end" sideOffset={8}>
+            {canvasOptions.map(item => <div key={item.label} className="video-popover-section">
+              <span className="video-popover-label">{item.label}</span>
+              <div className="video-filter-pills" role="group" aria-label={item.label}>
+                {item.options.map(([value, text]) => <button key={value} type="button" aria-pressed={item.value === value}
+                  onClick={() => item.set(value)}>{text}</button>)}
+              </div>
+            </div>)}
+          </PopoverContent>
+        </Popover.Root>
         <button disabled={!ready} onClick={() => setPanel("compare")}><Columns2 size={15} />对比</button>
         {sequence.length > 1 && <button aria-label="镜头序列" title="查看续拍序列" onClick={() => setPanel("history")}>
           <History size={15} />镜头 {shot + 1}/{sequence.length}

@@ -225,17 +225,34 @@ describe("VideoWorkspace", () => {
     fireEvent.click(await screen.findByRole("button", { name: "对比" }));
     const compare = within(await screen.findByRole("dialog", { name: "视频对比" }));
     expect(within(compare.getByLabelText("B 片段")).getAllByRole("option")).toHaveLength(2);
-    fireEvent.click(compare.getByRole("button", { name: "滑动" }));
+    // 默认左右同步对比，其余布局收在下拉里，不再平铺成按钮。
+    const layout = compare.getByLabelText("对比布局");
+    expect(layout).toHaveValue("左右");
+    expect(compare.queryByRole("button", { name: "四宫格" })).toBeNull();
+    fireEvent.change(layout, { target: { value: "滑动" } });
     fireEvent.change(compare.getByLabelText("滑动分界"), { target: { value: "25" } });
     expect(compare.getByLabelText("滑动分界")).toHaveValue("25");
     fireEvent.click(compare.getByRole("button", { name: "参数差异" }));
-    expect(compare.getByRole("table")).toHaveTextContent("描述");
-    fireEvent.click(compare.getByRole("button", { name: "左右" }));
+    expect(compare.getByRole("table")).toHaveTextContent("画面描述");
+    fireEvent.change(layout, { target: { value: "左右" } });
     fireEvent.click(compare.getByRole("button", { name: /缓慢推镜/ }));
     expect(compare.queryByRole("button", { name: /主版本|采用/ })).toBeNull();
     fireEvent.click(compare.getByRole("button", { name: "在画布查看" }));
     expect(screen.getByRole("button", { name: "切换到第 2 条" })).toHaveAttribute("aria-current", "true");
     expect(api.generate).not.toHaveBeenCalled();
+  });
+
+  it("keeps zoom, composition guides and canvas background in the canvas popover", async () => {
+    const { container } = render(<VideoWorkspace api={makeFakeApi()} enabled onOpenSettings={vi.fn()} />);
+    await screen.findByRole("button", { name: "对比" });
+    expect(screen.queryByLabelText("构图辅助")).toBeNull();
+    expect(screen.queryByLabelText("画布背景")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "画布" }));
+    fireEvent.click(within(await screen.findByRole("group", { name: "构图辅助" })).getByRole("button", { name: "九宫格" }));
+    expect(container.querySelector('.vu-guide[data-guide="九宫格"]')).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole("group", { name: "缩放" })).getByRole("button", { name: "2×" }));
+    expect(within(screen.getByRole("group", { name: "缩放" })).getByRole("button", { name: "2×" })).toHaveAttribute("aria-pressed", "true");
+    expect((container.querySelector(".vu-canvas") as HTMLElement).style.getPropertyValue("--zoom")).toBe("2");
   });
 
   it("keeps a single real clip in the comparison empty state", async () => {

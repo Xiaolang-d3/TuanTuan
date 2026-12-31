@@ -5,8 +5,9 @@ import { downloadBlob } from "../chat/result-files";
 import { useStudioBlob } from "./StudioMedia";
 import { formatCreatedAt, formatTimecode, taskModelLabel, type VideoFrameRef, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
 
-const layouts = ["四宫格", "左右", "上下", "滑动", "A/B"] as const;
-type Layout = typeof layouts[number];
+// 左右同步对比最常用，作为默认布局；其余布局使用较少，收在「对比布局」下拉里。
+const layouts = [["左右", "左右对比"], ["上下", "上下对比"], ["滑动", "滑动对比"], ["A/B", "A/B 按住对比"], ["四宫格", "四宫格"]] as const;
+type Layout = typeof layouts[number][0];
 
 /** 对比选项用创建时间和描述开头区分，同一模型的多条视频也能分清。 */
 function clipName(task: VideoTask) {
@@ -134,13 +135,13 @@ export function VideoReview({ api, clips, active, sequence, onClose, onSelect, o
       <DialogContent backdropClassName="vu-shade" className={log ? "vu-modal vu-history" : "vu-modal"}>
         <header>
           <DialogTitle>{log ? "镜头序列" : "视频对比"}</DialogTitle>
-          {!log && right && <div className="vu-tabs">{layouts.map(label =>
-            <button key={label} aria-pressed={layout === label} onClick={() => {
-              setLayout(label);
-              setHeld(false);
-              if (!pair.includes(selected)) setB(selected.id);
-              if (label === "A/B" && selected === left) setChosen(right.id);
-            }}>{label}</button>)}</div>}
+          {!log && right && <select aria-label="对比布局" value={layout} onChange={event => {
+            const next = event.target.value as Layout;
+            setLayout(next);
+            setHeld(false);
+            if (!pair.includes(selected)) setB(selected.id);
+            if (next === "A/B" && selected === left) setChosen(right.id);
+          }}>{layouts.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>}
           <DialogClose aria-label="关闭审片"><X size={16} /></DialogClose>
         </header>
         {log && <>
