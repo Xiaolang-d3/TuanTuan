@@ -789,6 +789,20 @@ describe("VideoWorkspace 创作视图", () => {
     },
   });
 
+  it("文生视频跨域使用已有密钥须单独确认且不沿用上次同意", async () => {
+    const model = { ...gateway(), requiresFastAITokenGateway: true };
+    const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([model]) });
+    const { input } = await openCreate(api);
+    fireEvent.change(input, { target: { value: "湖面" } });
+    const consent = screen.getByRole("checkbox", { name: /video\.fastaitoken\.com/ });
+    expect(screen.getByText(/请先确认本次使用已保存的 API Key 访问视频网关/)).toBeVisible();
+    expect(generate()).toBeDisabled();
+    fireEvent.click(consent);
+    await act(async () => fireEvent.click(generate()));
+    expect(vi.mocked(api.generate).mock.calls[0][0].confirm_fastaitoken_gateway).toBe(true);
+    expect(consent).not.toBeChecked();
+  });
+
   it("公网素材上传须明确确认，交换首尾帧和再次提交时重新确认", async () => {
     const { firstFrame, lastFrame } = makeTasks()[1];
     sessionStorage.setItem(key, JSON.stringify({ mode: "image_to_video", firstFrame, lastFrame, prompt: "落日", seed: "42" }));

@@ -185,6 +185,7 @@ export type VideoOptions = {
   unavailableReason?: string;
   followsFirstFrame?: boolean;
   publicMediaUpload?: boolean;
+  requiresFastAITokenGateway?: boolean;
   endFrameResolution?: VideoOptions["resolutions"][number];
   nativeAudio?: boolean;
   supportsReferenceVideo?: boolean;

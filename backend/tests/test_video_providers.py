@@ -23,6 +23,18 @@ _GATEWAY = 'https://video.fastaitoken.com/v1'
 _KLING_TIME = 'kling-4.0-time'
 
 
+def test_fastaitoken_shared_service_options():
+    base = 'https://www.fastaitoken.com/v1'
+    options = resolve_video_options('kling-2.5-time', {}, None, base)
+    assert options['durations'] == [5] and options['requiresFastAITokenGateway']
+    for other in (base + '/tenant', 'http://www.fastaitoken.com/v1', 'https://www.fastaitoken.com.example.test/v1'):
+        assert not resolve_video_options(_KLING_TIME, {}, None, other).get('requiresFastAITokenGateway')
+    assert not resolve_video_options('kling-3.0-audio-time', {}, None, base).get('requiresFastAITokenGateway')
+    assert not resolve_video_options(_KLING_TIME, {}, None, base, personal=False).get('requiresFastAITokenGateway')
+    forged = {'video_options': {'requiresFastAITokenGateway': True}}
+    assert not resolve_video_options(_KLING_TIME, {}, forged, 'https://other.example.test/v1').get('requiresFastAITokenGateway')
+
+
 def test_fastaitoken_options_and_host_boundary():
     for base in (_GATEWAY, 'https://video.fastaitoken.com/'):
         assert video_wire_protocol(_KLING_TIME, 'auto', base) == 'fastaitoken'

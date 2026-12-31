@@ -526,7 +526,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     setReferenceVideo(undefined);
     setBoundaryConfirmed(false);
     return () => { videoSelection.current += 1; };
-  }, [selectedModel?.id, selectedModel?.publicMediaUpload, selectedModel?.serviceName]);
+  }, [selectedModel?.id, selectedModel?.publicMediaUpload, selectedModel?.requiresFastAITokenGateway, selectedModel?.serviceName]);
 
   // 持久化当前草稿与参数到 sessionStorage。
   useEffect(() => {
@@ -1097,7 +1097,8 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   const hasConfiguredModels = models.length > 0;
   const executionReady = !selectedModel?.unavailableReason && hasConfiguredModels && serviceReady && preview?.eligible && preview.profile_id === selectedModel?.id;
   const reference = videoEditing ? referenceVideo : firstFrame;
-  const needsBoundaryCheck = mode === "image_to_video" && !!reference && Boolean(selectedModel?.requiresBoundaryConfirmation);
+  const sendsMedia = mode === "image_to_video" && !!reference;
+  const needsBoundaryCheck = selectedModel?.requiresFastAITokenGateway || (sendsMedia && Boolean(selectedModel?.requiresBoundaryConfirmation));
   const missingReference = mode === "image_to_video" && !reference;
   const endFrameWarning = mode === "image_to_video" && lastFrame && selectedModel?.endFrameResolution && resolution !== selectedModel.endFrameResolution
     ? `使用尾帧时，请将清晰度切换到 ${selectedModel.endFrameResolution}。` : "";
@@ -1118,10 +1119,13 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
 
   const quantity = creating ? count : 1;
   const overLimit = activeTasks.length + quantity > MAX_ACTIVE_TASKS;
+  const confirmationHint = selectedModel?.requiresFastAITokenGateway ? "请先确认本次使用已保存的 API Key 访问视频网关" : "请先确认素材发送范围";
   const boundaryCheck = needsBoundaryCheck && selectedModel && (
     <label className="video-boundary-confirmation">
       <input type="checkbox" checked={boundaryConfirmed} disabled={submitting} onChange={event => setBoundaryConfirmed(event.target.checked)} />
-      {selectedModel.publicMediaUpload
+      {selectedModel.requiresFastAITokenGateway
+        ? `我同意本次生成使用「${selectedModel.serviceName}」已保存的 API Key 向 video.fastaitoken.com 发送提示词${sendsMedia ? "和参考图片。上传后会产生公网可访问的链接，任何获得链接的人都能查看图片" : ""}。`
+        : selectedModel.publicMediaUpload
         ? `我同意将${lastFrame ? "首尾帧" : "首帧"}上传至「${selectedModel.serviceName}」用于本次生成。上传后会产生公网可访问的链接，任何获得链接的人都能查看图片。`
         : `我同意将${videoEditing ? "参考视频" : "参考图"}发送到「${selectedModel.serviceName}」用于此次视频生成。`}
     </label>
@@ -1150,7 +1154,8 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
         duration_sec: durationSec,
         resolution,
         with_audio: selectedModel.supportsAudio && withAudio,
-        confirm_data_boundary: needsBoundaryCheck ? boundaryConfirmed : undefined,
+        confirm_data_boundary: sendsMedia && needsBoundaryCheck ? boundaryConfirmed : undefined,
+        confirm_fastaitoken_gateway: selectedModel.requiresFastAITokenGateway ? boundaryConfirmed : undefined,
         ...(videoEditing ? { reference_video: referenceVideo?.url } : {
           negative_prompt: negativePrompt.trim() || undefined,
           motion_level: selectedModel.supportsMotionLevel ? motionLevel : undefined,
@@ -2016,7 +2021,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                       : missingReference
                         ? videoEditing ? "请先选择参考视频" : "图生视频请先选择首帧图片"
                         : needsBoundaryCheck && !boundaryConfirmed
-                          ? "请先确认向外部模型发送参考素材"
+                          ? confirmationHint
                           : undefined
                 }
               >
@@ -2034,7 +2039,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     : modelsLoading ? "正在加载模型" : !selectedModel ? "请先配置视频模型"
     : !executionReady ? "正在核对模型资格" : overLimit ? "同时最多生成 2 个视频，请减少数量或等待任务完成"
     : missingReference ? (videoEditing ? "请添加参考视频" : "请添加首帧")
-    : needsBoundaryCheck && !boundaryConfirmed ? "请先确认素材发送范围" : "");
+    : needsBoundaryCheck && !boundaryConfirmed ? confirmationHint : "");
   const createView = creating && (
     <VideoCreate onHistory={() => setHistoryOpen(true)} onPaste={handlePaste} onDrop={handleDrop}
       onExample={useExample} onNew={() => replaceDraft("新建视频并清空当前草稿？", () => {

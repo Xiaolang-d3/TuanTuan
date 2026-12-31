@@ -41,6 +41,7 @@ MAX_ACTIVE_TASKS = 2
 POLL_INTERVAL_SECONDS = 3.0
 MAX_POLL_SECONDS = 900.0
 FASTAITOKEN_POLL_INTERVAL_SECONDS = 10.0
+_FASTAITOKEN_VIDEO_ROOT = 'https://video.fastaitoken.com/v1'
 _MAX_TRANSIENT_POLL_ERRORS = 3
 
 _TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
@@ -93,6 +94,7 @@ class VideoGenerateIn(BaseModel):
     seed: str = Field(default="", max_length=64)
     parent_task_id: str | None = Field(default=None, min_length=1, max_length=120)
     confirm_data_boundary: bool | None = None
+    confirm_fastaitoken_gateway: bool = Field(default=False, strict=True)
     first_frame: VideoFramePayload | None = None
     last_frame: VideoFramePayload | None = None
     reference_video: str | None = None
@@ -447,7 +449,9 @@ async def _run_video_task(
                        SET status = ?, progress = ?, upstream_protocol = ?, upstream_job_id = ?,
                            updated_at = CURRENT_TIMESTAMP
                        WHERE id = ? AND status IN ('queued', 'running')""",
-                    (created.status, created.progress, provider.protocol, job_id, task_id),
+                    (created.status, created.progress,
+                     'fastaitoken_shared' if connection['video_options'].get('requiresFastAITokenGateway') else provider.protocol,
+                     job_id, task_id),
                 )
             await _poll_until_settled(
                 task_id,
@@ -621,6 +625,11 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
     connection = resolve_purpose_connection("video", profile_id=request.profile_id)
     # 已受理任务按原编号查询；仅新任务按当前模型配置校验，避免历史参数再次提交。
     options = connection['video_options']
+    if options.get('requiresFastAITokenGateway'):
+        if not request.confirm_fastaitoken_gateway:
+            raise VideoStudioConflict('请先确认本次使用已保存的密钥访问 video.fastaitoken.com',
+                                      code='video_gateway_confirmation_required')
+        connection = {**connection, 'model_base_url': _FASTAITOKEN_VIDEO_ROOT}
     if options.get('unavailableReason'):
         raise ValueError(options['unavailableReason'])
     ratio_key = 'imageAspectRatios' if request.mode == 'image_to_video' and 'imageAspectRatios' in options else 'aspectRatios'
@@ -786,6 +795,12 @@ async def _refresh_task(task_id: str, db_path: Path, *, query_upstream: bool) ->
     except Exception:
         return _task_to_dict(row)
 
+    # 仅恢复创建时明确授权的路由，旧的主站任务仍在主站查询。
+    if row['upstream_protocol'] == 'fastaitoken_shared':
+        if not connection.get('video_options', {}).get('requiresFastAITokenGateway'):
+            return {**_task_to_dict(row), 'status': 'uncertain', 'error': '原视频网关连接已变更，请恢复后查询。'}
+        connection = {**connection, 'model_base_url': _FASTAITOKEN_VIDEO_ROOT}
+
     try:
         async with build_video_provider(connection) as provider:
             polled = await provider.poll_video(row["upstream_job_id"])
@@ -883,7 +898,7 @@ async def cancel_task(task_id: str) -> dict[str, Any]:
         except Exception:
             pass
 
-    if upstream_job_id:
+    if upstream_job_id and row['upstream_protocol'] != 'fastaitoken_shared':
         try:
             connection = get_profile_connection(profile_id)
             async with build_video_provider(connection) as provider:

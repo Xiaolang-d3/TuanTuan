@@ -457,12 +457,51 @@ def test_rejected_query_keeps_original_job_until_confirmed(video_client, monkeyp
     assert calls.count('POST') == 1
 
 
-def _gateway_profile_id(model):
+def _gateway_profile_id(model, base='https://video.fastaitoken.com/v1'):
     service = create_model_connection({
-        'name': '视频网关', 'api_key': 'test', 'model_base_url': 'https://video.fastaitoken.com/v1',
+        'name': '视频网关', 'api_key': 'test', 'model_base_url': base,
         'model_protocol': 'auto', 'model_name': model,
     })
     return next(p['id'] for p in get_model_catalog()['profiles'] if p['connection_id'] == service['id'])
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_www_kling_explicit_gateway_consent_and_recovery(video_client, monkeypatch, legacy):
+    client, _ = video_client
+    monkeypatch.setattr(video_service, 'FASTAITOKEN_POLL_INTERVAL_SECONDS', 0.02)
+    base = 'https://www.fastaitoken.com/v1'
+    profile = _gateway_profile_id('kling-4.0-time', base)
+    rejected = True
+    task = str(uuid4())
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if request.method == 'POST':
+            return httpx.Response(202, json={'task_id': 'original'})
+        if rejected:
+            return httpx.Response(403)
+        return httpx.Response(200, json={'status': 'cancelled'})
+
+    build = video_service.build_video_provider
+    monkeypatch.setattr(video_service, 'build_video_provider', lambda c: build(c, transport=httpx.MockTransport(handler)))
+    body = dict(request_id=task, mode='text_to_video', profile_id=profile, prompt='湖面', confirm_data_boundary=True)
+    assert client.post('/video-studio/generate', json=body).status_code == 409
+    assert not calls
+    body.update(confirm_fastaitoken_gateway=True, duration_sec=3)
+    assert client.post('/video-studio/generate', json=body).status_code == 202
+    assert _wait_until_settled(client, task)['status'] == 'uncertain'
+    assert all(r.url.host == 'video.fastaitoken.com' and r.headers['Authorization'] == 'Bearer test' for r in calls)
+    assert [r.url.path for r in calls if r.method == 'POST'] == ['/v1/videos/generations']
+    if legacy:
+        # 模拟升级前由主站创建、等待重新查询的历史记录。
+        with db.connect() as conn:
+            conn.execute("UPDATE video_studio_tasks SET upstream_protocol='openai_videos' WHERE id=?", (task,))
+    rejected = False
+    assert client.get(f'/video-studio/tasks/{task}').json()['status'] == 'cancelled'
+    assert calls[-1].url.path == '/v1/videos/original' and calls[-1].method == 'GET'
+    assert calls[-1].url.host == ('www.fastaitoken.com' if legacy else 'video.fastaitoken.com')
+    assert video_service.get_profile_connection(profile)['model_base_url'] == base
 
 
 def test_gateway_create_timeout_requires_external_check(video_client, monkeypatch):
@@ -485,9 +524,11 @@ def test_gateway_create_timeout_requires_external_check(video_client, monkeypatc
     assert calls == ['/v1/videos/generations']
 
 
-def test_gateway_native_audio_consent_and_seed(video_client, monkeypatch):
+@pytest.mark.parametrize('shared', [False, True])
+def test_gateway_native_audio_consent_and_seed(video_client, monkeypatch, shared):
     client, _ = video_client
-    profile_id = _gateway_profile_id('kling-4.0-time')
+    base = 'https://www.fastaitoken.com/v1' if shared else 'https://video.fastaitoken.com/v1'
+    profile_id = _gateway_profile_id('kling-4.0-time', base)
     calls = []
 
     def handler(request):
@@ -503,6 +544,9 @@ def test_gateway_native_audio_consent_and_seed(video_client, monkeypatch):
                 aspect_ratio='9:16', first_frame=dict(data_url=_png_data_url(), width=64, height=36))
     submit = '/video-studio/generate'
     assert client.post(submit, json=body).status_code == 409
+    if shared:
+        body['confirm_fastaitoken_gateway'] = True
+        assert client.post(submit, json=body).status_code == 409
     body['confirm_data_boundary'] = True
     assert client.post(submit, json={**body, 'seed': '5'}).status_code == 400
     assert not calls
@@ -512,6 +556,7 @@ def test_gateway_native_audio_consent_and_seed(video_client, monkeypatch):
     assert _wait_until_settled(client, task)['status'] == 'failed'
     assert client.get('/video-studio/history').json()['items'][0]['withAudio']
     assert [r.url.path for r in calls] == ['/api/v1/uploads', '/v1/videos/generations']
+    assert all(r.url.host == 'video.fastaitoken.com' for r in calls)
     assert calls[-1].headers['Idempotency-Key'] == task
 
 

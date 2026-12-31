@@ -310,18 +310,19 @@ def get_model_catalog(db_path: str | Path | None = None) -> dict[str, Any]:
         # Add only this metadata key atomically; do not replace concurrent role edits.
         with connect(db_path) as conn:
             conn.execute("UPDATE model_routing_policy SET payload_json=json_set(payload_json, '$.service_connection_id', ?) WHERE id=1 AND json_extract(payload_json, '$.service_connection_id') IS NULL", (service["id"],))
+    platform_catalog = platform_models.is_platform_db(db_path)
     for profile in profiles:
         source = sources[profile["connection_id"]]
         types, origin = model_output_types(profile, source)
         if "video" in types:
-            profile["video_options"] = resolve_video_options(profile["model_name"], profile["parameters"], profile.get("discovery"), source["effective_base_url"], source["protocol"])
+            profile["video_options"] = resolve_video_options(profile["model_name"], profile["parameters"], profile.get("discovery"), source["effective_base_url"], source["protocol"], personal=not platform_catalog)
         purpose_profile = profile_with_vision_status(profile, source, vision_records.get(profile["id"], {}))
         profile.update(
             output_types=types, output_types_source=origin, vision_status=purpose_profile["vision_status"],
             supported_purposes=supported_purposes(purpose_profile, source),
         )
     catalog = {"connections": [_public_connection(item, db_path) for item in connections], "profiles": profiles, "default_profile_id": row["default_model_profile_id"], "effective_execution_profile_id": execution_profile, "config_revision": row["config_revision"], "purpose_defaults": defaults, "purpose_version": purpose_version, "service_connection_id": service["id"] if service else None}
-    return catalog if platform_models.is_platform_db(db_path) else platform_models.merge_platform_catalog(catalog)
+    return catalog if platform_catalog else platform_models.merge_platform_catalog(catalog)
 
 
 def _subscription_fields(connection: dict[str, Any], db_path, *, required: bool) -> dict[str, Any]:
@@ -417,7 +418,7 @@ def get_profile_connection(profile_id: str | None = None, db_path: str | Path | 
     resolved.update(profile_id=profile["id"], connection_id=connection["id"], profile_revision=profile["revision"], connection_revision=connection["revision"], secret_ref=connection["secret_ref"], credential_fingerprint=credential_fingerprint, data_boundary=connection["data_boundary"], parameters={key: value for key, value in profile["parameters"].items() if key != "video"}, capabilities=profile["capabilities"], context_limit=profile["context_limit"], price_per_million_input=profile["price_per_million_input"], price_per_million_output=profile["price_per_million_output"], config_revision=config_revision, connection_configured_base_url=connection["base_url"], api_key_source=source if resolved["api_key"] else "none", secret_migration_warning=warning)
     resolved.update(connection_effective_base_url=connection["effective_base_url"], detected_protocol=detected, reasoning_effort=normalize_reasoning_effort(profile.get("reasoning_effort")))
     if "video" in model_output_types(profile, connection)[0]:
-        resolved["video_options"] = resolve_video_options(profile["model_name"], profile["parameters"], profile.get("discovery"), connection["effective_base_url"], profile_protocol)
+        resolved["video_options"] = resolve_video_options(profile["model_name"], profile["parameters"], profile.get("discovery"), connection["effective_base_url"], profile_protocol, personal=not platform_models.is_platform_db(db_path))
     resolved.update(api_key_configured=configured, credential_status=status, api_key_source=source)
     resolved.update(fields)
     if not resolve_credentials:

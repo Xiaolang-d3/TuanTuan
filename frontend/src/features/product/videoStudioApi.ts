@@ -94,6 +94,7 @@ export type VideoGenerateRequest = {
   seed?: string;
   parent_task_id?: string;
   confirm_data_boundary?: boolean;
+  confirm_fastaitoken_gateway?: boolean;
   reference_video?: string;
   first_frame?: { label: string; data_url: string; width: number; height: number };
   last_frame?: { label: string; data_url: string; width: number; height: number };

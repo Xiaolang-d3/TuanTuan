@@ -47,7 +47,7 @@ def validate_video_override(value: object) -> dict:
     return fields
 
 
-def resolve_video_options(model_name: str, parameters: dict, discovery: dict | None, base_url: str = '', protocol: str = 'auto') -> dict:
+def resolve_video_options(model_name: str, parameters: dict, discovery: dict | None, base_url: str = '', protocol: str = 'auto', *, personal: bool = True) -> dict:
     """由模型名、目录声明和已校验的用户配置解析工作台及运行时使用的参数。"""
     name = model_name.lower().split('/')[-1]
     options = _VideoOptions().model_dump()
@@ -61,7 +61,12 @@ def resolve_video_options(model_name: str, parameters: dict, discovery: dict | N
         'veo-3.1-generate-preview', 'veo-3.1-fast-generate-preview', 'veo-3.1-lite-generate-preview',
     }:
         options['unavailableReason'] = 'Gemini API 的 Veo 3.1 预览版已停用，请切换模型。'
-    if wire == 'fastaitoken':
+    # 只有个人主站连接上的指定模型可逐次授权使用独立视频网关。
+    shared = (personal and wire == 'openai_videos' and base_url.rstrip('/') == 'https://www.fastaitoken.com/v1'
+              and model_name in {'kling-2.5-time', 'kling-4.0-time'})
+    if shared:
+        options['requiresFastAITokenGateway'] = True
+    if shared or wire == 'fastaitoken':
         options.update(source='builtin', fixedParameters=True, sizeFormat='resolution', publicMediaUpload=True,
                        supportsEndFrame=True, followsFirstFrame=True)
         if model_name == 'seedance-2.6-time':
@@ -155,4 +160,6 @@ def resolve_video_options(model_name: str, parameters: dict, discovery: dict | N
                 options['sizeFormat'] = 'resolution'
     if 'image_to_video' not in options['modes']:
         options['supportsEndFrame'] = False
+    # 服务发现和手动参数不能指定跨域凭据路由。
+    options.pop('requiresFastAITokenGateway', None)
     return {**options, 'source': source}
