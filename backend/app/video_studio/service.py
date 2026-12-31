@@ -43,6 +43,8 @@ MAX_POLL_SECONDS = 900.0
 FASTAITOKEN_POLL_INTERVAL_SECONDS = 10.0
 _FASTAITOKEN_VIDEO_ROOT = 'https://video.fastaitoken.com/v1'
 _MAX_TRANSIENT_POLL_ERRORS = 3
+# 仅在服务商明确返回 cancelled 时记录，历史空值不能证明上游已取消。
+_PROVIDER_CANCELLED = "服务商已确认取消生成"
 
 _TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
 _LOCAL_ENDPOINT_RE = re.compile(r"^https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:/|$)", re.IGNORECASE)
@@ -196,7 +198,9 @@ def _task_to_dict(row: Row | dict[str, Any], *, is_live: bool = True) -> dict[st
         item["lastFrame"] = last_frame
     if data.get("parent_task_id"):
         item["parentTaskId"] = data["parent_task_id"]
-    if error:
+    if status == "cancelled" and error == _PROVIDER_CANCELLED:
+        item["providerCancelled"] = True
+    elif error:
         item["error"] = error
     return item
 
@@ -409,9 +413,9 @@ async def _poll_until_settled(
                 conn.execute("BEGIN IMMEDIATE")
                 conn.execute(
                     """UPDATE video_studio_tasks
-                       SET status = 'cancelled', elapsed_sec = MAX(elapsed_sec, ?), updated_at = CURRENT_TIMESTAMP
+                       SET status = 'cancelled', error = ?, elapsed_sec = MAX(elapsed_sec, ?), updated_at = CURRENT_TIMESTAMP
                        WHERE id = ? AND status IN ('queued', 'running', 'uncertain')""",
-                    (elapsed, task_id),
+                    (_PROVIDER_CANCELLED, elapsed, task_id),
                 )
             return
 
@@ -844,8 +848,8 @@ async def _refresh_task(task_id: str, db_path: Path, *, query_upstream: bool) ->
                 with connect(db_path) as conn:
                     conn.execute("BEGIN IMMEDIATE")
                     conn.execute(
-                        "UPDATE video_studio_tasks SET status='cancelled', error='', updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                        (task_id,),
+                        "UPDATE video_studio_tasks SET status='cancelled', error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                        (_PROVIDER_CANCELLED, task_id),
                     )
             else:
                 with connect(db_path) as conn:

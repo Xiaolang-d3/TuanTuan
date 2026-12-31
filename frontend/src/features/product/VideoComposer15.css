@@ -22,7 +22,35 @@
   background: currentColor;
 }
 .video15 .editor .prompt textarea { overflow-y: auto; }
+.video15 .editor .prompt .spread { flex-wrap: wrap; }
 .video15 .editor .prompt .spread > .row { margin-left: auto; }
+.video15 .editor .prompt #save15 { white-space: normal; }
+.video15 .editor .submittedPrompt, .video15 .editor .generationSummary {
+  margin-top: 8px;
+  color: var(--grey15);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.video15 .editor .generationSummary { text-align: right; text-wrap: balance; }
+.video15 .editor .submittedPrompt summary { cursor: pointer; width: fit-content; padding-block: 4px; }
+.video15 .editor .submittedPrompt p {
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 170px;
+  overflow: auto;
+  margin: 4px 0;
+}
+.video15 #proposal .phraseChoices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.video15 #proposal .phraseChoices button[aria-pressed=true] { background: var(--act); color: var(--on); }
+.video15 .editor .params > .repeatVideo { margin-left: auto; }
+.video15 .editor .params > .repeatVideo + .primary { margin-left: 0; }
+@media (max-width: 620px) {
+  .video15 .editor .params > .primary:not(.repeatVideo + .primary) { grid-column: 1 / -1; }
+}
+@media (min-width: 621px) and (max-width: 870px) {
+  .video15 .editor .params > .repeatVideo { grid-column: 1 / 3; }
+}
 .video15 .editor .params [data-pick=model] span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .video15 .editor .params .primary.idle:disabled {
   background: var(--soft);

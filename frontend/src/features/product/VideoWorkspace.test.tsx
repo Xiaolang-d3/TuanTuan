@@ -535,7 +535,10 @@ describe("VideoWorkspace", () => {
     const row = tray.parentElement!;
     expect(within(row).getByText("进行中的城市延时")).toBeInTheDocument();
 
-    fireEvent.click(within(row).getByRole("button", { name: "取消" }));
+    fireEvent.click(within(row).getByRole("button", { name: "停止跟踪" }));
+    expect(api.cancel).not.toHaveBeenCalled();
+    expect(await screen.findByText(/服务商可能继续生成并计费/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "确认" }));
     await waitFor(() => expect(api.cancel).toHaveBeenCalledWith("task-run"));
     expect(await screen.findByText(/服务商可能仍会继续生成并计费，不保证退款/)).toBeInTheDocument();
   });
@@ -827,12 +830,16 @@ describe("VideoWorkspace 创作视图", () => {
     expect(request.first_frame ?? request.last_frame ?? request.reference_video).toBeUndefined();
     expect(consent).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: /公网可访问/ })).not.toHaveAccessibleName(/API Key/);
-    expect(generate()).toBeDisabled();
+    expect(screen.getByRole("button", { name: "再生成一版" })).toBeDisabled();
+    expect(screen.getByText(/刷新后需重选.*图片.*音频/)).toBeVisible();
     expect(sessionStorage.getItem(key)).not.toMatch(/data:|lake.png|wave.mp3/);
     fireEvent.click(screen.getByRole("button", { name: "文生视频" }));
     fireEvent.click(screen.getByRole("button", { name: "图生视频" }));
     expect(screen.getByRole("button", { name: "选择首帧" })).toBeInTheDocument();
     expect(generate()).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "混合参考" }));
+    expect(screen.getByRole("button", { name: /移除.*wave.mp3/ })).toBeVisible();
+    expect(screen.getByRole("checkbox", { name: /公网可访问/ })).not.toBeChecked();
   });
 
   it("H-Seedance 恢复草稿保留有效清晰度，另建视频恢复默认值", async () => {
@@ -841,6 +848,19 @@ describe("VideoWorkspace 创作视图", () => {
     expect(JSON.parse(sessionStorage.getItem(key)!).resolution).toBe("1080p");
     fireEvent.click(screen.getByRole("button", { name: "新建视频" }));
     expect(JSON.parse(sessionStorage.getItem(key)!).resolution).toBe("768p");
+  });
+
+  it("原档案已删除时优先同服务同名模型，提示规格变化", async () => {
+    const task = { ...makeTasks()[0], modelId: "old", serviceName: "原服务", durationSec: 99 };
+    const model = makeModels()[0];
+    const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([model, { ...model, id: "same", serviceName: "原服务" }]),
+      history: vi.fn().mockResolvedValue({ items: [task], has_more: false, serviceReady: true }) });
+    await openCreate(api);
+    fireEvent.click(screen.getByRole("button", { name: /历史/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /复用描述和参数/ }));
+    expect(await screen.findByText(/原服务.*99s →/)).toBeVisible();
+    expect(JSON.parse(sessionStorage.getItem(key)!).modelId).toBe("same");
+    expect(api.generate).not.toHaveBeenCalled();
   });
 
   it("历史展示混合参考数量，复用时要求重新选材", async () => {
@@ -944,7 +964,7 @@ describe("VideoWorkspace 创作视图", () => {
       first_frame: { label: lastFrame?.label }, last_frame: { label: firstFrame?.label } });
     expect(request.seed).toBeUndefined();
     expect(consent).not.toBeChecked();
-    expect(generate()).toBeDisabled();
+    expect(screen.getByRole("button", { name: "再生成一版" })).toBeDisabled();
   });
 
   it("模型限制尾帧分辨率时提示切换清晰度，禁止提交不兼容的请求", async () => {
@@ -1003,6 +1023,7 @@ describe("VideoWorkspace 创作视图", () => {
     expect(screen.getByRole("button", { name: "V2" })).toBeInTheDocument();
     expect(input).toHaveFocus();
     expect(input).toHaveValue("清晨的海岸");
+    expect(generate()).not.toHaveTextContent("×2");
     expect(JSON.parse(sessionStorage.getItem(key)!)).toMatchObject({ prompt: "清晨的海岸", versionIds: ["first", "second"] });
   });
 
@@ -1076,13 +1097,70 @@ describe("VideoWorkspace 创作视图", () => {
     sessionStorage.setItem(key, JSON.stringify({ prompt: "海浪", count: 2 }));
     const api = makeFakeApi();
     vi.mocked(api.generate).mockResolvedValueOnce({ ...makeTasks()[0], id: "wave", prompt: "海浪" })
-      .mockRejectedValueOnce(new Error("视频额度不足"));
+      .mockRejectedValueOnce(new ApiError("视频额度不足", 403));
     const { input } = await openCreate(api);
     fireEvent.click(generate());
     expect(await screen.findByText(/视频额度不足/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "放大预览 V1" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "V2" })).toBeNull();
     expect(input).toHaveValue("海浪");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "再生成一版" })));
+    expect(api.generate).toHaveBeenCalledTimes(3);
+  });
+
+  it("在途相同草稿只查看进度，主动再生成才提交一次", async () => {
+    const api = makeFakeApi();
+    const { input } = await openCreate(api);
+    fireEvent.change(input, { target: { value: "山间" } });
+    await act(async () => fireEvent.click(generate()));
+    fireEvent.click(screen.getByRole("button", { name: "查看生成进度" }));
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    expect(api.generate).toHaveBeenCalledTimes(1);
+    fireEvent.change(input, { target: { value: "另一稿" } });
+    expect(generate()).toBeEnabled();
+    fireEvent.change(input, { target: { value: "山间" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "再生成一版" })));
+    expect(api.generate).toHaveBeenCalledTimes(2);
+  });
+
+  it("按下查看进度时任务恰好完成，点击和快捷键都只查看成片", async () => {
+    vi.useFakeTimers();
+    const api = makeFakeApi();
+    const { input } = await openCreate(api);
+    fireEvent.change(input, { target: { value: "灯塔" } });
+    await act(async () => fireEvent.click(generate()));
+    const id = vi.mocked(api.generate).mock.calls[0][0].request_id;
+    vi.mocked(api.task).mockResolvedValueOnce({ ...makeTasks()[0], id, prompt: "灯塔" });
+    const progress = screen.getByRole("button", { name: "查看生成进度" });
+    fireEvent.pointerDown(progress);
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    fireEvent.click(progress);
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    expect(api.generate).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "查看成片" })).toBeEnabled();
+    await act(async () => vi.advanceTimersByTimeAsync(30));
+    expect(screen.getByLabelText("放大预览 V1")).toHaveFocus();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "再生成一版" })));
+    expect(api.generate).toHaveBeenCalledTimes(2);
+  });
+
+  it("回执丢失后刷新只查原编号", async () => {
+    const api = makeFakeApi();
+    vi.mocked(api.generate).mockRejectedValueOnce(new TypeError("断网"));
+    vi.mocked(api.task).mockRejectedValueOnce(new TypeError("断网"));
+    const { input, unmount } = await openCreate(api);
+    fireEvent.change(input, { target: { value: "林间" } });
+    await act(async () => fireEvent.click(generate()));
+    const id = vi.mocked(api.generate).mock.calls[0][0].request_id;
+    expect(api.task).toHaveBeenCalledWith(id);
+    expect(screen.getByText(/未收到提交回执/)).toBeVisible();
+    expect(generate()).toBeDisabled();
+    unmount();
+    await openCreate(api);
+    await waitFor(() => expect(api.task).toHaveBeenCalledTimes(2));
+    expect(api.task).toHaveBeenLastCalledWith(id);
+    expect(api.generate).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/未收到提交回执/)).toBeNull();
   });
 
   it("输入法确认、普通换行和长按均不提交，组合键只提交一次", async () => {
@@ -1124,6 +1202,8 @@ describe("VideoWorkspace 创作视图", () => {
     expect(text.trim()).not.toBe("");
     fireEvent.click(screen.getByRole("button", { name: "润色提示词" }));
     expect(input).toHaveValue(text);
+    expect(screen.getByRole("button", { name: "采用建议" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /景深 ·/ }));
     fireEvent.click(screen.getByRole("button", { name: "采用建议" }));
     expect(input).not.toHaveValue(text);
     fireEvent.click(screen.getByRole("button", { name: "撤销" }));
@@ -1180,6 +1260,26 @@ describe("VideoWorkspace 等待与提示词体验", () => {
     expect(await screen.findByText(/请去服务商核对/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "查询状态" })).not.toBeInTheDocument();
     expect(screen.queryByText(/用原参数重试/)).not.toBeInTheDocument();
+  });
+
+  it("断网只重查三次，联网按原编号继续查询", async () => {
+    vi.useFakeTimers();
+    const task = runningTask();
+    const api = makeFakeApi({ history: vi.fn().mockResolvedValue({ items: [task], serviceReady: true }) });
+    const offline = new TypeError("网络断开");
+    vi.mocked(api.task).mockRejectedValueOnce(offline).mockRejectedValueOnce(offline).mockRejectedValueOnce(offline);
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(screen.getByText(/暂时连不上/)).toBeVisible();
+    await act(async () => vi.advanceTimersByTimeAsync(12000));
+    expect(api.task).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("button", { name: "查询原任务" })).toBeEnabled();
+    await act(async () => window.dispatchEvent(new Event("online")));
+    expect(api.task).toHaveBeenCalledTimes(4);
+    expect(api.task).toHaveBeenLastCalledWith(task.id, expect.any(AbortSignal));
+    expect(screen.queryByText(/暂时连不上/)).toBeNull();
+    expect(api.generate).not.toHaveBeenCalled();
   });
 
   it("慢查询不重叠，待确认任务只查询原编号并支持失败后恢复", async () => {

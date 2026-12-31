@@ -22,7 +22,7 @@ import {
   omniSummary,
   VIDEO_MODE_TEXT,
   VIDEO_MOTION_TEXT,
-  VIDEO_STATUS_TEXT,
+  videoTaskStatus,
   videoFailureMessage,
   type VideoStatus,
   type VideoStudioApi,
@@ -64,7 +64,7 @@ type VideoTaskDetailProps = {
   onReuse: (task: VideoTask) => void;
   onExtendFromTail: (task: VideoTask, frameUrl: string) => void;
   onArchive: (taskId: string) => Promise<void>;
-  onCancel: (taskId: string) => Promise<void>;
+  onCancel: (taskId: string) => void;
   onVerifyUncertain: (taskId: string) => Promise<void>;
   onDelete: (taskId: string) => Promise<void>;
   onOpenWorks?: () => void;
@@ -223,21 +223,21 @@ export function VideoTaskDetail({
             <div className="studio-generation-animation video-detail-running">
               <span className="studio-dot-matrix" />
               <div className="video-detail-running-copy">
-                <StatusBadge tone="info">{VIDEO_STATUS_TEXT[task.status]} · {task.progress}%</StatusBadge>
+                <StatusBadge tone="info">{videoTaskStatus(task)} · {task.progress}%</StatusBadge>
                 <p>已耗时 {formatTimecode(task.elapsedSec)}，完成后自动展示播放舞台</p>
                 <div className="video-progress-track" aria-hidden="true">
                   <span style={{ width: `${task.progress}%` }} />
                 </div>
                 <button type="button" disabled={!!busyAction} onClick={() => void onCancel(task.id)}>
-                  <XCircle size={15} aria-hidden="true" />取消生成
+                  <XCircle size={15} aria-hidden="true" />停止跟踪
                 </button>
               </div>
             </div>
           ) : (
             <div className="video-detail-state-box">
               <Film size={32} aria-hidden="true" />
-              <StatusBadge tone={statusTone(task.status)}>{VIDEO_STATUS_TEXT[task.status]}</StatusBadge>
-              <p>{task.error || "当前任务暂无可播放视频。"}</p>
+              <StatusBadge tone={statusTone(task.status)}>{videoTaskStatus(task)}</StatusBadge>
+              <p>{task.status === "cancelled" && !task.providerCancelled ? `请核对服务商记录 · ${task.serviceName} · ${task.id}` : task.error || "当前任务暂无可播放视频。"}</p>
             </div>
           )}
           {navigation && (
@@ -255,7 +255,7 @@ export function VideoTaskDetail({
 
         <div className="studio-detail-info">
           <div className="video-detail-badges">
-            <StatusBadge tone={statusTone(task.status)}>{VIDEO_STATUS_TEXT[task.status]}</StatusBadge>
+            <StatusBadge tone={statusTone(task.status)}>{videoTaskStatus(task)}</StatusBadge>
             <StatusBadge tone="neutral">{VIDEO_MODE_TEXT[task.mode]}</StatusBadge>
             {task.parentTaskId && <StatusBadge tone="info">续拍镜头</StatusBadge>}
           </div>

@@ -64,6 +64,7 @@ export type VideoTask = {
   negativePrompt?: string;
   status: VideoStatus;
   canQuery?: boolean;
+  providerCancelled?: boolean;
   progress: number;
   elapsedSec: number;
   createdAt: string;
@@ -82,6 +83,11 @@ export type VideoTask = {
   error?: string;
   archived?: boolean;
 };
+
+/** 按服务商回执显示任务状态，缺少取消回执时仅说明已停止跟踪。 */
+export function videoTaskStatus(task: VideoTask) {
+  return task.providerCancelled ? "已取消生成" : VIDEO_STATUS_TEXT[task.status];
+}
 
 /** 用于历史和版本比较的混合参考摘要，不包含原始素材。 */
 export function omniSummary(media: NonNullable<VideoTask["omniMedia"]>) {
@@ -131,7 +137,7 @@ export const VIDEO_STATUS_TEXT: Record<VideoStatus, string> = {
   done: "已完成",
   failed: "生成失败",
   uncertain: "结果待确认",
-  cancelled: "已取消",
+  cancelled: "已停止跟踪",
 };
 
 export const VIDEO_MODE_TEXT: Record<VideoMode, string> = {

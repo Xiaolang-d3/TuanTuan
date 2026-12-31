@@ -36,6 +36,8 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import { ApiError } from "../../api/client";
+import { VideoOmniFiles } from "./VideoOmniFiles";
 import { readStorageItem, writeStorageItem } from "../../storage";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "../../components/ui/Dialog";
 import { Feedback } from "../../components/ui/Feedback";
@@ -64,6 +66,7 @@ import {
   PROMPT_TERM_GROUPS,
   VIDEO_PROMPT_EXAMPLES,
   VIDEO_STATUS_TEXT,
+  videoTaskStatus,
   VIDEO_STYLE_PRESETS,
   videoFailureMessage,
   type VideoAspectRatio,
@@ -118,6 +121,7 @@ type PersistedVideoDraft = {
   camera?: string;
   count?: number;
   reselect?: boolean;
+  missingMedia?: string;
   omni?: boolean;
   mode: VideoMode;
   modelId: string;
@@ -476,7 +480,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   const [galleryLayout, setGalleryLayout] = useState<GalleryLayout>("grid");
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [tasks, setTasks] = useState<VideoTask[]>([]);
+  const [trackedTasks, setTasks] = useState<VideoTask[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
@@ -485,6 +489,11 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   const [modeFilter, setModeFilter] = useState<ModeFilter>("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("");
 
+  // 专业工作台筛选仅影响画廊，进行中的任务继续占用名额并查询状态。
+  const tasks = useMemo(() => trackedTasks.filter(task => (!modeFilter || modeFilter === task.mode)
+    && (!statusFilter || statusFilter === task.status)
+    && (!query.trim() || `${task.prompt} ${task.modelName}`.toLowerCase().includes(query.trim().toLowerCase()))),
+  [trackedTasks, modeFilter, statusFilter, query]);
   const [mode, setMode] = useState<VideoMode>(() => initialDraft.mode ?? "text_to_video");
   const [modelId, setModelId] = useState<string>(() => initialDraft.modelId ?? "");
   const [prompt, setPrompt] = useState(() => initialDraft.prompt ?? "");
@@ -506,11 +515,32 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   const [referenceVideo, setReferenceVideo] = useState<{ name: string; url: string }>();
   const videoSelection = useRef(0);
   const omniInput = useRef<HTMLInputElement>(null);
-  // undefined 代表首尾帧模式。草稿只记录模式，原文件仅保留在当前模型的内存中。
-  const [omniFiles, setOmniFiles] = useState<File[] | undefined>(initialDraft.omni ? [] : undefined);
+  // 切换参考方式只改变本次要发送的素材，保留另一组文件与撤销记录。
+  const [mixedReference, setMixedReference] = useState(Boolean(initialDraft.omni));
+  const [omniFiles, setOmniFiles] = useState<File[]>([]);
+  const [missingMedia, setMissingMedia] = useState(initialDraft.missingMedia ?? (initialDraft.reselect ? "本地素材" : ""));
+  const temporaryMedia = [
+    firstFrame && !serializeFrameForStorage(firstFrame) && "首帧",
+    lastFrame && !serializeFrameForStorage(lastFrame) && "尾帧",
+    referenceVideo && "参考视频 1 段",
+    ...["image", "video", "audio"].map((kind, index) => {
+      const total = omniFiles.filter(file => file.type.startsWith(`${kind}/`)).length;
+      return total > 0 && `${["图片", "视频", "音频"][index]} ${total}${index ? " 段" : " 张"}`;
+    }),
+  ].filter(Boolean).join("、");
   const [omniError, setOmniError] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
+  const sending = useRef(false);
+  const receiptKey = `${storageKey}:pending`;
+  const [unconfirmed, setUnconfirmed] = useState(() => (readStorageItem(receiptKey, "sessionStorage") || "").split(",").filter(Boolean));
+  const checking = useRef(new Set<string>());
+  function forgetReceipt(id: string) {
+    setUnconfirmed(prev => prev.filter(item => item !== id));
+  }
+  useEffect(() => {
+    if (!submitting) writeStorageItem(receiptKey, unconfirmed.join(","), "sessionStorage");
+  }, [receiptKey, submitting, unconfirmed]);
   const [notice, setNotice] = useState("");
   const [isDragging, setIsDragging] = useState(false);
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
@@ -544,28 +574,27 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
 
   const videoEditing = Boolean(selectedModel?.supportsReferenceVideo);
   const canUseOmni = mode === "image_to_video" && selectedModel?.supportsOmni;
-  const omni = Boolean(canUseOmni && omniFiles);
+  const omni = Boolean(canUseOmni && mixedReference);
   const usesFrames = mode === "image_to_video" && !omni && !videoEditing;
   const followsFirstFrame = usesFrames && (selectedModel?.followsFirstFrame || (selectedModel?.fixedParameters && selectedModel.name.toLowerCase() === "kling-v2-6"));
 
-  // 参考视频仅保留在当前模型的内存中，切换时作废尚在读取的文件。
+  // 切换模型作废尚在读取的文件和上传同意，已读文件留在本页。
   useEffect(() => {
-    setReferenceVideo(undefined);
     setBoundaryConfirmed(false);
     return () => { videoSelection.current += 1; };
   }, [accountKey, selectedModel?.id, selectedModel?.gatewayConnection, selectedModel?.publicMediaUpload, selectedModel?.requiresFastAITokenGateway, selectedModel?.serviceName]);
 
   useEffect(() => {
-    if (!modelsLoading && !canUseOmni) setOmniFiles(undefined);
+    if (!modelsLoading && mode === "text_to_video") setMixedReference(false);
     setOmniError("");
-  }, [canUseOmni, modelsLoading, selectedModel?.id, omniFiles]);
+  }, [mode, mixedReference, modelsLoading, selectedModel?.id, omniFiles]);
 
   // 持久化当前草稿与参数到 sessionStorage。
   useEffect(() => {
     setSaved(writeStoredVideoDraft(storageKey, {
       versionIds, comparisonIds, camera, count,
-      omni: !!omniFiles,
-      reselect: Boolean(omniFiles || referenceVideo || firstFrame || lastFrame || (initialDraft.reselect && mode === "image_to_video")),
+      omni: mixedReference,
+      missingMedia: temporaryMedia || missingMedia,
       mode,
       modelId: selectedModel?.id ?? modelId,
       prompt,
@@ -581,7 +610,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       lastFrame,
     }));
   }, [
-    versionIds, comparisonIds, camera, count, referenceVideo, omniFiles, initialDraft.reselect,
+    versionIds, comparisonIds, camera, count, temporaryMedia, missingMedia, mixedReference,
     aspectRatio,
     durationSec,
     firstFrame,
@@ -654,10 +683,10 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
           if (controller.signal.aborted) return;
           // 历史请求可能晚于提交返回，保留本次新增、尚未出现在列表中的任务。
           setTasks(prev => [
-            ...prev.filter(task => creating && !result.items.some(item => item.id === task.id) &&
-              (versionIds.includes(task.id) || task.status === "queued" || task.status === "running")),
+            ...prev.filter(task => !result.items.some(item => item.id === task.id) &&
+              ((creating && versionIds.includes(task.id)) || task.status === "queued" || task.status === "running")),
             // 查询、归档或取消可能先于历史请求完成，保留这些更新。
-            ...result.items.map(item => prev.find(task => task.id === item.id && !tasks.includes(task)) ?? item),
+            ...result.items.map(item => prev.find(task => task.id === item.id && !trackedTasks.includes(task)) ?? item),
           ]);
           setServiceReady(result.serviceReady);
         })
@@ -698,7 +727,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     const toastId = `watch:video:${task.id}`;
     if (task.status === "queued" || task.status === "running") {
       feedback.update(toastId, {
-        title: `${task.modelName} · ${VIDEO_STATUS_TEXT[task.status]} ${task.progress}%`,
+        title: `${task.modelName} · ${videoTaskStatus(task)} ${task.progress}%`,
         type: "loading",
         timeout: 0,
       });
@@ -707,7 +736,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     watchedIdsRef.current.delete(task.id);
     const isDone = task.status === "done";
     feedback.update(toastId, {
-      title: `${task.modelName} 视频${VIDEO_STATUS_TEXT[task.status]}`,
+      title: `${task.modelName} 视频${videoTaskStatus(task)}`,
       type: isDone ? "success" : "error",
       timeout: 8000,
       actionProps: {
@@ -726,7 +755,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     setHiddenResult(task.status);
     if (!notifyOnDone) return;
     try {
-      const notification = new Notification(`视频${VIDEO_STATUS_TEXT[task.status]}`, { body: task.prompt });
+      const notification = new Notification(`视频${videoTaskStatus(task)}`, { body: task.prompt });
       notification.onclick = () => {
         window.focus();
         setFocusedTaskId(task.id);
@@ -738,39 +767,81 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   }, [notifyOnDone]);
 
   const activeTasks = useMemo(
-    () => tasks.filter(item => item.status === "queued" || item.status === "running"),
-    [tasks],
+    () => trackedTasks.filter(item => item.status === "queued" || item.status === "running"),
+    [trackedTasks],
   );
   const activePollSignature = activeTasks.map(item => item.id).join(",");
+  async function recoverReceipt(id: string) {
+    if (checking.current.has(id)) return;
+    checking.current.add(id);
+    try {
+      const task = await api.task(id);
+      setTasks(prev => [task, ...prev.filter(item => item.id !== id)]);
+      setVersions(prev => prev.includes(id) ? prev : [...prev, id]);
+      forgetReceipt(id);
+    } catch (error) {
+      setNotice(`暂时无法核实任务：${videoFailureMessage(error)}，请核对服务商记录。`);
+    } finally {
+      checking.current.delete(id);
+    }
+  }
+  useEffect(() => {
+    if (!enabled) return;
+    const recover = () => unconfirmed.forEach(id => void recoverReceipt(id));
+    window.addEventListener("online", recover);
+    return () => window.removeEventListener("online", recover);
+  }, [enabled, api, unconfirmed]);
+  useEffect(() => {
+    if (enabled) unconfirmed.forEach(id => void recoverReceipt(id));
+  }, [enabled, api]);
+  useEffect(() => {
+    for (const id of unconfirmed) {
+      if (!tasks.some(task => task.id === id)) continue;
+      setVersions(prev => prev.includes(id) ? prev : [...prev, id]);
+      forgetReceipt(id);
+    }
+  }, [tasks, unconfirmed]);
 
-  // 轮询所有进行中的真实任务，网络异常时转为结果待确认（不自动重发）。
+  // 网络异常不改变服务商状态。连续三次失败后仅在联网或手动查询时恢复。
+  const [disconnected, setDisconnected] = useState<Record<string, number>>({});
+  const retryPoll = useRef<(id: string) => void>(() => {});
   useEffect(() => {
     if (!enabled || !serviceReady || !activePollSignature) return;
     const ids = activePollSignature.split(",");
     const controller = new AbortController();
     // 各任务独立等待上一次查询完成，避免慢请求覆盖后来的结果。
     const pending = new Set<string>();
-    const timer = window.setInterval(() => {
-      void Promise.all(ids.map(async id => {
+    const failures = new Map(ids.map(id => [id, disconnected[id] ?? 0]));
+    const poll = async (id: string) => {
         if (pending.has(id)) return;
         pending.add(id);
         try {
           const updated = await api.task(id, controller.signal);
           if (controller.signal.aborted) return;
+          if (failures.get(id)) {
+            failures.delete(id);
+            setDisconnected(prev => ({ ...prev, [id]: 0 }));
+          }
           setTasks(prev => prev.map(item => (item.id === id && (item.status === "running" || item.status === "queued") ? updated : item)));
           syncToastForTask(updated);
           notifyFinished(updated);
-        } catch (error) {
+        } catch {
           if (controller.signal.aborted) return;
-          setTasks(prev => prev.map(item => (item.id === id && (item.status === "running" || item.status === "queued")
-            ? { ...item, status: "uncertain", error: `暂未确认结果：${videoFailureMessage(error)}。请查询状态，系统不会自动重发。` }
-            : item)));
+          const attempts = (failures.get(id) ?? 0) + 1;
+          failures.set(id, attempts);
+          setDisconnected(prev => ({ ...prev, [id]: attempts }));
         } finally {
           pending.delete(id);
         }
-      }));
+    };
+    retryPoll.current = poll;
+    const resume = () => ids.filter(id => failures.get(id)).forEach(id => void poll(id));
+    window.addEventListener("online", resume);
+    const timer = window.setInterval(() => {
+      for (const id of ids) if ((failures.get(id) ?? 0) < 3) void poll(id);
     }, POLL_INTERVAL_MS);
     return () => {
+      window.removeEventListener("online", resume);
       controller.abort();
       window.clearInterval(timer);
     };
@@ -830,7 +901,6 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       setResolution(selectedModel.resolutions[0]);
     }
     if (!selectedModel.supportsAudio) setWithAudio(false);
-    if (!selectedModel.supportsEndFrame) setLastFrame(undefined);
     // 空稿首次匹配模型属于初始化，只有更改已有规格时才需要用户核对。
     if (!initializingDefaults.current && (!validMode || !validRatio || !validDuration || !validResolution)) {
       setNotice(`已根据 ${selectedModel.name} 调整不支持的参数，请核对后再生成。`);
@@ -905,18 +975,22 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       id: `watch:video:${task.id}`,
       type: "loading",
       timeout: 0,
-      title: `${task.modelName} · ${VIDEO_STATUS_TEXT[task.status]} ${task.progress}%`,
+      title: `${task.modelName} · ${videoTaskStatus(task)} ${task.progress}%`,
     });
   }
 
-  async function cancelTask(taskId: string) {
+  function cancelTask(taskId: string) {
+    setConfirmAction({ title: "停止跟踪此任务？服务商可能继续生成并计费，不保证退款。", apply: () => void stopTracking(taskId) });
+  }
+
+  async function stopTracking(taskId: string) {
     try {
       const updated = await api.cancel(taskId);
-      setTasks(prev => prev.map(item => (item.id === taskId ? updated : item)));
+      setTasks(prev => [updated, ...prev.filter(item => item.id !== taskId)]);
       syncToastForTask(updated);
-      setNotice(updated.status === "cancelled"
-        ? "已在本地取消任务，服务商可能仍会继续生成并计费，不保证退款。"
-        : `任务当前状态：${VIDEO_STATUS_TEXT[updated.status]}`);
+      setNotice(updated.status === "cancelled" && !updated.providerCancelled
+        ? "已停止跟踪，服务商可能仍会继续生成并计费，不保证退款。"
+        : `任务当前状态：${videoTaskStatus(updated)}`);
     } catch (error) {
       setNotice(`取消失败：${videoFailureMessage(error)}`);
     }
@@ -927,8 +1001,8 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     const ongoing = verifying.current.get(taskId);
     if (ongoing) return ongoing;
     const request = api.task(taskId).then(updated => {
-      setTasks(prev => prev.map(item => (item.id === taskId && item.status === "uncertain" ? updated : item)));
-      setNotice(`已查询最新状态：${VIDEO_STATUS_TEXT[updated.status]}`);
+      setTasks(prev => [updated, ...prev.filter(item => item.id !== taskId)]);
+      setNotice(`已查询最新状态：${videoTaskStatus(updated)}`);
     }).finally(() => verifying.current.delete(taskId));
     verifying.current.set(taskId, request);
     return request;
@@ -968,9 +1042,33 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     if (!cinema) requestAnimationFrame(() => promptInputRef.current?.scrollIntoView?.({ block: "nearest" }));
   }
 
+  const [sourceTask, setSourceTask] = useState<VideoTask>();
+  function matchModel(task: VideoTask, extend = false) {
+    const candidates = models.filter(item => !item.unavailableReason && (extend
+      ? !item.supportsReferenceVideo && item.modes.includes("image_to_video")
+      : item.modes.includes(task.mode) && (!task.omniMedia || item.supportsOmni)));
+    const original = candidates.filter(item => item.serviceName === task.serviceName && item.name === task.modelName);
+    return original.find(item => item.id === task.modelId) ?? original[0]
+      ?? candidates.find(item => item.id === task.modelId && item.name === task.modelName)
+      ?? candidates.find(item => item.id === selectedModel?.id) ?? candidates[0];
+  }
+  const changes = sourceTask && selectedModel ? [
+    (sourceTask.modelId !== selectedModel.id || sourceTask.modelName !== selectedModel.name || sourceTask.serviceName !== selectedModel.serviceName)
+      && `${sourceTask.serviceName} / ${sourceTask.modelName} → ${selectedModel.serviceName} / ${selectedModel.name}`,
+    sourceTask.durationSec !== durationSec && `${sourceTask.durationSec}s → ${durationSec}s`,
+    sourceTask.resolution !== resolution && `${sourceTask.resolution} → ${resolution}`,
+    sourceTask.aspectRatio !== aspectRatio && `${sourceTask.aspectRatio} → ${aspectRatio}`,
+    sourceTask.withAudio !== withAudio && (withAudio ? "开启声音" : "关闭声音"),
+    sourceTask.mode !== mode && `${VIDEO_MODE_TEXT[sourceTask.mode]} → ${VIDEO_MODE_TEXT[mode]}`,
+    sourceTask.lastFrame && !selectedModel.supportsEndFrame && "不支持尾帧",
+    sourceTask.omniMedia && !omni && "未使用混合参考",
+  ].filter(Boolean).join(" · ") : "";
+  const modelNotice = changes && <small role="status">与原任务不同，请核对模型和计费，可重新选择。{changes}</small>;
+
   function reuseTask(task: VideoTask) {
     showEditor();
-    const targetModel = models.find(item => item.id === task.modelId) ?? selectedModel;
+    setSourceTask(task);
+    const targetModel = matchModel(task) ?? selectedModel;
     if (targetModel) setModelId(targetModel.id);
     setMode(task.mode);
     setPrompt(task.prompt);
@@ -985,9 +1083,12 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     setSeed(task.seed ?? "");
     videoSelection.current += 1;
     setReferenceVideo(undefined);
-    setOmniFiles(task.omniMedia && targetModel?.supportsOmni ? [] : undefined);
+    setOmniFiles([]);
+    setMissingMedia("");
+    setMixedReference(Boolean(task.omniMedia && targetModel?.supportsOmni));
     setFirstFrame(task.firstFrame);
-    setLastFrame(!targetModel || targetModel.supportsEndFrame ? task.lastFrame : undefined);
+    setLastFrame(task.lastFrame);
+    setUndoFrames(undefined);
     setParentTaskId(undefined);
     setBoundaryConfirmed(false);
     setFocusedTaskId(null);
@@ -996,16 +1097,25 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   }
 
   function extendFromTail(task: VideoTask, frameUrl: string) {
-    const targetModel = !videoEditing && !selectedModel?.unavailableReason && selectedModel?.modes.includes("image_to_video")
-      ? selectedModel
-      : models.find(item => !item.unavailableReason && !item.supportsReferenceVideo && item.modes.includes("image_to_video"));
+    const targetModel = matchModel(task, true);
     if (!targetModel) {
       setFocusedTaskId(null);
       setNotice("请先配置支持图生视频的模型再续拍。");
       return;
     }
+    setSourceTask(task);
     setModelId(targetModel.id);
-    setOmniFiles(undefined);
+    setDurationSec(task.durationSec);
+    setResolution(task.resolution);
+    setWithAudio(task.withAudio && targetModel.supportsAudio);
+    setCamera("");
+    setStylePreset("none");
+    setCount(1);
+    setMixedReference(false);
+    setOmniFiles([]);
+    setMissingMedia("");
+    setUndoFrames(undefined);
+    void selectReferenceVideo();
     setMode("image_to_video");
     setFirstFrame({
       id: `tail-${task.id}-${Date.now()}`,
@@ -1104,7 +1214,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   }
 
   function addOmniFiles(added: File[]) {
-    if (!omniFiles || !added.length) return;
+    if (!added.length) return;
     setBoundaryConfirmed(false);
     const files = [...omniFiles, ...added];
     const unsupported = files.find(file => !OMNI_TYPES.includes(file.type));
@@ -1142,7 +1252,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
 
   const hasConfiguredModels = models.length > 0;
   const executionReady = !selectedModel?.unavailableReason && hasConfiguredModels && serviceReady && preview?.eligible && preview.profile_id === selectedModel?.id;
-  const reference = omni ? omniFiles?.some(file => !file.type.startsWith("audio/")) : videoEditing ? referenceVideo : firstFrame;
+  const reference = omni ? omniFiles.some(file => !file.type.startsWith("audio/")) : videoEditing ? referenceVideo : firstFrame;
   const sendsMedia = mode === "image_to_video" && !!reference;
   // 同一账号下的模型共享连接授权，连接修订后重新确认。素材上传始终单独判断。
   const gatewayKey = selectedModel?.requiresFastAITokenGateway && selectedModel.gatewayConnection
@@ -1162,7 +1272,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   const canSubmit = enabled
     && executionReady
     && validMode && validRatio && validDuration && validResolution
-    && !submitting
+    && !submitting && !unconfirmed.length
     && !atConcurrencyLimit
     && !!prompt.trim()
     && !missingReference && !endFrameWarning
@@ -1177,15 +1287,11 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       {[false, true].map(mixed => <button key={String(mixed)} type="button" aria-pressed={omni === mixed}
         onClick={() => {
           if (mixed === omni) return;
-          setOmniFiles(mixed ? [] : undefined);
-          setFirstFrame(undefined);
-          setLastFrame(undefined);
-          setParentTaskId(undefined);
-          setUndoFrames(undefined);
+          setMixedReference(mixed);
           setBoundaryConfirmed(false);
         }}>{mixed ? "混合参考" : "首尾帧"}</button>)}
     </div>
-    {omni && omniFiles && <>
+    {omni && <>
       <input type="file" hidden multiple ref={omniInput} aria-label="上传混合参考素材" accept={OMNI_TYPES.join(",")} onChange={event => {
         addOmniFiles(Array.from(event.currentTarget.files ?? []));
         event.currentTarget.value = "";
@@ -1194,13 +1300,10 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
         <Upload size={15} aria-hidden="true" />添加素材
       </button>
       <small>最多 9 张 JPG、PNG 或 WebP，3 段 MP4（每段 ≤ 10 秒，宽高各 720–3840 像素），3 段 MP3 或 WAV，合计 ≤ 30 MiB。至少添加一张图片或一段视频。</small>
-      {!!omniFiles.length && <div className="video-omni-files">
-        {omniFiles.map((file, i) => <button key={i} type="button" aria-label={`移除 ${file.name}`} title={file.name}
-          onClick={() => {
-            setOmniFiles(omniFiles.filter((_, index) => index !== i));
-            setBoundaryConfirmed(false);
-          }}><span>{file.name}</span><X size={14} aria-hidden="true" /></button>)}
-      </div>}
+      <VideoOmniFiles files={omniFiles} disabled={!enabled || submitting} onChange={files => {
+        setOmniFiles(files);
+        setBoundaryConfirmed(false);
+      }} />
       {omniError && <small role="alert">{omniError}</small>}
     </>}
   </div>;
@@ -1211,28 +1314,59 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       {needsGatewayApproval
         ? `允许「${selectedModel.serviceName}」使用已保存的 API Key 向 video.fastaitoken.com 发送提示词，并在此浏览器记住授权。${sendsMedia ? `本次还将上传${mediaLabel}，任何获得公网可访问链接的人都能查看。` : ""}`
         : selectedModel.publicMediaUpload
-        ? `我同意将${omni ? mediaLabel : lastFrame ? "首尾帧" : "首帧"}上传至「${selectedModel.serviceName}」用于本次生成。上传后会产生公网可访问的链接，任何获得链接的人都能查看${omni ? "素材" : "图片"}。`
+        ? `我同意将${omni ? mediaLabel : selectedModel.supportsEndFrame && lastFrame ? "首尾帧" : "首帧"}上传至「${selectedModel.serviceName}」用于本次生成。上传后会产生公网可访问的链接，任何获得链接的人都能查看${omni ? "素材" : "图片"}。`
         : `我同意将${videoEditing ? "参考视频" : "参考图"}发送到「${selectedModel.serviceName}」用于此次视频生成。`}
     </label>
   );
-  async function submitGeneration(event?: FormEvent) {
+  const tag = VIDEO_STYLE_PRESETS.find(item => item.id === stylePreset)?.promptTag;
+  const cleanPrompt = tag && !prompt.includes(tag) ? `${prompt.trim()}，${tag}` : prompt.trim();
+  const description = creating && camera && !cleanPrompt.includes(camera) ? `${cleanPrompt}，采用${camera}镜头` : cleanPrompt;
+  // 文件只按当前页面中的对象或地址比较，不把大文件写入草稿。
+  const signature = JSON.stringify([selectedModel?.id, selectedModel?.gatewayConnection, mode, description, aspectRatio,
+    durationSec, resolution, selectedModel?.supportsAudio && withAudio, !videoEditing && negativePrompt.trim(),
+    !videoEditing && selectedModel?.supportsMotionLevel && motionLevel, !videoEditing && !selectedModel?.publicMediaUpload && seed.trim(),
+    usesFrames && parentTaskId]);
+  const sources = omni ? omniFiles : videoEditing ? [referenceVideo?.url] : usesFrames
+    ? [firstFrame?.url, selectedModel?.supportsEndFrame ? lastFrame?.url : undefined] : [];
+  const submissions = useRef(new Map<string, { signature: string; sources: typeof sources }>());
+  const latest = tasks.find(task => task.id === versionIds.at(-1));
+  // 完成瞬间保留查看操作，避免按下进度按钮后松手却触发再次计费。
+  const completed = creating && quantity === 1 && latest?.status === "done" ? latest : undefined;
+  const duplicate = (completed ? [...activeTasks, completed] : activeTasks).find(task => {
+    const entry = submissions.current.get(task.id);
+    // 刷新后仅文生视频具备可完整核对的参数。混合素材只有数量，不能据此推断内容相同。
+    if (!entry) return mode === "text_to_video" && task.mode === mode && task.modelId === selectedModel?.id
+      && task.modelName === selectedModel.name && task.prompt === description && task.aspectRatio === aspectRatio
+      && task.durationSec === durationSec && task.resolution === resolution && task.withAudio === (selectedModel.supportsAudio && withAudio)
+      && (task.negativePrompt ?? "") === negativePrompt.trim() && (task.seed ?? "") === (selectedModel.publicMediaUpload ? "" : seed.trim())
+      && (!selectedModel.supportsMotionLevel || (task.motionLevel ?? "normal") === motionLevel);
+    return entry.signature === signature && entry.sources.length === sources.length && sources.every((value, i) => value === entry.sources[i]);
+  });
+  useEffect(() => {
+    for (const id of submissions.current.keys()) {
+      if (id !== completed?.id && !unconfirmed.includes(id) && !activeTasks.some(task => task.id === id)) submissions.current.delete(id);
+    }
+  }, [activeTasks, unconfirmed, completed]);
+  async function submitGeneration(event?: FormEvent, repeat = false) {
     event?.preventDefault();
-    if (!canSubmit || !selectedModel || overLimit) return;
-    const activeStyle = VIDEO_STYLE_PRESETS.find(item => item.id === stylePreset);
-    const cleanPrompt = activeStyle?.promptTag && !prompt.includes(activeStyle.promptTag)
-      ? `${prompt.trim()}，${activeStyle.promptTag}`
-      : prompt.trim();
+    if (duplicate && !repeat) {
+      if (!creating) setFocusedTaskId(duplicate.id);
+      return;
+    }
+    if (!canSubmit || !selectedModel || sending.current || (!repeat && overLimit)) return;
+    sending.current = true;
     const requestId = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `vid-${Date.now()}`;
-    const description = creating && camera && !cleanPrompt.includes(camera) ? `${cleanPrompt}，采用${camera}镜头` : cleanPrompt;
 
     setSubmitting(true);
     if (needsBoundaryCheck) setBoundaryConfirmed(false);
     setNotice("");
     try {
-      const media = omni && omniFiles ? await Promise.all(omniFiles.map(readReferenceFile)) : undefined;
+      const media = omni ? await Promise.all(omniFiles.map(readReferenceFile)) : undefined;
       // 两版共享提交时的草稿快照，每次调用使用独立请求标识。
-      const results = await Promise.allSettled(Array.from({ length: quantity }, (_, index) => api.generate({
-        request_id: index ? `${requestId}-${index}` : requestId,
+      const ids = !repeat && quantity === 2 ? [requestId, `${requestId}-1`] : [requestId];
+      writeStorageItem(receiptKey, ids.join(","), "sessionStorage");
+      const results = await Promise.allSettled(ids.map(id => api.generate({
+        request_id: id,
         mode,
         prompt: description,
         profile_id: selectedModel.id,
@@ -1257,8 +1391,24 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
         }),
       })));
       const accepted = results.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
-      const failed = results.find(result => result.status === "rejected");
-      if (failed) setNotice(`${accepted.length ? "已提交一版，另一版" : ""}提交失败：${videoFailureMessage(failed.reason)}`);
+      const unknownIds: string[] = [];
+      results.forEach((result, index) => {
+        if (result.status === "fulfilled") return;
+        const error: unknown = result.reason;
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) {
+          setNotice(`${accepted.length ? "已提交一版，另一版" : ""}提交失败：${videoFailureMessage(error)}`);
+          return;
+        }
+        unknownIds.push(ids[index]);
+      });
+      // 双版只对本次提交生效，避免下一稿沿用两次计费。
+      if (ids.length === 2 && (accepted.length || unknownIds.length)) setCount(1);
+      setUnconfirmed(unknownIds);
+      for (const id of unknownIds) {
+        submissions.current.set(id, { signature, sources });
+        void recoverReceipt(id);
+      }
+      for (const task of accepted) submissions.current.set(task.id, { signature, sources });
       if (!accepted.length) return;
       if (gatewayKey && needsGatewayApproval && boundaryConfirmed) writeStorageItem(gatewayKey, "1");
       setTasks(prev => [...accepted, ...prev.filter(task => !accepted.some(item => item.id === task.id))]);
@@ -1283,6 +1433,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     } catch (error) {
       setNotice(`提交失败：${videoFailureMessage(error)}`);
     } finally {
+      sending.current = false;
       setSubmitting(false);
     }
   }
@@ -1290,8 +1441,8 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   const hasFilter = Boolean(query.trim() || modeFilter || statusFilter);
   const activeFilterCount = Number(Boolean(modeFilter)) + Number(Boolean(statusFilter));
   const focusedTask = useMemo(
-    () => (focusedTaskId ? tasks.find(item => item.id === focusedTaskId) ?? null : null),
-    [focusedTaskId, tasks],
+    () => (focusedTaskId ? trackedTasks.find(item => item.id === focusedTaskId) ?? null : null),
+    [focusedTaskId, trackedTasks],
   );
   const suggestedAspect = usesFrames && !followsFirstFrame && firstFrame && availableRatios.length
     ? aspectRatioFromDimensions(firstFrame.width, firstFrame.height, availableRatios)
@@ -1426,7 +1577,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       return;
     }
     setModelId(target.id);
-    setOmniFiles(undefined);
+    setMixedReference(false);
     setMode("image_to_video");
     setParentTaskId(undefined);
     setBoundaryConfirmed(false);
@@ -1438,7 +1589,6 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     if (selectedModel?.id === id) return;
     const model = models.find(item => item.id === id);
     if (model?.supportsOmni) setResolution(model.resolutions[0]);
-    setOmniFiles(undefined);
     setModelId(id);
     setBoundaryConfirmed(false);
   }
@@ -1454,7 +1604,6 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       setParentTaskId(undefined);
       setBoundaryConfirmed(false);
     }
-    if (patch.mode || patch.modelId) setUndoFrames(undefined);
     if (patch.modelId) chooseModel(patch.modelId);
     if (patch.prompt !== undefined) setPrompt(patch.prompt);
     if (patch.durationSec) setDurationSec(patch.durationSec);
@@ -1477,7 +1626,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   }
 
   function replaceDraft(title: string, apply: () => void) {
-    if (prompt.trim() || firstFrame || lastFrame || referenceVideo || omniFiles?.length) return setConfirmAction({ title, apply });
+    if (prompt.trim() || firstFrame || lastFrame || referenceVideo || omniFiles.length) return setConfirmAction({ title, apply });
     apply();
   }
 
@@ -1488,9 +1637,10 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     replaceDraft("用灵感示例替换当前描述？", fill);
   }
 
-  function restoreTask(task: VideoTask) {
+  function restoreTask(task: VideoTask, after?: () => void) {
     replaceDraft("用作品参数和描述替换当前草稿？", () => {
       reuseTask(task);
+      after?.();
       setCamera("");
       setCount(1);
       setUndoFrames(undefined);
@@ -1499,19 +1649,32 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   }
 
   function openProfessional(task?: VideoTask) {
-    if (task) setShotId(task.id);
+    if (task) {
+      setTasks(prev => prev.some(item => item.id === task.id) ? prev : [task, ...prev]);
+      setShotId(task.id);
+    }
     setHistoryOpen(false);
     setCreating(false);
   }
 
-  const previewSource = (mode === "image_to_video" && firstFrame?.url) || motionPoster.file?.url;
+  const previewSource = (usesFrames && firstFrame?.url) || motionPoster.file?.url;
   const specPreview = previewSource && <div className="vu-spec-preview">
     <img src={previewSource} alt="画幅构图预览" style={{ aspectRatio: followsFirstFrame ? "auto" : aspectRatio.replace(":", " / ") }} />
     <span>{followsFirstFrame ? "跟随首帧" : aspectRatio} · {durationSec}s · {resolution.toUpperCase()}</span>
   </div>;
+  const networkWarning = activeTasks.filter(task => disconnected[task.id]).map(task => <div role="status" key={task.id}>
+    暂时连不上「{task.prompt.slice(0, 22)}」，{disconnected[task.id] < 3 ? "正在重新查询进度" : "已暂停查询，联网后继续"}。
+    <button type="button" onClick={() => retryPoll.current(task.id)}>查询原任务</button>
+  </div>);
+  const receiptWarning = unconfirmed.map(id => <div key={id} role="alert">
+    未收到提交回执，请先核对原任务 {id}，避免重复计费。
+    <button type="button" onClick={() => void recoverReceipt(id)}>查询原任务</button>
+    <button type="button" onClick={() => setConfirmAction({ title: "已核对服务商记录？解除提示后再次生成可能重复计费。", apply: () => forgetReceipt(id) })}>已核对记录</button>
+  </div>);
   const editor = (
       <footer className="studio-bottom">
         <div className="studio-feedback" aria-live="polite">
+          {networkWarning}{modelNotice}{receiptWarning}
           {notice && <span>{notice}</span>}
           {serviceStatusMessage && <span>{serviceStatusMessage}</span>}
         </div>
@@ -2107,10 +2270,11 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
               >
                 {estLabel} · {costInfo.text}
               </span>}
+              {duplicate && <button type="button" disabled={!canSubmit} onClick={() => void submitGeneration(undefined, true)}>再生成一版</button>}
               <button
                 className="studio-primary"
                 type="submit"
-                disabled={!canSubmit}
+                disabled={!duplicate && !canSubmit}
                 title={
                   !executionReady
                     ? serviceStatusMessage || "视频生成尚未就绪"
@@ -2124,7 +2288,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                 }
               >
                 <ArrowUp size={16} aria-hidden="true" />
-                {submitting ? "正在提交…" : atConcurrencyLimit ? "并发已达上限" : "生成视频"}
+                {duplicate ? "查看生成进度" : submitting ? "正在提交…" : atConcurrencyLimit ? "并发已达上限" : "生成视频"}
               </button>
             </div>
           </div>
@@ -2132,17 +2296,17 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       </footer>
   );
 
-  const latest = tasks.find(task => task.id === versionIds.at(-1));
   const disabledReason = modelsError || serviceStatusMessage || endFrameWarning || (!enabled ? "请先登录"
     : modelsLoading ? "正在加载模型" : !selectedModel ? "请先配置视频模型"
-    : !executionReady ? "正在核对模型资格" : overLimit ? "同时最多生成 2 个视频，请减少数量或等待任务完成"
+    : unconfirmed.length ? "请先核对原任务" : !executionReady ? "正在核对模型资格" : (duplicate ? atConcurrencyLimit : overLimit) ? "同时最多生成 2 个视频，请减少数量或等待任务完成"
     : missingReference ? (omni ? "请添加图片或视频" : videoEditing ? "请添加参考视频" : "请添加首帧")
     : needsBoundaryCheck && !boundaryConfirmed ? confirmationHint : "");
   const createView = creating && (
     <VideoCreate onHistory={() => setHistoryOpen(true)} onPaste={handlePaste} onDrop={handleDrop}
       onExample={useExample} onNew={() => replaceDraft("新建视频并清空当前草稿？", () => {
+        setSourceTask(undefined);
         setPrompt(""); setNegativePrompt(""); setSeed(""); setCamera(""); setStylePreset("none");
-        setFirstFrame(undefined); setLastFrame(undefined); setUndoFrames(undefined); setOmniFiles(undefined);
+        setFirstFrame(undefined); setLastFrame(undefined); setUndoFrames(undefined); setOmniFiles([]); setMixedReference(false); setMissingMedia("");
         void selectReferenceVideo(); setParentTaskId(undefined); setVersions([]); setComparison(undefined);
         if (selectedModel?.supportsOmni) setResolution(selectedModel.resolutions[0]);
         setCount(1); focusDraft();
@@ -2152,16 +2316,29 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
         onCloseHistory={() => setHistoryOpen(false)} onOpenStudio={() => openProfessional()}
         draft={prompt.trim() ? { title: prompt, summary: `${selectedModel?.name ?? ""} · ${followsFirstFrame ? "跟随首帧" : aspectRatio} · ${durationSec}s` } : null}
         onEditDraft={focusDraft} onReuse={restoreTask} onProfessional={openProfessional}
-        onContinue={task => replaceDraft("使用作品尾帧续拍并替换当前草稿？", () => void extendFromCard(task))}
+        onOpenWorks={onOpenWorks} onArchive={id => setTasks(prev => prev.map(task => task.id === id ? { ...task, archived: true } : task))}
+        onContinue={(task, after) => replaceDraft("使用作品尾帧续拍并替换当前草稿？", () => {
+          after?.();
+          void extendFromCard(task);
+        })}
         onCancel={task => void cancelTask(task.id)}
-        onRetry={task => task.status === "uncertain" ? checkTaskStatus(task.id) : restoreTask(task)} />
+        onRetry={task => checkTaskStatus(task.id)} />
       <VideoComposer15 models={models} draft={{ omni, mode: videoEditing ? "video_edit" : mode, prompt,
         modelId: selectedModel?.id ?? modelId, durationSec, aspectRatio, resolution, withAudio, motionLevel,
         negativePrompt, seed, camera, count, style: stylePreset }} onChange={changeDraft}
+        submittedPrompt={description} duplicate={duplicate ? {
+          done: duplicate.status === "done",
+          show: () => {
+            setVersions(prev => prev.includes(duplicate.id) ? prev : [...prev, duplicate.id]);
+            requestAnimationFrame(() => document.getElementById(`video-task-${duplicate.id}`)?.focus());
+          },
+          repeat: () => void submitGeneration(undefined, true),
+        } : undefined}
         onGenerate={() => void submitGeneration()} busy={submitting} disabledReason={disabledReason}
         onSettings={onOpenSettings} onExample={() => useExample(inspirations[(inspirations.findIndex(item => item.prompt === prompt) + 1) % inspirations.length].prompt)}
-        saveStatus={!saved ? "草稿保存失败" : prompt ? "草稿已保存" : ""}
+        saveStatus={!saved ? "草稿保存失败" : prompt || temporaryMedia ? "当前标签页已保存描述和参数" : ""}
         hasOutput={Boolean(latest)}>
+        {networkWarning}{modelNotice}{receiptWarning}
         {referenceControls}
         {mode === "image_to_video" && !omni && (videoEditing ? (
           <div className="ref">
@@ -2205,7 +2382,8 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
             }}>撤销</button>}
           </div>
         ))}
-        {missingReference && initialDraft.reselect && <small>刷新后请重新选择本地素材</small>}
+        {temporaryMedia && <small>刷新后需重选{temporaryMedia}</small>}
+        {missingMedia && !temporaryMedia && <small>上次草稿需重选{missingMedia}</small>}
         {boundaryCheck}
       </VideoComposer15>
       {enabled && !modelsLoading && !selectedModel && <div className="row setup15">
@@ -2215,6 +2393,11 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       </div>}
       {notice && <p role="status">{notice}</p>}
       {historyError && <p role="alert">{historyError}<button onClick={() => setRefreshTick(n => n + 1)}>重新加载</button></p>}
+    </VideoCreate>
+  );
+
+  return (
+    <>
       <Dialog open={!!confirmAction} onOpenChange={open => { if (!open) setConfirmAction(undefined); }}>
         <DialogContent className="action-dialog is-delete" backdropClassName="action-dialog-backdrop">
           <DialogTitle>{confirmAction?.title}</DialogTitle>
@@ -2224,11 +2407,6 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
           </div>
         </DialogContent>
       </Dialog>
-    </VideoCreate>
-  );
-
-  return (
-    <>
     {creating ? createView : (
     <section className={`studio video-studio vu-workspace${cinema ? " vu-cinema" : ""}${collapsed ? " vu-closed" : ""}${gallery ? " vu-gallery" : ""}`} aria-label="视频创作工作台">
       <header className="studio-head">
@@ -2262,14 +2440,14 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
               <div className="video-tray-row" key={task.id}>
                 <div className="video-tray-info">
                   <p title={task.prompt}>{task.prompt}</p>
-                  <small>{task.modelName} · {VIDEO_STATUS_TEXT[task.status]} {task.progress}% · 已耗时 {formatTimecode(task.elapsedSec)}</small>
+                  <small>{task.modelName} · {videoTaskStatus(task)} {task.progress}% · 已耗时 {formatTimecode(task.elapsedSec)}</small>
                   <div className="video-progress-track" aria-hidden="true">
                     <span style={{ width: `${task.progress}%` }} />
                   </div>
                 </div>
                 <div className="video-tray-actions">
                   <button type="button" onClick={() => { setTrayOpen(false); setFocusedTaskId(task.id); }}>查看</button>
-                  <button type="button" onClick={() => void cancelTask(task.id)}>取消</button>
+                  <button type="button" onClick={() => void cancelTask(task.id)}>停止跟踪</button>
                 </div>
               </div>
             ))}
@@ -2626,7 +2804,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
 
                       <span className="video-card-corner-top">
                         {task.status !== "done" ? (
-                          <span className={`studio-state ${task.status}`}>{VIDEO_STATUS_TEXT[task.status]}</span>
+                          <span className={`studio-state ${task.status}`}>{videoTaskStatus(task)}</span>
                         ) : <span />}
                         <span className="video-card-top-badges">
                           {batchMode ? (
@@ -2658,7 +2836,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                             <button type="button" aria-label="关注进度" title="关注进度，完成时提醒" onClick={() => watchTaskProgress(task)}>
                               <BellRing size={14} aria-hidden="true" />
                             </button>
-                            <button type="button" aria-label="取消" title="取消生成" onClick={() => void cancelTask(task.id)}>
+                            <button type="button" aria-label="停止跟踪" title="停止跟踪" onClick={() => void cancelTask(task.id)}>
                               <XCircle size={14} aria-hidden="true" />
                             </button>
                           </>
@@ -2824,7 +3002,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
           api={api}
           task={focusedTask}
           hasParentTask={Boolean(focusedTask.parentTaskId && tasks.some(item => item.id === focusedTask.parentTaskId))}
-          navigation={tasks.length > 1 ? { index: focusedIndex, total: tasks.length, onStep: step => setFocusedTaskId(tasks[(focusedIndex + step + tasks.length) % tasks.length].id) } : undefined}
+          navigation={focusedIndex >= 0 && tasks.length > 1 ? { index: focusedIndex, total: tasks.length, onStep: step => setFocusedTaskId(tasks[(focusedIndex + step + tasks.length) % tasks.length].id) } : undefined}
           onSelectTask={id => setFocusedTaskId(id)}
           onClose={() => setFocusedTaskId(null)}
           onReuse={reuseTask}
