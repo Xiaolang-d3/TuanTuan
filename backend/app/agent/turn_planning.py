@@ -76,7 +76,7 @@ def review_model_plan(
 ) -> ReviewedPlan:
     """校验规划模型的计划，复核任务的无依赖计划未通过时退回静态计划。
 
-    参数：plan 为解析后的模型计划，execution 提供复核需求和初始执行策略。
+    参数：plan 为解析后的模型计划，复核任务会原地补齐其验收条件；execution 提供复核需求和初始执行策略。
     返回：ReviewedPlan，复核任务的 strategy 和 reason 会按实际计划重新判定。
     """
     review_task = execution.review_task

@@ -37,14 +37,14 @@ def task_messages(
     history: list[AgentMessage], memory_messages: list[AgentMessage], *, user_content: str,
     task_context: str | None, route: TaskRoute, plan: AgentPlan | None, library_read_allowed: bool,
     skill_binding: dict[str, Any] | None, selected_skill: dict[str, Any] | None, ppt_summary: bool,
-    mixed: bool, web_unavailable: bool, task_turn: bool, image_urls: list[str] | None,
+    mixed: bool, search_disallowed: bool, task_turn: bool, image_urls: list[str] | None,
     local_evidence: list[dict[str, Any]] | None, document_targets: list[dict[str, Any]] | None,
     brief: bool, attachment_targets: list[dict[str, Any]], comparison: bool, interrupt_tools: bool,
 ) -> list[AgentMessage]:
     """按固定顺序生成执行循环的初始消息，不读写运行上下文。
 
     参数：history 为已按授权限长的历史，selected_skill 为已解析的技能正文，
-    mixed 表示本轮同时涉及私人资料和公开网络，web_unavailable 表示任务需要联网但未开放搜索，
+    mixed 表示本轮同时涉及私人资料和公开网络，search_disallowed 表示任务需要联网但本轮未开放搜索工具，
     task_turn 表示本轮有任务契约，comparison 表示需要逐份比较附件，interrupt_tools 表示开放了 ask_user 等中断工具。
     返回：新的消息列表，最后的用户消息之后只有附件与提问约束。
     """
@@ -87,7 +87,7 @@ def task_messages(
         ))
     if mixed:
         messages.append(AgentMessage(role="system", content=mixed_run_notice()))
-    if web_unavailable:
+    if search_disallowed:
         messages.append(AgentMessage(
             role="system",
             content=(

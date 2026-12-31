@@ -113,7 +113,7 @@ def apply_classification(
 
     参数：classified 为分类阶段的模型回复，follow_up 表示本轮是澄清后的答复，
     expects_draft、needs_public_web 为规则判断的初值。
-    返回：Classification。分类输出无效时 understanding 为 None，其余字段沿用初值。
+    返回：Classification。分类输出无效时 understanding 为 None，路由仍按回复修正，目标和联网需求沿用初值。
     """
     route = refine_route_from_classifier(
         turn.route, routing_text, set(turn.available_tools), classified, tool_specs=tool_specs, force=follow_up,

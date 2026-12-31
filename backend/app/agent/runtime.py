@@ -769,7 +769,7 @@ class AgentRuntime:
             history, memory_messages, user_content=user_content, task_context=task_context, route=route, plan=plan,
             library_read_allowed=library_read_allowed, skill_binding=binding, selected_skill=selected_skill,
             ppt_summary=delivery.summary, mixed=bool(egress and egress.mixed),
-            web_unavailable=(not turn.web_forbidden and "search_public_web" not in turn.available_tools
+            search_disallowed=(not turn.web_forbidden and "search_public_web" not in turn.available_tools
                              and needs_public_web),
             task_turn=contract is not None, image_urls=image_urls, local_evidence=local_evidence,
             document_targets=document_targets, brief=brief_delivery is not None, attachment_targets=attachment_targets,
