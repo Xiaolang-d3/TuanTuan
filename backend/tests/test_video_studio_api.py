@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import time
+import wave
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -558,6 +560,75 @@ def test_gateway_native_audio_consent_and_seed(video_client, monkeypatch, shared
     assert [r.url.path for r in calls] == ['/api/v1/uploads', '/v1/videos/generations']
     assert all(r.url.host == 'video.fastaitoken.com' for r in calls)
     assert calls[-1].headers['Idempotency-Key'] == task
+
+
+def test_unconfirmed_fastaitoken_veo_never_queues(video_client):
+    client, _ = video_client
+    profile = _gateway_profile_id('veo3.1-time', 'https://www.fastaitoken.com/v1')
+    response = client.post('/video-studio/generate', json=dict(
+        request_id=str(uuid4()), mode='text_to_video', prompt='湖面', profile_id=profile,
+        confirm_fastaitoken_gateway=True,
+    ))
+    assert response.status_code == 400 and 'veo3.1-time' in response.json()['detail']
+    assert client.get('/video-studio/history').json()['items'] == []
+
+
+def test_hseedance_mixed_media_lifecycle(video_client, monkeypatch, mp4):
+    client, profiles = video_client
+    profile = _gateway_profile_id('hseedance-2.0-lite-time', 'https://www.fastaitoken.com/v1')
+    catalog = next(p for p in get_model_catalog()['profiles'] if p['id'] == profile)
+    assert 'video' in catalog['supported_purposes'] and catalog['video_options']['supportsOmni']
+    monkeypatch.setattr(video_service, 'FASTAITOKEN_POLL_INTERVAL_SECONDS', 0.02)
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        assert request.url.host == 'video.fastaitoken.com'
+        if request.url.path == '/api/v1/uploads':
+            return httpx.Response(200, json={'url': f'https://example.test/{len(calls)}'})
+        if request.method == 'POST':
+            payload = json.loads(request.content)
+            assert payload['mode'] == 'omni' and payload['ratio'] == '4:3'
+            assert [payload[key] for key in ('images', 'videos', 'audio')] == [[f'https://example.test/{i}'] for i in (1, 2, 3)]
+            return httpx.Response(202, json={'task_id': 'mixed'})
+        if request.url.path.endswith('/content'):
+            return httpx.Response(200, content=mp4, headers={'content-type': 'video/mp4'})
+        return httpx.Response(200, json={'status': 'completed', 'video_url': 'https://video.fastaitoken.com/v1/videos/mixed/content'})
+
+    build = video_service.build_video_provider
+    monkeypatch.setattr(video_service, 'build_video_provider', lambda c: build(c, transport=httpx.MockTransport(handler)))
+    buf = BytesIO()
+    with wave.open(buf, 'wb') as audio:
+        audio.setparams((1, 2, 8000, 0, 'NONE', ''))
+        audio.writeframes(bytes(16000))
+    sound = 'data:audio/wav;base64,' + base64.b64encode(buf.getvalue()).decode()
+    video = 'data:video/mp4;base64,' + base64.b64encode(mp4).decode()
+    image = _png_data_url()
+    submit = '/video-studio/generate'
+    body = dict(request_id=str(uuid4()), mode='image_to_video', prompt='湖面', profile_id=profile,
+                resolution='768p', aspect_ratio='4:3', omni_media=[image, video, sound])
+    assert client.post(submit, json=body).status_code == 409
+    body['confirm_fastaitoken_gateway'] = True
+    assert client.post(submit, json=body).status_code == 409
+    body['confirm_data_boundary'] = True
+    invalid_media = ([sound], [image] * 10, [video] * 4, [image] + [sound] * 4,
+                     [image, 'data:audio/wav;base64,AAAA'], [image.replace('png', 'jpeg')])
+    for invalid in [
+        dict(mode='text_to_video'), dict(reference_video=video), dict(resolution='720p'),
+        dict(first_frame=dict(data_url=image, width=64, height=36)), dict(profile_id=profiles['external']),
+        *(dict(omni_media=items) for items in invalid_media),
+    ]:
+        assert client.post(submit, json={**body, **invalid}).status_code == 400
+    assert not calls
+    assert client.post(submit, json=body).status_code == 202
+    task = _wait_until_settled(client, body['request_id'])
+    assert task['status'] == 'done', task
+    assert task['omniMedia'] == {'images': 1, 'videos': 1, 'audio': 1}
+    assert 'firstFrame' not in task and 'base64' not in json.dumps(task)
+    assert client.get('/video-studio/history').json()['items'][0]['omniMedia'] == task['omniMedia']
+    assert client.post(submit, json=body).status_code == 202
+    assert client.post(submit, json={**body, 'omni_media': [image]}).status_code == 409
+    assert calls == ['/api/v1/uploads'] * 3 + ['/v1/videos/generations', '/v1/videos/mixed', '/v1/videos/mixed/content']
 
 
 def test_gateway_end_frame_resolution_checked_before_upload(video_client):

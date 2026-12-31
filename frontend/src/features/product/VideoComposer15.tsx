@@ -18,6 +18,7 @@ import "./VideoComposer15.css";
 /** 编辑中的视频描述与参数。视频编辑模式由工作区按参考视频接口提交。 */
 export type VideoDraft15 = {
   mode: VideoMode | "video_edit";
+  omni?: boolean;
   prompt: string;
   modelId: string;
   durationSec: number;
@@ -197,9 +198,10 @@ export function VideoComposer15({
   const { mode, camera, prompt: text } = draft;
   const available = models.filter(item => mode === "video_edit" ? item.supportsReferenceVideo : !item.supportsReferenceVideo && item.modes.includes(mode));
   const model = available.find(item => item.id === draft.modelId);
-  const followsFrame = mode === "image_to_video" && (model?.followsFirstFrame ||
+  const usesFrames = mode === "image_to_video" && !draft.omni;
+  const followsFrame = usesFrames && (model?.followsFirstFrame ||
     (model?.fixedParameters && model.name.toLowerCase() === "kling-v2-6"));
-  const ratios = mode === "image_to_video" ? model?.imageAspectRatios ?? model?.aspectRatios : model?.aspectRatios;
+  const ratios = usesFrames ? model?.imageAspectRatios ?? model?.aspectRatios : model?.aspectRatios;
   const unitCost = model ? estimateGenerationCostUsd(model, draft.durationSec, draft.resolution, draft.withAudio) : null;
   const cost = formatEstimatedCost(unitCost === null ? null : unitCost * draft.count).text;
   const reason = disabledReason || model?.unavailableReason || (!model ? "请选择可用的视频模型" : "");
@@ -262,7 +264,7 @@ export function VideoComposer15({
           if (event.target === event.currentTarget) prompt.current?.focus();
         }}>
           <textarea id="prompt" ref={prompt} rows={3} maxLength={1500} value={text} aria-label="画面描述" aria-describedby="err"
-            placeholder={modes.find(item => item.mode === mode)?.hint} onChange={event => onChange({ prompt: event.target.value })}
+            placeholder={draft.omni ? "描述想如何结合参考素材、画面动作和声音…" : modes.find(item => item.mode === mode)?.hint} onChange={event => onChange({ prompt: event.target.value })}
             onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
             onFocus={() => setWriting(true)} onBlur={() => { composing.current = false; }}
             onKeyDown={event => {

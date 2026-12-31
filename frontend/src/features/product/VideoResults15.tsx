@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { ArrowUpRight, Copy, Film, Layers, Maximize2, RotateCcw, SquarePen, Star, Trash2, X } from "lucide-react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "../../components/ui/Dialog";
 import { StudioThumb, useStudioBlob } from "./StudioMedia";
-import { VIDEO_MODE_TEXT, VIDEO_MOTION_TEXT, VIDEO_STATUS_TEXT, failureHint, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
+import { VIDEO_MODE_TEXT, VIDEO_MOTION_TEXT, VIDEO_STATUS_TEXT, failureHint, omniSummary, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
 import "./VideoResults15.css";
 
 type Props = {
@@ -43,12 +43,13 @@ function readLibrary(key: string): { library: Library; error: string } {
 }
 
 function summary(task: VideoTask) {
-  return `${task.modelName} · ${task.aspectRatio} · ${task.durationSec} 秒`;
+  const media = task.omniMedia ? `${omniSummary(task.omniMedia)} · ` : "";
+  return `${media}${task.modelName} · ${task.aspectRatio} · ${task.durationSec} 秒`;
 }
 
 function fields(task: VideoTask) {
   return {
-    模式: VIDEO_MODE_TEXT[task.mode], 模型: task.modelName, 画幅: task.aspectRatio,
+    模式: task.omniMedia ? omniSummary(task.omniMedia) : VIDEO_MODE_TEXT[task.mode], 模型: task.modelName, 画幅: task.aspectRatio,
     时长: `${task.durationSec} 秒`, 运镜: task.motionLevel ? VIDEO_MOTION_TEXT[task.motionLevel] : "默认",
     清晰度: task.resolution, 声音: task.withAudio ? "有声" : "静音", 种子: task.seed || "随机",
     首帧: task.firstFrame?.label, 尾帧: task.lastFrame?.label, 反向描述: task.negativePrompt, 描述: task.prompt,

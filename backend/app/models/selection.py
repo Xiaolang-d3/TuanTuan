@@ -16,7 +16,7 @@ def is_chatgpt_subscription(connection):
 
 _OUTPUT_MODES = {"chat": "chat", "responses": "chat", "video_generation": "video", "image_generation": "image"}
 _VIDEO_MODEL = re.compile(
-    r"(?:^|[-_./])(?:sora|veo|kling|seedance|cogvideo[x]?|ltx-video|hunyuan-?video|grok-imagine-video|"
+    r"(?:^|[-_./])(?:sora|veo|kling|h?seedance|cogvideo[x]?|ltx-video|hunyuan-?video|grok-imagine-video|"
     r"minimax[-_./]h3|hailuo|runway[-_./]gen|pika|luma[-_./](?:ray|dream-machine)|vidu|pixverse)(?:$|[-_./\d])"
     r"|(?:^|/)wan[-_.]?\d|/(?:text|image|reference)-to-video$"
     r"|^(?:gen4\.5|gen4_turbo|klingo3_pro|ray-2|ray-flash-2)$"

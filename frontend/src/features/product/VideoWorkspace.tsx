@@ -97,6 +97,7 @@ const MAX_ACTIVE_TASKS = 2;
 const PROGRESS_RING_LENGTH = 2 * Math.PI * 19;
 const POLL_INTERVAL_MS = 3000;
 const SAVED_PROMPT_LIMIT = 12;
+const OMNI_TYPES = ["image/jpeg", "image/png", "image/webp", "video/mp4", "audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav"];
 
 function readSavedPrompts(key: string): string[] {
   try {
@@ -117,6 +118,7 @@ type PersistedVideoDraft = {
   camera?: string;
   count?: number;
   reselect?: boolean;
+  omni?: boolean;
   mode: VideoMode;
   modelId: string;
   prompt: string;
@@ -170,6 +172,24 @@ function blobToDataUrl(blob: Blob): Promise<string> {
     reader.onerror = () => reject(new Error("无法读取文件内容"));
     reader.readAsDataURL(blob);
   });
+}
+
+async function readReferenceFile(file: File) {
+  const type = file.type === "audio/x-wav" ? "audio/wav" : file.type === "audio/mp3" ? "audio/mpeg" : file.type;
+  const url = await blobToDataUrl(type === file.type ? file : file.slice(0, file.size, type));
+  if (type !== "video/mp4") return url;
+  const video = document.createElement("video");
+  video.preload = "metadata";
+  await new Promise<void>((resolve, reject) => {
+    video.onloadedmetadata = () => resolve();
+    video.onerror = () => reject(new Error(`无法读取参考视频「${file.name}」。`));
+    video.src = url;
+  });
+  if (!(video.duration > 0 && video.duration <= 10)) throw new Error("参考视频时长须在 10 秒以内。");
+  const { videoWidth, videoHeight } = video;
+  if ([videoWidth, videoHeight].some(size => size < 720 || size > 3840)) throw new Error("参考视频宽高须各为 720–3840 像素。");
+  if (videoWidth * videoHeight > 4096 * 2160) throw new Error(`「${file.name}」总像素不能超过 4K。`);
+  return url;
 }
 
 function probeImageDimensions(url: string): Promise<{ width: number; height: number }> {
@@ -485,6 +505,10 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   const videoInputRef = useRef<HTMLInputElement>(null);
   const [referenceVideo, setReferenceVideo] = useState<{ name: string; url: string }>();
   const videoSelection = useRef(0);
+  const omniInput = useRef<HTMLInputElement>(null);
+  // undefined 代表首尾帧模式。草稿只记录模式，原文件仅保留在当前模型的内存中。
+  const [omniFiles, setOmniFiles] = useState<File[] | undefined>(initialDraft.omni ? [] : undefined);
+  const [omniError, setOmniError] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState("");
@@ -519,7 +543,10 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   }, [modelId, models]);
 
   const videoEditing = Boolean(selectedModel?.supportsReferenceVideo);
-  const followsFirstFrame = mode === "image_to_video" && (selectedModel?.followsFirstFrame || (selectedModel?.fixedParameters && selectedModel.name.toLowerCase() === "kling-v2-6"));
+  const canUseOmni = mode === "image_to_video" && selectedModel?.supportsOmni;
+  const omni = Boolean(canUseOmni && omniFiles);
+  const usesFrames = mode === "image_to_video" && !omni && !videoEditing;
+  const followsFirstFrame = usesFrames && (selectedModel?.followsFirstFrame || (selectedModel?.fixedParameters && selectedModel.name.toLowerCase() === "kling-v2-6"));
 
   // 参考视频仅保留在当前模型的内存中，切换时作废尚在读取的文件。
   useEffect(() => {
@@ -528,11 +555,17 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     return () => { videoSelection.current += 1; };
   }, [selectedModel?.id, selectedModel?.publicMediaUpload, selectedModel?.requiresFastAITokenGateway, selectedModel?.serviceName]);
 
+  useEffect(() => {
+    if (!modelsLoading && !canUseOmni) setOmniFiles(undefined);
+    setOmniError("");
+  }, [canUseOmni, modelsLoading, selectedModel?.id, omniFiles]);
+
   // 持久化当前草稿与参数到 sessionStorage。
   useEffect(() => {
     setSaved(writeStoredVideoDraft(storageKey, {
       versionIds, comparisonIds, camera, count,
-      reselect: Boolean(referenceVideo || firstFrame || lastFrame || (initialDraft.reselect && mode === "image_to_video")),
+      omni: !!omniFiles,
+      reselect: Boolean(omniFiles || referenceVideo || firstFrame || lastFrame || (initialDraft.reselect && mode === "image_to_video")),
       mode,
       modelId: selectedModel?.id ?? modelId,
       prompt,
@@ -548,7 +581,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       lastFrame,
     }));
   }, [
-    versionIds, comparisonIds, camera, count, referenceVideo, initialDraft.reselect,
+    versionIds, comparisonIds, camera, count, referenceVideo, omniFiles, initialDraft.reselect,
     aspectRatio,
     durationSec,
     firstFrame,
@@ -778,8 +811,9 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
 
   // 草稿恢复、目录刷新、模型切换和历史复用都可能带入当前模型不再支持的参数。
   const initializingDefaults = useRef(initialView === "create" && !Object.keys(initialDraft).length);
+  const firstModelLoad = useRef(true);
   const validMode = selectedModel?.modes.includes(mode);
-  const availableRatios = (mode === "image_to_video" ? selectedModel?.imageAspectRatios : undefined)
+  const availableRatios = (usesFrames ? selectedModel?.imageAspectRatios : undefined)
     ?? selectedModel?.aspectRatios ?? [];
   const validRatio = availableRatios.includes(aspectRatio);
   const validDuration = selectedModel?.durations.includes(durationSec);
@@ -792,15 +826,18 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     }
     if (!validRatio) setAspectRatio(availableRatios[0]);
     if (!validDuration) setDurationSec(selectedModel.durations[0]);
-    if (!validResolution) setResolution(selectedModel.resolutions[0]);
+    if (!validResolution || (selectedModel.supportsOmni && !initialDraft.resolution && firstModelLoad.current)) {
+      setResolution(selectedModel.resolutions[0]);
+    }
     if (!selectedModel.supportsAudio) setWithAudio(false);
     if (!selectedModel.supportsEndFrame) setLastFrame(undefined);
     // 空稿首次匹配模型属于初始化，只有更改已有规格时才需要用户核对。
     if (!initializingDefaults.current && (!validMode || !validRatio || !validDuration || !validResolution)) {
       setNotice(`已根据 ${selectedModel.name} 调整不支持的参数，请核对后再生成。`);
     }
+    firstModelLoad.current = false;
     initializingDefaults.current = false;
-  }, [selectedModel, validMode, validRatio, validDuration, validResolution, availableRatios]);
+  }, [selectedModel, validMode, validRatio, validDuration, validResolution, availableRatios, initialDraft.resolution]);
 
   function handleModeChange(nextMode: VideoMode) {
     if (selectedModel && !selectedModel.modes.includes(nextMode)) {
@@ -948,12 +985,13 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     setSeed(task.seed ?? "");
     videoSelection.current += 1;
     setReferenceVideo(undefined);
+    setOmniFiles(task.omniMedia && targetModel?.supportsOmni ? [] : undefined);
     setFirstFrame(task.firstFrame);
     setLastFrame(!targetModel || targetModel.supportsEndFrame ? task.lastFrame : undefined);
     setParentTaskId(undefined);
     setBoundaryConfirmed(false);
     setFocusedTaskId(null);
-    setNotice("已将参数与描述填回创作栏，尚未提交生成。");
+    setNotice(task.omniMedia ? "已填回参数和描述，请重新选择混合参考素材。" : "已将参数与描述填回创作栏，尚未提交生成。");
     requestAnimationFrame(() => promptInputRef.current?.focus({ preventScroll: true }));
   }
 
@@ -967,6 +1005,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       return;
     }
     setModelId(targetModel.id);
+    setOmniFiles(undefined);
     setMode("image_to_video");
     setFirstFrame({
       id: `tail-${task.id}-${Date.now()}`,
@@ -1055,31 +1094,37 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     if (file.size > 32 * 1024 * 1024) return setNotice("参考视频不能超过 32 MiB。");
     setNotice("正在读取参考视频…");
     try {
-      const url = await blobToDataUrl(file);
+      const url = await readReferenceFile(file);
       if (selection !== videoSelection.current) return;
-      const video = document.createElement("video");
-      video.preload = "metadata";
-      video.onerror = () => {
-        if (selection === videoSelection.current) setNotice("无法读取参考视频，请选择有效的 MP4 文件。");
-      };
-      video.onloadedmetadata = () => {
-        if (selection !== videoSelection.current) return;
-        if (!(video.duration > 0 && video.duration <= 10)) return setNotice("参考视频时长须在 10 秒以内。");
-        if ([video.videoWidth, video.videoHeight].some(size => size < 720 || size > 3840)) {
-          return setNotice("参考视频宽高须各为 720–3840 像素。");
-        }
-        setReferenceVideo({ name: file.name, url });
-        setNotice("");
-      };
-      video.src = url;
+      setReferenceVideo({ name: file.name, url });
+      setNotice("");
     } catch (error) {
       if (selection === videoSelection.current) setNotice(videoFailureMessage(error));
     }
   }
 
+  function addOmniFiles(added: File[]) {
+    if (!omniFiles || !added.length) return;
+    setBoundaryConfirmed(false);
+    const files = [...omniFiles, ...added];
+    const unsupported = files.find(file => !OMNI_TYPES.includes(file.type));
+    if (unsupported) return setOmniError(`不支持文件「${unsupported.name}」，请选择 JPG、PNG、WebP、MP4、MP3 或 WAV。`);
+    if (files.some(file => !file.size)) return setOmniError("不能添加空文件。");
+    const images = files.filter(file => file.type.startsWith("image/"));
+    const audio = files.filter(file => file.type.startsWith("audio/"));
+    if (images.length > 9) return setOmniError("图片不能超过 9 张。");
+    if (audio.length > 3) return setOmniError("音频不能超过 3 段。");
+    if (files.length - images.length - audio.length > 3) return setOmniError("视频不能超过 3 段。");
+    if (images.some(file => file.size > 20 * 1024 * 1024)) return setOmniError("单张图片不能超过 20 MiB。");
+    if (audio.some(file => file.size > 10 * 1024 * 1024)) return setOmniError("单段音频不能超过 10 MiB。");
+    if (files.reduce((sum, file) => sum + file.size, 0) > 30 * 1024 * 1024) return setOmniError("混合素材合计不能超过 30 MiB。");
+    setOmniFiles(files);
+  }
+
   function handleDrop(event: DragEvent<HTMLElement>) {
     event.preventDefault();
     setIsDragging(false);
+    if (omni) return addOmniFiles(Array.from(event.dataTransfer.files));
     if (videoEditing) return void selectReferenceVideo(event.dataTransfer.files[0]);
     const file = Array.from(event.dataTransfer.files).find(item => item.type.startsWith("image/"));
     if (file) void adoptImageFileAsFirstFrame(file, "拖入图片");
@@ -1091,16 +1136,17 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     const file = item?.getAsFile();
     if (!file) return;
     event.preventDefault();
+    if (omni) return addOmniFiles([file]);
     void adoptImageFileAsFirstFrame(file, "剪贴板截图");
   }
 
   const hasConfiguredModels = models.length > 0;
   const executionReady = !selectedModel?.unavailableReason && hasConfiguredModels && serviceReady && preview?.eligible && preview.profile_id === selectedModel?.id;
-  const reference = videoEditing ? referenceVideo : firstFrame;
+  const reference = omni ? omniFiles?.some(file => !file.type.startsWith("audio/")) : videoEditing ? referenceVideo : firstFrame;
   const sendsMedia = mode === "image_to_video" && !!reference;
   const needsBoundaryCheck = selectedModel?.requiresFastAITokenGateway || (sendsMedia && Boolean(selectedModel?.requiresBoundaryConfirmation));
   const missingReference = mode === "image_to_video" && !reference;
-  const endFrameWarning = mode === "image_to_video" && lastFrame && selectedModel?.endFrameResolution && resolution !== selectedModel.endFrameResolution
+  const endFrameWarning = usesFrames && lastFrame && selectedModel?.endFrameResolution && resolution !== selectedModel.endFrameResolution
     ? `使用尾帧时，请将清晰度切换到 ${selectedModel.endFrameResolution}。` : "";
   // 空闲时折叠成单行输入；有草稿、参考素材或图生视频时保持展开，避免藏起必填项。
   const composerExpanded = composerOpen
@@ -1118,15 +1164,49 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     && (!needsBoundaryCheck || boundaryConfirmed);
 
   const quantity = creating ? count : 1;
+  useEffect(() => setBoundaryConfirmed(false), [quantity]);
   const overLimit = activeTasks.length + quantity > MAX_ACTIVE_TASKS;
   const confirmationHint = selectedModel?.requiresFastAITokenGateway ? "请先确认本次使用已保存的 API Key 访问视频网关" : "请先确认素材发送范围";
+  const referenceControls = canUseOmni && <div className="video-omni">
+    <div role="group" aria-label="参考方式" className="video-param-pills">
+      {[false, true].map(mixed => <button key={String(mixed)} type="button" aria-pressed={omni === mixed}
+        onClick={() => {
+          if (mixed === omni) return;
+          setOmniFiles(mixed ? [] : undefined);
+          setFirstFrame(undefined);
+          setLastFrame(undefined);
+          setParentTaskId(undefined);
+          setUndoFrames(undefined);
+          setBoundaryConfirmed(false);
+        }}>{mixed ? "混合参考" : "首尾帧"}</button>)}
+    </div>
+    {omni && omniFiles && <>
+      <input type="file" hidden multiple ref={omniInput} aria-label="上传混合参考素材" accept={OMNI_TYPES.join(",")} onChange={event => {
+        addOmniFiles(Array.from(event.currentTarget.files ?? []));
+        event.currentTarget.value = "";
+      }} />
+      <button type="button" disabled={!enabled} onClick={() => omniInput.current?.click()}>
+        <Upload size={15} aria-hidden="true" />添加素材
+      </button>
+      <small>最多 9 张 JPG、PNG 或 WebP，3 段 MP4（每段 ≤ 10 秒，宽高各 720–3840 像素），3 段 MP3 或 WAV，合计 ≤ 30 MiB。至少添加一张图片或一段视频。</small>
+      {!!omniFiles.length && <div className="video-omni-files">
+        {omniFiles.map((file, i) => <button key={i} type="button" aria-label={`移除 ${file.name}`} title={file.name}
+          onClick={() => {
+            setOmniFiles(omniFiles.filter((_, index) => index !== i));
+            setBoundaryConfirmed(false);
+          }}><span>{file.name}</span><X size={14} aria-hidden="true" /></button>)}
+      </div>}
+      {omniError && <small role="alert">{omniError}</small>}
+    </>}
+  </div>;
+  const mediaLabel = omni ? "混合参考素材（图片、视频和音频）" : "参考图片";
   const boundaryCheck = needsBoundaryCheck && selectedModel && (
     <label className="video-boundary-confirmation">
       <input type="checkbox" checked={boundaryConfirmed} disabled={submitting} onChange={event => setBoundaryConfirmed(event.target.checked)} />
       {selectedModel.requiresFastAITokenGateway
-        ? `我同意本次生成使用「${selectedModel.serviceName}」已保存的 API Key 向 video.fastaitoken.com 发送提示词${sendsMedia ? "和参考图片。上传后会产生公网可访问的链接，任何获得链接的人都能查看图片" : ""}。`
+        ? `我同意本次生成使用「${selectedModel.serviceName}」已保存的 API Key 向 video.fastaitoken.com 发送提示词${sendsMedia ? `和${mediaLabel}。上传后会产生公网可访问的链接，任何获得链接的人都能查看${omni ? "素材" : "图片"}` : ""}。`
         : selectedModel.publicMediaUpload
-        ? `我同意将${lastFrame ? "首尾帧" : "首帧"}上传至「${selectedModel.serviceName}」用于本次生成。上传后会产生公网可访问的链接，任何获得链接的人都能查看图片。`
+        ? `我同意将${omni ? mediaLabel : lastFrame ? "首尾帧" : "首帧"}上传至「${selectedModel.serviceName}」用于本次生成。上传后会产生公网可访问的链接，任何获得链接的人都能查看${omni ? "素材" : "图片"}。`
         : `我同意将${videoEditing ? "参考视频" : "参考图"}发送到「${selectedModel.serviceName}」用于此次视频生成。`}
     </label>
   );
@@ -1141,9 +1221,10 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     const description = creating && camera && !cleanPrompt.includes(camera) ? `${cleanPrompt}，采用${camera}镜头` : cleanPrompt;
 
     setSubmitting(true);
-    if (selectedModel.publicMediaUpload) setBoundaryConfirmed(false);
+    if (needsBoundaryCheck) setBoundaryConfirmed(false);
     setNotice("");
     try {
+      const media = omni && omniFiles ? await Promise.all(omniFiles.map(readReferenceFile)) : undefined;
       // 两版共享提交时的草稿快照，每次调用使用独立请求标识。
       const results = await Promise.allSettled(Array.from({ length: quantity }, (_, index) => api.generate({
         request_id: index ? `${requestId}-${index}` : requestId,
@@ -1160,11 +1241,12 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
           negative_prompt: negativePrompt.trim() || undefined,
           motion_level: selectedModel.supportsMotionLevel ? motionLevel : undefined,
           seed: selectedModel.publicMediaUpload ? undefined : seed.trim() || undefined,
-          parent_task_id: mode === "image_to_video" ? parentTaskId : undefined,
-          first_frame: mode === "image_to_video" && firstFrame
+          omni_media: media,
+          parent_task_id: usesFrames ? parentTaskId : undefined,
+          first_frame: usesFrames && firstFrame
             ? { label: firstFrame.label, data_url: firstFrame.url, width: firstFrame.width, height: firstFrame.height }
             : undefined,
-          last_frame: mode === "image_to_video" && selectedModel.supportsEndFrame && lastFrame
+          last_frame: usesFrames && selectedModel.supportsEndFrame && lastFrame
             ? { label: lastFrame.label, data_url: lastFrame.url, width: lastFrame.width, height: lastFrame.height }
             : undefined,
         }),
@@ -1205,7 +1287,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     () => (focusedTaskId ? tasks.find(item => item.id === focusedTaskId) ?? null : null),
     [focusedTaskId, tasks],
   );
-  const suggestedAspect = !videoEditing && !followsFirstFrame && mode === "image_to_video" && firstFrame && availableRatios.length
+  const suggestedAspect = usesFrames && !followsFirstFrame && firstFrame && availableRatios.length
     ? aspectRatioFromDimensions(firstFrame.width, firstFrame.height, availableRatios)
     : null;
   const availableDurations = selectedModel?.durations ?? [4, 5, 8];
@@ -1338,6 +1420,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       return;
     }
     setModelId(target.id);
+    setOmniFiles(undefined);
     setMode("image_to_video");
     setParentTaskId(undefined);
     setBoundaryConfirmed(false);
@@ -1345,6 +1428,15 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     if (!last) setFirstFrame(frame);
     setNotice(last ? "已设为尾帧" : "已设为首帧");
   };
+  function chooseModel(id: string) {
+    if (selectedModel?.id === id) return;
+    const model = models.find(item => item.id === id);
+    if (model?.supportsOmni) setResolution(model.resolutions[0]);
+    setOmniFiles(undefined);
+    setModelId(id);
+    setBoundaryConfirmed(false);
+  }
+
   function changeDraft(patch: Partial<VideoDraft15>) {
     if (patch.mode) {
       const targetMode = patch.mode === "video_edit" ? "image_to_video" : patch.mode;
@@ -1357,7 +1449,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       setBoundaryConfirmed(false);
     }
     if (patch.mode || patch.modelId) setUndoFrames(undefined);
-    if (patch.modelId) setModelId(patch.modelId);
+    if (patch.modelId) chooseModel(patch.modelId);
     if (patch.prompt !== undefined) setPrompt(patch.prompt);
     if (patch.durationSec) setDurationSec(patch.durationSec);
     if (patch.aspectRatio) setAspectRatio(patch.aspectRatio);
@@ -1379,7 +1471,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   }
 
   function replaceDraft(title: string, apply: () => void) {
-    if (prompt.trim() || firstFrame || lastFrame || referenceVideo) return setConfirmAction({ title, apply });
+    if (prompt.trim() || firstFrame || lastFrame || referenceVideo || omniFiles?.length) return setConfirmAction({ title, apply });
     apply();
   }
 
@@ -1485,13 +1577,12 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                     disabled={!enabled}
                     value={selectedModel.id}
                     onChange={event => {
-                      setModelId(event.target.value);
-                      setBoundaryConfirmed(false);
+                      chooseModel(event.target.value);
                       setNotice("");
                     }}
                   >
                     {models.map(item => (
-                      <option key={item.id} value={item.id} disabled={Boolean(item.unavailableReason)}>{item.name} · {item.serviceName}{item.unavailableReason ? " · 已停用" : ""}</option>
+                      <option key={item.id} value={item.id} disabled={Boolean(item.unavailableReason)}>{item.name} · {item.serviceName}{item.unavailableReason ? ` · ${item.unavailableReason}` : ""}</option>
                     ))}
                   </select>
                 </label>
@@ -1514,6 +1605,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
             )}
           </div>
 
+          {referenceControls}
           <div className="video-composer-body">
             {!composerExpanded && (
               <span className="video-composer-mini" aria-hidden="true">
@@ -1533,7 +1625,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                   <Upload size={16} aria-hidden="true" />{referenceVideo ? "更换视频" : "参考视频"}
                 </button>
               </div>
-            ) : mode === "image_to_video" && (
+            ) : usesFrames && (
               <div className="video-frame-slots" aria-label="参考帧">
                 <FrameSlotPopover
                   api={api}
@@ -2019,7 +2111,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                     : atConcurrencyLimit
                       ? `最多同时进行 ${MAX_ACTIVE_TASKS} 个视频任务`
                       : missingReference
-                        ? videoEditing ? "请先选择参考视频" : "图生视频请先选择首帧图片"
+                        ? omni ? "请添加图片或视频" : videoEditing ? "请先选择参考视频" : "图生视频请先选择首帧图片"
                         : needsBoundaryCheck && !boundaryConfirmed
                           ? confirmationHint
                           : undefined
@@ -2038,14 +2130,15 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   const disabledReason = modelsError || serviceStatusMessage || endFrameWarning || (!enabled ? "请先登录"
     : modelsLoading ? "正在加载模型" : !selectedModel ? "请先配置视频模型"
     : !executionReady ? "正在核对模型资格" : overLimit ? "同时最多生成 2 个视频，请减少数量或等待任务完成"
-    : missingReference ? (videoEditing ? "请添加参考视频" : "请添加首帧")
+    : missingReference ? (omni ? "请添加图片或视频" : videoEditing ? "请添加参考视频" : "请添加首帧")
     : needsBoundaryCheck && !boundaryConfirmed ? confirmationHint : "");
   const createView = creating && (
     <VideoCreate onHistory={() => setHistoryOpen(true)} onPaste={handlePaste} onDrop={handleDrop}
       onExample={useExample} onNew={() => replaceDraft("新建视频并清空当前草稿？", () => {
         setPrompt(""); setNegativePrompt(""); setSeed(""); setCamera(""); setStylePreset("none");
-        setFirstFrame(undefined); setLastFrame(undefined); setUndoFrames(undefined);
+        setFirstFrame(undefined); setLastFrame(undefined); setUndoFrames(undefined); setOmniFiles(undefined);
         void selectReferenceVideo(); setParentTaskId(undefined); setVersions([]); setComparison(undefined);
+        if (selectedModel?.supportsOmni) setResolution(selectedModel.resolutions[0]);
         setCount(1); focusDraft();
       })}>
       <VideoResults15 accountKey={String(accountKey ?? "default")} api={api} tasks={tasks}
@@ -2056,14 +2149,15 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
         onContinue={task => replaceDraft("使用作品尾帧续拍并替换当前草稿？", () => void extendFromCard(task))}
         onCancel={task => void cancelTask(task.id)}
         onRetry={task => task.status === "uncertain" ? checkTaskStatus(task.id) : restoreTask(task)} />
-      <VideoComposer15 models={models} draft={{ mode: videoEditing ? "video_edit" : mode, prompt,
+      <VideoComposer15 models={models} draft={{ omni, mode: videoEditing ? "video_edit" : mode, prompt,
         modelId: selectedModel?.id ?? modelId, durationSec, aspectRatio, resolution, withAudio, motionLevel,
         negativePrompt, seed, camera, count, style: stylePreset }} onChange={changeDraft}
         onGenerate={() => void submitGeneration()} busy={submitting} disabledReason={disabledReason}
         onSettings={onOpenSettings} onExample={() => useExample(inspirations[(inspirations.findIndex(item => item.prompt === prompt) + 1) % inspirations.length].prompt)}
         saveStatus={!saved ? "草稿保存失败" : prompt ? "草稿已保存" : ""}
         hasOutput={Boolean(latest)}>
-        {mode === "image_to_video" && (videoEditing ? (
+        {referenceControls}
+        {mode === "image_to_video" && !omni && (videoEditing ? (
           <div className="ref">
             <input ref={videoInputRef} hidden type="file" accept="video/mp4" aria-label="上传参考视频" onChange={event => {
               void selectReferenceVideo(event.target.files?.[0]); event.target.value = "";

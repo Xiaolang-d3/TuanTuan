@@ -54,7 +54,9 @@ export type VideoModelPreview = {
   error?: string;
 };
 
+/** 视频历史任务。混合参考仅返回各类素材的数量。 */
 export type VideoTask = {
+  omniMedia?: { images: number; videos: number; audio: number };
   id: string;
   mode: VideoMode;
   prompt: string;
@@ -80,7 +82,14 @@ export type VideoTask = {
   archived?: boolean;
 };
 
+/** 用于历史和版本比较的混合参考摘要，不包含原始素材。 */
+export function omniSummary(media: NonNullable<VideoTask["omniMedia"]>) {
+  return `混合参考 · ${media.images} 张图片、${media.videos} 段视频、${media.audio} 段音频`;
+}
+
+/** 视频生成请求，混合参考使用本地文件的 data URL，与首尾帧和参考视频互斥。 */
 export type VideoGenerateRequest = {
+  omni_media?: string[];
   request_id: string;
   mode: VideoMode;
   prompt: string;
@@ -266,6 +275,7 @@ export function inferVideoModelOption(profile: ModelProfile, connection?: ModelC
   const tags = [
     options.modes.length > 1 ? "图生/文生" : `仅${VIDEO_MODE_TEXT[options.modes[0]]}`,
     options.supportsEndFrame && "首尾帧",
+    options.supportsOmni && "混合参考",
     options.supportsAudio || options.nativeAudio ? "原生音频" : "无声",
     options.supportsMotionLevel && "运动强度",
   ];

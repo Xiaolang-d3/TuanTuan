@@ -19,6 +19,7 @@ import { StudioDialog } from "./StudioMedia";
 import { VideoStagePlayer } from "./VideoStagePlayer";
 import {
   formatTimecode,
+  omniSummary,
   VIDEO_MODE_TEXT,
   VIDEO_MOTION_TEXT,
   VIDEO_STATUS_TEXT,
@@ -316,6 +317,7 @@ export function VideoTaskDetail({
             <dd>{task.serviceName}</dd>
             <dt>视频规格</dt>
             <dd>{task.aspectRatio} · {task.resolution} · {task.durationSec} 秒</dd>
+            {task.omniMedia && <><dt>参考素材</dt><dd>{omniSummary(task.omniMedia)}</dd></>}
             <dt>音频轨道</dt>
             <dd>{hasAudio === undefined ? "未知" : hasAudio ? "有音轨" : "无音轨"}</dd>
             {task.motionLevel && (

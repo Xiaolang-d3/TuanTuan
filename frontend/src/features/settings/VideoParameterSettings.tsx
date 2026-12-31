@@ -65,7 +65,8 @@ export function VideoParameterSettings({ options, disabled, onSave, onDirtyChang
     <p>{options.supportsReferenceVideo ? "参考视频 · 时长和画幅跟随源视频" :
       `${options.modes.map(mode => modes[mode]).join("、")} · ${options.aspectRatios.join("、")} · ${options.durations.join("、")} 秒`} · {options.resolutions.join("、").toUpperCase()}</p>
     {options.imageAspectRatios && <p>图生画幅 · {options.imageAspectRatios.join("、")}</p>}
-    {options.followsFirstFrame && <p>图生画幅跟随首帧。</p>}
+    {options.followsFirstFrame && <p>{options.supportsOmni ? "首尾帧模式" : "图生"}画幅跟随首帧。</p>}
+    {options.supportsOmni && <p>混合参考可选画幅，最多 9 张图片、3 段视频、3 段音频。</p>}
     <p>可用参数由服务商限定，请在视频工作台选择。</p>
   </section>;
   return <section className="model-output-settings video-parameters" aria-label="视频参数">
