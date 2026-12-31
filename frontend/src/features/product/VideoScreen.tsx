@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Bookmark, Camera, ChevronLeft, ChevronRight, Clapperboard, Columns2, Download, Expand,
-  History, LayoutGrid, PanelLeftOpen, RotateCcw, Scissors, Sparkles, X,
+  History, LayoutGrid, RotateCcw, Scissors, X,
 } from "lucide-react";
 import { readStorageItem, writeStorageItem } from "../../storage";
 import { downloadBlob } from "../chat/result-files";
@@ -18,10 +18,8 @@ type Props = {
   storageKey: string;
   suspended: boolean;
   canEnd: boolean;
-  collapsed: boolean;
   onSelect: (id: string) => void;
   onHistory: () => void;
-  onEditor: () => void;
   onDetail: (task: VideoTask) => void;
   onReuse: (task: VideoTask) => void;
   onFrame: (frame: VideoFrameRef, last: boolean) => void;
@@ -73,10 +71,10 @@ function family(task: VideoTask, clips: VideoTask[]) {
   return clips.filter(item => ids.has(item.id)).sort((x, y) => x.createdAt.localeCompare(y.createdAt));
 }
 
-/** 专业创作和影院共用一个播放实例，镜头切换时重置该片段的预览范围。 */
+/** 审片页和影院模式共用一个播放实例。复用、续拍和截帧交给父级回到创作页。 */
 export function VideoScreen({
-  api, tasks, selected, cinema, storageKey, suspended, canEnd, collapsed,
-  onSelect, onHistory, onEditor, onDetail, onReuse, onFrame, onExtend,
+  api, tasks, selected, cinema, storageKey, suspended, canEnd,
+  onSelect, onHistory, onDetail, onReuse, onFrame, onExtend,
 }: Props) {
   const [guide, setGuide] = useState("");
   const [background, setBackground] = useState("环境光");
@@ -140,11 +138,6 @@ export function VideoScreen({
     onSelect(id);
   }
 
-  function editor() {
-    setFocus(false);
-    onEditor();
-  }
-
   function extend() {
     if (!video?.videoWidth) return setError("视频尚未载入");
     const probe = document.createElement("video");
@@ -159,19 +152,17 @@ export function VideoScreen({
       canvas.height = probe.videoHeight;
       canvas.getContext("2d")!.drawImage(probe, 0, 0);
       onExtend(selected, canvas.toDataURL("image/png"));
-      editor();
     };
   }
 
   const actions = <>
     <button onClick={openPicker}><Camera size={15} />精准截帧</button>
     <button aria-label="使用片尾续拍" onClick={extend}><Scissors size={15} />续拍</button>
-    <button title="将原参数填回，确认后再提交" onClick={() => { onReuse(selected); editor(); }}><RotateCcw size={14} />再生成</button>
+    <button title="将原参数填回创作页，确认后再提交" onClick={() => onReuse(selected)}><RotateCcw size={14} />再生成</button>
   </>;
   return (
     <div className={"vu-screen" + (focus ? " vu-focus" : "")}>
       <div className="vu-top">
-        {collapsed && !cinema && <button aria-label="展开创作参数" onClick={editor}><PanelLeftOpen size={16} /></button>}
         <h2>{title}</h2><small>镜头 {position + 1} / {tasks.length}</small>
         <div className="vu-tools">
           <button onClick={() => setZoom(zoom === 2 ? 1 : zoom + 0.5)}>{zoom === 1 ? "适应" : zoom + "×"}</button>
@@ -224,7 +215,6 @@ export function VideoScreen({
           if (source) downloadBlob(await (await fetch(source)).blob(), selected.id + ".mp4");
         }}><Download size={15} /></button>
         <button aria-label={focus ? "退出专注" : "专注画布"} onClick={() => setFocus(!focus)}>{focus ? <X size={15} /> : <Expand size={15} />}</button>
-        {cinema && <button className="vu-primary" onClick={editor}><Sparkles size={14} />编辑镜头</button>}
       </div>
       {error && <button className="vu-error" onClick={() => setError("")}>{error} <X size={14} /></button>}
       <section className="vu-reel">
@@ -266,10 +256,10 @@ export function VideoScreen({
         </div>
       </section>
       {panel === "frames" && video && <FramePicker video={video} canEnd={canEnd} onClose={() => setPanel(null)}
-        onFrame={(frame, last) => { setPanel(null); onFrame(frame, last); editor(); }} />}
+        onFrame={(frame, last) => { setPanel(null); onFrame(frame, last); }} />}
       {(panel === "compare" || panel === "history") && <VideoReview api={api} active={selected} clips={clips}
         group={group} history={panel === "history"} mainId={mainId} onClose={() => setPanel(null)}
-        onReuse={clip => { setPanel(null); onReuse(clip); editor(); }}
+        onReuse={clip => { setPanel(null); onReuse(clip); }}
         onAdopt={clip => {
           const next = new Set(masters);
           family(clip, clips).forEach(item => next.delete(item.id));

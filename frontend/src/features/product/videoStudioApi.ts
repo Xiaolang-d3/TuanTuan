@@ -10,7 +10,6 @@ export type VideoAspectRatio = VideoOptions["aspectRatios"][number];
 export type VideoResolution = VideoOptions["resolutions"][number];
 export type VideoMotionLevel = "gentle" | "normal" | "dynamic";
 export type VideoStylePreset = "none" | "product_ad" | "cinema" | "anime" | "aerial_timelapse" | "documentary";
-export type VideoEnhanceMode = "balanced" | "realistic_camera" | "mood_atmosphere" | "ambient_audio";
 
 export type VideoFrameRef = {
   id: string;
@@ -151,26 +150,6 @@ export const VIDEO_MOTION_TEXT: Record<VideoMotionLevel, string> = {
   dynamic: "高动态",
 };
 
-/** 镜头运动库：label 会拼进提示词，motion 对应预览动画的 data-motion。 */
-export const CAMERA_MOTIONS = [
-  { label: "缓慢推镜", motion: "push" },
-  { label: "缓慢拉远", motion: "pull" },
-  { label: "向左横摇", motion: "pan-left" },
-  { label: "向右横摇", motion: "pan-right" },
-  { label: "环绕拍摄", motion: "orbit" },
-  { label: "手持跟拍", motion: "handheld" },
-  { label: "升降镜头", motion: "crane" },
-  { label: "固定机位", motion: "static" },
-] as const;
-
-/** 描述词库：点选后拼进提示词，景别词与运镜库互补。 */
-export const PROMPT_TERM_GROUPS = [
-  { label: "主体", terms: ["年轻女子", "老人", "小猫", "机器人", "跑车", "花朵"] },
-  { label: "动作", terms: ["奔跑", "转身", "微笑", "挥手", "漫步", "随风飘动", "缓缓盛开", "起飞"] },
-  { label: "景别", terms: ["特写", "近景", "中景", "全景", "远景", "俯拍", "仰拍", "微距"] },
-  { label: "光线", terms: ["黄金时刻", "逆光", "柔和漫射光", "霓虹灯光", "月光", "晨雾光线"] },
-] as const;
-
 /** 按服务商错误文本给出下一步建议，无法归类时返回 null。 */
 export function failureHint(error: string | undefined): string | null {
   if (!error) return null;
@@ -202,41 +181,6 @@ export const VIDEO_STYLE_PRESETS: {
   { id: "anime", label: "动漫二次元", promptTag: "日系动画电影质感，通透赛璐璐色彩与细腻光斑", description: "适合插画角色与奇幻场景" },
   { id: "aerial_timelapse", label: "航拍延时", promptTag: "高空广角航拍，流畅延时推进与宏大空间纵深", description: "适合自然风光、城市天际线" },
   { id: "documentary", label: "纪录片手持", promptTag: "自然光写实纪录片质感，轻度手持呼吸感", description: "适合真实生活切片与街拍" },
-];
-
-export const VIDEO_ENHANCE_MODES: {
-  id: VideoEnhanceMode;
-  label: string;
-  hint: string;
-  audioRecommended?: boolean;
-}[] = [
-  { id: "balanced", label: "综合润色", hint: "补全镜头运动与光影细节" },
-  { id: "realistic_camera", label: "偏写实运镜", hint: "强化机位、焦段与物理运动轨迹" },
-  { id: "mood_atmosphere", label: "偏情绪氛围", hint: "强化色调、天气与环境层次" },
-  { id: "ambient_audio", label: "补全环境音效", hint: "补充自然声场与环境音提示", audioRecommended: true },
-];
-
-export const VIDEO_PROMPT_EXAMPLES: { label: string; mode: VideoMode; prompt: string }[] = [
-  {
-    label: "雨夜街景",
-    mode: "text_to_video",
-    prompt: "雨夜霓虹街道慢推镜头，潮湿路面倒映青紫霓虹灯光，细雨轻轻飘落，电影质感。",
-  },
-  {
-    label: "微观水滴",
-    mode: "text_to_video",
-    prompt: "微距镜头拍摄荷叶上的晶莹水滴缓缓凝聚并滑落，清晨柔和逆光，浅景深。",
-  },
-  {
-    label: "咖啡升温",
-    mode: "image_to_video",
-    prompt: "固定机位，窗边晨光缓缓移动，陶瓷咖啡杯口升起细腻柔和的热气，氛围宁静温暖。",
-  },
-  {
-    label: "森林漫步",
-    mode: "image_to_video",
-    prompt: "缓慢推镜，雨后森林里的小狐狸轻轻转动耳朵并向前迈步，露珠从叶片滴落。",
-  },
 ];
 
 function isLocalEndpoint(baseUrl: string): boolean {
@@ -363,52 +307,6 @@ export function formatEstimatedCost(usd: number | null): { text: string; isHighC
     text: `约 $${usd.toFixed(2)}`,
     isHighCost: usd >= 0.6,
   };
-}
-
-/** 对视频描述进行结构化润色，支持细分方向与风格预设。 */
-export function enhanceVideoPrompt(
-  rawPrompt: string,
-  mode: VideoMode,
-  options?: {
-    frameLabel?: string;
-    style?: VideoStylePreset;
-    enhanceMode?: VideoEnhanceMode;
-    withAudio?: boolean;
-  },
-): string {
-  const trimmed = rawPrompt.trim().replace(/[。！!]+$/, "");
-  const enhanceMode = options?.enhanceMode ?? "balanced";
-  const stylePreset = VIDEO_STYLE_PRESETS.find(item => item.id === options?.style);
-
-  const base = trimmed || (mode === "image_to_video"
-    ? `围绕「${options?.frameLabel || "参考画面"}」呈现自然微动`
-    : "电影级宽幅构图，主体动作流畅自然");
-
-  const parts = [base];
-  if (stylePreset?.promptTag && !base.includes(stylePreset.promptTag)) {
-    parts.push(stylePreset.promptTag);
-  }
-  if (enhanceMode === "realistic_camera") {
-    parts.push("50mm 标准焦段缓慢推进，机位稳定，物理光影与材质细节真实自然");
-    return `${parts.join("，")}。`;
-  }
-  if (enhanceMode === "mood_atmosphere") {
-    parts.push("空气感柔光与细腻丁达尔光影，环境氛围浓厚，浅景深层次分明");
-    return `${parts.join("，")}。`;
-  }
-  if (enhanceMode === "ambient_audio") {
-    parts.push(options?.withAudio === false
-      ? "画面伴随微风拂过、环境轻响与空间氛围提示"
-      : "伴随真实环境音效、细微空气声场与清晰空间混响");
-    return `${parts.join("，")}。`;
-  }
-  if (!/推镜|拉镜|环绕|跟拍|固定机位|俯拍|航拍/.test(base)) {
-    parts.push(mode === "image_to_video" ? "镜头平滑微推" : "电影级缓慢推镜");
-  }
-  if (!/光|影|逆光|柔光|霓虹|氛围|景深|质感/.test(base)) {
-    parts.push("自然光影层次分明，浅景深质感");
-  }
-  return `${parts.join("，")}。`;
 }
 
 /** 按任务 ID 生成确定性的轻量音频波形柱高度数组（0.18–1.0）。 */

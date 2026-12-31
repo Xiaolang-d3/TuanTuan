@@ -475,7 +475,7 @@ function Results(props: Props) {
             {!isDraft && page === "error" && <p role="alert">历史记录未加载完整<button onClick={() => { setPage("loading"); setAttempt(n => n + 1); }}>重新加载</button></p>}
             {!isDraft && page === "more" && <button className="studioEntry15" onClick={() => { setPage("loading"); setOffset(n => n + 24); }}>加载更多</button>}
           </div>
-          <button className="studioEntry15" onClick={() => act(props.onOpenStudio)}>专业工作台<ArrowUpRight /></button>
+          <button className="studioEntry15" onClick={() => act(props.onOpenStudio)}>进入审片<ArrowUpRight /></button>
           <p className="note15">名称、收藏和移除记录仅保存在当前浏览器</p>
         </>}
         {rename && <form id="rename15" onSubmit={e => {
@@ -512,7 +512,7 @@ function Results(props: Props) {
           <div className="row">
             {detail.status !== "failed" && detail.status !== "uncertain" && <button onClick={() => props.onReuse(detail, finishAction)}><Copy />复用参数</button>}
             {detail.status === "done" && <button onClick={() => props.onContinue(detail, finishAction)}><Film />续拍</button>}
-            <button className="bare" onClick={() => act(() => props.onProfessional(detail))}>专业工作台<ArrowUpRight /></button>
+            <button className="bare" onClick={() => act(() => props.onProfessional(detail))}>在审片页查看<ArrowUpRight /></button>
           </div>
         </div>}
         {popup?.kind === "review" && <SyncReview api={api} picks={popup.pair} versionLabel={versionLabel} />}

@@ -34,25 +34,32 @@ test.describe("touch video workspace", () => {
     });
     await page.setViewportSize({ width: 360, height: 640 });
     await page.goto(`${origin}/#/video`);
-    await expect(page.getByLabel("视频模型", { exact: true })).toHaveValue("v");
-    await page.getByRole("tab", { name: "图生视频" }).tap();
-    const prompt = page.getByRole("textbox", { name: "视频画面描述" });
+    const editor = page.getByRole("region", { name: "视频编辑器" });
+    await expect(editor.getByRole("button", { name: "视频模型 视频模型" })).toBeVisible();
+    await editor.getByRole("button", { name: "图生视频" }).tap();
+    const prompt = editor.getByRole("textbox", { name: "画面描述" });
     await expect(prompt).not.toHaveAttribute("placeholder", /Ctrl/);
     await prompt.fill("雨后街景");
-    const params = page.getByRole("button", { name: "调整视频参数" });
     for (const width of [360, 1024]) {
       await page.setViewportSize({ width, height: 640 });
-      await params.tap();
-      const sheet = page.getByRole("dialog", { name: "视频生成参数" });
-      const duration = sheet.getByRole("button", { name: "8s" });
+      const duration = editor.getByRole("button", { name: /^时长/ });
       await duration.tap();
-      await expect.poll(() => duration.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
-      await sheet.getByLabel("移动端随机种子").fill("42");
-      await expect(sheet.getByRole("button", { name: "完成" })).toBeInViewport();
-      await sheet.getByRole("button", { name: "完成" }).tap();
-      await expect(params).toContainText("8s");
+      const option = page.getByRole("menuitem", { name: /8 秒/ });
+      await expect.poll(() => option.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+      await option.tap();
+      await expect(duration).toHaveAccessibleName("时长 8 秒");
+      await editor.getByRole("button", { name: /^更多设置/ }).tap();
+      const settings = page.getByLabel("生成设置", { exact: true });
+      await settings.getByLabel("随机种子").fill("42");
+      // 手机上是带「完成」的底部面板，平板上是弹层，用 Esc 关闭。
+      if (width === 360) {
+        await expect(settings.getByRole("button", { name: "完成" })).toBeInViewport();
+        await settings.getByRole("button", { name: "完成" }).tap();
+      }
+      if (width !== 360) await page.keyboard.press("Escape");
+      await expect(settings).toBeHidden();
       await expect(prompt).toHaveValue("雨后街景");
-      const submit = page.getByRole("button", { name: "生成视频", exact: true });
+      const submit = editor.getByRole("button", { name: /^生成视频/ });
       await submit.scrollIntoViewIfNeeded();
       await expect(submit).toBeInViewport({ ratio: 1 });
     }

@@ -13,9 +13,10 @@ export const inspirations = [
   { image: cloud, title: "云海漂流", type: "幻想", prompt: "金色暮光洒满海面，热气球从粉色云层中升起。镜头缓慢拉远，露出水面倒影。" },
 ];
 
-/** 轻量创作页的导航和示例。工作区负责草稿、任务和素材事件。 */
+/** 创作页的导航和示例。nav 放「创作 / 审片」切换，工作区负责草稿、任务和素材事件。 */
 export function VideoCreate(props: {
   children: ReactNode;
+  nav: ReactNode;
   onHistory: () => void;
   onNew: () => void;
   onExample: (prompt: string) => void;
@@ -26,6 +27,7 @@ export function VideoCreate(props: {
     <section className="video15" data-look="1" data-layout="2" aria-label="视频创作工作台">
       <header id="head">
         <strong className="video-title">视频创作</strong>
+        {props.nav}
         <div className="row">
           <button className="bare" onClick={props.onHistory}><History />历史作品</button>
           <button onClick={props.onNew}><Plus />新建视频</button>

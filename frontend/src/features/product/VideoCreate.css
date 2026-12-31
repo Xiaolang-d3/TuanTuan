@@ -719,7 +719,7 @@
 .video15 #modal.side { animation: video15-appear13 .16s ease-out }
 .video15 #output.loading .waiting { cursor: default; pointer-events: none }
 .video15 #output .pair button.still { display: block; padding: 0; border: 0; cursor: zoom-in }
-@media(max-width:870px) {
+@media(max-width:870px), (any-pointer: coarse) {
   .video15 #picker button { min-height: 44px }
   .video15 .inspire .tile span { opacity: 1; transform: none }
   .video15 #modal.side .historyItem>svg { opacity: 1 }
@@ -971,3 +971,10 @@
   .video15 #save15 { font-size: 11px; margin-right: 3px }
   .video15 #modal .open15 small { font-size: 11px }
 }
+/* 页头「创作 / 审片」切换紧跟标题，操作按钮仍在右侧。 */
+.video15 #head .tabs { margin: 0 auto 0 14px }
+.video15 #head .tabs button { min-height: 30px; padding: 5px 14px; border-radius: 7px; font-size: 13px }
+/* 续拍关联、首帧画幅建议和参数推断提示 */
+.video15 .editor .hint15 { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 8px 0 0; color: var(--mut); font-size: 12px; line-height: 1.5 }
+.video15 .editor .hint15 svg { width: 14px; height: 14px }
+.video15 .editor .hint15 button { min-height: 28px; padding: 2px 8px; font-size: 12px }
