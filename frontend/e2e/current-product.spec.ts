@@ -672,6 +672,38 @@ test.describe("touch controls", () => {
     });
   }
 
+  // iOS 弹出键盘时会平移可视视口（offsetTop > 0），固定定位的对话页需贴合可视视口，输入框与键盘之间不能留白。
+  for (const [width, height, visibleHeight, offsetTop] of [[390, 844, 470, 374], [390, 844, 470, 0], [320, 568, 256, 312]]) {
+    test(`chat dock follows the visual viewport at ${width}px with offsetTop ${offsetTop}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await page.goto("/#/chat/1");
+      await page.getByRole("textbox", { name: "输入消息" }).tap();
+      const dock = page.locator(".chat-dock.assistant-page");
+      const form = page.locator(".chat-composer form");
+      const closedTop = await dock.evaluate(el => el.getBoundingClientRect().top);
+      await page.evaluate(({ visibleHeight, offsetTop }) => {
+        const viewport = window.visualViewport!;
+        Object.defineProperty(viewport, "height", { configurable: true, value: visibleHeight });
+        Object.defineProperty(viewport, "offsetTop", { configurable: true, value: offsetTop });
+        viewport.dispatchEvent(new Event("resize"));
+      }, { visibleHeight, offsetTop });
+      await expect(page.locator("html")).toHaveAttribute("data-keyboard-open", "");
+      const keyboardTop = offsetTop + visibleHeight;
+      await expect.poll(() => dock.evaluate(el => Math.round(el.getBoundingClientRect().top))).toBe(offsetTop);
+      expect(await dock.evaluate(el => Math.round(el.getBoundingClientRect().bottom))).toBe(keyboardTop);
+      await expect.poll(() => form.evaluate(el => Math.round(el.getBoundingClientRect().bottom))).toBe(keyboardTop - 12);
+      await page.evaluate(() => {
+        const viewport = window.visualViewport!;
+        Reflect.deleteProperty(viewport, "height");
+        Reflect.deleteProperty(viewport, "offsetTop");
+        viewport.dispatchEvent(new Event("resize"));
+      });
+      await expect(page.locator("html")).not.toHaveAttribute("data-keyboard-open");
+      await expect.poll(() => dock.evaluate(el => el.getBoundingClientRect().top)).toBe(closedTop);
+      expect(await dock.evaluate(el => Math.round(el.getBoundingClientRect().bottom))).toBe(height);
+    });
+  }
+
   for (const width of [320, 1024]) {
     test(`creation records have reachable filters at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 768 });
