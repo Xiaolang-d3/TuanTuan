@@ -27,7 +27,8 @@ import {
 } from "lucide-react";
 import { ApiError } from "../../api/client";
 import { VideoOmniFiles } from "./VideoOmniFiles";
-import { readStorageItem, writeStorageItem } from "../../storage";
+import { readStorageItem, removeStorageItem, writeStorageItem } from "../../storage";
+import { ActionButton } from "../../components/ui/ActionButton";
 import { Dialog, DialogContent, DialogTitle } from "../../components/ui/Dialog";
 import { Feedback } from "../../components/ui/Feedback";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
@@ -418,7 +419,8 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   const [camera, setCamera] = useState(initialDraft.camera ?? "");
   const [count, setCount] = useState(initialDraft.count === 2 ? 2 : 1);
   const [saved, setSaved] = useState(true);
-  const [confirmAction, setConfirmAction] = useState<{ title: string; apply: () => void }>();
+  // danger 用于删除服务器数据，确认按钮使用危险样式和自定义文案。
+  const [confirmAction, setConfirmAction] = useState<{ title: string; apply: () => void; confirm?: string; danger?: boolean }>();
   const [undoFrames, setUndoFrames] = useState<{ first?: VideoFrameRef; last?: VideoFrameRef }>();
   const [models, setModels] = useState<VideoModelOption[]>([]);
   const [modelsLoading, setModelsLoading] = useState(true);
@@ -564,6 +566,67 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     stylePreset,
     withAudio,
   ]);
+
+  // 名称和收藏原先只存在浏览器里，首次打开时迁移到「我的作品」。待迁移的数据先移到单独的键，
+  // 本机作品记录只留隐藏标记，创作页随后改写它也不会丢数据。保存成功或作品已不存在时清除，网络失败的下次打开再试。
+  useEffect(() => {
+    if (!enabled) return;
+    const libraryKey = `tuantuan.video.a15.works.${accountKey ?? "default"}`;
+    const starsKey = `${storageKey}:stars`;
+    const pendingKey = `${storageKey}:work-migration`;
+    const read = <T,>(key: string): T | undefined => {
+      try {
+        return JSON.parse(readStorageItem(key) ?? "null") ?? undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const library = read<{ works?: Record<string, { name?: string; star?: boolean; hidden?: boolean }>; selection?: unknown }>(libraryKey);
+    const patches = new Map(Object.entries(read<Record<string, { title?: string; starred?: boolean }>>(pendingKey) ?? {}));
+    const hidden: Record<string, { hidden: true }> = {};
+    for (const [id, meta] of Object.entries(library?.works ?? {})) {
+      if (meta.name?.trim()) patches.set(id, { ...patches.get(id), title: meta.name.trim() });
+      if (meta.star) patches.set(id, { ...patches.get(id), starred: true });
+      if (meta.hidden) hidden[id] = { hidden: true };
+    }
+    for (const id of (readStorageItem(starsKey) ?? "").split("|").filter(Boolean)) patches.set(id, { ...patches.get(id), starred: true });
+    if (library?.works) writeStorageItem(libraryKey, JSON.stringify({ ...library, works: hidden }));
+    removeStorageItem(starsKey);
+    removeStorageItem(`${storageKey}:main`);
+    if (!patches.size) {
+      removeStorageItem(pendingKey);
+      return;
+    }
+    writeStorageItem(pendingKey, JSON.stringify(Object.fromEntries(patches)));
+    let cancelled = false;
+    const entries = [...patches];
+    void Promise.allSettled(entries.map(([id, patch]) => api.updateWork(id, patch))).then(results => {
+      // 404 表示视频已删除或尚未完成，不会再有对应作品，不再重试。
+      const left = entries.filter((_, index) => {
+        const result = results[index];
+        return result.status === "rejected" && !(result.reason instanceof ApiError && result.reason.status === 404);
+      });
+      if (left.length) writeStorageItem(pendingKey, JSON.stringify(Object.fromEntries(left)));
+      if (!left.length) removeStorageItem(pendingKey);
+      if (cancelled) return;
+      const saved = new Map(entries.filter((_, index) => results[index].status === "fulfilled"));
+      setTasks(prev => prev.map(task => saved.has(task.id) ? { ...task, ...saved.get(task.id) } : task));
+    });
+    return () => { cancelled = true; };
+  }, [api, enabled, accountKey, storageKey]);
+
+  function replaceTask(task: VideoTask) {
+    setTasks(prev => prev.map(item => item.id === task.id ? task : item));
+  }
+
+  async function toggleStar(task: VideoTask) {
+    try {
+      await api.updateWork(task.id, { starred: !task.starred });
+      replaceTask({ ...task, starred: !task.starred });
+    } catch (error) {
+      setNotice(`收藏失败：${videoFailureMessage(error)}`);
+    }
+  }
 
   // 读取真实已配置的视频模型。
   useEffect(() => {
@@ -1468,7 +1531,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
         onOpenWorks={onOpenWorks} onArchive={id => setTasks(prev => prev.map(task => task.id === id ? { ...task, archived: true } : task))}
         onContinue={continueFromCard}
         onCancel={task => void cancelTask(task.id)}
-        onRetry={task => checkTaskStatus(task.id)} />
+        onRetry={task => checkTaskStatus(task.id)} onTaskChange={replaceTask} />
       <VideoComposer15 models={models} draft={{ omni, mode: videoEditing ? "video_edit" : mode, prompt,
         modelId: selectedModel?.id ?? modelId, durationSec, aspectRatio, resolution, withAudio, motionLevel,
         negativePrompt, seed, camera, count, style: stylePreset }} onChange={changeDraft}
@@ -1557,11 +1620,12 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   return (
     <>
       <Dialog open={!!confirmAction} onOpenChange={open => { if (!open) setConfirmAction(undefined); }}>
-        <DialogContent className="action-dialog is-delete" backdropClassName="action-dialog-backdrop">
+        <DialogContent className="action-dialog is-delete video-confirm" backdropClassName="action-dialog-backdrop">
           <DialogTitle>{confirmAction?.title}</DialogTitle>
           <div className="action-dialog-actions">
-          <button onClick={() => setConfirmAction(undefined)}>取消</button>
-          <button onClick={() => { confirmAction?.apply(); setConfirmAction(undefined); }}>确认</button>
+            <ActionButton variant="ghost" onClick={() => setConfirmAction(undefined)}>取消</ActionButton>
+            <ActionButton variant={confirmAction?.danger ? "danger" : "primary"} icon={confirmAction?.danger ? <Trash2 size={15} /> : undefined}
+              onClick={() => { confirmAction?.apply(); setConfirmAction(undefined); }}>{confirmAction?.confirm ?? "确认"}</ActionButton>
           </div>
         </DialogContent>
       </Dialog>
@@ -1633,9 +1697,9 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
       </header>
 
       {showCanvas && <VideoScreen api={api} tasks={tasks} selected={shot} cinema={cinema}
-        storageKey={storageKey} suspended={!enabled || gallery || Boolean(focusedTask)}
+        suspended={!enabled || gallery || Boolean(focusedTask)}
         canEnd={models.some(item => !item.unavailableReason && item.supportsEndFrame)}
-        onSelect={setShotId} onHistory={() => setLibrary(true)}
+        onSelect={setShotId} onHistory={() => setLibrary(true)} onStar={task => void toggleStar(task)}
         onDetail={task => setFocusedTaskId(task.id)} onReuse={task => restoreTask(task)}
         onFrame={editFrame} onExtend={continueFromFrame} />}
       <div className="vu-library">
@@ -1800,7 +1864,12 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
               <button type="button" disabled={selectedIds.size === 0} onClick={() => void batchArchiveSelected()}>
                 <Archive size={13} aria-hidden="true" />批量归档
               </button>
-              <button type="button" className="video-batch-danger" disabled={selectedIds.size === 0} onClick={() => void batchDeleteSelected()}>
+              <button type="button" className="video-batch-danger" disabled={selectedIds.size === 0} onClick={() => setConfirmAction({
+                title: `删除选中的 ${selectedIds.size} 条视频记录？视频文件会一并删除，无法恢复。`,
+                apply: () => void batchDeleteSelected(),
+                confirm: "删除",
+                danger: true,
+              })}>
                 <Trash2 size={13} aria-hidden="true" />批量删除
               </button>
               <button

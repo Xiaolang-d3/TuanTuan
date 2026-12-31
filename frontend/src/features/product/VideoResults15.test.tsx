@@ -14,18 +14,23 @@ const tasks: VideoTask[] = Array.from({ length: 30 }, (_, i) => ({
 
 function setup() {
   vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: () => "blob:video", revokeObjectURL: vi.fn() }));
+  const server = tasks.map(task => ({ ...task }));
   const api = {
     ...createVideoStudioApi("", "", vi.fn()),
-    history: vi.fn<VideoStudioApi["history"]>(async ({ offset = 0, limit = 24, q } = {}) => {
-      const results = tasks.filter(task => !q || task.prompt.includes(q));
+    // 模拟服务端：按描述或作品名称检索，按收藏筛选。
+    history: vi.fn<VideoStudioApi["history"]>(async ({ offset = 0, limit = 24, q, starred } = {}) => {
+      const results = server.filter(task => (!q || `${task.title ?? ""} ${task.prompt}`.includes(q)) && (!starred || task.starred));
       return { items: results.slice(offset, offset + limit), has_more: offset + limit < results.length, serviceReady: true };
     }),
     thumbnail: vi.fn().mockResolvedValue(new Blob()), videoFile: vi.fn().mockResolvedValue(new Blob()),
     archive: vi.fn().mockResolvedValue({ id: "work" }),
+    updateWork: vi.fn<VideoStudioApi["updateWork"]>().mockResolvedValue({}),
+    remove: vi.fn<VideoStudioApi["remove"]>().mockResolvedValue(undefined),
   };
-  return { accountKey, api, tasks: tasks.slice(0, 24), versionIds: ["t1", "t2"], historyOpen: false,
+  return { accountKey, api, server, tasks: tasks.slice(0, 24), versionIds: ["t1", "t2"], historyOpen: false,
     draft: null, onCloseHistory: vi.fn(), onOpenStudio: vi.fn(), onEditDraft: vi.fn(), onReuse: vi.fn(),
-    onContinue: vi.fn(), onCancel: vi.fn(), onRetry: vi.fn(), onProfessional: vi.fn(), onArchive: vi.fn(), onOpenWorks: vi.fn() };
+    onContinue: vi.fn(), onCancel: vi.fn(), onRetry: vi.fn(), onProfessional: vi.fn(), onArchive: vi.fn(), onOpenWorks: vi.fn(),
+    onTaskChange: vi.fn() };
 }
 
 afterEach(() => {
@@ -65,24 +70,74 @@ it("待确认时仅可查询有上游编号的任务", () => {
   expect(screen.getByText(/核对服务商记录/)).toBeVisible();
 });
 
-it("按本机名称找回第 25 条，取消回填后保留详情、列表位置和焦点", async () => {
-  localStorage.setItem(key, JSON.stringify({ works: { t25: { name: "旧片", star: true } } }));
+it("按服务端作品名称找回第 25 条，取消回填后保留详情、列表位置和焦点", async () => {
   const props = setup();
+  Object.assign(props.server[24], { title: "旧片", starred: true });
   render(<VideoResults15 {...props} historyOpen />);
   const drawer = await screen.findByRole("dialog");
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "旧片" } });
-  expect(screen.queryByText("没有匹配的记录")).toBeNull();
+  await waitFor(() => expect(props.api.history).toHaveBeenCalledWith(expect.objectContaining({ q: "旧片" })));
   const item = await screen.findByRole("button", { name: /旧片/ });
   fireEvent.scroll(drawer, { target: { scrollTop: 170 } });
   fireEvent.click(item);
   fireEvent.click(within(drawer).getByRole("button", { name: "复用参数" }));
-  expect(props.onReuse).toHaveBeenCalledWith(tasks[24], expect.any(Function));
+  expect(props.onReuse).toHaveBeenCalledWith(props.server[24], expect.any(Function));
   expect(props.onCloseHistory).not.toHaveBeenCalled();
   expect(within(drawer).getByText("镜头25")).toBeVisible();
   fireEvent.click(within(drawer).getByLabelText("关闭"));
   expect(screen.getByRole("searchbox")).toHaveValue("旧片");
   expect(screen.getByRole("button", { name: /旧片/ })).toHaveFocus();
   expect(drawer.scrollTop).toBe(170);
+});
+
+it("收藏写入服务端并按服务端筛选，失败时保留原状态并提示", async () => {
+  const props = setup();
+  props.server[29].starred = true;
+  render(<VideoResults15 {...props} historyOpen />);
+  const drawer = within(await screen.findByRole("dialog"));
+  fireEvent.click(await drawer.findByRole("button", { name: "收藏 V1" }));
+  await waitFor(() => expect(props.api.updateWork).toHaveBeenCalledWith("t1", { starred: true }));
+  expect(props.onTaskChange).toHaveBeenCalledWith(expect.objectContaining({ id: "t1", starred: true }));
+
+  props.api.updateWork.mockRejectedValueOnce(new Error("网络断开"));
+  fireEvent.click(drawer.getByRole("button", { name: "收藏 V2" }));
+  expect(await drawer.findByRole("alert")).toHaveTextContent("未能保存：网络断开");
+  expect(props.onTaskChange).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(drawer.getByRole("button", { name: "已收藏" }));
+  await waitFor(() => expect(props.api.history).toHaveBeenLastCalledWith(expect.objectContaining({ starred: true })));
+  expect(await drawer.findByText("镜头30")).toBeVisible();
+  expect(localStorage.getItem(key)).toBeNull();
+});
+
+it("重命名写入服务端，名称不能为空；隐藏只在本机生效且可撤销", async () => {
+  const props = setup();
+  localStorage.setItem(key, JSON.stringify({ works: { t2: { name: "本机旧名", star: true, hidden: true } } }));
+  render(<VideoResults15 {...props} historyOpen />);
+  const drawer = within(await screen.findByRole("dialog"));
+  expect(await drawer.findByText("镜头1")).toBeVisible();
+  expect(drawer.queryByText("镜头2")).toBeNull();
+  expect(drawer.queryByText("本机旧名")).toBeNull();
+
+  fireEvent.click(drawer.getByRole("button", { name: "重命名 V1" }));
+  const name = screen.getByLabelText("作品名称");
+  fireEvent.change(name, { target: { value: "  " } });
+  fireEvent.submit(name.closest("form")!);
+  expect(screen.getByRole("alert")).toHaveTextContent("名称不能为空");
+  expect(props.api.updateWork).not.toHaveBeenCalled();
+  fireEvent.change(name, { target: { value: "清晨海岸" } });
+  fireEvent.submit(name.closest("form")!);
+  await waitFor(() => expect(props.api.updateWork).toHaveBeenCalledWith("t1", { title: "清晨海岸" }));
+  expect(props.onTaskChange).toHaveBeenCalledWith(expect.objectContaining({ id: "t1", title: "清晨海岸" }));
+
+  const panel = within(await screen.findByRole("dialog"));
+  // t2 已隐藏，t3 排在列表第二位。
+  fireEvent.click(panel.getByRole("button", { name: "隐藏 作品 2" }));
+  expect(panel.queryByText("镜头3")).toBeNull();
+  expect(JSON.parse(localStorage.getItem(key)!).works).toEqual({ t2: { hidden: true }, t3: { hidden: true } });
+  fireEvent.click(panel.getByRole("button", { name: "撤销" }));
+  expect(await panel.findByText("镜头3")).toBeVisible();
+  expect(props.api.remove).not.toHaveBeenCalled();
 });
 
 it("分页加载且用服务端搜索历史描述，确认续拍后再关闭", async () => {

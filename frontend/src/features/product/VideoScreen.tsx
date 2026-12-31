@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Bookmark, Camera, ChevronLeft, ChevronRight, Clapperboard, Columns2, Download, Expand,
-  History, LayoutGrid, RotateCcw, Scissors, X,
+  Camera, ChevronLeft, ChevronRight, Clapperboard, Columns2, Download, Expand,
+  History, LayoutGrid, RotateCcw, Scissors, Star, X,
 } from "lucide-react";
-import { readStorageItem, writeStorageItem } from "../../storage";
 import { downloadBlob } from "../chat/result-files";
 import { useStudioBlob } from "./StudioMedia";
 import { VideoStagePlayer, type StageTransport } from "./VideoStagePlayer";
@@ -15,12 +14,13 @@ type Props = {
   tasks: VideoTask[];
   selected: VideoTask;
   cinema: boolean;
-  storageKey: string;
   suspended: boolean;
   canEnd: boolean;
   onSelect: (id: string) => void;
   onHistory: () => void;
   onDetail: (task: VideoTask) => void;
+  /** 收藏或取消收藏，与创作页和「我的作品」共用同一个收藏状态。 */
+  onStar: (task: VideoTask) => void;
   onReuse: (task: VideoTask) => void;
   onFrame: (frame: VideoFrameRef, last: boolean) => void;
   onExtend: (task: VideoTask, url: string) => void;
@@ -73,8 +73,8 @@ function family(task: VideoTask, clips: VideoTask[]) {
 
 /** 审片页和影院模式共用一个播放实例。复用、续拍和截帧交给父级回到创作页。 */
 export function VideoScreen({
-  api, tasks, selected, cinema, storageKey, suspended, canEnd,
-  onSelect, onHistory, onDetail, onReuse, onFrame, onExtend,
+  api, tasks, selected, cinema, suspended, canEnd,
+  onSelect, onHistory, onDetail, onStar, onReuse, onFrame, onExtend,
 }: Props) {
   const [guide, setGuide] = useState("");
   const [background, setBackground] = useState("环境光");
@@ -89,7 +89,6 @@ export function VideoScreen({
   const [loaded, setLoaded] = useState("");
   const [audio, setAudio] = useState<boolean>();
   const [favorites, setFavorites] = useState(false);
-  const [bookmarks, setBookmarks] = useState(() => new Set(readStorageItem(storageKey + ":stars")?.split("|").filter(Boolean)));
   const transport = useRef<StageTransport>(null);
   const strip = useRef<HTMLDivElement>(null);
   const [autoId, setAutoId] = useState("");
@@ -99,7 +98,7 @@ export function VideoScreen({
   const sequence = family(selected, clips);
   const shot = sequence.indexOf(selected);
   const next = sequence[shot + 1];
-  const visible = cinema ? sequence : favorites ? tasks.filter(item => bookmarks.has(item.id)) : tasks;
+  const visible = cinema ? sequence : favorites ? tasks.filter(item => item.starred) : tasks;
   const total = sequence.reduce((sum, item) => sum + item.durationSec, 0);
   const position = tasks.indexOf(selected);
   const title = !ready ? `第 ${position + 1} 条` : selected.prompt.split(/[，。\n,]/)[0].slice(0, 8);
@@ -175,12 +174,8 @@ export function VideoScreen({
         {sequence.length > 1 && <button aria-label="镜头序列" title="查看续拍序列" onClick={() => setPanel("history")}>
           <History size={15} />镜头 {shot + 1}/{sequence.length}
         </button>}
-        <button aria-label="收藏镜头" aria-pressed={bookmarks.has(selected.id)} onClick={() => {
-          const next = new Set(bookmarks);
-          if (!next.delete(selected.id)) next.add(selected.id);
-          setBookmarks(next);
-          writeStorageItem(storageKey + ":stars", [...next].join("|"));
-        }}><Bookmark size={15} /></button>
+        <button aria-label={selected.starred ? "取消收藏" : "收藏"} title={ready ? undefined : "生成完成后才能收藏"}
+          aria-pressed={Boolean(selected.starred)} disabled={!ready} onClick={() => onStar(selected)}><Star size={15} /></button>
       </div>
       <div className="vu-canvas" data-bg={background} style={{ "--zoom": zoom } as React.CSSProperties}>
         {ready ? <VideoStagePlayer
@@ -229,7 +224,7 @@ export function VideoScreen({
           </button>)}
         </div>
         <div className="vu-strip" ref={strip}>
-          {!visible.length && <small>{cinema ? "当前视频尚未生成完成" : "点击画布上方的书签收藏视频"}</small>}
+          {!visible.length && <small>{cinema ? "当前视频尚未生成完成" : "点击画布上方的星标收藏视频"}</small>}
           {visible.map((clip, i) => <button key={clip.id} aria-current={selected === clip}
             aria-label={cinema ? `切换到镜头 ${i + 1}` : `切换到第 ${i + 1} 条`} title={clip.prompt} onClick={event => {
               if (cinema && clip === selected && event.detail) {

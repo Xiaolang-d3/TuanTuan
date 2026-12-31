@@ -94,6 +94,7 @@ export function VideoTaskDetail({
   const [actionMessage, setActionMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [capturedUrl, setCapturedUrl] = useState<string | null>(null);
   const downloadAbort = useRef<AbortController | null>(null);
 
@@ -403,15 +404,25 @@ export function VideoTaskDetail({
               {task.status === "failed" || task.status === "cancelled" ? "复用参数重试" : "复用参数与描述"}
             </button>
 
-            <button
-              type="button"
-              disabled={!!busyAction}
-              onClick={() => void handleDelete()}
-            >
-              <Trash2 size={15} aria-hidden="true" />
-              {busyAction === "delete" ? "正在删除…" : "删除记录"}
-            </button>
+            {!confirmingDelete && (
+              <button type="button" disabled={!!busyAction} onClick={() => setConfirmingDelete(true)}>
+                <Trash2 size={15} aria-hidden="true" />删除记录
+              </button>
+            )}
           </div>
+          {/* 删除会同时移除服务器上的视频文件，在详情里二次确认，不再叠一层对话框。 */}
+          {confirmingDelete && (
+            <div className="video-detail-confirm" role="group" aria-label="确认删除">
+              <p>删除后视频文件会一并移除，无法恢复。</p>
+              <div className="studio-actions">
+                <button type="button" autoFocus disabled={busyAction === "delete"} onClick={() => setConfirmingDelete(false)}>取消</button>
+                <button type="button" className="video-batch-danger" disabled={!!busyAction} onClick={() => void handleDelete()}>
+                  <Trash2 size={15} aria-hidden="true" />
+                  {busyAction === "delete" ? "正在删除…" : "删除"}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </StudioDialog>

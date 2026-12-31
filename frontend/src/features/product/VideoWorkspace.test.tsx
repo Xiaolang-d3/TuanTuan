@@ -180,6 +180,7 @@ function makeFakeApi(overrides: Partial<VideoStudioApi> = {}): VideoStudioApi {
     })),
     archive: vi.fn().mockResolvedValue({ id: "archived-1" }),
     remove: vi.fn().mockResolvedValue(undefined),
+    updateWork: vi.fn().mockResolvedValue({}),
     videoFile: vi.fn().mockResolvedValue(new Blob(["mp4"], { type: "video/mp4" })),
     thumbnail: vi.fn().mockResolvedValue(samplePngBlob()),
     ...overrides,
@@ -489,7 +490,75 @@ describe("VideoWorkspace", () => {
     const batchBar = screen.getByRole("region", { name: "批量管理操作栏" });
     fireEvent.click(within(batchBar).getByRole("button", { name: "选中失败/已取消" }));
     fireEvent.click(within(batchBar).getByRole("button", { name: "批量删除" }));
+    // 删除服务器上的记录和文件前必须确认。
+    const confirm = await screen.findByRole("dialog", { name: /删除选中的 1 条视频记录/ });
+    expect(api.remove).not.toHaveBeenCalled();
+    fireEvent.click(within(confirm).getByRole("button", { name: "取消" }));
+    expect(api.remove).not.toHaveBeenCalled();
+    fireEvent.click(within(batchBar).getByRole("button", { name: "批量删除" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: /删除选中的 1 条视频记录/ })).getByRole("button", { name: "删除" }));
     await waitFor(() => expect(api.remove).toHaveBeenCalledWith("task-3"));
+  });
+
+  it("detail delete asks for confirmation inside the dialog before removing the record", async () => {
+    const api = makeFakeApi();
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /查看 高空俯拍海岸礁石/ }));
+    const dialog = within(screen.getByRole("dialog", { name: "视频详情" }));
+    fireEvent.click(dialog.getByRole("button", { name: "删除记录" }));
+    const confirm = within(dialog.getByRole("group", { name: "确认删除" }));
+    expect(confirm.getByText(/无法恢复/)).toBeVisible();
+    fireEvent.click(confirm.getByRole("button", { name: "取消" }));
+    expect(api.remove).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole("button", { name: "删除记录" }));
+    fireEvent.click(within(dialog.getByRole("group", { name: "确认删除" })).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(api.remove).toHaveBeenCalledWith("task-3"));
+    expect(screen.queryByRole("dialog", { name: "视频详情" })).toBeNull();
+  });
+
+  it("stars clips on the review canvas through the shared work state", async () => {
+    vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: () => "blob:film", revokeObjectURL: vi.fn() }));
+    const api = makeFakeApi();
+    render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
+    const star = await screen.findByRole("button", { name: "收藏" });
+    fireEvent.click(star);
+    await waitFor(() => expect(api.updateWork).toHaveBeenCalledWith("task-1", { starred: true }));
+    expect(await screen.findByRole("button", { name: "取消收藏" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "已收藏" }));
+    expect(screen.getAllByRole("button", { name: /^切换到第/ })).toHaveLength(1);
+    expect(localStorage.getItem("tuantuan:video-studio:draft:default:stars")).toBeNull();
+  });
+
+  it("migrates browser-only names and stars to the server once and keeps failed ones for retry", async () => {
+    localStorage.setItem("tuantuan.video.a15.works.u9", JSON.stringify({ works: {
+      "task-1": { name: "雨夜", star: true }, "task-2": { name: "狐狸", hidden: true }, gone: { star: true },
+    } }));
+    localStorage.setItem("tuantuan:video-studio:draft:u9:stars", "task-3|task-1");
+    localStorage.setItem("tuantuan:video-studio:draft:u9:main", "task-2");
+    const api = makeFakeApi({
+      updateWork: vi.fn().mockImplementation(async (id: string) => {
+        if (id === "gone") throw new ApiError("作品不存在", 404);
+        if (id === "task-3") throw new TypeError("网络断开");
+        return {};
+      }),
+    });
+    const pendingKey = "tuantuan:video-studio:draft:u9:work-migration";
+    const first = render(<VideoWorkspace api={api} enabled accountKey="u9" onOpenSettings={vi.fn()} />);
+    await waitFor(() => expect(api.updateWork).toHaveBeenCalledTimes(4));
+    expect(api.updateWork).toHaveBeenCalledWith("task-1", { title: "雨夜", starred: true });
+    expect(api.updateWork).toHaveBeenCalledWith("task-2", { title: "狐狸" });
+    // 本机作品记录立即只留隐藏标记，失败的一项单独留待重试。
+    expect(JSON.parse(localStorage.getItem("tuantuan.video.a15.works.u9")!).works).toEqual({ "task-2": { hidden: true } });
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(pendingKey)!)).toEqual({ "task-3": { starred: true } }));
+    expect(localStorage.getItem("tuantuan:video-studio:draft:u9:stars")).toBeNull();
+    expect(localStorage.getItem("tuantuan:video-studio:draft:u9:main")).toBeNull();
+
+    first.unmount();
+    vi.mocked(api.updateWork).mockClear().mockResolvedValue({});
+    render(<VideoWorkspace api={api} enabled accountKey="u9" onOpenSettings={vi.fn()} />);
+    await waitFor(() => expect(localStorage.getItem(pendingKey)).toBeNull());
+    expect(api.updateWork).toHaveBeenCalledTimes(1);
+    expect(api.updateWork).toHaveBeenCalledWith("task-3", { starred: true });
   });
 
   it("suggests the closest supported crop for portrait and ultra-wide frames", () => {
@@ -965,7 +1034,7 @@ describe("VideoWorkspace 创作视图", () => {
     expect(screen.getByRole("button", { name: "放大预览 V1" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /历史/ }));
     const drawer = within(await screen.findByRole("dialog", { name: "历史作品" }));
-    fireEvent.click(drawer.getByRole("button", { name: "删除 V1" }));
+    fireEvent.click(drawer.getByRole("button", { name: "隐藏 V1" }));
     expect(drawer.queryByText(task.prompt)).toBeNull();
     expect(screen.queryByLabelText("放大预览 V1")).toBeNull();
     fireEvent.click(drawer.getByRole("button", { name: "撤销" }));

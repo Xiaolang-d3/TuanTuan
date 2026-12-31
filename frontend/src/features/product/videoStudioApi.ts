@@ -81,6 +81,10 @@ export type VideoTask = {
   parentTaskId?: string;
   error?: string;
   archived?: boolean;
+  /** 用户在作品里起的名称，与「我的作品」共用；没有时显示描述。 */
+  title?: string;
+  /** 与「我的作品」共用的收藏状态，只有已完成的视频可以收藏。 */
+  starred?: boolean;
 };
 
 /** 按服务商回执显示任务状态，缺少取消回执时仅说明已停止跟踪。 */
@@ -121,6 +125,7 @@ export type VideoHistoryQuery = {
   q?: string;
   mode?: VideoMode;
   status?: VideoStatus;
+  starred?: boolean;
   signal?: AbortSignal;
 };
 
@@ -438,13 +443,14 @@ export function createVideoStudioApi(
         }));
     },
 
-    async history({ offset, limit, q, mode, status, signal }: VideoHistoryQuery = {}): Promise<VideoHistoryResult> {
+    async history({ offset, limit, q, mode, status, starred, signal }: VideoHistoryQuery = {}): Promise<VideoHistoryResult> {
       const params = new URLSearchParams();
       if (offset != null) params.set("offset", String(offset));
       if (limit != null) params.set("limit", String(limit));
       if (q?.trim()) params.set("q", q.trim());
       if (mode) params.set("mode", mode);
       if (status) params.set("status", status);
+      if (starred) params.set("starred", "true");
       try {
         const res = await fetchJson<{ items: VideoTask[]; has_more: boolean }>(
           `/video-studio/history${params.size ? `?${params}` : ""}`,
@@ -473,6 +479,14 @@ export function createVideoStudioApi(
 
     remove: (id: string) =>
       fetchJson<void>(`/video-studio/tasks/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+    /** 修改已完成视频的名称或收藏，写入「我的作品」的作品状态；名称不能为空。 */
+    updateWork: (id: string, patch: { title?: string; starred?: boolean }) =>
+      fetchJson<unknown>(`/works/item/${encodeURIComponent(`video_task:${id}`)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      }),
 
     videoFile: (id: string, signal?: AbortSignal) =>
       fetchBlob(`/video-studio/tasks/${encodeURIComponent(id)}/file`, signal),

@@ -1060,6 +1060,35 @@
   font-size: 12px;
 }
 
+/* 全局 .ui-button 写在变体之后会覆盖危险样式，这里只为视频的删除确认恢复。 */
+.video-confirm .ui-button.ui-button-danger {
+  color: var(--color-danger);
+  border-color: color-mix(in srgb, var(--color-danger) 40%, var(--color-border));
+  background: var(--color-danger-soft);
+}
+
+/* 删除记录的二次确认 */
+.video-detail-confirm {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--color-danger) 40%, var(--color-border));
+  border-radius: 10px;
+  background: var(--color-danger-soft);
+}
+
+.video-detail-confirm p {
+  margin: 0;
+  color: var(--color-danger);
+  font-size: 13px;
+}
+
+.video-detail-confirm .video-batch-danger {
+  color: var(--color-danger);
+  border-color: color-mix(in srgb, var(--color-danger) 40%, var(--color-border));
+}
+
 @media (max-width: 700px) {
   .video-grid {
     grid-template-columns: 1fr;

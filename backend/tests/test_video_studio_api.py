@@ -244,6 +244,42 @@ def test_video_generation_lifecycle_files_archive_and_delete(video_client, monke
     assert client.get(f"/video-studio/works/{work_id}/file").status_code == 200
 
 
+def test_history_shares_work_title_and_star_with_works(video_client, monkeypatch, mp4):
+    client, profiles = video_client
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and str(request.url).endswith("/videos"):
+            return httpx.Response(200, json={"id": "up-star", "status": "queued"})
+        if request.method == "GET" and str(request.url).endswith("/videos/up-star"):
+            return httpx.Response(200, json={"id": "up-star", "status": "completed"})
+        if request.method == "GET" and str(request.url).endswith("/videos/up-star/content"):
+            return httpx.Response(200, content=mp4, headers={"Content-Type": "video/mp4"})
+        return httpx.Response(404)
+
+    real_build = video_service.build_video_provider
+    monkeypatch.setattr(video_service, "build_video_provider",
+                        lambda connection: real_build(connection, transport=httpx.MockTransport(handler)))
+    req_id = str(uuid4())
+    created = client.post("/video-studio/generate", json={
+        "request_id": req_id, "mode": "text_to_video", "prompt": "海边日出延时", "profile_id": profiles["external"],
+        "aspect_ratio": "16:9", "duration_sec": 5, "resolution": "720p", "with_audio": False,
+    })
+    assert created.status_code == 202
+    assert created.json()["starred"] is False and "title" not in created.json()
+    assert _wait_until_settled(client, req_id)["status"] == "done"
+
+    patched = client.patch(f"/works/item/video_task:{req_id}", json={"title": "清晨海岸", "starred": True})
+    assert patched.status_code == 200
+    item = client.get(f"/video-studio/tasks/{req_id}").json()
+    assert item["title"] == "清晨海岸" and item["starred"] is True
+    assert [entry["id"] for entry in client.get("/video-studio/history", params={"q": "清晨海岸"}).json()["items"]] == [req_id]
+    assert [entry["id"] for entry in client.get("/video-studio/history", params={"starred": "true"}).json()["items"]] == [req_id]
+
+    assert client.patch(f"/works/item/video_task:{req_id}", json={"starred": False}).status_code == 200
+    assert client.get("/video-studio/history", params={"starred": "true"}).json()["items"] == []
+    assert client.get(f"/video-studio/tasks/{req_id}").json()["title"] == "清晨海岸"
+
+
 def test_boundary_confirmation_busy_limit_and_history_filters(video_client, monkeypatch):
     client, profiles = video_client
     frame_url = _png_data_url("teal")
