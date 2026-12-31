@@ -226,7 +226,7 @@ def test_runtime_calls_three_roles_and_records_actual_stage(catalog, monkeypatch
             calls.append((self.model, current_model_call(), [tool.name for tool in request.tools]))
             return ModelResponse(content='{"kind":"conversation"}' if self.model == "classify" else '{"steps":[]}' if self.model == "plan" else "最终回答")
     monkeypatch.setattr(bootstrap, "build_model_provider", lambda **kwargs: RecordingProvider(kwargs["model"]))
-    with patch("app.agent.runtime.should_classify_kind", return_value=True), patch("app.agent.runtime.refine_route_from_classifier", side_effect=lambda route, *args, **kwargs: route), patch("app.agent.runtime.route_task", return_value=TaskRoute("library_search", True, ("get_library_context", "search_public_web"))):
+    with patch("app.agent.runtime.should_classify_kind", return_value=True), patch("app.agent.turn_understanding.refine_route_from_classifier", side_effect=lambda route, *args, **kwargs: route), patch("app.agent.turn_understanding.route_task", return_value=TaskRoute("library_search", True, ("get_library_context", "search_public_web"))):
         runtime = bootstrap.get_agent_runtime()
         result = asyncio.run(runtime.run("你好", run_id="roles-run"))
     assert result.status == "done"
