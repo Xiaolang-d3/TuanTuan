@@ -33,7 +33,7 @@ from ..models.video_providers import (
 from ..observability.model_context import model_call_scope
 from ..redaction import redact_secrets
 from ..workspace import resolve_db_path, resolve_document_dir
-from .media import decode_frame_data_url, decode_reference_video, extract_video_thumbnail, make_frame_preview_data_url, sniff_video_mime
+from .media import decode_frame_data_url, decode_omni_media, decode_reference_video, extract_video_thumbnail, make_frame_preview_data_url, sniff_video_mime
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +41,7 @@ MAX_ACTIVE_TASKS = 2
 POLL_INTERVAL_SECONDS = 3.0
 MAX_POLL_SECONDS = 900.0
 FASTAITOKEN_POLL_INTERVAL_SECONDS = 10.0
+_FASTAITOKEN_VIDEO_ROOT = 'https://video.fastaitoken.com/v1'
 _MAX_TRANSIENT_POLL_ERRORS = 3
 
 _TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
@@ -93,9 +94,11 @@ class VideoGenerateIn(BaseModel):
     seed: str = Field(default="", max_length=64)
     parent_task_id: str | None = Field(default=None, min_length=1, max_length=120)
     confirm_data_boundary: bool | None = None
+    confirm_fastaitoken_gateway: bool = Field(default=False, strict=True)
     first_frame: VideoFramePayload | None = None
     last_frame: VideoFramePayload | None = None
     reference_video: str | None = None
+    omni_media: list[str] | None = Field(default=None, min_length=1, max_length=15)
 
     @field_validator("prompt")
     @classmethod
@@ -185,8 +188,10 @@ def _task_to_dict(row: Row | dict[str, Any], *, is_live: bool = True) -> dict[st
         item["motionLevel"] = data["motion_level"]
     if data.get("seed"):
         item["seed"] = data["seed"]
-    if first_frame:
-        item["firstFrame"] = first_frame
+    if first_frame and 'omniMedia' in first_frame:
+        item['omniMedia'] = first_frame['omniMedia']
+    if first_frame and 'omniMedia' not in first_frame:
+        item['firstFrame'] = first_frame
     if last_frame:
         item["lastFrame"] = last_frame
     if data.get("parent_task_id"):
@@ -447,7 +452,9 @@ async def _run_video_task(
                        SET status = ?, progress = ?, upstream_protocol = ?, upstream_job_id = ?,
                            updated_at = CURRENT_TIMESTAMP
                        WHERE id = ? AND status IN ('queued', 'running')""",
-                    (created.status, created.progress, provider.protocol, job_id, task_id),
+                    (created.status, created.progress,
+                     'fastaitoken_shared' if connection['video_options'].get('requiresFastAITokenGateway') else provider.protocol,
+                     job_id, task_id),
                 )
             await _poll_until_settled(
                 task_id,
@@ -594,7 +601,9 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
     """Validate, persist receipt and dispatch one non-retriable async video generation task."""
     if request.reference_video is not None and (request.mode != 'image_to_video' or request.first_frame or request.last_frame):
         raise ValueError('请单独上传参考视频，不要同时提交首尾帧')
-    if request.mode == "image_to_video" and request.first_frame is None and request.reference_video is None:
+    if request.omni_media and (request.mode != 'image_to_video' or request.first_frame or request.last_frame or request.reference_video is not None):
+        raise ValueError('混合参考请单独提交，不可与首尾帧或视频编辑同时使用')
+    if request.mode == "image_to_video" and request.first_frame is None and request.reference_video is None and not request.omni_media:
         raise ValueError("图生视频请先选择首帧图片")
 
     first_decoded: tuple[bytes, str, int, int] | None = None
@@ -609,6 +618,13 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
     clip = await asyncio.to_thread(decode_reference_video, request.reference_video) if request.reference_video is not None else None
     if clip:
         first_sha = 'video:' + hashlib.sha256(clip[0]).hexdigest()
+    omni_media: tuple[VideoFrameInput, ...] = ()
+    counts = None
+    if request.omni_media:
+        decoded, counts = await asyncio.to_thread(decode_omni_media, request.omni_media)
+        omni_media = tuple(VideoFrameInput(raw, mime) for raw, mime in decoded)
+        # 类型、顺序和内容都参与幂等判定，保持旧任务摘要不变。
+        first_sha = 'omni:' + json_dump([(mime, hashlib.sha256(raw).hexdigest()) for raw, mime in decoded])
     digest = _request_digest(request, first_sha, last_sha)
     task_id = request.request_id
     db_path = resolve_db_path()
@@ -621,9 +637,16 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
     connection = resolve_purpose_connection("video", profile_id=request.profile_id)
     # 已受理任务按原编号查询；仅新任务按当前模型配置校验，避免历史参数再次提交。
     options = connection['video_options']
+    if options.get('requiresFastAITokenGateway'):
+        if not request.confirm_fastaitoken_gateway:
+            raise VideoStudioConflict('请先确认本次使用已保存的密钥访问 video.fastaitoken.com',
+                                      code='video_gateway_confirmation_required')
+        connection = {**connection, 'model_base_url': _FASTAITOKEN_VIDEO_ROOT}
     if options.get('unavailableReason'):
         raise ValueError(options['unavailableReason'])
     ratio_key = 'imageAspectRatios' if request.mode == 'image_to_video' and 'imageAspectRatios' in options else 'aspectRatios'
+    if omni_media and not options.get('supportsOmni'):
+        raise ValueError('当前模型不支持混合参考')
     if bool(clip) != bool(options.get('supportsReferenceVideo')):
         raise ValueError('当前模型需要上传参考视频' if not clip else '当前模型不支持参考视频')
     for label, value, key in (
@@ -646,7 +669,7 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
     if request.first_frame and request.mode != 'image_to_video':
         raise ValueError('请切换到图生视频后使用首帧')
     configured_base = str(connection.get("connection_configured_base_url") or "").strip()
-    if request.first_frame or clip:
+    if request.first_frame or clip or omni_media:
         if not request.confirm_data_boundary and (options.get('publicMediaUpload') or (
             configured_base and not _is_local_endpoint(configured_base)
         )):
@@ -662,6 +685,9 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
         if request.first_frame and first_decoded
         else None
     )
+    if counts:
+        # 与首帧互斥，复用输入元数据列，只存数量，不保存素材或公网链接。
+        first_meta = {'omniMedia': counts}
     last_meta = (
         _store_frame(task_dir, "last_frame", request.last_frame, *last_decoded)
         if request.last_frame and last_decoded
@@ -688,6 +714,7 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
         first_frame=VideoFrameInput(data=first_decoded[0], mime_type=first_decoded[1]) if first_decoded else None,
         last_frame=VideoFrameInput(data=last_decoded[0], mime_type=last_decoded[1]) if last_decoded else None,
         reference_video=clip[0] if clip else None,
+        omni_media=omni_media,
     )
 
     with _lock:
@@ -786,6 +813,12 @@ async def _refresh_task(task_id: str, db_path: Path, *, query_upstream: bool) ->
     except Exception:
         return _task_to_dict(row)
 
+    # 仅恢复创建时明确授权的路由，旧的主站任务仍在主站查询。
+    if row['upstream_protocol'] == 'fastaitoken_shared':
+        if not connection.get('video_options', {}).get('requiresFastAITokenGateway'):
+            return {**_task_to_dict(row), 'status': 'uncertain', 'error': '原视频网关连接已变更，请恢复后查询。'}
+        connection = {**connection, 'model_base_url': _FASTAITOKEN_VIDEO_ROOT}
+
     try:
         async with build_video_provider(connection) as provider:
             polled = await provider.poll_video(row["upstream_job_id"])
@@ -883,7 +916,7 @@ async def cancel_task(task_id: str) -> dict[str, Any]:
         except Exception:
             pass
 
-    if upstream_job_id:
+    if upstream_job_id and row['upstream_protocol'] != 'fastaitoken_shared':
         try:
             connection = get_profile_connection(profile_id)
             async with build_video_provider(connection) as provider:

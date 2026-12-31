@@ -63,9 +63,61 @@ def decode_frame_data_url(data_url: str) -> tuple[bytes, str, int, int]:
             verified.verify()
         with Image.open(BytesIO(raw)) as img:
             width, height = img.size
+            detected_mime = Image.MIME.get(img.format)
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         raise ValueError("无法解析参考帧图片，请更换图片后重试") from exc
+    if detected_mime != mime:
+        raise ValueError('参考图片类型与内容不符')
     return raw, mime, int(width), int(height)
+
+
+def _decode_reference_audio(data_url: str) -> tuple[bytes, str]:
+    header, _, payload = data_url.partition(',')
+    fmt = {'data:audio/mpeg;base64': 'mp3', 'data:audio/wav;base64': 'wav'}.get(header)
+    if not fmt:
+        raise ValueError('参考音频仅支持 MP3 或 WAV')
+    try:
+        raw = base64.b64decode(payload, validate=True)
+    except ValueError as exc:
+        raise ValueError('参考音频编码损坏') from exc
+    if len(raw) > 10 * 1024 * 1024:
+        raise ValueError('参考音频不能超过 10 MB')
+    try:
+        # 固定解复用器，避免将上传内容作为外部播放列表打开。
+        with av.open(BytesIO(raw), format=fmt, options={'protocol_whitelist': ''}) as container:
+            if not container.streams.audio or next(container.decode(audio=0), None) is None:
+                raise ValueError('参考音频没有可读取的声音轨道')
+    except av.FFmpegError as exc:
+        raise ValueError('参考音频无法解析') from exc
+    return raw, 'audio/mpeg' if fmt == 'mp3' else 'audio/wav'
+
+
+def decode_omni_media(items: list[str]) -> tuple[list[tuple[bytes, str]], dict[str, int]]:
+    """按选择顺序解码混合参考，返回素材与分类计数。超限或格式不符抛出 ValueError。"""
+    limit = 30 * 1024 * 1024
+    # 在解码前限制整体体积，给每个 data URL 留出头部和 Base64 填充空间。
+    if sum(map(len, items)) > limit * 4 // 3 + 64 * len(items):
+        raise ValueError('混合参考素材合计不能超过 30 MB')
+    counts = {'images': 0, 'videos': 0, 'audio': 0}
+    media = []
+    for item in items:
+        if item.startswith('data:image/'):
+            counts['images'] += 1
+            media.append(decode_frame_data_url(item)[:2])
+            continue
+        if item.startswith('data:video/'):
+            counts['videos'] += 1
+            media.append((decode_reference_video(item)[0], 'video/mp4'))
+            continue
+        counts['audio'] += 1
+        media.append(_decode_reference_audio(item))
+    if counts['images'] > 9 or counts['videos'] > 3 or counts['audio'] > 3:
+        raise ValueError('混合参考最多支持 9 张图片、3 段视频和 3 段音频')
+    if not counts['images'] and not counts['videos']:
+        raise ValueError('混合参考请至少选择一张图片或一段视频')
+    if sum(len(raw) for raw, _ in media) > limit:
+        raise ValueError('混合参考素材合计不能超过 30 MB')
+    return media, counts
 
 
 def make_frame_preview_data_url(raw: bytes, max_side: int = 360) -> str:

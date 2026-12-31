@@ -789,6 +789,125 @@ describe("VideoWorkspace 创作视图", () => {
     },
   });
 
+  const seedance = (): VideoModelOption => ({
+    ...gateway(), name: "hseedance-2.0-lite-time", requiresFastAITokenGateway: true, supportsOmni: true,
+    resolutions: ["768p", "480p", "1080p", "2k", "4k"], durations: Array.from({ length: 12 }, (_, i) => 4 + i),
+    aspectRatios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+  });
+
+  it("混合参考与首尾帧互斥，逐次授权后只提交已选素材且草稿不含原文件", async () => {
+    const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([seedance()]) });
+    const { input } = await openCreate(api);
+    fireEvent.change(input, { target: { value: "湖面" } });
+    fireEvent.click(screen.getByRole("button", { name: "图生视频" }));
+    fireEvent.click(screen.getByRole("button", { name: "混合参考" }));
+    expect(screen.queryByRole("button", { name: "选择首帧" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /画幅 16:9/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /21:9/ }));
+    const picker = screen.getByLabelText("上传混合参考素材");
+    const image = new File([samplePngBlob()], "lake.png", { type: "image/png" });
+    const sound = new File(["mp3"], "wave.mp3", { type: "audio/mpeg" });
+    fireEvent.change(picker, { target: { files: [sound] } });
+    expect(generate()).toBeDisabled();
+    fireEvent.change(picker, { target: { files: [image] } });
+    const consent = screen.getByRole("checkbox", { name: /video\.fastaitoken\.com.*公网可访问/ });
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    expect(api.generate).not.toHaveBeenCalled();
+    fireEvent.click(consent);
+    fireEvent.click(screen.getByRole("button", { name: /移除.*wave.mp3/ }));
+    expect(consent).not.toBeChecked();
+    fireEvent.change(picker, { target: { files: [sound] } });
+    fireEvent.click(consent);
+    fireEvent.click(generate());
+    await waitFor(() => expect(api.generate).toHaveBeenCalledTimes(1));
+    const request = vi.mocked(api.generate).mock.calls[0][0];
+    expect(request).toMatchObject({ mode: "image_to_video", resolution: "768p", aspect_ratio: "21:9",
+      confirm_fastaitoken_gateway: true, confirm_data_boundary: true,
+      omni_media: [`data:image/png;base64,${SAMPLE_PNG_BASE64}`, "data:audio/mpeg;base64,bXAz"] });
+    expect(request.first_frame ?? request.last_frame ?? request.reference_video).toBeUndefined();
+    expect(consent).not.toBeChecked();
+    expect(sessionStorage.getItem(key)).not.toMatch(/data:|lake.png|wave.mp3/);
+    fireEvent.click(screen.getByRole("button", { name: "文生视频" }));
+    fireEvent.click(screen.getByRole("button", { name: "图生视频" }));
+    expect(screen.getByRole("button", { name: "选择首帧" })).toBeInTheDocument();
+    expect(generate()).toBeDisabled();
+  });
+
+  it("H-Seedance 恢复草稿保留有效清晰度，另建视频恢复默认值", async () => {
+    sessionStorage.setItem(key, JSON.stringify({ modelId: seedance().id, resolution: "1080p" }));
+    await openCreate(makeFakeApi({ listModels: vi.fn().mockResolvedValue([seedance()]) }));
+    expect(JSON.parse(sessionStorage.getItem(key)!).resolution).toBe("1080p");
+    fireEvent.click(screen.getByRole("button", { name: "新建视频" }));
+    expect(JSON.parse(sessionStorage.getItem(key)!).resolution).toBe("768p");
+  });
+
+  it("历史展示混合参考数量，复用时要求重新选材", async () => {
+    const task: VideoTask = { ...makeTasks()[0], mode: "image_to_video", modelId: seedance().id,
+      modelName: seedance().name, omniMedia: { images: 1, videos: 2, audio: 3 } };
+    const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([seedance()]),
+      history: vi.fn().mockResolvedValue({ items: [task], has_more: false, serviceReady: true }) });
+    await openCreate(api);
+    fireEvent.click(screen.getByRole("button", { name: /历史/ }));
+    const drawer = within(await screen.findByRole("dialog", { name: "历史作品" }));
+    expect(drawer.getByText(/混合参考 · 1 张图片、2 段视频、3 段音频/)).toBeVisible();
+    fireEvent.click(drawer.getByRole("button", { name: /复用描述和参数/ }));
+    expect(await screen.findByRole("button", { name: "混合参考", pressed: true })).toBeInTheDocument();
+    expect(screen.getByText(/请重新选择混合参考素材/)).toBeVisible();
+    expect(generate()).toBeDisabled();
+    expect(api.generate).not.toHaveBeenCalled();
+  });
+
+  it("混合参考校验格式、各类素材数量、单文件和总大小", async () => {
+    const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([seedance()]) });
+    await openCreate(api);
+    fireEvent.click(screen.getByRole("button", { name: "图生视频" }));
+    fireEvent.click(screen.getByRole("button", { name: "混合参考" }));
+    const picker = screen.getByLabelText("上传混合参考素材");
+    fireEvent.change(picker, { target: { files: [new File(["x"], "x.gif", { type: "image/gif" })] } });
+    expect(screen.getByText(/不支持.*x.gif/)).toBeInTheDocument();
+    const image = new File([samplePngBlob()], "lake.png", { type: "image/png" });
+    fireEvent.change(picker, { target: { files: Array(10).fill(image) } });
+    expect(screen.getByText(/图片不能超过 9 张/)).toBeInTheDocument();
+    expect(screen.queryByText(/lake.png/)).toBeNull();
+    const audio = new File(["audio"], "water.wav", { type: "audio/wav" });
+    const video = new File(["video"], "sky.mp4", { type: "video/mp4" });
+    fireEvent.change(picker, { target: { files: Array(4).fill(audio) } });
+    expect(screen.getByText(/音频不能超过 3 段/)).toBeInTheDocument();
+    fireEvent.change(picker, { target: { files: Array(4).fill(video) } });
+    expect(screen.getByText(/视频不能超过 3 段/)).toBeInTheDocument();
+    Object.defineProperty(audio, "size", { value: 10 * 1024 * 1024 + 1 });
+    fireEvent.change(picker, { target: { files: [audio] } });
+    expect(screen.getByText(/单段音频不能超过 10 MiB/)).toBeInTheDocument();
+    Object.defineProperty(video, "size", { value: 30 * 1024 * 1024 });
+    fireEvent.change(picker, { target: { files: [video, image] } });
+    expect(screen.getByText(/合计不能超过 30 MiB/)).toBeInTheDocument();
+  });
+
+  it("未确认的 Veo 显示服务停用原因并阻止快捷提交", async () => {
+    const model = { ...gateway(), name: "veo3.1-time", unavailableReason: "视频网关未确认支持 veo3.1-time" };
+    const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([model]) });
+    const { input } = await openCreate(api);
+    fireEvent.change(input, { target: { value: "湖面" } });
+    expect(screen.getByText(model.unavailableReason)).toBeVisible();
+    expect(generate()).toBeDisabled();
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    expect(api.generate).not.toHaveBeenCalled();
+  });
+
+  it("文生视频跨域使用已有密钥须单独确认且不沿用上次同意", async () => {
+    const model = { ...gateway(), requiresFastAITokenGateway: true };
+    const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([model]) });
+    const { input } = await openCreate(api);
+    fireEvent.change(input, { target: { value: "湖面" } });
+    const consent = screen.getByRole("checkbox", { name: /video\.fastaitoken\.com/ });
+    expect(screen.getByText(/请先确认本次使用已保存的 API Key 访问视频网关/)).toBeVisible();
+    expect(generate()).toBeDisabled();
+    fireEvent.click(consent);
+    await act(async () => fireEvent.click(generate()));
+    expect(vi.mocked(api.generate).mock.calls[0][0].confirm_fastaitoken_gateway).toBe(true);
+    expect(consent).not.toBeChecked();
+  });
+
   it("公网素材上传须明确确认，交换首尾帧和再次提交时重新确认", async () => {
     const { firstFrame, lastFrame } = makeTasks()[1];
     sessionStorage.setItem(key, JSON.stringify({ mode: "image_to_video", firstFrame, lastFrame, prompt: "落日", seed: "42" }));

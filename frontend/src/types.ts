@@ -180,11 +180,14 @@ export type ReasoningEffort = "low" | "medium" | "high";
 /** 视频工作台按所选模型展示的输入类型、生成参数与服务约束。 */
 export type VideoAspect = "16:9" | "9:16" | "1:1" | "21:9" | "9:21" | "4:3" | "3:4";
 
+/** 后端按连接和型号返回的实际视频能力。 */
 export type VideoOptions = {
+  supportsOmni?: boolean;
   imageAspectRatios?: VideoAspect[];
   unavailableReason?: string;
   followsFirstFrame?: boolean;
   publicMediaUpload?: boolean;
+  requiresFastAITokenGateway?: boolean;
   endFrameResolution?: VideoOptions["resolutions"][number];
   nativeAudio?: boolean;
   supportsReferenceVideo?: boolean;

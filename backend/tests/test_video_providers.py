@@ -21,6 +21,52 @@ from app.models.video_providers import (
 
 _GATEWAY = 'https://video.fastaitoken.com/v1'
 _KLING_TIME = 'kling-4.0-time'
+_HSEEDANCE = 'hseedance-2.0-lite-time'
+_MAIN = 'https://www.fastaitoken.com/v1'
+
+
+@pytest.mark.parametrize('model', [
+    'kling-2.5-time', 'kling-3.0-audio-time', _KLING_TIME, _HSEEDANCE,
+])
+def test_fastaitoken_shared_options_match_direct_gateway(model):
+    direct = resolve_video_options(model, {}, None, _GATEWAY)
+    shared = resolve_video_options(model, {'video': {'durations': [2]}}, None, _MAIN)
+    assert shared == {**direct, 'requiresFastAITokenGateway': True}
+    assert not direct.get('unavailableReason')
+    assert bool(direct.get('supportsOmni')) == (model == _HSEEDANCE)
+
+
+@pytest.mark.parametrize('model', ['kling-3.0-time', 'seedance-2.6-time'])
+def test_fastaitoken_direct_only_models_keep_main_site_behavior(model):
+    assert resolve_video_options(model, {}, None, _MAIN) == resolve_video_options(model, {}, None, _MAIN, personal=False)
+    direct = resolve_video_options(model, {}, None, _GATEWAY)
+    assert direct['publicMediaUpload'] and not direct.get('unavailableReason')
+
+
+def test_fastaitoken_hseedance_options_and_unconfirmed_veo():
+    options = resolve_video_options(_HSEEDANCE, {}, None, _MAIN)
+    assert options['durations'] == list(range(4, 16))
+    assert options['resolutions'] == ['768p', '480p', '1080p', '2k', '4k']
+    assert options['aspectRatios'] == ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9']
+    assert options['supportsEndFrame'] and options['followsFirstFrame'] and not options['supportsAudio']
+    for base in (_MAIN, _GATEWAY):
+        veo = resolve_video_options('veo3.1-time', {}, None, base)
+        assert 'veo3.1-time' in veo['unavailableReason'] and not veo.get('requiresFastAITokenGateway')
+    assert not resolve_video_options('veo3.1-time', {}, None, _MAIN, personal=False).get('unavailableReason')
+    assert not resolve_video_options('veo3.1-time', {}, None, 'https://other.example.test/v1').get('unavailableReason')
+
+
+def test_fastaitoken_shared_service_options():
+    base = 'https://www.fastaitoken.com/v1'
+    options = resolve_video_options('kling-2.5-time', {}, None, base)
+    assert options['durations'] == [5] and options['requiresFastAITokenGateway']
+    for other in (base + '/tenant', 'http://www.fastaitoken.com/v1', 'https://www.fastaitoken.com.example.test/v1'):
+        assert not resolve_video_options(_KLING_TIME, {}, None, other).get('requiresFastAITokenGateway')
+    assert not resolve_video_options('unknown', {}, None, base).get('requiresFastAITokenGateway')
+    assert not resolve_video_options(_KLING_TIME, {}, None, base, personal=False).get('requiresFastAITokenGateway')
+    forged = {'video_options': {'requiresFastAITokenGateway': True, 'supportsOmni': True}}
+    options = resolve_video_options(_HSEEDANCE, {}, forged, 'https://other.example.test/v1')
+    assert not options.get('requiresFastAITokenGateway') and not options.get('supportsOmni')
 
 
 def test_fastaitoken_options_and_host_boundary():
@@ -66,7 +112,8 @@ async def test_fastaitoken_seedance_audio_and_timeout():
 @pytest.mark.anyio
 @pytest.mark.parametrize('anyio_backend', ['asyncio'])
 @pytest.mark.parametrize('count, mode', [(0, 'text_to_video'), (1, 'image_to_video'), (2, 'first_last_frame')])
-async def test_fastaitoken_lifecycle(count, mode):
+@pytest.mark.parametrize('model, duration', [(_KLING_TIME, 3), ('kling-3.0-audio-time', 15), ('kling-2.5-time', 5), (_HSEEDANCE, 4)])
+async def test_fastaitoken_lifecycle(count, mode, model, duration):
     urls = []
     calls = []
 
@@ -86,18 +133,18 @@ async def test_fastaitoken_lifecycle(count, mode):
             assert request.headers['idempotency-key'] == 'local-job'
             assert request.headers['content-type'] == 'application/json'
             assert json.loads(request.content) == {
-                'model': _KLING_TIME, 'prompt': '海面', 'duration': 3, 'resolution': '1080p', 'mode': mode,
+                'model': model, 'prompt': '海面', 'duration': duration, 'resolution': '1080p', 'mode': mode,
                 **({'images': urls} if count else {'ratio': '9:16'}),
             }
             return httpx.Response(202, json={'task_id': 'remote', 'status': 'processing'})
         assert path == '/v1/videos/remote'
         return httpx.Response(200, json={'status': 'completed', 'result_url': 'https://media.example.test/clip'})
 
-    connection = dict(model_name=_KLING_TIME, model_base_url=_GATEWAY, api_key='fixture')
+    connection = dict(model_name=model, model_base_url=_GATEWAY, api_key='fixture')
     async with build_video_provider(connection, transport=httpx.MockTransport(gateway)) as provider:
         params = VideoGenerationParams(
             mode='image_to_video' if count else 'text_to_video', prompt='海面', request_id='local-job',
-            aspect_ratio='9:16', resolution='1080p', duration_sec=3,
+            aspect_ratio='9:16', resolution='1080p', duration_sec=duration,
             first_frame=VideoFrameInput(b'first-bytes', 'image/png') if count else None,
             last_frame=VideoFrameInput(b'last-bytes', 'image/png') if count == 2 else None,
         )
@@ -114,6 +161,8 @@ async def test_fastaitoken_lifecycle(count, mode):
     (401, 'invalid_api_key', '密钥'), (403, 'api_key_ip_restricted', 'IP'),
     (403, 'api_key_group_unavailable', '分组'), (402, 'insufficient_balance', '余额'),
     (429, 'subscription_quota_exceeded', '额度'), (202, 'unsupported_mode', '模式'),
+    (400, 'invalid_audio_count', '音频数量'), (400, 'invalid_video_count', '视频数量'),
+    (400, 'invalid_audio_url', '参考音频'), (400, 'invalid_video_url', '参考视频'),
 ])
 async def test_fastaitoken_rejected_without_sensitive_detail(http_status, code, hint):
     def reject(request):
@@ -162,6 +211,56 @@ async def test_fastaitoken_poll_distinguishes_progress_and_failure():
         assert active.status == 'running' and active.progress == 37
         failed = await provider.poll_video('existing')
         assert failed.status == 'failed' and '素材' in failed.error and 'private' not in failed.error
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('anyio_backend', ['asyncio'])
+@pytest.mark.parametrize('mixed', [False, True])
+async def test_hseedance_omni_uploads(mixed):
+    media = [VideoFrameInput(b'picture', 'image/webp')]
+    if mixed:
+        media.extend([VideoFrameInput(b'clip', 'video/mp4'), VideoFrameInput(b'voice', 'audio/mpeg'),
+                      VideoFrameInput(b'photo', 'image/jpeg'), VideoFrameInput(b'sound', 'audio/wav')])
+    urls = []
+
+    def gateway(request):
+        if request.url.path == '/api/v1/uploads':
+            item = media[len(urls)]
+            assert item.data in request.content and item.mime_type.encode() in request.content
+            urls.append(f'https://media.example.test/{len(urls)}')
+            return httpx.Response(200, json={'url': urls[-1]})
+        assert request.url.path == '/v1/videos/generations'
+        assert json.loads(request.content) == {
+            'model': _HSEEDANCE, 'prompt': '海面', 'duration': 15, 'resolution': '2k', 'mode': 'omni', 'ratio': '21:9',
+            'images': [urls[0], urls[3]] if mixed else [urls[0]],
+            **({'videos': [urls[1]], 'audio': [urls[2], urls[4]]} if mixed else {}),
+        }
+        return httpx.Response(202, json={'task_id': 'remote'})
+
+    connection = dict(model_name=_HSEEDANCE, model_base_url=_GATEWAY, api_key='fixture')
+    async with build_video_provider(connection, transport=httpx.MockTransport(gateway)) as provider:
+        await provider.create_video(VideoGenerationParams(mode='image_to_video', prompt='海面', duration_sec=15,
+                                    resolution='2k', aspect_ratio='21:9', omni_media=tuple(media)))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('anyio_backend', ['asyncio'])
+async def test_hseedance_omni_upload_rejection_stops_submission():
+    calls = []
+
+    def gateway(request):
+        calls.append(request.url.path)
+        if len(calls) == 1:
+            return httpx.Response(200, json={'url': 'https://media.example.test/image'})
+        return httpx.Response(503, json={'error': {'message': 'private'}})
+
+    connection = dict(model_name=_HSEEDANCE, model_base_url=_GATEWAY, api_key='fixture')
+    async with build_video_provider(connection, transport=httpx.MockTransport(gateway)) as provider:
+        with pytest.raises(VideoRequestError, match='上传素材') as error:
+            await provider.create_video(VideoGenerationParams(mode='image_to_video', prompt='云', omni_media=(
+                VideoFrameInput(b'frame', 'image/png'), VideoFrameInput(b'clip', 'video/mp4'))))
+        assert error.value.definitely_rejected and 'private' not in str(error.value)
+    assert calls == ['/api/v1/uploads'] * 2
 
 
 def test_video_options_depend_on_service_and_explicit_fields():

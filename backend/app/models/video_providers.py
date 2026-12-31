@@ -33,6 +33,9 @@ _EXT_BY_MIME = {
     "image/jpeg": ".jpg",
     "image/jpg": ".jpg",
     "image/webp": ".webp",
+    "video/mp4": ".mp4",
+    "audio/mpeg": ".mp3",
+    "audio/wav": ".wav",
 }
 
 
@@ -53,7 +56,7 @@ class VideoFrameInput:
 
 @dataclass(frozen=True)
 class VideoGenerationParams:
-    """视频生成参数。参考视频编辑使用原始 MP4 字节，不与图片首尾帧混用。"""
+    """视频生成参数。首尾帧、单段 MP4 编辑和有序混合参考素材互斥。"""
 
     mode: Literal["text_to_video", "image_to_video"]
     prompt: str
@@ -69,6 +72,7 @@ class VideoGenerationParams:
     last_frame: VideoFrameInput | None = None
     reference_video: bytes | None = None
     request_id: str = ''
+    omni_media: tuple[VideoFrameInput, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -434,7 +438,9 @@ _FASTAI_HINTS = {
     'insufficient_balance': '余额不足', 'subscription_quota_exceeded': '套餐额度已用完',
     'api_key_quota_exhausted': '密钥额度已用完', 'reference_media_unavailable': '素材链接不可用，请重新上传',
     'unsupported_model': '请核对模型名称和可用性', 'unsupported_mode': '请核对生成模式与素材数量',
-    'invalid_image_count': '请检查首尾帧数量', 'invalid_image_url': '请重新上传参考图片',
+    'invalid_image_count': '请检查参考图片数量', 'invalid_image_url': '请重新上传参考图片',
+    'invalid_video_count': '请检查参考视频数量', 'invalid_video_url': '请重新上传参考视频',
+    'invalid_audio_count': '请检查参考音频数量', 'invalid_audio_url': '请重新上传参考音频',
     'resolution_unavailable': '当前分辨率暂不可用，请切换分辨率',
     'content_policy_violation': '请检查提示词和素材是否符合内容要求',
     'invalid_resolution': '请核对分辨率',
@@ -499,9 +505,13 @@ class _FastAITokenVideoProvider(OpenAIVideosProvider):
         }
         if self._model == 'seedance-2.6-time':
             body['generate_audio'] = params.with_audio
-        images = []
+        if params.omni_media:
+            body['mode'] = 'omni'
+        if params.omni_media or not params.first_frame:
+            body['ratio'] = params.aspect_ratio
+        references: dict[str, list[str]] = {}
         try:
-            for frame in (params.first_frame, params.last_frame):
+            for frame in params.omni_media or (params.first_frame, params.last_frame):
                 if not frame:
                     continue
                 file = ('frame' + _EXT_BY_MIME[frame.mime_type], frame.data, frame.mime_type)
@@ -513,8 +523,9 @@ class _FastAITokenVideoProvider(OpenAIVideosProvider):
                 except ValueError as exc:
                     raise VideoRequestError('invalid_upload', '上传素材后未获得可用的公网 HTTPS 地址',
                                             definitely_rejected=True) from exc
-                images.append(url)
-            body.update({'images': images} if images else {'ratio': params.aspect_ratio})
+                field = {'image': 'images', 'video': 'videos', 'audio': 'audio'}[frame.mime_type.split('/')[0]]
+                references.setdefault(field, []).append(url)
+            body.update(references)
             # 同一任务只发送一次创建请求，幂等键不能替代状态查询。
             payload = await self._request(self._client.build_request(
                 'POST', f'{self._base_url}/videos/generations', json=body,

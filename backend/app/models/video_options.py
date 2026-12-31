@@ -47,7 +47,23 @@ def validate_video_override(value: object) -> dict:
     return fields
 
 
-def resolve_video_options(model_name: str, parameters: dict, discovery: dict | None, base_url: str = '', protocol: str = 'auto') -> dict:
+def _fastaitoken_options(model_name: str) -> dict | None:
+    if model_name == 'kling-2.5-time':
+        return {'durations': [5], 'endFrameResolution': '1080p'}
+    if model_name in {'kling-3.0-time', 'kling-3.0-audio-time', 'kling-4.0-time'}:
+        return {'durations': list(range(3, 31 if model_name == 'kling-4.0-time' else 16)),
+                'nativeAudio': model_name != 'kling-3.0-time'}
+    ratios = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9']
+    if model_name == 'seedance-2.6-time':
+        return {'durations': list(range(4, 31)), 'supportsAudio': True,
+                'resolutions': ['720p', '1080p', '4k'], 'aspectRatios': ratios}
+    if model_name == 'hseedance-2.0-lite-time':
+        return {'durations': list(range(4, 16)), 'supportsOmni': True,
+                'resolutions': ['768p', '480p', '1080p', '2k', '4k'], 'aspectRatios': ratios}
+    return None
+
+
+def resolve_video_options(model_name: str, parameters: dict, discovery: dict | None, base_url: str = '', protocol: str = 'auto', *, personal: bool = True) -> dict:
     """由模型名、目录声明和已校验的用户配置解析工作台及运行时使用的参数。"""
     name = model_name.lower().split('/')[-1]
     options = _VideoOptions().model_dump()
@@ -61,18 +77,24 @@ def resolve_video_options(model_name: str, parameters: dict, discovery: dict | N
         'veo-3.1-generate-preview', 'veo-3.1-fast-generate-preview', 'veo-3.1-lite-generate-preview',
     }:
         options['unavailableReason'] = 'Gemini API 的 Veo 3.1 预览版已停用，请切换模型。'
-    if wire == 'fastaitoken':
-        options.update(source='builtin', fixedParameters=True, sizeFormat='resolution', publicMediaUpload=True,
-                       supportsEndFrame=True, followsFirstFrame=True)
-        if model_name == 'seedance-2.6-time':
-            return {**options, 'durations': list(range(4, 31)), 'supportsAudio': True,
-                    'resolutions': ['720p', '1080p', '4k'], 'aspectRatios': ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9']}
-        if model_name == 'kling-2.5-time':
-            return {**options, 'durations': [5], 'endFrameResolution': '1080p'}
-        if model_name in {'kling-3.0-time', 'kling-3.0-audio-time', 'kling-4.0-time'}:
-            return {**options, 'durations': list(range(3, 31 if model_name == 'kling-4.0-time' else 16)),
-                    'nativeAudio': model_name != 'kling-3.0-time'}
-        return {**options, 'unavailableReason': '当前 FastAIToken 型号尚未适配，请选择可灵或 Seedance 2.6。'}
+    # 只有个人主站连接上的指定模型可逐次授权使用独立视频网关。
+    shared = (personal and wire == 'openai_videos' and base_url.rstrip('/') == 'https://www.fastaitoken.com/v1'
+              and model_name in {'kling-2.5-time', 'kling-3.0-audio-time', 'kling-4.0-time',
+                                 'hseedance-2.0-lite-time', 'veo3.1-time'})
+    if shared or wire == 'fastaitoken':
+        if model_name == 'veo3.1-time':
+            return {**options, 'source': 'builtin', 'fixedParameters': True,
+                    'unavailableReason': 'FastAIToken 视频网关尚未确认支持 veo3.1-time，请切换模型。'}
+        model_options = _fastaitoken_options(model_name)
+        if model_options:
+            if shared:
+                options['requiresFastAITokenGateway'] = True
+            return {**options, **model_options, 'source': 'builtin', 'fixedParameters': True,
+                    'sizeFormat': 'resolution', 'publicMediaUpload': True,
+                    'supportsEndFrame': True, 'followsFirstFrame': True}
+        if wire == 'fastaitoken':
+            return {**options, 'source': 'builtin', 'fixedParameters': True,
+                    'unavailableReason': '当前 FastAIToken 型号尚未适配，请选择已支持的可灵或 Seedance 型号。'}
     if wire == 'minimax':
         return {**options, 'source': 'builtin', 'fixedParameters': True, 'durations': list(range(4, 16)),
                 'resolutions': ['768p', '480p', '2k'], 'aspectRatios': ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
@@ -155,4 +177,7 @@ def resolve_video_options(model_name: str, parameters: dict, discovery: dict | N
                 options['sizeFormat'] = 'resolution'
     if 'image_to_video' not in options['modes']:
         options['supportsEndFrame'] = False
+    # 跨域凭据路由和混合素材上传能力只能由内置适配声明。
+    options.pop('requiresFastAITokenGateway', None)
+    options.pop('supportsOmni', None)
     return {**options, 'source': source}

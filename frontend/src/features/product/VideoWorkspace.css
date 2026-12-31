@@ -624,6 +624,32 @@
   gap: 6px;
 }
 
+.video-omni, .video-omni-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-block: 8px;
+}
+.video-omni small, .video-omni-files { flex-basis: 100%; }
+.video-omni small { line-height: 1.6; color: var(--color-text-secondary); }
+.video-omni small[role=alert] { color: var(--color-danger); }
+.video-omni-files { max-height: 132px; overflow: auto; }
+.video-omni > button, .video-omni-files button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  color: inherit;
+  background: var(--color-surface-subtle);
+}
+.video-omni-files span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
 .video-boundary-confirmation {
   display: flex;
   align-items: center;
@@ -644,7 +670,7 @@
   gap: 2px;
 }
 
-:is(.video-studio, .video-mobile-sheet) .video-param-pills button {
+:is(.video-studio, .video-mobile-sheet, .video-omni) .video-param-pills button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -659,7 +685,7 @@
   cursor: pointer;
 }
 
-:is(.video-studio, .video-mobile-sheet) .video-param-pills button[aria-pressed="true"] {
+:is(.video-studio, .video-mobile-sheet, .video-omni) .video-param-pills button[aria-pressed="true"] {
   background: var(--color-surface);
   color: var(--color-text);
   font-weight: 600;
@@ -2233,7 +2259,7 @@
   overflow-y: auto;
 }
 
-:is(.video-studio, .video-mobile-sheet) .video-param-pills button:has(small) {
+:is(.video-studio, .video-mobile-sheet, .video-omni) .video-param-pills button:has(small) {
   display: grid;
   gap: 0;
   justify-items: center;

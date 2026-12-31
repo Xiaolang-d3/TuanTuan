@@ -34,6 +34,7 @@ function modelRows(models: VideoModelOption[]) {
       model.nativeAudio ? "原生音频" : model.supportsAudio ? "可选声音" : "无声",
       model.supportsReferenceVideo && "参考视频",
       model.supportsEndFrame && "首尾帧",
+      model.supportsOmni && "混合参考",
     ].filter(Boolean).join(" · ");
     const detail = model.unavailableReason || specs || model.summary;
     return { model, label, suffix, detail, search: `${label} ${model.serviceName} ${detail}`.toLowerCase() };
