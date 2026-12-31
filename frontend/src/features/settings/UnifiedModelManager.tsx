@@ -306,7 +306,7 @@ export function UnifiedModelManager({ userEmail, onStartChat, catalog, loading, 
 
   return <div className="unified-model-manager model-connections-card" data-view={tab}>
     <header className="unified-heading">
-      <h2 aria-label="模型管理">模型设置</h2>
+      <h2 aria-label="模型管理">模型服务</h2>
       {(hasServices || loading || !showsModelSetup) && <button type="button" className="unified-primary" disabled={locked || loading || editor?.owner === owner} onClick={addService}><Plus size={16} aria-hidden="true" />添加服务</button>}
     </header>
     <div className="model-nav"><nav className="unified-tabs" aria-label="模型管理内容">

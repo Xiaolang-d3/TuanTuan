@@ -19,7 +19,7 @@ export function isPublicEntryHash(hash: string): boolean {
   return isProductIntroHash(hash) || isPrivacyPolicyHash(hash);
 }
 
-export type SettingsPage = "overview" | "account" | "model" | "agent" | "appearance" | "channels" | "extensions" | "memory" | "personalization";
+export type SettingsPage = "general" | "model" | "runs" | "extensions" | "channels" | "memory" | "account";
 
 export type AppRoute =
   | { section: "dashboard"; page?: "records" }
@@ -35,7 +35,7 @@ export type AppRoute =
 
 /** 将一级视图键转换为规范的应用路由对象。 */
 export function routeForSection(section: ViewKey): AppRoute {
-  if (section === "settings") return { section, page: "overview" };
+  if (section === "settings") return { section, page: "general" };
   if (section === "chat") return { section };
   if (section === "history") return { section: "dashboard", page: "records" };
   if (section === "projects") return { section: "chat", page: "projects" };
@@ -75,17 +75,16 @@ export function parseAppHash(hash: string): AppRoute | null {
   }
   const chatRoute = path.match(/^chat\/(\d+)$/);
   if (chatRoute) return { section: "chat", conversationId: Number(chatRoute[1]) };
-  if (path === "settings" || path === "settings/overview") {
-    return { section: "settings", page: "overview" };
+  // 外观、个性化已并入通用，旧链接与书签继续落到通用分区。
+  if (["settings", "settings/overview", "settings/general", "settings/appearance", "settings/personalization"].includes(path)) {
+    return { section: "settings", page: "general" };
   }
   if (path === "settings/model" || path === "settings/models") {
     const purpose = new URLSearchParams(query).get("purpose");
     if (purpose === "image" || purpose === "video") return { section: "settings", page: "model", purpose };
     return { section: "settings", page: "model" };
   }
-  if (path === "settings/appearance") return { section: "settings", page: "appearance" };
-  if (path === "settings/personalization") return { section: "settings", page: "personalization" };
-  if (path === "settings/agent") return { section: "settings", page: "agent" };
+  if (path === "settings/runs" || path === "settings/agent") return { section: "settings", page: "runs" };
   if (path === "settings/account") return { section: "settings", page: "account" };
   if (path === "settings/channels") return { section: "settings", page: "channels" };
   if (path === "settings/extensions") {
@@ -115,7 +114,7 @@ export function appRouteHash(route: AppRoute): string {
   if (route.section === "images" || route.section === "video") {
     return route.taskId ? `#/${route.section}?${new URLSearchParams({ task: route.taskId })}` : `#/${route.section}`;
   }
-  if (route.page === "overview") return "#/settings";
+  if (route.page === "general") return "#/settings";
   if (route.page === "model" && route.purpose) return `#/settings/model?purpose=${route.purpose}`;
   if (route.page === "extensions" && route.activityJobId) return `#/settings/extensions?${new URLSearchParams({ job: route.activityJobId })}`;
   return `#/settings/${route.page}`;

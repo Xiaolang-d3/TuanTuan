@@ -1,0 +1,39 @@
+/* 扩展与模型页沿用既有组件，这里只把它们收进设置分组的视觉语言；仅在设置页内生效。 */
+
+/* 扩展：标签栏、工具栏和列表合为一个面板。 */
+.settings-extensions .extension-catalog { overflow: hidden; border: 1px solid var(--color-border); border-radius: 14px; background: var(--color-surface); box-shadow: var(--shadow-sm); }
+.settings-extensions .extension-tab-bar { padding: 0 20px; }
+.settings-extensions .extension-add-button { margin-block: 8px; }
+.settings-extensions .extension-catalog > section { padding: 0 20px 16px; }
+.settings-extensions .extension-catalog > section:empty { display: none; }
+.settings-extensions .extension-catalog-toolbar { margin-block: 14px; }
+.settings-extensions .extension-list > .extension-row:last-child { border-bottom: 0; }
+.settings-extensions .extension-empty { margin: 0 0 4px; }
+
+/* 模型：各区块使用与设置分组一致的圆角、边框和底色，去掉装饰性渐变。 */
+.settings-model :is(.model-sources, .model-overview .unified-defaults, .model-test, .model-quick, .unified-model-manager .unified-onboarding, .model-landscape, .unified-directory, .model-advanced-settings) {
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+}
+.settings-model :is(.model-sources h3, .model-overview .unified-defaults > h3, .unified-directory-heading h3) { color: var(--color-text-secondary); font-size: 13px; font-weight: 650; }
+.settings-model .unified-heading h2 { color: var(--color-text-secondary); font-size: 13px; font-weight: 650; letter-spacing: 0; }
+.settings-model .unified-heading { align-items: center; }
+
+/* 模型页的蓝、绿、紫强调色收敛为设置页统一的单色。 */
+.settings-model .unified-model-manager { --model-blue: var(--color-text); --model-green: var(--color-text-secondary); }
+.settings-model .unified-default-summary[data-purpose] { --tone: var(--color-text-secondary); }
+.settings-model :is(.model-landscape, .unified-model-manager .unified-onboarding) { border-color: var(--color-border); background: var(--color-surface); }
+.settings-model :is(.model-landscape, .unified-onboarding)::before,
+.settings-model :is(.model-landscape, .unified-onboarding)::after { opacity: .45; filter: grayscale(1); }
+.settings-model .model-welcome .ui-button.ui-button-primary,
+.settings-model .unified-model-manager .unified-heading button,
+.settings-model .unified-model-manager .unified-onboarding button { border-color: var(--color-text); border-radius: 9px; color: var(--color-bg); background: var(--color-text); box-shadow: none; }
+.settings-model .model-welcome .ui-button.ui-button-primary:hover:not(:disabled),
+.settings-model .unified-model-manager .unified-heading button:hover:not(:disabled),
+.settings-model .unified-model-manager .unified-onboarding button:hover:not(:disabled) { color: var(--color-bg); background: var(--color-text); opacity: .88; }
+
+@container settings (max-width: 520px) {
+  .settings-extensions .extension-tab-bar, .settings-extensions .extension-catalog > section { padding-inline: 16px; }
+}

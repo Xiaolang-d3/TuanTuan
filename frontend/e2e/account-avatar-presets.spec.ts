@@ -68,6 +68,8 @@ for (const theme of ["light", "dark"] as const) {
     });
 
     await page.goto("/#/settings/account");
+    // 预设头像默认收起。
+    await page.getByRole("button", { name: "选择预设头像" }).click();
     const picker = page.getByRole("group", { name: "奶龙头像" });
     await expect(picker).toBeVisible();
     const tiles = picker.getByRole("button");

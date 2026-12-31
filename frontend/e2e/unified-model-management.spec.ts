@@ -312,7 +312,8 @@ test("manages services and cross-service model defaults through the real setting
     await page.getByRole("button", { name: "场景默认模型", exact: true }).click();
     await expect(page.getByRole("heading", { name: "模型额度", exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: "阶段模型分工", exact: true })).toBeVisible();
-    await expect(page.getByLabel("新对话默认内核")).toBeVisible();
+    // 默认内核只在“通用”分区修改，模型高级区不再重复。
+    await expect(page.getByLabel("新对话默认内核")).toHaveCount(0);
     await page.screenshot({ path: resolve(output, "product-desktop-advanced.png"), fullPage: true, animations: "disabled" });
     await page.getByRole("button", { name: "收起高级", exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });

@@ -183,7 +183,7 @@ test("skills center opens existing agent settings without writing or starting a 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/#/skills");
   await page.getByRole("button", { name: "智能体设置", exact: true }).click();
-  await expect(page).toHaveURL(/#\/settings\/agent$/);
+  await expect(page).toHaveURL(/#\/settings$/);
   const kernel = page.getByRole("combobox", { name: "新对话默认内核" });
   await expect(kernel).toHaveValue("tuantuan");
   await expect(kernel.getByRole("option", { name: /DeepSeek Harness/ })).toHaveCount(0);
