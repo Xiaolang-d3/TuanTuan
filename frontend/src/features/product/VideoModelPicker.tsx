@@ -37,7 +37,8 @@ function modelRows(models: VideoModelOption[]) {
       model.supportsOmni && "混合参考",
     ].filter(Boolean).join(" · ");
     const detail = model.unavailableReason || specs || model.summary;
-    return { model, label, suffix, detail, search: `${label} ${model.serviceName} ${detail}`.toLowerCase() };
+    const shortName = model.name.toLowerCase() === "hseedance-2.0-lite-time" ? "H-Seedance 2.0 Lite" : model.name;
+    return { model, label, shortName, suffix, detail, search: `${label} ${shortName} ${model.serviceName} ${detail}`.toLowerCase() };
   });
 }
 
@@ -78,7 +79,9 @@ export function VideoModelPicker({ models, value, portal, onSelect, onSettings }
             toggle(true);
           }
         }}>
-        {selected?.suffix ? <><span>{selected.model.name}</span><b className="model-number">{selected.suffix}</b></> : <><Layers /><span>{current}</span></>}
+        {!selected?.suffix && <Layers />}
+        <span>{selected?.shortName ?? current}</span>
+        {selected?.suffix && <b className="model-number">{selected.suffix}</b>}
         <ChevronDown />
       </Popover.Trigger>
       <PopoverContent container={portal} className="video-model-picker" data-searchable={searchable} aria-label="选择视频模型" sideOffset={7}

@@ -340,7 +340,9 @@ def test_boundary_confirmation_busy_limit_and_history_filters(video_client, monk
     assert len(client.get("/video-studio/history", params={"mode": "image_to_video"}).json()["items"]) == 2
 
     # Cancel active tasks
-    assert client.post(f"/video-studio/tasks/{t1}/cancel").json()["status"] == "cancelled"
+    stopped = client.post(f"/video-studio/tasks/{t1}/cancel").json()
+    assert stopped["status"] == "cancelled"
+    assert not stopped.get("providerCancelled")
     assert client.post(f"/video-studio/tasks/{t2}/cancel").json()["status"] == "cancelled"
 
 
@@ -500,7 +502,9 @@ def test_www_kling_explicit_gateway_consent_and_recovery(video_client, monkeypat
         with db.connect() as conn:
             conn.execute("UPDATE video_studio_tasks SET upstream_protocol='openai_videos' WHERE id=?", (task,))
     rejected = False
-    assert client.get(f'/video-studio/tasks/{task}').json()['status'] == 'cancelled'
+    confirmed = client.get(f'/video-studio/tasks/{task}').json()
+    assert confirmed['status'] == 'cancelled'
+    assert confirmed['providerCancelled'] is True
     assert calls[-1].url.path == '/v1/videos/original' and calls[-1].method == 'GET'
     assert calls[-1].url.host == ('www.fastaitoken.com' if legacy else 'video.fastaitoken.com')
     assert video_service.get_profile_connection(profile)['model_base_url'] == base

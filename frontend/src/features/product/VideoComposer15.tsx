@@ -38,6 +38,8 @@ type ComposerProps = {
   models: VideoModelOption[];
   onChange: (patch: Partial<VideoDraft15>) => void;
   onGenerate: () => void;
+  submittedPrompt?: string;
+  duplicate?: { done?: boolean; show: () => void; repeat: () => void };
   disabledReason?: string;
   busy?: boolean;
   children?: ReactNode;
@@ -185,14 +187,15 @@ type PickProps = Pick<ComposerProps, "draft" | "onChange"> & { model?: VideoMode
 
 /** 渲染受控的视频编辑区，向工作区提交草稿变动与生成意图，素材控件由 children 提供。 */
 export function VideoComposer15({
-  draft, models, onChange, onGenerate, disabledReason, busy, children, onExample, onSettings, saveStatus, draftStatus, hasOutput,
+  draft, models, onChange, onGenerate, submittedPrompt, duplicate, disabledReason, busy, children, onExample, onSettings, saveStatus, draftStatus, hasOutput,
 }: ComposerProps) {
   const portal = useRef<HTMLDivElement>(null);
   const prompt = useRef<HTMLTextAreaElement>(null);
   const polish = useRef<HTMLButtonElement>(null);
   const composing = useRef(false);
   const [writing, setWriting] = useState(false);
-  const [preview, setPreview] = useState(false);
+  const [phrases, setPhrases] = useState<string[]>();
+  const preview = phrases !== undefined;
   const [error, setError] = useState("");
   const [undo, setUndo] = useState<{ before: string; after: string }>();
   const { mode, camera, prompt: text } = draft;
@@ -203,14 +206,25 @@ export function VideoComposer15({
     (model?.fixedParameters && model.name.toLowerCase() === "kling-v2-6"));
   const ratios = usesFrames ? model?.imageAspectRatios ?? model?.aspectRatios : model?.aspectRatios;
   const unitCost = model ? estimateGenerationCostUsd(model, draft.durationSec, draft.resolution, draft.withAudio) : null;
-  const cost = formatEstimatedCost(unitCost === null ? null : unitCost * draft.count).text;
+  const cost = unitCost === null ? "按服务商计费" : formatEstimatedCost(unitCost * draft.count).text;
+  const calls = duplicate ? 1 : draft.count;
+  const total = unitCost === null || unitCost === 0 ? cost : `合计${formatEstimatedCost(unitCost * calls).text}`;
   const reason = disabledReason || model?.unavailableReason || (!model ? "请选择可用的视频模型" : "");
   const blocked = busy || !!reason || !text.trim();
-  const base = text.trim().replace(/[。，]+$/, "");
-  const addition = `。${camera ? `采用${camera}镜头` : "镜头平稳推进"}，侧逆光勾勒主体轮廓，背景由虚到实，保留自然的光影过渡。`;
+  const viewLabel = duplicate?.done ? "查看成片" : "查看生成进度";
+  const primaryAction = duplicate?.show ?? onGenerate;
+  const primaryDisabled = !duplicate && blocked;
+  const options = [
+    ["运镜", camera ? `采用${camera}镜头` : "镜头平稳推进"],
+    ["光线", "侧逆光勾勒主体轮廓"],
+    ["景深", "背景由虚到实"],
+  ];
+  const base = text.trimEnd();
+  const addition = phrases?.length ? `${/[。！？.!?，,]$/.test(base) ? "" : "。"}${phrases.join("，")}。` : "";
+  const tooLong = (base + addition).length > 1500;
 
   useEffect(() => {
-    setPreview(false);
+    setPhrases(undefined);
     setError("");
     setUndo(previous => previous?.after === text ? previous : undefined);
   }, [text, mode, camera]);
@@ -229,15 +243,15 @@ export function VideoComposer15({
   }, [text, writing, hasOutput]);
 
   function cancelPreview() {
-    setPreview(false);
+    setPhrases(undefined);
     polish.current?.focus();
   }
 
   function offerPolish() {
-    const message = !text.trim() ? "写下画面描述后即可润色。" : (base + addition).length > 1500 ? "润色后将超过 1500 字，请先精简描述。" : "";
+    const message = !text.trim() ? "写下画面描述后即可润色。" : "";
     setError(message);
     if (message) return prompt.current?.focus();
-    setPreview(true);
+    setPhrases([]);
   }
 
   return (
@@ -272,7 +286,7 @@ export function VideoComposer15({
               // 输入法候选确认期间，部分浏览器会先结束 composition 再派发 229。
               if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
               event.preventDefault();
-              if (!event.repeat && !blocked) onGenerate();
+              if (!event.repeat && !primaryDisabled) primaryAction();
             }} />
           <div className="spread">
             {draftStatus && <span id="draftStatus" role="status">{draftStatus}</span>}
@@ -284,23 +298,34 @@ export function VideoComposer15({
                 prompt.current?.focus();
               }}><RotateCcw />撤销</button>}
               <button type="button" ref={polish} data-a="polish" className="bare" title="先预览建议，再决定是否修改原文"
-                aria-expanded={preview} onClick={offerPolish}><WandSparkles />润色提示词</button>
+                aria-expanded={preview} onClick={preview ? cancelPreview : offerPolish}><WandSparkles />润色提示词</button>
             </div>
           </div>
         </div>
         {preview && <section id="proposal" aria-label="润色建议">
           <strong><WandSparkles />润色建议</strong>
+          <div className="phraseChoices" role="group" aria-label="选择要追加的短语">
+            {options.map(([label, phrase]) => (
+              <button type="button" key={label} aria-pressed={phrases.includes(phrase)} onClick={() => setPhrases(
+                phrases.includes(phrase) ? phrases.filter(item => item !== phrase) : [...phrases, phrase],
+              )}>{label} · {phrase}</button>
+            ))}
+          </div>
           <p>{base}<mark>{addition}</mark></p>
           <div className="row">
             <button type="button" autoFocus className="bare" onClick={cancelPreview}>保留原文</button>
-            <button type="button" className="primary" onClick={() => {
+            <button type="button" className="primary" disabled={!addition || tooLong} onClick={() => {
               setUndo({ before: text, after: base + addition });
               onChange({ prompt: base + addition });
               prompt.current?.focus();
             }}>采用建议</button>
           </div>
         </section>}
-        <div id="err" className="error" role="alert">{error || (!busy && reason)}</div>
+        {submittedPrompt && <details className="submittedPrompt">
+          <summary>实际提交描述</summary>
+          <p>{submittedPrompt}</p>
+        </details>}
+        <div id="err" className="error" role="alert">{tooLong ? "润色后将超过 1500 字，请减少短语或精简描述。" : error || (!busy && reason)}</div>
         <div className="rule" />
         <div className="params">
           <VideoModelPicker models={available} value={draft.modelId} portal={portal} onSettings={onSettings}
@@ -315,11 +340,15 @@ export function VideoComposer15({
             choose={({ value }) => onChange({ durationSec: value })} />
           <CameraPicker portal={portal} value={camera} choose={value => onChange({ camera: value })} />
           <MoreSettings draft={draft} model={model} portal={portal} onChange={onChange} cost={cost} />
-          <button type="button" data-a="generate" aria-keyshortcuts="Control+Enter Meta+Enter" disabled={blocked}
-            className={`primary${blocked && !busy ? " idle" : ""}`} title={reason || `生成视频 (Ctrl / ⌘ + Enter) · ${cost}`}
-            onClick={onGenerate}>
-            {busy ? <><RefreshCw />生成中</> : <>{hasOutput || draftStatus ? "再次生成" : "生成视频"}{draft.count > 1 && " ×2"}<ArrowUpRight /></>}
+          {duplicate && <button type="button" className="repeatVideo" disabled={blocked} onClick={duplicate.repeat}>再生成一版</button>}
+          <button key={duplicate ? "view" : "generate"} type="button" data-a="generate" aria-keyshortcuts="Control+Enter Meta+Enter" disabled={primaryDisabled}
+            className={`primary${primaryDisabled && !busy ? " idle" : ""}`} title={duplicate ? `${viewLabel} (Ctrl / ⌘ + Enter)` : reason || `生成视频 (Ctrl / ⌘ + Enter) · ${cost}`}
+            onClick={primaryAction}>
+            {duplicate ? viewLabel : busy ? <><RefreshCw />生成中</> : <>{hasOutput || draftStatus ? "再次生成" : "生成视频"}{draft.count > 1 && " ×2"}<ArrowUpRight /></>}
           </button>
+        </div>
+        <div className="generationSummary" role="status">
+          {duplicate && "再生成时 · "}{calls} 版 · 每版 {draft.durationSec} 秒 · 调用 {calls} 次 · {total}
         </div>
       </section>
     </>
