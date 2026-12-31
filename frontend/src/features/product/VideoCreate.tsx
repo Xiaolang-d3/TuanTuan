@@ -29,7 +29,7 @@ export function VideoCreate(props: {
         <strong className="video-title">视频创作</strong>
         {props.nav}
         <div className="row">
-          <button className="bare" onClick={props.onHistory}><History />历史作品</button>
+          <button className="bare" onClick={props.onHistory}><History />生成记录</button>
           <button onClick={props.onNew}><Plus />新建视频</button>
         </div>
       </header>
@@ -37,7 +37,7 @@ export function VideoCreate(props: {
         <div className="intro"><h1>你想创作怎样的视频？</h1><p>写下画面描述，或用一张图片开启创作</p></div>
         {props.children}
         <section className="inspire">
-          <div className="spread"><h2>镜头灵感</h2><small>选择示例填入提示词</small></div>
+          <div className="spread"><h2>镜头灵感</h2><small>选择示例填入画面描述</small></div>
           <div className="cards">
             {inspirations.map(item => (
               <button key={item.title} className="tile" aria-label={`${item.title}，使用同款`} onClick={() => props.onExample(item.prompt)}>

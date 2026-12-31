@@ -104,6 +104,8 @@
   .video15 .tile em { font-size: 10px }
 }
 .video15 { color-scheme: light; min-height: 0; flex: 1; overflow: auto; }
+/* 创作页暂只有浅色版本，深色主题下主按钮沿用浅色主题的品牌色，避免浅底上出现浅色按钮。 */
+:root[data-theme="dark"] .video15 { --act: #262626; --on: #fff }
 .video15 .setup15 { margin: 20px auto; justify-content: center; }
 .video15 .slot .video-frame-slot { width: 100%; height: 100%; position: relative; }
 .video15 .editor .slot .video-frame-trigger { padding: 0; width: 100%; height: 100%; flex-direction: column; border: 1px dashed #d2d2d5; border-radius: 12px; font-size: 12px; color: #55555e; }
@@ -116,7 +118,7 @@
 .video15 textarea { min-height: 90px; font-size: 17px }
 .video15 .editor>.spread>.row { gap: 3px }
 .video15 header { min-height: 68px }
-.video15 .primary { border-radius: 12px; padding-inline: 24px; box-shadow: 0 4px 9px #354fe52b }
+.video15 .primary { border-radius: 12px; padding-inline: 24px; box-shadow: 0 4px 9px color-mix(in srgb,var(--act) 17%,transparent) }
 .video15 .params select,.video15 .params button:not(.primary) { background: var(--bg); border: 1px solid transparent }
 .video15 .params select:hover,.video15 .params button:hover { border-color: #bcc9e9 }
 .video15 .tile em { backdrop-filter: blur(9px); font-size: 11px }
@@ -234,7 +236,7 @@
 @media(prefers-reduced-motion:reduce) {
   .video15 .motionGrid g { animation: none }
 }
-.video15 { --paper: white; --bg: #fff; --ink: #202124; --mut: #717479; --soft: #f3f4f5; --edge: #e5e6e8; --act: #17181a; --on: white; --radius: 16px; --shadow: 0 2px 5px #00000004; --focus: 0 0 0 3px #1111; --max: 1000px; --chip: #f6f6f7; background: var(--bg); color: var(--ink); font-family: Inter,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif }
+.video15 { --paper: white; --bg: #fff; --ink: #202124; --mut: #717479; --soft: #f3f4f5; --edge: #e5e6e8; --act: var(--color-brand); --on: var(--color-on-brand); --radius: 16px; --shadow: 0 2px 5px #00000004; --focus: 0 0 0 3px #1111; --max: 1000px; --chip: #f6f6f7; background: var(--bg); color: var(--ink); font-family: Inter,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif }
 .video15 #head { margin-top: -52px; padding: 0 3.4%; background: none }
 .video15 header .row button { font-size: 13px; padding: 8px 13px; border-radius: 11px }
 .video15 header .row button:hover { background: var(--soft) }
@@ -354,7 +356,7 @@
   .video15 .cards { gap: 10px }
   .video15 .pair .still { max-height: 260px }
 }
-.video15[data-look='1'] { --ink: #18181b; --act: #18181b; --mut: #68686f; --soft: #f5f5f6; --edge: #e7e7e9; --radius: 21px; --focus: 0 0 0 2px #18181b05; --shadow: 0 4px 16px #18181b06,0 1px 3px #18181b04; --max: 1000px; --input: 126px; --top: clamp(48px,8vh,96px) }
+.video15[data-look='1'] { --ink: #18181b; --mut: #68686f; --soft: #f5f5f6; --edge: #e7e7e9; --radius: 21px; --focus: 0 0 0 2px #18181b05; --shadow: 0 4px 16px #18181b06,0 1px 3px #18181b04; --max: 1000px; --input: 126px; --top: clamp(48px,8vh,96px) }
 .video15 #head { padding-inline: 3% }
 .video15 main { padding-top: var(--top); width: min(var(--max),92%); margin: auto }
 .video15[data-look='1'] .intro { margin: 0 auto 26px }

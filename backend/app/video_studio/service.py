@@ -23,7 +23,7 @@ from ..agent.model_purposes import resolve_purpose_connection
 from ..chat.artifacts import ArtifactConflict, write_archive_snapshot
 from ..db import connect, json_dump
 from ..library.sources import _safe_filename, get_source_file
-from ..models.video_options import VideoAspectRatio, VideoResolution
+from ..models.video_options import VideoAspectRatio, VideoResolution, video_display_name
 from ..models.video_providers import (
     VideoFrameInput,
     VideoGenerationParams,
@@ -185,6 +185,8 @@ def _task_to_dict(row: Row | dict[str, Any], *, is_live: bool = True) -> dict[st
     }
     if data.get("work_title"):
         item["title"] = data["work_title"]
+    if display := video_display_name(data["model_name"]):
+        item["modelDisplayName"] = display
     if status == "uncertain":
         item["canQuery"] = bool(data.get("upstream_job_id"))
     if data.get("negative_prompt"):
@@ -662,7 +664,7 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
         raise ValueError('当前模型需要上传参考视频' if not clip else '当前模型不支持参考视频')
     for label, value, key in (
         ('分辨率', request.resolution, 'resolutions'), ('时长', request.duration_sec, 'durations'),
-        ('画面比例', request.aspect_ratio, ratio_key), ('生成模式', request.mode, 'modes'),
+        ('画幅', request.aspect_ratio, ratio_key), ('生成模式', request.mode, 'modes'),
     ):
         if value not in options[key]:
             allowed = '、'.join(str(item) for item in options[key])
@@ -670,7 +672,7 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
     if options.get('publicMediaUpload') and request.seed.strip():
         raise ValueError('当前模型不支持指定随机种子')
     if request.with_audio and not options['supportsAudio'] and not options.get('nativeAudio'):
-        raise ValueError('当前模型不支持生成音频')
+        raise ValueError('当前模型不支持有声视频')
     if request.motion_level and not options['supportsMotionLevel']:
         raise ValueError('当前模型不支持运动强度')
     if request.last_frame and (request.mode != 'image_to_video' or not options['supportsEndFrame']):

@@ -46,7 +46,7 @@ it("按受理顺序标识版本，另一版生成期间也能修改失败版", a
   const view = render(<VideoResults15 {...props} tasks={[{ ...tasks[1], status: "running" }, failed]} />);
   expect(screen.getByText(/V1 · 晨雾/)).toBeVisible();
   expect(screen.getByText(/服务商可能继续生成并计费/)).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "修改后再生成" }));
+  fireEvent.click(screen.getByRole("button", { name: "复用参数" }));
   expect(props.onReuse).toHaveBeenCalledWith(failed, expect.any(Function));
   expect(props.onRetry).not.toHaveBeenCalled();
   view.rerender(<VideoResults15 {...props} tasks={[tasks[1], failed]} />);
@@ -65,9 +65,18 @@ it("待确认时仅可查询有上游编号的任务", () => {
   const props = setup();
   const pending: VideoTask = { ...tasks[0], status: "uncertain", canQuery: true };
   render(<VideoResults15 {...props} tasks={[pending, { ...pending, id: "t2", canQuery: false }]} />);
-  fireEvent.click(screen.getByRole("button", { name: "查询原任务" }));
+  fireEvent.click(screen.getByRole("button", { name: "查询任务状态" }));
   expect(props.onRetry).toHaveBeenCalledWith(pending);
   expect(screen.getByText(/核对服务商记录/)).toBeVisible();
+});
+
+it("内置型号显示展示名，不显示网关型号名", async () => {
+  const props = setup();
+  const kling: VideoTask = { ...tasks[0], modelName: "kling-3.0-time", modelDisplayName: "可灵 3.0" };
+  render(<VideoResults15 {...props} tasks={[kling]} versionIds={[]} historyOpen />);
+  const drawer = within(await screen.findByRole("dialog", { name: "生成记录" }));
+  expect(await drawer.findByText("可灵 3.0 · 16:9 · 5 秒 · 1080p")).toBeVisible();
+  expect(screen.queryByText(/kling-3\.0-time/)).toBeNull();
 });
 
 it("按服务端作品名称找回第 25 条，取消回填后保留详情、列表位置和焦点", async () => {
@@ -132,7 +141,7 @@ it("重命名写入服务端，名称不能为空；隐藏只在本机生效且�
 
   const panel = within(await screen.findByRole("dialog"));
   // t2 已隐藏，t3 排在列表第二位。
-  fireEvent.click(panel.getByRole("button", { name: "隐藏 作品 2" }));
+  fireEvent.click(panel.getByRole("button", { name: "隐藏 第 2 条" }));
   expect(panel.queryByText("镜头3")).toBeNull();
   expect(JSON.parse(localStorage.getItem(key)!).works).toEqual({ t2: { hidden: true }, t3: { hidden: true } });
   fireEvent.click(panel.getByRole("button", { name: "撤销" }));
@@ -158,8 +167,8 @@ it("历史查询失败可恢复且不提前显示空结果", async () => {
   const props = setup();
   props.api.history.mockRejectedValueOnce(new Error("断网"));
   render(<VideoResults15 {...props} historyOpen tasks={[]} />);
-  expect(await screen.findByRole("alert")).toHaveTextContent("历史记录未加载完整");
-  expect(screen.queryByText("还没有历史作品")).toBeNull();
+  expect(await screen.findByRole("alert")).toHaveTextContent("生成记录未加载完整");
+  expect(screen.queryByText("还没有生成记录")).toBeNull();
   fireEvent.click(screen.getByText("重新加载"));
   expect(await screen.findByText("镜头1")).toBeVisible();
 });

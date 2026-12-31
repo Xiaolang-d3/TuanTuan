@@ -45,6 +45,8 @@ import {
   failureHint,
   formatCreatedAt,
   formatTimecode,
+  modelOptionLabel,
+  taskModelLabel,
   VIDEO_MODE_TEXT,
   VIDEO_STATUS_TEXT,
   videoTaskStatus,
@@ -446,7 +448,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   // 审片页筛选仅影响画廊，进行中的任务继续占用名额并查询状态。
   const tasks = useMemo(() => trackedTasks.filter(task => (!modeFilter || modeFilter === task.mode)
     && (!statusFilter || statusFilter === task.status)
-    && (!query.trim() || `${task.prompt} ${task.modelName}`.toLowerCase().includes(query.trim().toLowerCase()))),
+    && (!query.trim() || `${task.prompt} ${task.modelName} ${taskModelLabel(task)}`.toLowerCase().includes(query.trim().toLowerCase()))),
   [trackedTasks, modeFilter, statusFilter, query]);
   const [mode, setMode] = useState<VideoMode>(() => initialDraft.mode ?? "text_to_video");
   const [modelId, setModelId] = useState<string>(() => initialDraft.modelId ?? "");
@@ -727,7 +729,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     const toastId = `watch:video:${task.id}`;
     if (task.status === "queued" || task.status === "running") {
       feedback.update(toastId, {
-        title: `${task.modelName} · ${videoTaskStatus(task)} ${task.progress}%`,
+        title: `${taskModelLabel(task)} · ${videoTaskStatus(task)} ${task.progress}%`,
         type: "loading",
         timeout: 0,
       });
@@ -736,7 +738,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     watchedIdsRef.current.delete(task.id);
     const isDone = task.status === "done";
     feedback.update(toastId, {
-      title: `${task.modelName} 视频${videoTaskStatus(task)}`,
+      title: `${taskModelLabel(task)} 视频${videoTaskStatus(task)}`,
       type: isDone ? "success" : "error",
       timeout: 8000,
       actionProps: {
@@ -898,7 +900,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     if (!selectedModel.supportsAudio) setWithAudio(false);
     // 空稿首次匹配模型属于初始化，只有更改已有规格时才需要用户核对。
     if (!initializingDefaults.current && (!validMode || !validRatio || !validDuration || !validResolution)) {
-      setNotice(`已根据 ${selectedModel.name} 调整不支持的参数，请核对后再生成。`);
+      setNotice(`已根据 ${modelOptionLabel(selectedModel)} 调整不支持的参数，请核对后再生成。`);
     }
     firstModelLoad.current = false;
     initializingDefaults.current = false;
@@ -916,14 +918,14 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   function watchTaskProgress(task: VideoTask) {
     watchedIdsRef.current.add(task.id);
     if (!feedback) {
-      setNotice(`已开始关注「${task.modelName}」进度，完成后可在画廊直接播放。`);
+      setNotice(`已开始关注「${taskModelLabel(task)}」进度，完成后可在画廊直接播放。`);
       return;
     }
     feedback.add({
       id: `watch:video:${task.id}`,
       type: "loading",
       timeout: 0,
-      title: `${task.modelName} · ${videoTaskStatus(task)} ${task.progress}%`,
+      title: `${taskModelLabel(task)} · ${videoTaskStatus(task)} ${task.progress}%`,
     });
   }
 
@@ -957,7 +959,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   }
 
   function checkTaskStatus(taskId: string) {
-    void verifyUncertainTask(taskId).catch(error => setNotice(`查询失败：${videoFailureMessage(error)}。可再次查询原任务。`));
+    void verifyUncertainTask(taskId).catch(error => setNotice(`查询失败：${videoFailureMessage(error)}。可再次查询任务状态。`));
   }
 
   // 审片页不再编辑参数，复用、续拍和截帧都回到创作页继续。画廊筛选会影响本次创作列表，切换时清空。
@@ -983,7 +985,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   }
   const changes = sourceTask && selectedModel ? [
     (sourceTask.modelId !== selectedModel.id || sourceTask.modelName !== selectedModel.name || sourceTask.serviceName !== selectedModel.serviceName)
-      && `${sourceTask.serviceName} / ${sourceTask.modelName} → ${selectedModel.serviceName} / ${selectedModel.name}`,
+      && `${sourceTask.serviceName} / ${taskModelLabel(sourceTask)} → ${selectedModel.serviceName} / ${modelOptionLabel(selectedModel)}`,
     sourceTask.durationSec !== durationSec && `${sourceTask.durationSec}s → ${durationSec}s`,
     sourceTask.resolution !== resolution && `${sourceTask.resolution} → ${resolution}`,
     sourceTask.aspectRatio !== aspectRatio && `${sourceTask.aspectRatio} → ${aspectRatio}`,
@@ -1046,7 +1048,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
     setMode("image_to_video");
     setFirstFrame({
       id: `tail-${task.id}-${Date.now()}`,
-      label: `续拍首帧 · ${task.modelName}`,
+      label: `续拍首帧 · ${taskModelLabel(task)}`,
       url: frameUrl,
       ...VIDEO_FRAME_SIZES[task.aspectRatio],
       source: "captured",
@@ -1165,7 +1167,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   const needsBoundaryCheck = needsGatewayApproval || (sendsMedia && Boolean(selectedModel?.requiresBoundaryConfirmation));
   const missingReference = mode === "image_to_video" && !reference;
   const endFrameWarning = usesFrames && lastFrame && selectedModel?.endFrameResolution && resolution !== selectedModel.endFrameResolution
-    ? `使用尾帧时，请将清晰度切换到 ${selectedModel.endFrameResolution}。` : "";
+    ? `使用尾帧时，请将分辨率切换到 ${selectedModel.endFrameResolution}。` : "";
   const atConcurrencyLimit = activeTasks.length >= MAX_ACTIVE_TASKS;
 
   const canSubmit = enabled
@@ -1493,11 +1495,11 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
   </div>;
   const networkWarning = activeTasks.filter(task => disconnected[task.id]).map(task => <div role="status" key={task.id}>
     暂时连不上「{task.prompt.slice(0, 22)}」，{disconnected[task.id] < 3 ? "正在重新查询进度" : "已暂停查询，联网后继续"}。
-    <button type="button" onClick={() => retryPoll.current(task.id)}>查询原任务</button>
+    <button type="button" onClick={() => retryPoll.current(task.id)}>查询任务状态</button>
   </div>);
   const receiptWarning = unconfirmed.map(id => <div key={id} role="alert">
     未收到提交回执，请先核对原任务 {id}，避免重复计费。
-    <button type="button" onClick={() => void recoverReceipt(id)}>查询原任务</button>
+    <button type="button" onClick={() => void recoverReceipt(id)}>查询任务状态</button>
     <button type="button" onClick={() => setConfirmAction({ title: "已核对服务商记录？解除提示后再次生成可能重复计费。", apply: () => forgetReceipt(id) })}>已核对记录</button>
   </div>);
   const disabledReason = modelsError || serviceStatusMessage || endFrameWarning || (!enabled ? "请先登录"
@@ -1646,7 +1648,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
               <div className="video-tray-row" key={task.id}>
                 <div className="video-tray-info">
                   <p title={task.prompt}>{task.prompt}</p>
-                  <small>{task.modelName} · {videoTaskStatus(task)} {task.progress}% · 已耗时 {formatTimecode(task.elapsedSec)}</small>
+                  <small>{taskModelLabel(task)} · {videoTaskStatus(task)} {task.progress}% · 已耗时 {formatTimecode(task.elapsedSec)}</small>
                   <div className="video-progress-track" aria-hidden="true">
                     <span style={{ width: `${task.progress}%` }} />
                   </div>
@@ -2032,18 +2034,18 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                         )}
                         {task.status === "uncertain" && task.canQuery !== false && (
                           <button type="button" onClick={() => checkTaskStatus(task.id)}>
-                            <RefreshCw size={12} aria-hidden="true" />查询状态
+                            <RefreshCw size={12} aria-hidden="true" />查询任务状态
                           </button>
                         )}
                         {isFailedLike && (
                           <button type="button" onClick={() => restoreTask(task)}>
-                            <RotateCcw size={12} aria-hidden="true" />复用重试
+                            <RotateCcw size={12} aria-hidden="true" />复用参数
                           </button>
                         )}
                         {task.status === "done" && (
                           <>
                             <button type="button" onClick={() => restoreTask(task)}>
-                              复用
+                              复用参数
                             </button>
                             <button type="button" onClick={() => continueFromCard(task)}>
                               续拍
@@ -2057,7 +2059,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                   <div className="studio-card-body video-card-body">
                     <strong title={task.prompt}>{task.prompt}</strong>
                     <div className="video-card-meta">
-                      <span>{task.modelName} · {task.aspectRatio} · {VIDEO_MODE_TEXT[task.mode]}</span>
+                      <span>{taskModelLabel(task)} · {task.aspectRatio} · {VIDEO_MODE_TEXT[task.mode]}</span>
                       <time dateTime={task.createdAt}>{formatCreatedAt(task.createdAt)}</time>
                     </div>
                   </div>

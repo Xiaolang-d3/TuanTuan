@@ -307,7 +307,7 @@ describe("VideoWorkspace", () => {
     expect(within(dialog).getByText("未知")).toBeInTheDocument();
     Object.defineProperty(video, "webkitAudioDecodedByteCount", { value: 32 });
     fireEvent.timeUpdate(video);
-    expect(within(dialog).getByText("有音轨")).toBeInTheDocument();
+    expect(within(dialog).getByText("有声")).toBeInTheDocument();
   });
 
   it("allows manual playback when the browser blocks audible autoplay", async () => {
@@ -410,7 +410,7 @@ describe("VideoWorkspace", () => {
 
     const failedCard = screen.getByText("高空俯拍海岸礁石与翻涌海浪。").closest("article")!;
     expect(failedCard.querySelector(".video-card-actions")).toHaveAttribute("data-persist");
-    expect(within(failedCard).getByRole("button", { name: "复用重试" })).toBeInTheDocument();
+    expect(within(failedCard).getByRole("button", { name: "复用参数" })).toBeInTheDocument();
     expect(container.querySelector(".video-running-banner")).not.toBeInTheDocument();
   });
 
@@ -467,7 +467,7 @@ describe("VideoWorkspace", () => {
     const audioTracks = { length: 0 };
     Object.defineProperty(video, "audioTracks", { value: audioTracks });
     fireEvent.loadedMetadata(video);
-    expect(within(dialog).getByText("无音轨")).toBeInTheDocument();
+    expect(within(dialog).getByText("无声")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "静音" })).toBeEnabled();
     audioTracks.length = 1;
     fireEvent.loadedMetadata(video);
@@ -656,7 +656,7 @@ describe("VideoWorkspace 创作视图", () => {
     expect(screen.getByRole("checkbox", { name: /公网可访问/ })).not.toBeChecked();
   });
 
-  it("H-Seedance 恢复草稿保留有效清晰度，另建视频恢复默认值", async () => {
+  it("H-Seedance 恢复草稿保留有效分辨率，另建视频恢复默认值", async () => {
     sessionStorage.setItem(key, JSON.stringify({ modelId: seedance().id, resolution: "1080p" }));
     await openCreate(makeFakeApi({ listModels: vi.fn().mockResolvedValue([seedance()]) }));
     expect(JSON.parse(sessionStorage.getItem(key)!).resolution).toBe("1080p");
@@ -670,8 +670,9 @@ describe("VideoWorkspace 创作视图", () => {
     const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([model, { ...model, id: "same", serviceName: "原服务" }]),
       history: vi.fn().mockResolvedValue({ items: [task], has_more: false, serviceReady: true }) });
     await openCreate(api);
-    fireEvent.click(screen.getByRole("button", { name: /历史/ }));
-    fireEvent.click(await screen.findByRole("button", { name: /复用描述和参数/ }));
+    fireEvent.click(screen.getByRole("button", { name: "生成记录" }));
+    const drawer = within(await screen.findByRole("dialog", { name: "生成记录" }));
+    fireEvent.click(await drawer.findByRole("button", { name: "复用参数 第 1 条" }));
     expect(await screen.findByText(/原服务.*99s →/)).toBeVisible();
     expect(JSON.parse(sessionStorage.getItem(key)!).modelId).toBe("same");
     expect(api.generate).not.toHaveBeenCalled();
@@ -683,10 +684,10 @@ describe("VideoWorkspace 创作视图", () => {
     const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([seedance()]),
       history: vi.fn().mockResolvedValue({ items: [task], has_more: false, serviceReady: true }) });
     await openCreate(api);
-    fireEvent.click(screen.getByRole("button", { name: /历史/ }));
-    const drawer = within(await screen.findByRole("dialog", { name: "历史作品" }));
+    fireEvent.click(screen.getByRole("button", { name: "生成记录" }));
+    const drawer = within(await screen.findByRole("dialog", { name: "生成记录" }));
     expect(drawer.getByText(/混合参考 · 1 张图片、2 段视频、3 段音频/)).toBeVisible();
-    fireEvent.click(drawer.getByRole("button", { name: /复用描述和参数/ }));
+    fireEvent.click(drawer.getByRole("button", { name: "复用参数 第 1 条" }));
     expect(await screen.findByRole("button", { name: "混合参考", pressed: true })).toBeInTheDocument();
     expect(screen.getByText(/请重新选择混合参考素材/)).toBeVisible();
     expect(generate()).toBeDisabled();
@@ -781,7 +782,7 @@ describe("VideoWorkspace 创作视图", () => {
     expect(screen.getByRole("button", { name: "再生成一版" })).toBeDisabled();
   });
 
-  it("模型限制尾帧分辨率时提示切换清晰度，禁止提交不兼容的请求", async () => {
+  it("模型限制尾帧分辨率时提示切换分辨率，禁止提交不兼容的请求", async () => {
     const { firstFrame, lastFrame } = makeTasks()[1];
     sessionStorage.setItem(key, JSON.stringify({ mode: "image_to_video", firstFrame, lastFrame, prompt: "落日", resolution: "720p" }));
     const model = { ...gateway(), name: "kling-2.5", endFrameResolution: "1080p" };
@@ -793,23 +794,23 @@ describe("VideoWorkspace 创作视图", () => {
     fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
     expect(api.generate).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: /更多设置/ }));
-    fireEvent.click(await screen.findByRole("button", { name: "清晰度 720p" }));
+    fireEvent.click(await screen.findByRole("button", { name: "分辨率 720p" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "1080p" }));
     expect(generate()).toBeEnabled();
   });
 
-  it("网关时长可选到 30 秒，显示原生音频并隐藏随机种子", async () => {
+  it("网关时长可选到 30 秒，显示自带声音并隐藏随机种子", async () => {
     const api = makeFakeApi({ listModels: vi.fn().mockResolvedValue([gateway()]) });
     await openCreate(api);
     fireEvent.click(screen.getByRole("button", { name: /视频模型 kling/ }));
     const option = await screen.findByRole("option", { name: /kling/ });
-    expect(option).toHaveTextContent("3–30s · 原生音频");
+    expect(option).toHaveTextContent("3–30s · 自带声音");
     fireEvent.click(option);
     fireEvent.click(screen.getByRole("button", { name: /时长/ }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "30 秒" }));
     expect(screen.getByRole("button", { name: "时长 30 秒" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: /更多设置/ }));
-    expect(await screen.findByRole("button", { name: "声音 原生音频" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "声音 自带声音" })).toBeDisabled();
     expect(screen.queryByLabelText("随机种子")).not.toBeInTheDocument();
   });
 
@@ -1034,8 +1035,8 @@ describe("VideoWorkspace 创作视图", () => {
     const api = makeFakeApi({ history: vi.fn().mockResolvedValue({ items: [task], has_more: false, serviceReady: true }) });
     await openCreate(api);
     expect(screen.getByRole("button", { name: "放大预览 V1" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /历史/ }));
-    const drawer = within(await screen.findByRole("dialog", { name: "历史作品" }));
+    fireEvent.click(screen.getByRole("button", { name: "生成记录" }));
+    const drawer = within(await screen.findByRole("dialog", { name: "生成记录" }));
     fireEvent.click(drawer.getByRole("button", { name: "隐藏 V1" }));
     expect(drawer.queryByText(task.prompt)).toBeNull();
     expect(screen.queryByLabelText("放大预览 V1")).toBeNull();
@@ -1183,15 +1184,16 @@ describe("VideoWorkspace 创作视图", () => {
     fireEvent.click(screen.getByRole("button", { name: "视频模型 veo-3.1" }));
     fireEvent.click(await screen.findByRole("option", { name: /wan2\.2/ }));
     expect(generate()).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "历史作品" }));
-    fireEvent.click(await screen.findByRole("button", { name: /修改后再生成/ }));
+    fireEvent.click(screen.getByRole("button", { name: "生成记录" }));
+    const failedCard = (await within(await screen.findByRole("dialog", { name: "生成记录" })).findByText(makeTasks()[2].prompt)).closest("article")!;
+    fireEvent.click(within(failedCard).getByRole("button", { name: /^复用参数/ }));
     fireEvent.click(screen.getByRole("button", { name: "确认" }));
     await waitFor(() => expect(input).toHaveValue(makeTasks()[2].prompt));
     expect(screen.getByRole("button", { name: "视频模型 veo-3.1" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "时长 6 秒" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /12 秒/ }));
     fireEvent.click(screen.getByRole("button", { name: /^更多设置/ }));
-    fireEvent.click(await screen.findByRole("button", { name: "清晰度 768p" }));
+    fireEvent.click(await screen.findByRole("button", { name: "分辨率 768p" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /4k/ }));
     expect(api.generate).not.toHaveBeenCalled();
     fireEvent.click(generate());
@@ -1236,7 +1238,7 @@ describe("VideoWorkspace 创作视图", () => {
     const task = makeTasks()[1];
     const api = makeFakeApi({ history: vi.fn().mockResolvedValue({ items: [task], has_more: false, serviceReady: true }) });
     await openCreate(api);
-    fireEvent.click(screen.getByRole("button", { name: "历史作品" }));
+    fireEvent.click(screen.getByRole("button", { name: "生成记录" }));
     fireEvent.click(await screen.findByTitle(task.prompt));
     fireEvent.click(await screen.findByRole("button", { name: "续拍" }));
     expect(await screen.findByText("续拍衔接上一镜头")).toBeInTheDocument();
@@ -1253,7 +1255,7 @@ describe("VideoWorkspace 等待与提示词体验", () => {
     const api = makeFakeApi({ history: vi.fn().mockResolvedValue({ items: [task], serviceReady: true }) });
     render(<VideoWorkspace api={api} enabled onOpenSettings={vi.fn()} />);
     expect(await screen.findByText(/请去服务商核对/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "查询状态" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "查询任务状态" })).not.toBeInTheDocument();
     expect(screen.queryByText(/用原参数重试/)).not.toBeInTheDocument();
   });
 
@@ -1269,7 +1271,7 @@ describe("VideoWorkspace 等待与提示词体验", () => {
     expect(screen.getByText(/暂时连不上/)).toBeVisible();
     await act(async () => vi.advanceTimersByTimeAsync(12000));
     expect(api.task).toHaveBeenCalledTimes(3);
-    expect(screen.getByRole("button", { name: "查询原任务" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "查询任务状态" })).toBeEnabled();
     await act(async () => window.dispatchEvent(new Event("online")));
     expect(api.task).toHaveBeenCalledTimes(4);
     expect(api.task).toHaveBeenLastCalledWith(task.id, expect.any(AbortSignal));
@@ -1288,14 +1290,14 @@ describe("VideoWorkspace 等待与提示词体验", () => {
     await act(async () => vi.advanceTimersByTimeAsync(9000));
     expect(api.task).toHaveBeenCalledTimes(1);
     await act(async () => finish({ ...task, status: "uncertain", error: "请核对分组" }));
-    const check = screen.getByRole("button", { name: "查询状态" });
+    const check = screen.getByRole("button", { name: "查询任务状态" });
     vi.mocked(api.task).mockRejectedValueOnce(new Error("网络断开"));
     await act(async () => { fireEvent.click(check); fireEvent.click(check); });
     expect(api.task).toHaveBeenCalledTimes(2);
     expect(screen.getByText(/查询失败.*网络断开/)).toBeInTheDocument();
     await act(async () => fireEvent.click(check));
     expect(api.task).toHaveBeenLastCalledWith(task.id);
-    expect(screen.queryByRole("button", { name: "查询状态" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "查询任务状态" })).not.toBeInTheDocument();
     expect(api.generate).not.toHaveBeenCalled();
   });
 
@@ -1388,7 +1390,7 @@ describe("VideoWorkspace 等待与提示词体验", () => {
     await screen.findByText(/雨夜霓虹街道慢推镜头/);
 
     const card = screen.getByText("雨夜霓虹街道慢推镜头，电影浅景深。").closest("article")!;
-    fireEvent.click(within(card).getByRole("button", { name: "复用" }));
+    fireEvent.click(within(card).getByRole("button", { name: "复用参数" }));
     expect(await screen.findByRole("textbox", { name: "画面描述" })).toHaveValue("雨夜霓虹街道慢推镜头，电影浅景深。");
     expect(add).toHaveBeenCalledWith(expect.objectContaining({ title: "已将参数与描述填回创作栏，尚未提交生成。" }));
     expect(screen.queryByText("已将参数与描述填回创作栏，尚未提交生成。")).toBeNull();

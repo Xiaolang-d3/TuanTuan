@@ -137,7 +137,7 @@ def test_h3_rejects_stale_parameters_before_creating_tasks(video_client, monkeyp
     monkeypatch.setattr(video_service, 'build_video_provider', lambda connection: build(connection, transport=httpx.MockTransport(reject)))
     body = dict(mode='text_to_video', prompt='云', profile_id=profile['id'], resolution='768p')
     for patch, hint in [({'resolution': '1080p'}, '768p'), ({'duration_sec': 25}, '时长'),
-                        ({'aspect_ratio': '9:16'}, '比例'), ({'with_audio': True}, '音频'), ({'motion_level': 'gentle'}, '运动')]:
+                        ({'aspect_ratio': '9:16'}, '画幅'), ({'with_audio': True}, '有声'), ({'motion_level': 'gentle'}, '运动')]:
         task_id = str(uuid4())
         response = client.post('/video-studio/generate', json={**body, **patch, 'request_id': task_id})
         assert response.status_code == 400 and hint in response.json()['detail']
@@ -664,6 +664,7 @@ def test_hseedance_mixed_media_lifecycle(video_client, monkeypatch, mp4):
     task = _wait_until_settled(client, body['request_id'])
     assert task['status'] == 'done', task
     assert task['omniMedia'] == {'images': 1, 'videos': 1, 'audio': 1}
+    assert task['modelName'] == 'hseedance-2.0-lite-time' and task['modelDisplayName'] == 'H-Seedance 2.0 Lite'
     assert 'firstFrame' not in task and 'base64' not in json.dumps(task)
     assert client.get('/video-studio/history').json()['items'][0]['omniMedia'] == task['omniMedia']
     assert client.post(submit, json=body).status_code == 202
@@ -739,7 +740,7 @@ def test_reference_video_validation_and_submission(video_client, monkeypatch, mp
 
 @pytest.mark.parametrize('model, url, ratio, hint', [
     ('sora-2', 'https://api.openai.com/v1', '16:9', '停用'),
-    ('gen4.5', 'https://api.dev.runwayml.com/v1', '21:9', '比例'),
+    ('gen4.5', 'https://api.dev.runwayml.com/v1', '21:9', '画幅'),
 ])
 def test_invalid_official_video_request_is_not_queued(video_client, model, url, ratio, hint):
     client, _ = video_client

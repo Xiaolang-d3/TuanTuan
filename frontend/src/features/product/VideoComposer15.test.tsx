@@ -6,7 +6,7 @@ import { inferVideoModelOption } from "./videoStudioApi";
 
 const model = {
   ...inferVideoModelOption({ id: "lite", connection_id: "a", model_name: "hseedance-2.0-lite-time", enabled: true, revision: 1 }),
-  serviceName: "视频服务",
+  serviceName: "视频服务", displayName: "H-Seedance 2.0 Lite",
 };
 const draft: VideoDraft15 = {
   mode: "text_to_video", prompt: "固定镜头、均匀白光。", modelId: model.id, durationSec: 8,
@@ -87,9 +87,9 @@ it("达到并发上限仍可查看进度，禁止再次提交", () => {
   expect(button("再生成一版")).toBeDisabled();
 });
 
-it("模型按钮显示短名，弹层保留完整型号和服务", async () => {
+it("模型按钮和列表显示展示名，列表说明保留接口型号和服务", async () => {
   render(<Editor />);
-  fireEvent.click(screen.getByText("H-Seedance 2.0 Lite"));
-  expect(await screen.findByRole("option", { name: /hseedance-2.0-lite-time/ })).toBeVisible();
+  fireEvent.click(button("视频模型 H-Seedance 2.0 Lite"));
+  expect(await screen.findByRole("option", { name: /^H-Seedance 2\.0 Lite.*hseedance-2\.0-lite-time/ })).toBeVisible();
   expect(screen.getByText("视频服务")).toBeVisible();
 });

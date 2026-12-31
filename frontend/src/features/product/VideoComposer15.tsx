@@ -149,20 +149,20 @@ function MoreSettings({ draft, model, portal, onChange, free }: PickProps & { fr
     <div className="extra">
       <Pick kind="batch" title="生成数量" value={draft.count} icon={<Copy />} portal={portal}
         options={[1, 2].map(value => ({ label: `${value} 个版本`, value }))} choose={({ value }) => onChange({ count: value })} />
-      <Pick kind="res" title="清晰度" value={draft.resolution} icon={<ScanLine />} portal={portal}
+      <Pick kind="res" title="分辨率" value={draft.resolution} icon={<ScanLine />} portal={portal}
         options={model?.resolutions.map(value => ({ label: value, value })) ?? []} disabled={model?.resolutions.length === 1}
         choose={({ value }) => onChange({ resolution: value })} />
       <Pick kind="style" title="画面风格" value={draft.style ?? "none"} icon={<WandSparkles />} portal={portal}
         options={VIDEO_STYLE_PRESETS.map(item => ({ label: item.id === "none" ? "自然" : item.label, value: item.id }))}
         choose={({ value }) => onChange({ style: value })} />
       <Pick kind="audio" title="声音" value={Boolean(model?.nativeAudio || draft.withAudio)} icon={<Film />} portal={portal}
-        options={[{ label: "静音", value: false }, { label: model?.nativeAudio ? "原生音频" : "环境音", value: true }]}
+        options={[{ label: "静音", value: false }, { label: model?.nativeAudio ? "自带声音" : "有声", value: true }]}
         disabled={!model?.supportsAudio || model.nativeAudio} choose={({ value }) => onChange({ withAudio: value })} />
       {model?.supportsMotionLevel && <Pick kind="level" title="运动强度" value={draft.motionLevel} icon={<Activity />} portal={portal}
         options={(["gentle", "normal", "dynamic"] as const).map(value => ({ label: VIDEO_MOTION_TEXT[value], value }))}
         choose={({ value }) => onChange({ motionLevel: value })} />}
       {!model?.publicMediaUpload && <label>随机种子<input value={draft.seed} placeholder="随机" onChange={event => onChange({ seed: event.target.value })} /></label>}
-      <label>负面提示词<input value={draft.negativePrompt} placeholder="不希望出现的内容" onChange={event => onChange({ negativePrompt: event.target.value })} /></label>
+      <label>反向提示词<input value={draft.negativePrompt} placeholder="不希望出现的内容" onChange={event => onChange({ negativePrompt: event.target.value })} /></label>
       <small role="status">{draft.count === 2 ? "2 个版本 · 调用模型 2 次" : "1 个版本"}{free}</small>
     </div>
   );

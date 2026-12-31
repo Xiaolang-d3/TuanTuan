@@ -72,6 +72,8 @@ export type VideoTask = {
   seed?: string;
   modelId: string;
   modelName: string;
+  /** 内置适配型号的展示名，界面优先显示它，modelName 仍用于匹配模型。 */
+  modelDisplayName?: string;
   serviceName: string;
   firstFrame?: VideoFrameRef;
   lastFrame?: VideoFrameRef;
@@ -83,6 +85,16 @@ export type VideoTask = {
   /** 与「我的作品」共用的收藏状态，只有已完成的视频可以收藏。 */
   starred?: boolean;
 };
+
+/** 界面显示的任务型号名：内置适配型号用展示名，其余用接口型号名。 */
+export function taskModelLabel(task: Pick<VideoTask, "modelName" | "modelDisplayName">) {
+  return task.modelDisplayName || task.modelName;
+}
+
+/** 界面显示的模型名：内置适配型号用展示名，其余用接口型号名。 */
+export function modelOptionLabel(model: Pick<VideoModelOption, "name" | "displayName">) {
+  return model.displayName || model.name;
+}
 
 /** 按服务商回执显示任务状态，缺少取消回执时仅说明已停止跟踪。 */
 export function videoTaskStatus(task: VideoTask) {
@@ -229,7 +241,7 @@ export function inferVideoModelOption(profile: ModelProfile, connection?: ModelC
     options.modes.length > 1 ? "图生/文生" : `仅${VIDEO_MODE_TEXT[options.modes[0]]}`,
     options.supportsEndFrame && "首尾帧",
     options.supportsOmni && "混合参考",
-    options.supportsAudio || options.nativeAudio ? "原生音频" : "无声",
+    options.nativeAudio ? "自带声音" : options.supportsAudio ? "可选声音" : "无声",
     options.supportsMotionLevel && "运动强度",
   ];
   return {

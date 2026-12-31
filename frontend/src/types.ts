@@ -182,6 +182,8 @@ export type VideoAspect = "16:9" | "9:16" | "1:1" | "21:9" | "9:21" | "4:3" | "3
 
 /** 后端按连接和型号返回的实际视频能力。 */
 export type VideoOptions = {
+  /** 内置适配型号的展示名，例如 seedance-2.6-time 显示为 Seedance 2.6；没有时显示接口型号名。 */
+  displayName?: string;
   supportsOmni?: boolean;
   imageAspectRatios?: VideoAspect[];
   unavailableReason?: string;

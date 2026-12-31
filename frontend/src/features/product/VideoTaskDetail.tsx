@@ -20,6 +20,7 @@ import { VideoStagePlayer } from "./VideoStagePlayer";
 import {
   formatTimecode,
   omniSummary,
+  taskModelLabel,
   VIDEO_MODE_TEXT,
   VIDEO_MOTION_TEXT,
   videoTaskStatus,
@@ -126,7 +127,7 @@ export function VideoTaskDetail({
     }
     try {
       await navigator.clipboard.writeText(task.prompt);
-      setCopyMessage("已复制提示词");
+      setCopyMessage("已复制描述");
     } catch {
       setCopyMessage("复制失败，请手动复制");
     }
@@ -277,7 +278,7 @@ export function VideoTaskDetail({
           <div className="video-detail-prompt-head">
             <h3>画面描述</h3>
             <button type="button" className="video-inline-btn" onClick={() => void copyPrompt()}>
-              {copyMessage === "已复制提示词" ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+              {copyMessage === "已复制描述" ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
               复制描述
             </button>
           </div>
@@ -313,14 +314,14 @@ export function VideoTaskDetail({
 
           <dl>
             <dt>视频模型</dt>
-            <dd>{task.modelName}</dd>
+            <dd>{taskModelLabel(task)}</dd>
             <dt>模型服务</dt>
             <dd>{task.serviceName}</dd>
             <dt>视频规格</dt>
             <dd>{task.aspectRatio} · {task.resolution} · {task.durationSec} 秒</dd>
             {task.omniMedia && <><dt>参考素材</dt><dd>{omniSummary(task.omniMedia)}</dd></>}
-            <dt>音频轨道</dt>
-            <dd>{hasAudio === undefined ? "未知" : hasAudio ? "有音轨" : "无音轨"}</dd>
+            <dt>声音</dt>
+            <dd>{hasAudio === undefined ? "未知" : hasAudio ? "有声" : "无声"}</dd>
             {task.motionLevel && (
               <>
                 <dt>运动强度</dt>
@@ -400,8 +401,7 @@ export function VideoTaskDetail({
             )}
 
             <button type="button" onClick={() => onReuse(task)}>
-              <RotateCcw size={15} aria-hidden="true" />
-              {task.status === "failed" || task.status === "cancelled" ? "复用参数重试" : "复用参数与描述"}
+              <RotateCcw size={15} aria-hidden="true" />复用参数
             </button>
 
             {!confirmingDelete && (

@@ -152,7 +152,7 @@ async def _download_video_url(
                 async with client.stream("GET", current_url, headers=headers) as response:
                     if 300 <= response.status_code < 400 and response.headers.get("location"):
                         if hop >= 2:
-                            raise VideoRequestError("video_download_failed", "视频下载重定向次数过多，请稍后查询状态", definitely_rejected=False)
+                            raise VideoRequestError("video_download_failed", "视频下载重定向次数过多，请稍后查询任务状态", definitely_rejected=False)
                         current_url = urljoin(current_url, response.headers["location"])
                         continue
                     response.raise_for_status()
@@ -444,7 +444,7 @@ _FASTAI_HINTS = {
     'resolution_unavailable': '当前分辨率暂不可用，请切换分辨率',
     'content_policy_violation': '请检查提示词和素材是否符合内容要求',
     'invalid_resolution': '请核对分辨率',
-    'invalid_ratio': '请核对画面比例', 'invalid_duration': '请核对视频时长',
+    'invalid_ratio': '请核对画幅', 'invalid_duration': '请核对视频时长',
     'idempotency_conflict': '请求编号已被使用，请核对原任务',
     'model_unavailable': '模型暂不可用', 'pricing_unavailable': '模型尚未配置价格',
     'settlement_reserve_failed': '预扣失败，请核对模型名称和计费设置',

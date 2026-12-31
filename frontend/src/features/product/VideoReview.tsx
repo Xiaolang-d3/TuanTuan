@@ -3,7 +3,7 @@ import { Check, Download, Pause, Play, X, ZoomIn } from "lucide-react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "../../components/ui/Dialog";
 import { downloadBlob } from "../chat/result-files";
 import { useStudioBlob } from "./StudioMedia";
-import { formatCreatedAt, formatTimecode, type VideoFrameRef, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
+import { formatCreatedAt, formatTimecode, taskModelLabel, type VideoFrameRef, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
 
 const layouts = ["四宫格", "左右", "上下", "滑动", "A/B"] as const;
 type Layout = typeof layouts[number];
@@ -24,7 +24,7 @@ function CompareFilm({ api, task, selected, choose }: {
     <button className="vu-pane" aria-pressed={selected} onClick={choose}>
       {media.file ? <video muted playsInline src={media.file.url} /> : <span>{media.error || "正在读取视频…"}</span>}
       <b>{selected && <Check size={14} />} {clipName(task)}</b>
-      <small>{task.modelName} · {task.aspectRatio} · {task.resolution} · {task.durationSec}s</small>
+      <small>{taskModelLabel(task)} · {task.aspectRatio} · {task.resolution} · {task.durationSec}s</small>
     </button>
   );
 }
@@ -149,7 +149,7 @@ export function VideoReview({ api, clips, active, sequence, onClose, onSelect, o
           <small>按续拍先后排列 · 共 {sequence.length} 个镜头 · 合计 {formatTimecode(sequence.reduce((sum, item) => sum + item.durationSec, 0))}</small>
           <div className="vu-log">{sequence.map((clip, index) =>
             <button key={clip.id} aria-pressed={selected === clip} onClick={() => setChosen(clip.id)}>
-              <b>镜头 {index + 1} · {clip.modelName}{clip.id === active.id && " · 当前"}</b>
+              <b>镜头 {index + 1} · {taskModelLabel(clip)}{clip.id === active.id && " · 当前"}</b>
               <small>{new Date(clip.createdAt).toLocaleString()} · {clip.durationSec}s · {clip.resolution}</small>
               <span>{clip.prompt}</span>
             </button>)}</div>
@@ -182,9 +182,9 @@ export function VideoReview({ api, clips, active, sequence, onClose, onSelect, o
             <button aria-expanded={diff} onClick={() => setDiff(!diff)}>参数差异</button>
           </div>
           {diff && <table><tbody>{[
-            ["模型", left.modelName, right.modelName], ["画幅", left.aspectRatio, right.aspectRatio],
+            ["模型", taskModelLabel(left), taskModelLabel(right)], ["画幅", left.aspectRatio, right.aspectRatio],
             ["时长", left.durationSec + "s", right.durationSec + "s"], ["分辨率", left.resolution, right.resolution],
-            ["描述", left.prompt, right.prompt],
+            ["画面描述", left.prompt, right.prompt],
           ].map(([label, x, y]) => <tr key={label}><th>{label}</th><td>{x}</td><td data-changed={x !== y}>{y}</td></tr>)}</tbody></table>}
         </>}
         <footer>
@@ -192,7 +192,7 @@ export function VideoReview({ api, clips, active, sequence, onClose, onSelect, o
             if (selected !== active) setB(selected.id);
             setLog(false);
           }}>对比镜头</button>}
-          <button onClick={() => onReuse(selected)}>恢复参数</button>
+          <button onClick={() => onReuse(selected)}>复用参数</button>
           <button className="vu-primary" onClick={() => onSelect(selected)}><Check size={15} />在画布查看</button>
         </footer>
       </DialogContent>

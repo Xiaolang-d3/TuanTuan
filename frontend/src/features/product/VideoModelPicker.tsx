@@ -1,7 +1,7 @@
 import { useRef, useState, type RefObject } from "react";
 import { Check, ChevronDown, Layers, Settings2 } from "lucide-react";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
-import type { VideoModelOption } from "./videoStudioApi";
+import { modelOptionLabel, type VideoModelOption } from "./videoStudioApi";
 import "./VideoModelPicker.css";
 
 type Props = {
@@ -25,20 +25,22 @@ function modelRows(models: VideoModelOption[]) {
   return models.map(model => {
     const ids = groups.get(key(model))!;
     const suffix = ids.length > 1 ? `配置 ${ids.indexOf(model.id) + 1}` : "";
-    const label = [model.name, suffix].filter(Boolean).join(" · ");
+    const shortName = modelOptionLabel(model);
+    const label = [shortName, suffix].filter(Boolean).join(" · ");
     const durations = model.durations;
     const continuous = durations.length > 5 && durations.every((sec, i) => sec === durations[0] + i);
     const specs = [
       model.resolutions.join("/"),
       continuous ? `${durations[0]}–${durations.at(-1)}s` : durations.length ? `${durations.join("/")}s` : "",
-      model.nativeAudio ? "原生音频" : model.supportsAudio ? "可选声音" : "无声",
+      model.nativeAudio ? "自带声音" : model.supportsAudio ? "可选声音" : "无声",
       model.supportsReferenceVideo && "参考视频",
       model.supportsEndFrame && "首尾帧",
       model.supportsOmni && "混合参考",
     ].filter(Boolean).join(" · ");
     const detail = model.unavailableReason || specs || model.summary;
-    const shortName = model.name.toLowerCase() === "hseedance-2.0-lite-time" ? "H-Seedance 2.0 Lite" : model.name;
-    return { model, label, shortName, suffix, detail, search: `${label} ${shortName} ${model.serviceName} ${detail}`.toLowerCase() };
+    // 按钮和列表都用展示名；有展示名时在说明里保留接口型号名，便于核对实际调用的模型。
+    const apiName = shortName === model.name ? "" : model.name;
+    return { model, label, shortName, suffix, detail, apiName, search: `${label} ${model.name} ${model.serviceName} ${detail}`.toLowerCase() };
   });
 }
 
@@ -106,7 +108,7 @@ export function VideoModelPicker({ models, value, portal, onSelect, onSettings }
               disabled={!!row.model.unavailableReason} ref={row === target ? initial : undefined}
               tabIndex={row === target ? 0 : -1} onFocus={() => setActive(row.model.id)}
               onClick={() => { toggle(false); onSelect(row.model.id); }}>
-              <span>{row.label}<small>{!shared && `${row.model.serviceName} · `}{row.detail}</small></span>
+              <span>{row.label}<small>{!shared && `${row.model.serviceName} · `}{row.apiName && `${row.apiName} · `}{row.detail}</small></span>
               {row.model.id === value && <Check aria-hidden="true" />}
             </button>
           ))}

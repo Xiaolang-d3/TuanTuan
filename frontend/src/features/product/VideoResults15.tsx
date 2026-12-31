@@ -3,7 +3,7 @@ import { ArrowUpRight, Copy, EyeOff, Film, Layers, Maximize2, Play, RotateCcw, S
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "../../components/ui/Dialog";
 import { downloadBlob } from "../chat/result-files";
 import { StudioThumb, useStudioBlob } from "./StudioMedia";
-import { VIDEO_MODE_TEXT, VIDEO_MOTION_TEXT, videoFailureMessage, videoTaskStatus, failureHint, formatCreatedAt, omniSummary, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
+import { VIDEO_MODE_TEXT, VIDEO_MOTION_TEXT, taskModelLabel, videoFailureMessage, videoTaskStatus, failureHint, formatCreatedAt, omniSummary, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
 import "./VideoResults15.css";
 
 type Props = {
@@ -48,15 +48,18 @@ function readLibrary(key: string): { library: Library; error: string } {
 
 function summary(task: VideoTask) {
   const media = task.omniMedia ? `${omniSummary(task.omniMedia)} · ` : "";
-  return `${media}${task.modelName} · ${task.aspectRatio} · ${task.durationSec} 秒 · ${task.resolution}`;
+  return `${media}${taskModelLabel(task)} · ${task.aspectRatio} · ${task.durationSec} 秒 · ${task.resolution}`;
 }
+
+// 文本类字段在差异表里逐字标出不同之处，其余字段只比较是否相同。
+const TEXT_FIELDS = ["反向提示词", "画面描述"];
 
 function fields(task: VideoTask) {
   return {
-    模式: task.omniMedia ? omniSummary(task.omniMedia) : VIDEO_MODE_TEXT[task.mode], 模型: task.modelName, 画幅: task.aspectRatio,
-    时长: `${task.durationSec} 秒`, 运镜: task.motionLevel ? VIDEO_MOTION_TEXT[task.motionLevel] : "默认",
-    清晰度: task.resolution, 声音: task.withAudio ? "有声" : "静音", 种子: task.seed || "随机",
-    首帧: task.firstFrame?.label, 尾帧: task.lastFrame?.label, 反向描述: task.negativePrompt, 描述: task.prompt,
+    模式: task.omniMedia ? omniSummary(task.omniMedia) : VIDEO_MODE_TEXT[task.mode], 模型: taskModelLabel(task), 画幅: task.aspectRatio,
+    时长: `${task.durationSec} 秒`, 运动强度: task.motionLevel ? VIDEO_MOTION_TEXT[task.motionLevel] : "默认",
+    分辨率: task.resolution, 声音: task.withAudio ? "有声" : "静音", 随机种子: task.seed || "随机",
+    首帧: task.firstFrame?.label, 尾帧: task.lastFrame?.label, 反向提示词: task.negativePrompt, 画面描述: task.prompt,
   };
 }
 
@@ -173,7 +176,7 @@ function SyncReview({ api, picks, versionLabel }: Pick<Props, "api"> & {
   </div>;
 }
 
-/** 按账号隔离作品设置，使用父级提供的任务快照展示当前版本与历史作品。 */
+/** 按账号隔离本机隐藏记录，使用父级提供的任务快照展示本次创作的版本和生成记录。 */
 export function VideoResults15(props: Props) {
   return <Results key={props.accountKey} {...props} />;
 }
@@ -349,7 +352,7 @@ function Results(props: Props) {
 
   function status(task: VideoTask) {
     const busy = task.status === "queued" || task.status === "running";
-    const label = versionIds.includes(task.id) ? versionLabel(task) : "历史任务";
+    const label = versionIds.includes(task.id) ? versionLabel(task) : "生成记录";
     return <div key={task.id} className="row retry14 task15" id={`video-task-${task.id}`} tabIndex={-1}>
       <div>
         <strong>{label} · {task.prompt.split("\n", 1)[0]}</strong>
@@ -361,8 +364,8 @@ function Results(props: Props) {
       </div>
       {busy && <><progress value={task.progress} max={100} aria-label="生成进度" />
         <button className="bare" onClick={() => props.onCancel(task)}><X />停止跟踪</button></>}
-      {task.status === "uncertain" && task.canQuery !== false && <button onClick={() => props.onRetry(task)}>查询原任务</button>}
-      {task.status === "failed" && <button onClick={() => props.onReuse(task, finishAction)}><SquarePen />修改后再生成</button>}
+      {task.status === "uncertain" && task.canQuery !== false && <button onClick={() => props.onRetry(task)}>查询任务状态</button>}
+      {task.status === "failed" && <button onClick={() => props.onReuse(task, finishAction)}><Copy />复用参数</button>}
     </div>;
   }
 
@@ -370,8 +373,8 @@ function Results(props: Props) {
   const filtered = records.filter(task => (filter !== "已收藏" || task.starred)
     && matches(`${task.title || ""} ${task.prompt}`));
   const empty = query.trim() ? "没有匹配的记录" : isDraft ? "还没有草稿，输入描述后会自动保存"
-    : filter === "已收藏" ? "还没有收藏，点击作品上的星标即可收藏" : "还没有历史作品";
-  const title = drawer ? "历史作品" : rename ? "重命名作品" : detail ? detail.title || "作品详情" : "版本对比";
+    : filter === "已收藏" ? "还没有收藏，点击视频上的星标即可收藏" : "还没有生成记录";
+  const title = drawer ? "生成记录" : rename ? "重命名作品" : detail ? detail.title || "视频详情" : "版本对比";
   const alert = workError || error;
   return <>
     <div ref={portal} className="resultsPortal15" />
@@ -401,7 +404,7 @@ function Results(props: Props) {
       {!!picks.length && <div className={`pair${compare ? "" : " one"}`}>{picks.map((task, side) => {
         const name = task.title;
         const label = versionLabel(task);
-        const info = changes.length ? changes.map(row => ["描述", "反向描述", "首帧", "尾帧"].includes(row.key) ? `${row.key}不同` : row.values[side]).join(" · ") : summary(task);
+        const info = changes.length ? changes.map(row => [...TEXT_FIELDS, "首帧", "尾帧"].includes(row.key) ? `${row.key}不同` : row.values[side]).join(" · ") : summary(task);
         return <section key={side} data-selected={task.id === active}>
           <div className="spread">
             {compare ? <label className="versionChoice"><select aria-label={`${side ? "右" : "左"}侧版本`} value={task.id} onChange={e => choose(e.target.value, side)}>
@@ -451,11 +454,11 @@ function Results(props: Props) {
             {isDraft && draft && matches(draft.title) ? <button className="open15 draft15" onClick={() => act(props.onEditDraft)}>
               <strong>{draft.title}</strong><small>{draft.summary}</small><span>继续编辑 <ArrowUpRight /></span>
             </button> : !isDraft && filtered.length ? <>
-              <h3>历史任务</h3>
+              <h3>{filter === "已收藏" ? "已收藏" : "全部记录"}</h3>
               <div className="grid15">{filtered.map((task, i) => {
                 const name = task.title || task.prompt;
                 const currentVersion = versionIds.includes(task.id);
-                const label = currentVersion ? versionLabel(task) : `作品 ${i + 1}`;
+                const label = currentVersion ? versionLabel(task) : `第 ${i + 1} 条`;
                 return <article key={task.id}>
                   <button className="open15" data-task={task.id} aria-current={task.id === active} title={name} onClick={() => {
                     returnId.current = task.id;
@@ -470,8 +473,8 @@ function Results(props: Props) {
                   </button>
                   {star(task, label)}
                   <div className="bar15">
-                    {task.status !== "uncertain" && <button aria-label={`${task.status === "failed" ? "修改后再生成" : "复用描述和参数"} ${label}`}
-                      title={task.status === "failed" ? "修改后再生成" : "复用描述和参数"} onClick={() => props.onReuse(task, finishAction)}><Copy /></button>}
+                    {task.status !== "uncertain" && <button aria-label={`复用参数 ${label}`} title="复用参数"
+                      onClick={() => props.onReuse(task, finishAction)}><Copy /></button>}
                     {task.status === "done" && <button aria-label={`重命名 ${label}`} title="重命名" onClick={() => openRename(task)}><SquarePen /></button>}
                     <button aria-label={`隐藏 ${label}`} title="仅在当前浏览器隐藏，不删除视频" disabled={task.status === "queued" || task.status === "running"} onClick={() => {
                       hide(task.id, true);
@@ -481,8 +484,8 @@ function Results(props: Props) {
                 </article>;
               })}</div>
             </> : (isDraft || page === "end") && <p className="empty15" role="status">{empty}</p>}
-            {!isDraft && page === "loading" && <p role="status">正在查找历史作品…</p>}
-            {!isDraft && page === "error" && <p role="alert">历史记录未加载完整<button onClick={() => { setPage("loading"); setAttempt(n => n + 1); }}>重新加载</button></p>}
+            {!isDraft && page === "loading" && <p role="status">正在加载生成记录…</p>}
+            {!isDraft && page === "error" && <p role="alert">生成记录未加载完整<button onClick={() => { setPage("loading"); setAttempt(n => n + 1); }}>重新加载</button></p>}
             {!isDraft && page === "more" && <button className="studioEntry15" onClick={() => { setPage("loading"); setOffset(n => n + 24); }}>加载更多</button>}
           </div>
           <button className="studioEntry15" onClick={() => act(props.onOpenStudio)}>进入审片<ArrowUpRight /></button>
@@ -537,7 +540,7 @@ function Results(props: Props) {
           <table><thead><tr><th>项目</th>{compared.map(task => <th scope="col" key={task.id}>{versionLabel(task)}{task.id === active && " · 当前"}</th>)}</tr></thead>
             <tbody>{rows.map(({ key, changed, values }) => <tr key={key} className={`texts${changed ? " changed" : ""}`}>
               <th scope="row">{key}</th>
-              {values.map((value, index) => <td key={index}>{changed && key.endsWith("描述") ? markedText(value, values[1 - index]) : value}</td>)}
+              {values.map((value, index) => <td key={index}>{changed && TEXT_FIELDS.includes(key) ? markedText(value, values[1 - index]) : value}</td>)}
             </tr>)}</tbody>
           </table>
         </div>}

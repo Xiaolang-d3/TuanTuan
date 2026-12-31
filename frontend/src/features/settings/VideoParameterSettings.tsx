@@ -4,7 +4,7 @@ import type { VideoOptions } from "../../types";
 
 const sources = { manual: "手动配置", provider: "服务声明", builtin: "内置配置", inferred: "自动识别", default: "默认配置" };
 const modes = { text_to_video: "文生视频", image_to_video: "图生视频" };
-const extras = { supportsEndFrame: "尾帧", supportsAudio: "音频", supportsMotionLevel: "运动强度" };
+const extras = { supportsEndFrame: "尾帧", supportsAudio: "声音", supportsMotionLevel: "运动强度" };
 const formats = { pixels: "像素尺寸（size=1280x720）", size: "分辨率（size=768P）", resolution: "分辨率（resolution=768P）", auto: "由服务决定（不传尺寸）" };
 
 type VideoParameters = Omit<VideoOptions, "source">;
@@ -16,7 +16,7 @@ function toggle<T>(values: T[], value: T) {
 
 function validationMessage(video: VideoParameters) {
   if (!video.modes.length) return "请至少选择一种生成方式。";
-  if (!video.aspectRatios.length) return "请至少选择一种画面比例。";
+  if (!video.aspectRatios.length) return "请至少选择一种画幅。";
   if (!video.resolutions.length) return "请至少选择一种分辨率。";
   if (video.sizeFormat === "pixels" && video.resolutions.some(value => value !== "720p" && value !== "1080p")) return "像素尺寸仅支持 720P 和 1080P，请调整分辨率或传参方式。";
   if (video.sizeFormat === "auto" && video.resolutions.length > 1) return "由服务决定尺寸时只能选择一种分辨率。";
@@ -80,7 +80,7 @@ export function VideoParameterSettings({ options, disabled, onSave, onDirtyChang
             edit({ ...draft, modes: next, supportsEndFrame: next.includes("image_to_video") && draft.supportsEndFrame });
           }} />{modes[mode]}</label>)}
       </fieldset>
-      <fieldset disabled={disabled}><legend>画面比例</legend>
+      <fieldset disabled={disabled}><legend>画幅</legend>
         {(["16:9", "9:16", "1:1"] as const).map(ratio => <label key={ratio}>
           <input type="checkbox" checked={draft.aspectRatios.includes(ratio)} onChange={() => edit({ ...draft, aspectRatios: toggle(draft.aspectRatios, ratio) })} />{ratio}</label>)}
       </fieldset>

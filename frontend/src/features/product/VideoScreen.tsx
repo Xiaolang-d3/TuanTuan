@@ -7,7 +7,7 @@ import { downloadBlob } from "../chat/result-files";
 import { useStudioBlob } from "./StudioMedia";
 import { VideoStagePlayer, type StageTransport } from "./VideoStagePlayer";
 import { FramePicker, VideoReview } from "./VideoReview";
-import { formatTimecode, VIDEO_STATUS_TEXT, type VideoFrameRef, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
+import { formatTimecode, taskModelLabel, VIDEO_STATUS_TEXT, type VideoFrameRef, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
 
 type Props = {
   api: VideoStudioApi;
@@ -155,7 +155,7 @@ export function VideoScreen({
   const actions = <>
     <button onClick={openPicker}><Camera size={15} />精准截帧</button>
     <button aria-label="使用片尾续拍" onClick={extend}><Scissors size={15} />续拍</button>
-    <button title="将原参数填回创作页，确认后再提交" onClick={() => onReuse(selected)}><RotateCcw size={14} />再生成</button>
+    <button title="将原参数填回创作页，确认后再提交" onClick={() => onReuse(selected)}><RotateCcw size={14} />复用参数</button>
   </>;
   return (
     <div className={"vu-screen" + (focus ? " vu-focus" : "")}>
@@ -197,9 +197,9 @@ export function VideoScreen({
         </div>}
       </div>
       <div className="vu-bar">
-        <small>{selected.resolution.toUpperCase()}　·　{selected.aspectRatio}　·　{selected.modelName}</small>
+        <small>{selected.resolution.toUpperCase()}　·　{selected.aspectRatio}　·　{taskModelLabel(selected)}</small>
         <span className="vu-spacer" />
-        <button onClick={() => onDetail(selected)}>镜头详情</button>
+        <button onClick={() => onDetail(selected)}>视频详情</button>
         <button disabled={!source} aria-label="下载原片" onClick={async () => {
           if (source) downloadBlob(await (await fetch(source)).blob(), selected.id + ".mp4");
         }}><Download size={15} /></button>
@@ -208,7 +208,7 @@ export function VideoScreen({
       {error && <button className="vu-error" onClick={() => setError("")}>{error} <X size={14} /></button>}
       <section className="vu-reel">
         <div className="vu-reel-head">
-          <b>{cinema ? "镜头序列" : "作品库"}</b><small>{cinema ? formatTimecode(total) : String(visible.length).padStart(2, "0")}</small>
+          <b>{cinema ? "镜头序列" : "生成记录"}</b><small>{cinema ? formatTimecode(total) : String(visible.length).padStart(2, "0")}</small>
           <span className="vu-spacer" />
           {cinema ? <>
             <button aria-pressed={continuous} disabled={sequence.length < 2} title="按续拍顺序依次播放" onClick={() => setContinuous(!continuous)}>连续播放</button>
@@ -217,7 +217,7 @@ export function VideoScreen({
             <button aria-pressed={!favorites} onClick={() => setFavorites(false)}>全部</button>
             <button aria-pressed={favorites} onClick={() => setFavorites(true)}>已收藏</button>
           </>}
-          <button aria-label="展开作品库" onClick={() => { setFocus(false); onHistory(); }}><LayoutGrid size={15} /></button>
+          <button aria-label="展开生成记录" onClick={() => { setFocus(false); onHistory(); }}><LayoutGrid size={15} /></button>
           {([-1, 1] as const).map(dir => <button key={dir} aria-label={dir === -1 ? "向左浏览" : "向右浏览"}
             onClick={() => strip.current?.scrollBy({ left: dir * 320, behavior: "smooth" })}>
             {dir === -1 ? <ChevronLeft size={15} /> : <ChevronRight size={15} />}
