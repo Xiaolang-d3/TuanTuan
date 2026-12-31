@@ -77,6 +77,26 @@ describe("AppSidebar", () => {
     expect(root).not.toHaveAttribute("data-keyboard-open");
   });
 
+  it("re-reads a stale keyboard offset and discounts window scroll", () => {
+    vi.useFakeTimers();
+    const viewport = Object.assign(new EventTarget(), { height: 800, scale: 1, offsetTop: 0 });
+    vi.stubGlobal("innerHeight", 800);
+    vi.stubGlobal("visualViewport", viewport);
+    renderSidebar();
+    const root = document.documentElement;
+    viewport.height = 430;
+    viewport.dispatchEvent(new Event("resize"));
+    expect(root.style.getPropertyValue("--keyboard-top")).toBe("0px");
+    viewport.offsetTop = 300;
+    vi.advanceTimersByTime(800);
+    expect(root.style.getPropertyValue("--keyboard-top")).toBe("300px");
+    vi.stubGlobal("scrollY", 300);
+    window.dispatchEvent(new Event("scroll"));
+    expect(root.style.getPropertyValue("--keyboard-top")).toBe("0px");
+    cleanup();
+    vi.useRealTimers();
+  });
+
   it("returns to home from the brand mark", () => {
     const props = renderSidebar();
     expect(screen.getByRole("img", { name: "TuanTuan" })).toBeVisible();

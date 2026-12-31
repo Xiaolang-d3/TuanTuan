@@ -80,6 +80,7 @@ export const AppSidebar = memo(function AppSidebar({
     const viewport = window.visualViewport;
     if (!viewport) return;
     const root = document.documentElement;
+    const timers: number[] = [];
     const clearKeyboard = () => {
       root.removeAttribute("data-keyboard-open");
       root.style.removeProperty("--keyboard-top");
@@ -91,15 +92,31 @@ export const AppSidebar = memo(function AppSidebar({
         return;
       }
       root.setAttribute("data-keyboard-open", "");
-      root.style.setProperty("--keyboard-top", `${viewport.offsetTop}px`);
+      // iOS 会同时滚动窗口并把滚动量计入 offsetTop，固定定位只需补上窗口未覆盖的平移量。
+      root.style.setProperty("--keyboard-top", `${Math.max(0, viewport.offsetTop - Math.max(0, window.scrollY))}px`);
       root.style.setProperty("--keyboard-viewport", `${viewport.height}px`);
     };
+    // WebKit 在键盘动画期间可能返回旧的 offsetTop 且之后不再触发事件，事件后补读几次直到动画结束。
+    const scheduleSync = () => {
+      syncKeyboard();
+      timers.forEach(window.clearTimeout);
+      timers.splice(0, timers.length, ...[50, 150, 300, 500, 800].map((delay) => window.setTimeout(syncKeyboard, delay)));
+    };
     syncKeyboard();
-    viewport.addEventListener("resize", syncKeyboard);
-    viewport.addEventListener("scroll", syncKeyboard);
+    viewport.addEventListener("resize", scheduleSync);
+    viewport.addEventListener("scroll", scheduleSync);
+    window.addEventListener("resize", scheduleSync);
+    window.addEventListener("scroll", scheduleSync);
+    document.addEventListener("focusin", scheduleSync);
+    document.addEventListener("focusout", scheduleSync);
     return () => {
-      viewport.removeEventListener("resize", syncKeyboard);
-      viewport.removeEventListener("scroll", syncKeyboard);
+      viewport.removeEventListener("resize", scheduleSync);
+      viewport.removeEventListener("scroll", scheduleSync);
+      window.removeEventListener("resize", scheduleSync);
+      window.removeEventListener("scroll", scheduleSync);
+      document.removeEventListener("focusin", scheduleSync);
+      document.removeEventListener("focusout", scheduleSync);
+      timers.forEach(window.clearTimeout);
       clearKeyboard();
     };
   }, []);
