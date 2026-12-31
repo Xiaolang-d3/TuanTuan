@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
-import { Brain, ListChecks, Pencil, ShieldCheck, Sparkles, Trash2 } from "lucide-react";
+import { Pencil, Trash2 } from "lucide-react";
 import { ApiError, type createApiClient } from "../../api/client";
 import { Switch } from "../../components/ui/Switch";
 import type { AgentSettings, MemoryOverview, MemoryRule, MemorySummary } from "../../types";
+import { SettingRow, SettingsGroup } from "./SettingRow";
+import { ConfirmAction, type PendingAction } from "./ConfirmAction";
 import "./memory-settings-page.css";
 
 const RULE_MAX_LENGTH = 300;
@@ -29,8 +31,8 @@ function errorMessage(reason: unknown, fallback: string): string {
 
 function ToggleSwitch({ checked, disabled, label, onChange }: { checked: boolean; disabled?: boolean; label: string; onChange: (next: boolean) => void }) {
   return (
-    <Switch.Root checked={checked} aria-label={label} disabled={disabled} onCheckedChange={onChange}>
-      <span className="memory-switch-track"><Switch.Thumb className="memory-switch-thumb" /></span>
+    <Switch.Root className="settings-switch" checked={checked} aria-label={label} disabled={disabled} onCheckedChange={onChange}>
+      <span className="settings-switch-track"><Switch.Thumb className="settings-switch-thumb" /></span>
       <span>{checked ? "已开启" : "已关闭"}</span>
     </Switch.Root>
   );
@@ -48,6 +50,7 @@ export function MemorySettingsPage({ fetchJson }: Props) {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editingText, setEditingText] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
+  const [pending, setPending] = useState<PendingAction | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -245,54 +248,39 @@ export function MemorySettingsPage({ fetchJson }: Props) {
   const visibleItems = items.slice(safePage * ITEMS_PER_PAGE, (safePage + 1) * ITEMS_PER_PAGE);
 
   return (
-    <section className="memory-settings" aria-labelledby="memory-title">
-      <header>
-        <Brain size={28} aria-hidden="true" />
-        <div>
-          <h2 id="memory-title">记忆与个性化</h2>
-          <p>团团会把你在对话中提到的事实与偏好保存在本机，之后的相关对话会自动引用。所有记忆仅存于你的设备，可随时关闭或清除。</p>
-        </div>
-      </header>
-
-      {loading ? <p role="status">正在读取记忆数据…</p> : null}
-      {!loading && error ? <p role="alert">{error}</p> : null}
-      {!loading && notice ? <p role="status">{notice}</p> : null}
+    <section className="memory-settings" aria-label="记忆设置">
+      {loading ? <p className="settings-feedback" role="status">正在读取记忆数据…</p> : null}
+      {!loading && error ? <p className="settings-feedback" role="alert">{error}</p> : null}
+      {!loading && notice ? <p className="settings-feedback" role="status">{notice}</p> : null}
 
       {!loading ? (
         <>
-          <section className="settings-card memory-toggle-card" aria-labelledby="memory-toggle-title">
-            <div className="memory-toggle-row">
-              <div>
-                <h3 id="memory-toggle-title">跨会话记忆</h3>
-                <p>开启后，团团会从对话中自动提取事实与偏好，并在相关的新对话中引用；关闭后不再抽取与注入，已有记忆保留在本地。</p>
-              </div>
+          <SettingsGroup title="记忆开关">
+            <SettingRow
+              title="跨会话记忆"
+              description={settings
+                ? "开启后，团团会从对话中自动提取事实与偏好，并在相关的新对话中引用；关闭后不再抽取与注入，已有记忆保留在本地。"
+                : "开关设置读取失败，暂时无法切换。刷新页面可重试。"}
+            >
               <ToggleSwitch checked={enabled} disabled={busy || !settings} label="跨会话记忆" onChange={(next) => void toggleEnabled(next)} />
-            </div>
-            {!settings ? <p className="memory-hint">开关设置读取失败，暂时无法切换。刷新页面可重试。</p> : null}
-          </section>
+            </SettingRow>
+          </SettingsGroup>
 
-          <section className="settings-card memory-items-card" aria-labelledby="memory-items-title">
-            <div className="settings-card-heading">
-              <span><Sparkles size={17} aria-hidden="true" /></span>
-              <div>
-                <h3 id="memory-items-title">已记住的内容</h3>
-                <p>来自对话的自动抽取，共 {items.length} 条。删除后立即生效。</p>
-              </div>
-            </div>
+          <SettingsGroup title="已记住的内容" description={`来自对话的自动抽取，共 ${items.length} 条。删除后立即生效。`}>
             {items.length === 0 ? (
-              <p className="memory-empty">还没有记住任何内容。多聊几次，团团会逐渐记住你的事实与偏好。</p>
+              <p className="settings-group-note">还没有记住任何内容。多聊几次，团团会逐渐记住你的事实与偏好。</p>
             ) : (
               <ul className="memory-list">
                 {visibleItems.map((item) => (
                   <li className="memory-item" key={item.id}>
                     <div className="memory-item-main">
-                      <span className={`memory-kind ${item.kind}`}>{item.kind === "fact" ? "事实" : "偏好"}</span>
                       <p className="memory-item-summary">{item.summary}</p>
                       <span className="memory-item-meta">
-                        {item.source_conversation_id ? `来自对话 #${item.source_conversation_id} · ` : ""}更新于 {formatDateTime(item.updated_at)}
+                        <span className="memory-kind">{item.kind === "fact" ? "事实" : "偏好"}</span>
+                        <span>{item.source_conversation_id ? `来自对话 #${item.source_conversation_id} · ` : ""}更新于 {formatDateTime(item.updated_at)}</span>
                       </span>
                     </div>
-                    <button type="button" className="memory-icon-button" aria-label={`删除记忆：${item.summary}`} title="删除" disabled={busy} onClick={() => void removeItem(item)}>
+                    <button type="button" className="setting-button icon" aria-label={`删除记忆：${item.summary}`} title="删除" disabled={busy} onClick={() => setPending({ title: "删除这条记忆？", description: `“${item.summary}”删除后无法恢复。`, confirmLabel: "删除", run: () => void removeItem(item) })}>
                       <Trash2 size={15} aria-hidden="true" />
                     </button>
                   </li>
@@ -301,23 +289,17 @@ export function MemorySettingsPage({ fetchJson }: Props) {
             )}
             {pageCount > 1 ? (
               <div className="memory-pagination">
-                <button type="button" disabled={safePage === 0 || busy} onClick={() => setItemPage(safePage - 1)}>上一页</button>
+                <button type="button" className="setting-button" disabled={safePage === 0 || busy} onClick={() => setItemPage(safePage - 1)}>上一页</button>
                 <span>第 {safePage + 1} / {pageCount} 页</span>
-                <button type="button" disabled={safePage >= pageCount - 1 || busy} onClick={() => setItemPage(safePage + 1)}>下一页</button>
+                <button type="button" className="setting-button" disabled={safePage >= pageCount - 1 || busy} onClick={() => setItemPage(safePage + 1)}>下一页</button>
               </div>
             ) : null}
-          </section>
+          </SettingsGroup>
 
-          <section className="settings-card memory-rules-card" aria-labelledby="memory-rules-title">
-            <div className="settings-card-heading">
-              <span><ListChecks size={17} aria-hidden="true" /></span>
-              <div>
-                <h3 id="memory-rules-title">显式规则</h3>
-                <p>你手动写下的规则会完整注入相关对话，优先级高于自动记忆。共 {rules.length} 条。</p>
-              </div>
-            </div>
+          <SettingsGroup title="显式规则" description={`你手动写下的规则会完整注入相关对话，优先级高于自动记忆。共 ${rules.length} 条。`}>
             <form className="memory-rule-form" onSubmit={(event) => { event.preventDefault(); void addRule(); }}>
               <input
+                className="setting-input"
                 value={newRule}
                 onChange={(event) => setNewRule(event.target.value)}
                 placeholder="例如：回答时默认使用中文"
@@ -325,10 +307,10 @@ export function MemorySettingsPage({ fetchJson }: Props) {
                 maxLength={RULE_MAX_LENGTH}
                 disabled={busy}
               />
-              <button type="submit" disabled={busy || !newRule.trim()}>添加规则</button>
+              <button type="submit" className="setting-button" disabled={busy || !newRule.trim()}>添加规则</button>
             </form>
             {rules.length === 0 ? (
-              <p className="memory-empty">还没有显式规则。</p>
+              <p className="settings-group-note">还没有显式规则。</p>
             ) : (
               <ul className="memory-rule-list">
                 {rules.map((rule) => (
@@ -336,6 +318,7 @@ export function MemorySettingsPage({ fetchJson }: Props) {
                     {editingId === rule.id ? (
                       <form className="memory-rule-edit" onSubmit={(event) => { event.preventDefault(); void saveRule(rule); }}>
                         <input
+                          className="setting-input"
                           value={editingText}
                           onChange={(event) => setEditingText(event.target.value)}
                           aria-label="编辑规则内容"
@@ -343,26 +326,28 @@ export function MemorySettingsPage({ fetchJson }: Props) {
                           autoFocus
                           disabled={busy}
                         />
-                        <button type="submit" disabled={busy || !editingText.trim()}>保存</button>
-                        <button type="button" disabled={busy} onClick={() => setEditingId(null)}>取消</button>
+                        <button type="submit" className="setting-button primary" disabled={busy || !editingText.trim()}>保存</button>
+                        <button type="button" className="setting-button" disabled={busy} onClick={() => setEditingId(null)}>取消</button>
                       </form>
                     ) : (
                       <>
                         <p className="memory-rule-text">{rule.rule}</p>
                         <div className="memory-rule-actions">
                           <Switch.Root
+                            className="settings-switch"
                             checked={rule.enabled}
                             aria-label={`规则「${rule.rule}」${rule.enabled ? "停用" : "启用"}`}
                             title={rule.enabled ? "停用" : "启用"}
                             disabled={busy}
                             onCheckedChange={(next) => void toggleRule(rule, next)}
                           >
-                            {rule.enabled ? "已启用" : "已停用"}
+                            <span className="settings-switch-track"><Switch.Thumb className="settings-switch-thumb" /></span>
+                            <span>{rule.enabled ? "已启用" : "已停用"}</span>
                           </Switch.Root>
-                          <button type="button" className="memory-icon-button" aria-label={`编辑规则：${rule.rule}`} title="编辑" disabled={busy} onClick={() => { setEditingId(rule.id); setEditingText(rule.rule); }}>
+                          <button type="button" className="setting-button icon" aria-label={`编辑规则：${rule.rule}`} title="编辑" disabled={busy} onClick={() => { setEditingId(rule.id); setEditingText(rule.rule); }}>
                             <Pencil size={15} aria-hidden="true" />
                           </button>
-                          <button type="button" className="memory-icon-button" aria-label={`删除规则：${rule.rule}`} title="删除" disabled={busy} onClick={() => void removeRule(rule)}>
+                          <button type="button" className="setting-button icon" aria-label={`删除规则：${rule.rule}`} title="删除" disabled={busy} onClick={() => setPending({ title: "删除这条规则？", description: `“${rule.rule}”删除后无法恢复。只想暂时不用，可以改为停用。`, confirmLabel: "删除", run: () => void removeRule(rule) })}>
                             <Trash2 size={15} aria-hidden="true" />
                           </button>
                         </div>
@@ -372,30 +357,27 @@ export function MemorySettingsPage({ fetchJson }: Props) {
                 ))}
               </ul>
             )}
-          </section>
+          </SettingsGroup>
 
-          <section className="settings-card memory-privacy-card" aria-labelledby="memory-privacy-title">
-            <div className="settings-card-heading">
-              <span><ShieldCheck size={17} aria-hidden="true" /></span>
-              <div><h3 id="memory-privacy-title">隐私说明</h3></div>
-            </div>
-            <p>记忆只保存在你本机的数据库中，不会发送给第三方；敏感信息在写入前会自动脱敏。关闭开关后，新的对话不再使用这些记忆。</p>
+          <SettingsGroup title="隐私与数据">
+            <SettingRow title="清除记忆" description="记忆只保存在你本机的数据库中，不会发送给第三方；敏感信息在写入前会自动脱敏。清除后无法恢复，开关状态保持不变。">
+              {confirmClear ? null : (
+                <button type="button" className="setting-button danger" disabled={busy || (items.length === 0 && rules.length === 0)} onClick={() => setConfirmClear(true)}>清除全部记忆与规则</button>
+              )}
+            </SettingRow>
             {confirmClear ? (
               <div className="memory-clear-confirm" role="group" aria-label="确认清除记忆">
                 <p>确定要清除全部 {items.length} 条记忆与 {rules.length} 条规则吗？此操作不可撤销。</p>
                 <div className="memory-clear-actions">
-                  <button type="button" className="memory-danger-button" disabled={busy} onClick={() => void clearAll()}>确认清除</button>
-                  <button type="button" disabled={busy} onClick={() => setConfirmClear(false)}>取消</button>
+                  <button type="button" className="setting-button danger" disabled={busy} onClick={() => void clearAll()}>确认清除</button>
+                  <button type="button" className="setting-button" disabled={busy} onClick={() => setConfirmClear(false)}>取消</button>
                 </div>
               </div>
-            ) : (
-              <div className="memory-clear-actions">
-                <button type="button" className="memory-danger-button" disabled={busy || (items.length === 0 && rules.length === 0)} onClick={() => setConfirmClear(true)}>清除全部记忆与规则</button>
-              </div>
-            )}
-          </section>
+            ) : null}
+          </SettingsGroup>
         </>
       ) : null}
+      <ConfirmAction action={pending} onClose={() => setPending(null)} />
     </section>
   );
 }

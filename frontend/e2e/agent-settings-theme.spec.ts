@@ -50,7 +50,7 @@ for (const theme of ["dark", "light", "blue"]) {
       if (path === "/" || path.startsWith("/assets/") || /\.[a-z0-9]+$/i.test(path)) return route.continue();
       return path in responses ? route.fulfill({ json: responses[path] }) : route.fulfill({ status: 404 });
     });
-    await page.goto("/#/settings/agent");
+    await page.goto("/#/settings/runs");
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     const dashboard = page.locator(".agent-operations-card");
     const colors = await page.locator("html").evaluate(root => {
@@ -64,10 +64,11 @@ for (const theme of ["dark", "light", "blue"]) {
       sample.remove();
       return result;
     });
-    await expect(dashboard).toHaveCSS("background-color", colors.surface);
-    await expect(page.getByRole("region", { name: "Agent 内核" })).toHaveCSS("background-color", colors.surface);
+    await expect(dashboard.locator(".settings-group-panel").first()).toHaveCSS("background-color", colors.surface);
+    await page.goto("/#/settings");
     await expect(page.getByRole("combobox", { name: "新对话默认内核" })).toHaveValue("tuantuan");
-    await expect(dashboard.locator(".settings-card-heading p")).toHaveCSS("color", colors["text-muted"]);
+    await page.goto("/#/settings/runs");
+    await expect(dashboard.locator(".settings-group-header p").first()).toHaveCSS("color", colors["text-muted"]);
     await expect(dashboard.locator(".agent-window-switch .active")).toHaveCSS("background-color", colors["surface-emphasis"]);
     await expect(dashboard.locator(".agent-run-log .ui-status-info")).toHaveCSS("background-color", colors["info-soft"]);
     await dashboard.locator("summary").focus();
@@ -77,7 +78,7 @@ for (const theme of ["dark", "light", "blue"]) {
     const output = process.env.AGENT_THEME_SCREENSHOTS;
     if (output) {
       await mkdir(output, { recursive: true });
-      await page.locator(".settings-agent").screenshot({ path: resolve(output, `agent-settings-${theme}.png`), animations: "disabled" });
+      await page.locator(".settings-runs").screenshot({ path: resolve(output, `agent-settings-${theme}.png`), animations: "disabled" });
     }
     await page.setViewportSize({ width: 375, height: 900 });
     await expect.poll(() => dashboard.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);

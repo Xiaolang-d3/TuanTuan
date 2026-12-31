@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { ChevronRight, Globe } from "lucide-react";
 import type { WebSearchOptions, WebSearchSettings } from "../features/chat/types";
 import { defaultWebSearchOptions } from "../features/chat/webSearchOptions";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "./ui/Dialog";
@@ -8,20 +7,13 @@ import "./WebSearchSettingsDialog.css";
 const modes = [["off", "关闭"], ["auto", "智能"], ["required", "强制"]] as const;
 const ranges = [[null, "不限"], ["day", "近一天"], ["week", "近一周"], ["month", "近一月"], ["year", "近一年"]] as const;
 
-/** 编辑首页或对话的联网条件，只有应用后才通知调用方。 */
+/** 编辑首页与新对话的联网条件，只有应用后才通知调用方；当前对话的联网在对话输入框里调整。 */
 export function WebSearchSettingsDialog({ settings }: { settings: WebSearchSettings }) {
-  const { options = defaultWebSearchOptions(), capabilities, conversation } = settings;
+  const { options = defaultWebSearchOptions(), capabilities } = settings;
   const disabled = !capabilities?.enabled;
-  const [current, setCurrent] = useState(false);
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<WebSearchOptions>(options);
   const [domains, setDomains] = useState("");
-  function selectScope(useConversation: boolean) {
-    const next = useConversation && conversation ? conversation.options : { ...options, enabled: settings.enabled };
-    setCurrent(useConversation);
-    setDraft(next);
-    setDomains(next.include_domains?.join(", ") ?? "");
-  }
 
   const mode = draft.enabled ? draft.strategy ?? "auto" : "off";
   const time = capabilities?.supports_time_range;
@@ -31,24 +23,16 @@ export function WebSearchSettingsDialog({ settings }: { settings: WebSearchSetti
   const selected = [...new Set(domains.toLowerCase().split(/[\s,，;；]+/).filter(Boolean))];
   const invalid = selected.some(domain => !domain.includes(".") || /[/:?#@*]/.test(domain));
   return <Dialog open={open} onOpenChange={next => {
-    if (next) selectScope(false);
+    if (next) {
+      setDraft({ ...options, enabled: settings.enabled });
+      setDomains(options.include_domains?.join(", ") ?? "");
+    }
     setOpen(next);
   }}>
-    <DialogTrigger className="settings-entry-card" aria-label="联网设置">
-      <span className="settings-entry-icon"><Globe size={20} aria-hidden="true" /></span>
-      <span className="settings-entry-copy">
-        <span className="settings-entry-title"><strong>联网设置</strong></span>
-        <span className="settings-entry-primary">{disabled ? "联网搜索服务未启用" : "搜索模式与来源筛选"}</span>
-      </span>
-      <ChevronRight size={17} aria-hidden="true" />
-    </DialogTrigger>
+    <DialogTrigger className="ui-button ui-button-secondary ui-button-sm" aria-label="联网设置">更多条件</DialogTrigger>
     <DialogContent className="web-search-settings" backdropClassName="web-search-backdrop">
       <DialogTitle>联网设置</DialogTitle>
-      <DialogDescription>{disabled ? "联网搜索服务未启用，目前只能查看设置。" : "智能模式按需检索，强制模式要求每轮实际检索。"}</DialogDescription>
-      {conversation && <fieldset><legend>应用范围</legend>
-        <label><input type="radio" name="search-scope" checked={!current} onChange={() => selectScope(false)} />首页与新对话</label>
-        <label><input type="radio" name="search-scope" checked={current} onChange={() => selectScope(true)} />当前对话</label>
-      </fieldset>}
+      <DialogDescription>{disabled ? "联网搜索服务未启用，目前只能查看设置。" : "作用于首页与新对话。智能模式按需检索，强制模式要求每轮实际检索。"}</DialogDescription>
       <fieldset disabled={disabled}><legend>联网模式</legend>
         {modes.map(([value, label]) => <label key={value}>
           <input type="radio" name="search-mode" checked={mode === value} onChange={() => setDraft({ ...draft,
@@ -76,9 +60,8 @@ export function WebSearchSettingsDialog({ settings }: { settings: WebSearchSetti
       }}>清除不支持的条件</button>}
       <footer>
         <DialogClose>取消</DialogClose>
-        <button type="button" disabled={disabled || (current && !conversation) || invalid || Boolean(draft.enabled && restricted)} onClick={() => {
-          const target = current ? conversation : settings;
-          target?.onChange({ ...draft, strategy: draft.strategy ?? "auto", time_range: draft.time_range ?? null, include_domains: selected });
+        <button type="button" disabled={disabled || invalid || Boolean(draft.enabled && restricted)} onClick={() => {
+          settings.onChange({ ...draft, strategy: draft.strategy ?? "auto", time_range: draft.time_range ?? null, include_domains: selected });
           setOpen(false);
         }}>应用</button>
       </footer>

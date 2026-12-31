@@ -47,10 +47,7 @@ vi.mock("../features/home/HomePage", () => ({ HomePage: ({ creationEntry }: { cr
 vi.mock("../features/library/MyFilesView", () => ({ MyFilesView: () => <h2>测试我的文件</h2> }));
 vi.mock("../features/settings/AccountSettingsPage", () => ({ AccountSettingsPage: () => <h2>测试账号设置</h2> }));
 vi.mock("../features/settings/ModelSettingsPage", () => ({ ModelSettingsPage: () => <h2>测试模型设置</h2> }));
-vi.mock("../features/settings/SettingsWorkspace", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../features/settings/SettingsWorkspace")>(),
-  SettingsOverview: () => <h2>测试设置概览</h2>
-}));
+vi.mock("../features/settings/GeneralSettings", () => ({ GeneralSettings: () => <h2>测试通用设置</h2> }));
 
 function renderApp() {
   return render(
@@ -342,7 +339,7 @@ describe("App identity placement", () => {
     await screen.findByRole("heading", { name: "我的作品" });
     expect(screen.queryByRole("button", { name: "去图片创作" })).not.toBeInTheDocument();
     fireEvent.click(screen.getAllByRole("link", { name: "设置" })[0]);
-    await screen.findByRole("heading", { name: "测试设置概览" });
+    await screen.findByRole("heading", { name: "测试通用设置" });
     fireEvent.click(navigation.getByRole("link", { name: "工作台" }));
     fireEvent.click(await screen.findByRole("button", { name: /^记录$/ }));
     fireEvent.click(await screen.findByRole("button", { name: /原有对话/ }));
@@ -360,7 +357,7 @@ describe("App identity placement", () => {
     expect(screen.queryByRole("menuitem", { name: "设置" })).not.toBeInTheDocument();
     fireEvent.keyDown(screen.getByRole("menu", { name: "账号菜单" }), { key: "Escape" });
     fireEvent.click(screen.getAllByRole("link", { name: "设置" })[0]);
-    await screen.findByRole("heading", { name: "测试设置概览" });
+    await screen.findByRole("heading", { name: "测试通用设置" });
     expect(window.location.hash).toBe("#/settings");
   });
   it.each([
@@ -417,18 +414,18 @@ describe("App identity placement", () => {
   });
 
   it.each([
-    ["#/home", "测试首页"],
-    ["#/library", "测试我的文件"],
-    ["#/chat", "测试工作区"],
-    ["#/settings/model", "测试模型设置"],
-    ["#/settings/appearance", "外观"]
-  ])("keeps one account menu in the sidebar on %s", async (hash, pageHeading) => {
+    ["#/home", "测试首页", 2],
+    ["#/library", "测试我的文件", 2],
+    ["#/chat", "测试工作区", 2],
+    ["#/settings/model", "测试模型设置", 2, "#/settings/model"],
+    ["#/settings/appearance", "测试通用设置", 2, "#/settings"]
+  ])("keeps one account menu in the sidebar on %s", async (hash, pageHeading, level, expectedHash = hash === "#/library" ? "#/files" : hash) => {
     window.history.replaceState(null, "", hash);
     const { container } = renderApp();
 
-    await screen.findByRole("heading", { name: pageHeading, level: 2 });
+    await screen.findByRole("heading", { name: pageHeading, level });
     expectSidebarIdentity(container);
-    expect(window.location.hash).toBe(hash === "#/library" ? "#/files" : hash);
+    expect(window.location.hash).toBe(expectedHash);
   });
 
   it("keeps the same account menu when navigating to account and settings", async () => {
@@ -454,7 +451,7 @@ describe("App identity placement", () => {
     expect(screen.queryByRole("menuitem", { name: "设置" })).not.toBeInTheDocument();
     fireEvent.keyDown(screen.getByRole("menu", { name: "账号菜单" }), { key: "Escape" });
     fireEvent.click(screen.getAllByRole("link", { name: "设置" })[0]);
-    await screen.findByRole("heading", { name: "测试设置概览" });
+    await screen.findByRole("heading", { name: "测试通用设置" });
     expect(window.location.hash).toBe("#/settings");
     expect(expectSidebarIdentity(container)).toBe(trigger);
     expect(trigger).not.toHaveClass("active");
@@ -479,7 +476,7 @@ describe("App identity placement", () => {
     expect(screen.queryByRole("menuitem", { name: "设置" })).not.toBeInTheDocument();
     fireEvent.keyDown(screen.getByRole("menu", { name: "账号菜单" }), { key: "Escape" });
     fireEvent.click(screen.getAllByRole("link", { name: "设置" })[0]);
-    await screen.findByRole("heading", { name: "测试设置概览" });
+    await screen.findByRole("heading", { name: "测试通用设置" });
     expect(expectSidebarIdentity(container).closest("aside")).toHaveClass("collapsed");
     await waitFor(() => expect(localStorage.getItem("tuantuan-sidebar:developer@example.test")).toBe("collapsed"));
   });

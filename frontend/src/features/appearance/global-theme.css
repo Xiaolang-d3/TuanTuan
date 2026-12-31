@@ -36,8 +36,8 @@
 :root[data-theme="dark"] .app-shell.has-chat-dock.shell-light .sidebar.shell-light { background: var(--color-surface); border-color: var(--color-border); }
 :root[data-theme="dark"] .app-shell.has-chat-dock .content { background: var(--color-bg); color: var(--color-text); }
 :root[data-theme="dark"] .app-topbar { background: var(--color-bg); border-color: var(--color-border); }
-:root[data-theme="dark"] :is(.app-topbar-context h1, .sidebar.shell-light .brand strong, .app-identity-name) { color: var(--color-text); }
-:root[data-theme="dark"] :is(.app-identity-menu, .sidebar-identity-menu, .conversation-dialog, .ui-panel-emphasis, .account-card, .library-foundation-card, .library-source-workspace, .auth-form-panel) { background: var(--color-surface); border-color: var(--color-border); color: var(--color-text); }
+:root[data-theme="dark"] :is(.sidebar.shell-light .brand strong, .app-identity-name) { color: var(--color-text); }
+:root[data-theme="dark"] :is(.app-identity-menu, .sidebar-identity-menu, .conversation-dialog, .ui-panel-emphasis, .auth-form-panel) { background: var(--color-surface); border-color: var(--color-border); color: var(--color-text); }
 :root[data-theme="dark"] :is(.sidebar-identity, .account-avatar-actions button) { color: var(--color-text-secondary); }
 :root[data-theme="dark"] :is(.account-settings-page, .model-settings-page, .settings-workspace, .conversation-dialog, .auth-form-panel) :is(input:not([type="radio"]):not([type="checkbox"]), textarea, select) { color: var(--color-text); background: var(--color-surface-subtle); border-color: var(--color-border-strong); }
 :root[data-theme="dark"] :is(.sidebar .sidebar-toggle, .account-avatar-actions button, .model-settings-card, .model-monitor-card) { background: var(--color-surface); border-color: var(--color-border); }
