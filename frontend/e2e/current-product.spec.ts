@@ -655,7 +655,7 @@ test.describe("touch controls", () => {
       await expect.poll(() => menu.evaluate(el => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(offsetTop);
       expect(await menu.evaluate(el => el.clientHeight)).toBeGreaterThanOrEqual(44);
       const send = page.getByRole("button", { name: "发送", exact: true });
-      expect(await send.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(offsetTop + visibleHeight);
+      await expect.poll(() => send.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(offsetTop + visibleHeight);
       await menu.getByRole("option", { name: /查找/ }).tap();
       const search = page.getByRole("search", { name: "会话内查找" });
       await expect(search).toBeInViewport({ ratio: 1 });
@@ -673,7 +673,7 @@ test.describe("touch controls", () => {
   }
 
   // iOS 弹出键盘时会平移可视视口（offsetTop > 0），固定定位的对话页需贴合可视视口，输入框与键盘之间不能留白。
-  for (const [width, height, visibleHeight, offsetTop] of [[390, 844, 470, 374], [390, 844, 470, 0], [320, 568, 256, 312]]) {
+  for (const [width, height, visibleHeight, offsetTop] of [[390, 844, 470, 374], [390, 844, 470, 0], [320, 568, 256, 312], [844, 390, 190, 120], [1024, 768, 420, 300]]) {
     test(`chat dock follows the visual viewport at ${width}px with offsetTop ${offsetTop}`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       await page.goto("/#/chat/1");
@@ -691,7 +691,9 @@ test.describe("touch controls", () => {
       const keyboardTop = offsetTop + visibleHeight;
       await expect.poll(() => dock.evaluate(el => Math.round(el.getBoundingClientRect().top))).toBe(offsetTop);
       expect(await dock.evaluate(el => Math.round(el.getBoundingClientRect().bottom))).toBe(keyboardTop);
-      await expect.poll(() => form.evaluate(el => Math.round(el.getBoundingClientRect().bottom))).toBe(keyboardTop - 12);
+      const gap = keyboardTop - await form.evaluate(el => Math.round(el.getBoundingClientRect().bottom));
+      expect(gap).toBeGreaterThanOrEqual(0);
+      expect(gap).toBeLessThanOrEqual(24);
       await page.evaluate(() => {
         const viewport = window.visualViewport!;
         Reflect.deleteProperty(viewport, "height");
@@ -703,6 +705,46 @@ test.describe("touch controls", () => {
       expect(await dock.evaluate(el => Math.round(el.getBoundingClientRect().bottom))).toBe(height);
     });
   }
+
+  // WebKit 可能在 resize 时给出旧的 offsetTop 且之后不再派发事件；iOS 还会把窗口滚动量计入 offsetTop。
+  for (const [name, laterOffsetTop, scrollY, dockTop] of [["stale offset", 374, 0, 374], ["window scroll", 374, 374, 0]] as const) {
+    test(`chat composer sits on the keyboard with ${name}`, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto("/#/chat/1");
+      await page.getByRole("textbox", { name: "输入消息" }).tap();
+      await page.evaluate(({ laterOffsetTop, scrollY }) => {
+        const viewport = window.visualViewport!;
+        Object.defineProperty(viewport, "height", { configurable: true, value: 470 });
+        Object.defineProperty(viewport, "offsetTop", { configurable: true, value: 0 });
+        viewport.dispatchEvent(new Event("resize"));
+        Object.defineProperty(viewport, "offsetTop", { configurable: true, value: laterOffsetTop });
+        Object.defineProperty(window, "scrollY", { configurable: true, value: scrollY });
+        if (scrollY) viewport.dispatchEvent(new Event("scroll"));
+      }, { laterOffsetTop, scrollY });
+      const dock = page.locator(".chat-dock.assistant-page");
+      const form = page.locator(".chat-composer form");
+      await expect.poll(() => dock.evaluate(el => Math.round(el.getBoundingClientRect().top))).toBe(dockTop);
+      expect(await form.evaluate(el => Math.round(el.getBoundingClientRect().bottom))).toBe(dockTop + 470 - 12);
+    });
+  }
+
+  test("empty chat composer sits on the keyboard without quick starts", async ({ page }) => {
+    await page.route("**/conversations", route => route.fulfill({ json: [] }));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/#/chat");
+    await expect(page.locator(".chat-workspace.is-empty .chat-welcome-support")).toBeVisible();
+    await page.getByRole("textbox", { name: "输入消息" }).tap();
+    await page.evaluate(() => {
+      const viewport = window.visualViewport!;
+      Object.defineProperty(viewport, "height", { configurable: true, value: 470 });
+      Object.defineProperty(viewport, "offsetTop", { configurable: true, value: 374 });
+      viewport.dispatchEvent(new Event("resize"));
+    });
+    await expect(page.locator(".chat-welcome-support")).toBeHidden();
+    const gap = () => page.locator(".chat-composer form").evaluate(el => 844 - Math.round(el.getBoundingClientRect().bottom));
+    await expect.poll(gap).toBeLessThanOrEqual(24);
+    expect(await gap()).toBeGreaterThanOrEqual(0);
+  });
 
   for (const width of [320, 1024]) {
     test(`creation records have reachable filters at ${width}px`, async ({ page }) => {

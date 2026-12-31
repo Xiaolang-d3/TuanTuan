@@ -1,10 +1,14 @@
-"""合并当前交付要求；授权仍由各工具的服务端策略决定。"""
+"""合并当前交付要求并冻结任务契约；授权仍由各工具的服务端策略决定。"""
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
 
-from ..domain.agent import TaskContract
+from ..domain import AgentPlan
+from ..domain.agent import CompletionCriterion, TaskContract
+from ..tooling import ToolSpec
+from .capability_resolver import TaskRoute
+from .completion import contract_criteria
 from .orchestration import TaskUnderstanding
 
 _FORMAT = re.compile(r'(?<![a-z])(?:pdf|docx|word|xlsx|excel|pptx?|演示文稿|幻灯片)(?![a-z])', re.I)
@@ -93,3 +97,41 @@ def resolve_delivery(text: str, previous: TaskContract | None, understanding: Ta
         summary = False
     return DeliveryIntent(tuple(formats), draft or bool(understanding and understanding.expects_draft) or summary,
                           presentation, images, summary, attachments)
+
+
+def build_task_contract(
+    delivery: DeliveryIntent, route: TaskRoute, plan: AgentPlan | None, tool_specs: dict[str, ToolSpec], *,
+    routing_text: str, request_goal: str, original_request: str | None, previous: TaskContract | None,
+    continuing: bool, offline: bool, attachment_scope: tuple[tuple[str, str], ...] | None,
+    attachment_targets: list[dict],
+) -> TaskContract | None:
+    """冻结本轮验收条件。纠正后的契约版本加一，被移出的交付项记为已取消。
+
+    参数：continuing 表示本轮接续澄清快照；attachment_scope 为用户限定的附件版本，
+    PPT 摘要任务未限定时取本轮可读附件；attachment_targets 为本轮可读的文档句柄。
+    返回：有计划、验收条件、澄清快照或附件时返回契约，否则返回 None。
+    """
+    criteria = contract_criteria(route, plan, tool_specs, request=request_goal, offline=offline,
+                                 draft=delivery.draft, presentation=delivery.presentation,
+                                 formats=delivery.formats, image=delivery.images)
+    # PPT 的制作回执来自已核对附件版本的提交路径，工作进程负责读取这些版本。
+    if delivery.summary:
+        criteria += (CompletionCriterion(id='ppt-summary', kind='draft', requirement='给用户的摘要正文'),)
+        if attachment_scope is None and (attachment_targets or delivery.attachments or '附件' in request_goal):
+            attachment_scope = tuple(dict.fromkeys((item['attachment_id'], item['source_revision'])
+                                                   for item in attachment_targets if item.get('source_kind') == 'attachment'))
+    if attachment_scope is not None and (not delivery.presentation or delivery.summary):
+        criteria += (CompletionCriterion(id='attachments', kind='attachments', requirement='缺少获准且可读取的任务附件',
+                                         quantity=delivery.attachments or 1),)
+    if not ((plan or criteria or continuing or attachment_targets) and (original_request or routing_text).strip()):
+        return None
+    return TaskContract(
+        objective=previous.objective if previous else original_request or routing_text,
+        clarifications=(*previous.clarifications, routing_text) if previous
+        else (routing_text,) if original_request else (),
+        version=previous.version + 1 if previous else 1,
+        offline=offline, criteria=criteria, attachment_scope=attachment_scope,
+        declined=tuple(item for item in (*previous.declined, *previous.criteria)
+                       if item.kind in {'image', 'file', 'presentation', 'draft'}
+                       and not any(current.id == item.id for current in criteria)) if previous else (),
+    )

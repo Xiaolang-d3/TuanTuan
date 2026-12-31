@@ -1,8 +1,9 @@
-import { useRef, useState } from "react";
-import { ArrowUpRight, Copy, Film, Layers, Maximize2, RotateCcw, SquarePen, Star, Trash2, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ArrowUpRight, Copy, Film, Layers, Maximize2, Play, RotateCcw, SquarePen, Star, Trash2, X } from "lucide-react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "../../components/ui/Dialog";
+import { downloadBlob } from "../chat/result-files";
 import { StudioThumb, useStudioBlob } from "./StudioMedia";
-import { VIDEO_MODE_TEXT, VIDEO_MOTION_TEXT, VIDEO_STATUS_TEXT, failureHint, omniSummary, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
+import { VIDEO_MODE_TEXT, VIDEO_MOTION_TEXT, videoTaskStatus, failureHint, formatCreatedAt, omniSummary, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
 import "./VideoResults15.css";
 
 type Props = {
@@ -16,8 +17,10 @@ type Props = {
   onOpenStudio: () => void;
   draft: { title: string; summary: string } | null;
   onEditDraft: () => void;
-  onReuse: (task: VideoTask) => void;
-  onContinue: (task: VideoTask) => void;
+  onReuse: (task: VideoTask, after?: () => void) => void;
+  onContinue: (task: VideoTask, after?: () => void) => void;
+  onArchive?: (id: string) => void;
+  onOpenWorks?: () => void;
   onProfessional: (task: VideoTask) => void;
   onCancel: (task: VideoTask) => void;
   onRetry: (task: VideoTask) => void;
@@ -28,7 +31,7 @@ type Library = {
   works: Record<string, Metadata>;
   selection?: { latest: string; active: string; pair: string[] };
 };
-type Popup = { kind: "rename" | "detail"; task: VideoTask } | { kind: "diff" };
+type Popup = { kind: "rename" | "detail"; task: VideoTask; autoPlay?: boolean } | { kind: "diff" | "review"; pair: VideoTask[] };
 
 function readLibrary(key: string): { library: Library; error: string } {
   try {
@@ -44,7 +47,7 @@ function readLibrary(key: string): { library: Library; error: string } {
 
 function summary(task: VideoTask) {
   const media = task.omniMedia ? `${omniSummary(task.omniMedia)} · ` : "";
-  return `${media}${task.modelName} · ${task.aspectRatio} · ${task.durationSec} 秒`;
+  return `${media}${task.modelName} · ${task.aspectRatio} · ${task.durationSec} 秒 · ${task.resolution}`;
 }
 
 function fields(task: VideoTask) {
@@ -82,15 +85,91 @@ function Poster({ id, api, scope }: Pick<Props, "api"> & { id: string; scope: st
   return <img src={image.file.url} alt="" onError={image.invalid} />;
 }
 
-function Playback({ task, api }: Pick<Props, "api"> & { task: VideoTask }) {
+function Playback({ task, api, autoPlay }: Pick<Props, "api"> & { task: VideoTask; autoPlay?: boolean }) {
   const media = useStudioBlob(task.id, api.videoFile);
   const [invalid, setInvalid] = useState(false);
-  if (media.error || invalid) return <div role="alert">视频无法播放 <button onClick={() => {
-    setInvalid(false);
-    media.retry();
-  }}>重新加载</button></div>;
-  if (!media.file) return <p role="status">正在加载视频…</p>;
-  return <video controls playsInline src={media.file.url} aria-label={task.prompt} onError={() => setInvalid(true)} />;
+  if (media.error) return <div role="alert">视频加载失败 <button onClick={media.retry}>重新加载</button></div>;
+  const file = media.file;
+  if (!file) return <p role="status">正在加载视频…</p>;
+  return <>
+    {invalid ? <p role="alert">浏览器无法播放，请下载后查看</p>
+      : <video controls playsInline autoPlay={autoPlay} src={file.url} aria-label={task.prompt} onError={() => setInvalid(true)} />}
+    <button className="primary" onClick={() => downloadBlob(file.blob, `${task.id}.mp4`)}>下载 MP4</button>
+  </>;
+}
+
+function SyncReview({ api, picks, versionLabel }: Pick<Props, "api"> & {
+  picks: VideoTask[];
+  versionLabel: (task: VideoTask) => string;
+}) {
+  const left = useStudioBlob(picks[0].id, api.videoFile);
+  const right = useStudioBlob(picks[1].id, api.videoFile);
+  const wall = useRef<HTMLDivElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [time, setTime] = useState(0);
+  const [error, setError] = useState("");
+  const [duration, setDuration] = useState(Math.min(...picks.map(task => task.durationSec)));
+  const [ready, setReady] = useState(false);
+  const videos = () => Array.from(wall.current!.querySelectorAll("video"));
+
+  function seek(next: number) {
+    setPlaying(false);
+    const position = Math.min(duration, Math.max(0, next));
+    for (const video of videos()) {
+      video.pause();
+      video.currentTime = position;
+    }
+    setTime(position);
+  }
+
+  function toggle() {
+    const pair = videos();
+    if (playing) return seek(pair[0].currentTime);
+    if (time >= duration) seek(0);
+    setError("");
+    setPlaying(true);
+    void Promise.all(pair.map(video => video.play())).catch(reason => {
+      if (reason.name === "AbortError") return;
+      pair.forEach(video => video.pause());
+      setPlaying(false);
+      setError("同步播放失败，请重试");
+    });
+  }
+
+  if (left.error || right.error) return <p role="alert">视频加载失败 <button onClick={() => {
+    if (left.error) left.retry();
+    if (right.error) right.retry();
+  }}>重新加载</button></p>;
+  if (!left.file || !right.file) return <p role="status">正在加载对比视频…</p>;
+  return <div className="sync15" ref={wall}>
+    <div>{[left.file, right.file].map((file, index) => <section key={file.id}>
+      <b>{versionLabel(picks[index])}</b>
+      <video muted playsInline src={file.url} aria-label={versionLabel(picks[index])}
+        onLoadedMetadata={event => {
+          const seconds = event.currentTarget.duration;
+          if (seconds > 0) setDuration(old => Math.min(old, seconds));
+          event.currentTarget.dataset.loaded = "true";
+          setReady(videos().every(video => video.dataset.loaded));
+        }}
+        onError={() => { seek(0); setReady(false); setError("视频无法解码"); }}
+        onEnded={() => seek(duration)} onTimeUpdate={event => {
+          if (index || !playing) return;
+          const now = event.currentTarget.currentTime;
+          if (now >= duration) return seek(duration);
+          setTime(now);
+          const peer = videos()[1];
+          if (!peer.seeking && Math.abs(peer.currentTime - now) > 0.08) peer.currentTime = now;
+        }} />
+    </section>)}</div>
+    <input type="range" aria-label="同步进度" value={time} step={1 / 24} min={0} max={duration} disabled={!ready} onChange={e => seek(+e.target.value)} />
+    <div className="row">
+      <button disabled={!ready} onClick={toggle}>{playing ? "同步暂停" : "同步播放"}</button>
+      <button disabled={!ready || time <= 0} onClick={() => seek(time - 1 / 24)}>上一帧</button>
+      <button disabled={!ready || time >= duration} onClick={() => seek(time + 1 / 24)}>下一帧</button>
+      <small>{time.toFixed(3)} 秒 · 按 24 fps 采样</small>
+    </div>
+    {error && <p role="alert">{error}</p>}
+  </div>;
 }
 
 /** 按账号隔离作品设置，使用父级提供的任务快照展示当前版本与历史作品。 */
@@ -99,7 +178,7 @@ export function VideoResults15(props: Props) {
 }
 
 function Results(props: Props) {
-  const { accountKey, tasks, api, versionIds, historyOpen, draft } = props;
+  const { accountKey, tasks, api, versionIds, historyOpen, draft, onOpenWorks } = props;
   const storageKey = `tuantuan.video.a15.works.${accountKey}`;
   const [{ library, error }, setState] = useState(() => readLibrary(storageKey));
   const [popup, setPopup] = useState<Popup | null>(null);
@@ -110,9 +189,66 @@ function Results(props: Props) {
   const search = useRef<HTMLInputElement>(null);
   const listPosition = useRef(0);
   const scope = `video15.poster.${accountKey}`;
-  const records = tasks.filter(task => !library.works[task.id]?.hidden);
+  const modal = useRef<HTMLDivElement>(null);
+  const returnId = useRef("");
+  const [archived, setArchived] = useState<string[]>([]);
+  const [saving, setSaving] = useState("");
+  const [archiveError, setArchiveError] = useState("");
+  const [extra, setExtra] = useState<VideoTask[]>([]);
+  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useState<"loading" | "more" | "end" | "error">("loading");
+  const [attempt, setAttempt] = useState(0);
+  const isDraft = filter === "草稿";
+  const keyword = query.trim();
+  const matches = (text: string) => text.toLowerCase().includes(keyword.toLowerCase());
+  useEffect(() => {
+    if (!historyOpen || isDraft) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await api.history({ offset, limit: 24, q: keyword || undefined, signal });
+        if (signal.aborted) return;
+        if (!result.serviceReady) throw new Error();
+        const found = [...result.items];
+        // 服务端只检索描述。本机名称和收藏按 ID 从未过滤的历史分页补齐。
+        if (!offset && (keyword || filter === "已收藏")) {
+          const missing = new Set(Object.entries(library.works).filter(([, meta]) => !meta.hidden &&
+            (filter !== "已收藏" || meta.star) && (!keyword || (meta.name && matches(meta.name))))
+            .map(([id]) => id));
+          for (const item of [...tasks, ...found]) missing.delete(item.id);
+          let start = keyword ? 0 : result.items.length;
+          while (missing.size && (keyword || result.has_more)) {
+            const batch = await api.history({ offset: start, limit: 100, signal });
+            if (signal.aborted) return;
+            if (!batch.serviceReady) throw new Error();
+            for (const item of batch.items) if (missing.delete(item.id)) found.push(item);
+            if (!batch.has_more || !batch.items.length) break;
+            start += batch.items.length;
+          }
+        }
+        setExtra(prev => [...prev, ...found]);
+        setPage(result.has_more ? "more" : "end");
+      } catch {
+        if (!signal.aborted) setPage("error");
+      }
+    }, keyword ? 200 : 0);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [api, historyOpen, filter, keyword, offset, attempt]);
+
+  function resetPage() {
+    listPosition.current = 0;
+    setPage("loading");
+    setOffset(0);
+    setExtra([]);
+    setAttempt(value => value + 1);
+  }
+
+  const merged = new Map(tasks.map(task => [task.id, task]));
+  for (const task of extra) if (!merged.has(task.id)) merged.set(task.id, task);
+  const records = Array.from(merged.values()).filter(task => !library.works[task.id]?.hidden);
   const byId = new Map(records.map(task => [task.id, task]));
-  const current = versionIds.map(id => byId.get(id)).filter((task): task is VideoTask => Boolean(task));
+  const current = versionIds.map(id => byId.get(id) ?? tasks.find(task => task.id === id && (task.status === "running" || task.status === "queued"))).filter((task): task is VideoTask => Boolean(task));
   const versions = current.filter(task => task.status === "done");
   const pending = current.filter(task => task.status === "queued" || task.status === "running");
   const latest = versions.at(-1)?.id ?? "";
@@ -122,12 +258,25 @@ function Results(props: Props) {
   const pair = selection?.pair ?? props.comparisonIds ?? [];
   const compare = pair.length === 2 && pair.includes(active) && pair.every(id => versions.some(task => task.id === id));
   const picks = compare ? pair.map(id => byId.get(id)!) : versions.filter(task => task.id === active);
-  const rows = compare ? compareFields(picks[0], picks[1]) : [];
+  // 审片期间其他版本可能完成，弹窗始终使用打开时选中的两版。
+  const compared = popup?.kind === "diff" ? popup.pair : picks;
+  const rows = compared.length === 2 ? compareFields(compared[0], compared[1]) : [];
   const changes = rows.filter(row => row.changed);
   const detail = popup?.kind === "detail" ? byId.get(popup.task.id) : null;
   const rename = popup?.kind === "rename" ? popup.task : null;
   const drawer = historyOpen && !popup;
-  const versionLabel = (task: VideoTask) => `V${versions.indexOf(task) + 1}`;
+  const versionLabel = (task: VideoTask) => `V${versionIds.indexOf(task.id) + 1}`;
+  useLayoutEffect(() => {
+    const node = modal.current;
+    if (!node) return;
+    node.scrollTop = drawer ? listPosition.current : 0;
+    if (drawer && returnId.current) {
+      const trigger = Array.from(node.querySelectorAll<HTMLButtonElement>("[data-task]")).find(item => item.dataset.task === returnId.current);
+      (trigger ?? search.current)?.focus({ preventScroll: true });
+      returnId.current = "";
+    }
+    if (popup?.kind === "detail") node.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
+  }, [drawer, popup]);
 
   function save(next: Library) {
     try {
@@ -160,16 +309,21 @@ function Results(props: Props) {
   }
 
   function closeHistory() {
-    listPosition.current = 0;
+    resetPage();
+    returnId.current = "";
     setQuery("");
     setFilter("全部");
     setDeleted("");
     props.onCloseHistory();
   }
 
-  function act(action: () => void) {
+  function finishAction() {
     setPopup(null);
     if (historyOpen) closeHistory();
+  }
+
+  function act(action: () => void) {
+    finishAction();
     action();
   }
 
@@ -185,19 +339,26 @@ function Results(props: Props) {
 
   function status(task: VideoTask) {
     const busy = task.status === "queued" || task.status === "running";
-    return <div key={task.id} className="row retry14">
-      <small role="status">{VIDEO_STATUS_TEXT[task.status]} · {task.modelName} {busy ? `${task.progress}%` : task.error} {task.status === "failed" && failureHint(task.error)}</small>
+    const label = versionIds.includes(task.id) ? versionLabel(task) : "历史任务";
+    return <div key={task.id} className="row retry14 task15" id={`video-task-${task.id}`} tabIndex={-1}>
+      <div>
+        <strong>{label} · {task.prompt.split("\n", 1)[0]}</strong>
+        <small>{summary(task)} · <time dateTime={task.createdAt}>{formatCreatedAt(task.createdAt)}</time></small>
+        <small role="status">{videoTaskStatus(task)} {busy ? `${task.progress}%` : task.status !== "cancelled" && task.error} {task.status === "failed" && failureHint(task.error)}</small>
+        {busy && <small>停止跟踪后，服务商可能继续生成并计费</small>}
+        {((task.status === "cancelled" && !task.providerCancelled) || (task.status === "uncertain" && task.canQuery === false)) &&
+          <small>请核对服务商记录，避免重复计费 · {task.serviceName} · {task.id}</small>}
+      </div>
       {busy && <><progress value={task.progress} max={100} aria-label="生成进度" />
-        <button className="bare" onClick={() => act(() => props.onCancel(task))}><X />取消</button></>}
-      {task.status === "uncertain" && task.canQuery !== false && <button onClick={() => act(() => props.onRetry(task))}>查询状态</button>}
-      {task.status === "failed" && <button disabled={pending.length > 0} onClick={() => act(() => props.onRetry(task))}><RotateCcw />重试</button>}
+        <button className="bare" onClick={() => props.onCancel(task)}><X />停止跟踪</button></>}
+      {task.status === "uncertain" && task.canQuery !== false && <button onClick={() => props.onRetry(task)}>查询原任务</button>}
+      {task.status === "failed" && <button onClick={() => props.onReuse(task, finishAction)}><SquarePen />修改后再生成</button>}
     </div>;
   }
 
-  const matches = (text: string) => text.toLowerCase().includes(query.trim().toLowerCase());
+
   const filtered = records.filter(task => (filter !== "已收藏" || library.works[task.id]?.star)
     && matches(`${library.works[task.id]?.name || ""} ${task.prompt}`));
-  const isDraft = filter === "草稿";
   const empty = query.trim() ? "没有匹配的记录" : isDraft ? "还没有草稿，输入描述后会自动保存"
     : filter === "已收藏" ? "还没有收藏，点击作品上的星标即可收藏" : "还没有历史作品";
   const title = drawer ? "历史作品" : rename ? "重命名作品" : detail ? library.works[detail.id]?.name || "作品详情" : "版本对比";
@@ -208,19 +369,20 @@ function Results(props: Props) {
       <div className="spread">
         <h2>本次创作 {!!versions.length && <small role="status">{versions.length} 版</small>}</h2>
         {versions.length > 1 && <div className="row switches">
-          {compare && <button className="bare" onClick={() => setPopup({ kind: "diff" })}>查看差异</button>}
+          {compare && <button className="bare" onClick={() => setPopup({ kind: "diff", pair: picks })}>查看差异</button>}
           <button className={compare ? "selected" : ""} onClick={toggleCompare}><Layers />{compare ? "单版查看" : "并排对比"}</button>
         </div>}
       </div>
+      {compare && <button className="reviewEntry15" onClick={() => setPopup({ kind: "review", pair: picks })}>同步审片</button>}
       {current.filter(task => task.status !== "done").map(status)}
       {!versions.length && !!pending.length && <div className={`pair${pending.length === 1 ? " one" : ""}`}>
         {pending.map(task => <section key={task.id}><div className="still waiting"><div className="ghost" style={{ aspectRatio: task.aspectRatio.replace(":", "/") }}><Film /></div></div><div className="waitLine" /></section>)}
       </div>}
-      {!!versions.length && <div className="row versions">{versions.map(task => {
+      {versions.length > 1 && <div className="row versions">{versions.map(task => {
         const meta = library.works[task.id];
         const selected = task.id === active;
         const label = versionLabel(task);
-        return <button key={task.id} aria-label={label} aria-pressed={selected} title={`${label} · ${meta?.name || summary(task)}`}
+        return <button key={task.id} id={picks.some(item => item.id === task.id) ? undefined : `video-task-${task.id}`} aria-label={label} aria-pressed={selected} title={`${label} · ${meta?.name || summary(task)}`}
           className={`${selected ? "selected" : compare && pair.includes(task.id) ? "peer" : ""}${meta?.star ? " starred15" : ""}`}
           onClick={() => choose(task.id)}>
           <StudioThumb id={task.id} load={api.thumbnail} cacheScope={scope} showPlaceholderText={false} /><b>{label}</b>
@@ -238,8 +400,10 @@ function Results(props: Props) {
             {compare && task.id === active && <span className="now14">当前</span>}
             <small className={changes.length ? "diff" : ""} title={info}>{info}</small>
           </div>
+          <small className="caption15">{task.prompt.split("\n", 1)[0]} · {formatCreatedAt(task.createdAt)} · {videoTaskStatus(task)}</small>
           <div className="screen15">
-            <button className="still" aria-label={`放大预览 ${label}`} onClick={() => setPopup({ kind: "detail", task })}>
+            <button className="still" id={`video-task-${task.id}`} aria-label={`放大预览 ${label}`} title="播放视频" onClick={() => setPopup({ kind: "detail", task, autoPlay: true })}>
+              <Play className="play15" aria-hidden="true" fill="currentColor" />
               <Poster id={task.id} api={api} scope={scope} /><span>{task.aspectRatio} · {task.durationSec} 秒</span>
             </button>
             <div className="frameTools15">
@@ -260,14 +424,12 @@ function Results(props: Props) {
     }}>
       <DialogContent id="modal" container={portal} className={drawer ? "side" : ""} backdropClassName="resultShade15"
         onScroll={e => { if (drawer) listPosition.current = e.currentTarget.scrollTop; }}
-        ref={node => {
-          if (node) node.scrollTop = drawer ? listPosition.current : 0;
-        }}>
+        ref={modal}>
         <div className="spread"><DialogTitle>{title}</DialogTitle><DialogClose className="bare" aria-label="关闭"><X /></DialogClose></div>
         {drawer && <>
           <div className="filters15">
-            <input id="query15" type="search" ref={search} aria-label="搜索名称或描述" placeholder="搜索名称或描述" value={query} onChange={e => setQuery(e.target.value)} />
-            <div className="row">{["全部", "已收藏", "草稿"].map(key => <button key={key} className="bare" aria-pressed={filter === key} onClick={() => setFilter(key)}>{key}</button>)}</div>
+            <input id="query15" type="search" ref={search} aria-label="搜索名称或描述" placeholder="搜索名称或描述" value={query} maxLength={4000} onChange={e => { setQuery(e.target.value); resetPage(); }} />
+            <div className="row">{["全部", "已收藏", "草稿"].map(key => <button key={key} className="bare" aria-pressed={filter === key} onClick={() => { setFilter(key); resetPage(); }}>{key}</button>)}</div>
           </div>
           {error && <small role="alert">{error}</small>}
           <div id="undo15" role="status">{deleted && <>已从本机移除作品<button className="bare" autoFocus onClick={() => {
@@ -279,24 +441,27 @@ function Results(props: Props) {
             {isDraft && draft && matches(draft.title) ? <button className="open15 draft15" onClick={() => act(props.onEditDraft)}>
               <strong>{draft.title}</strong><small>{draft.summary}</small><span>继续编辑 <ArrowUpRight /></span>
             </button> : !isDraft && filtered.length ? <>
-              <h3>我的作品</h3>
+              <h3>历史任务</h3>
               <div className="grid15">{filtered.map((task, i) => {
                 const name = library.works[task.id]?.name || task.prompt;
-                const currentVersion = versions.includes(task);
+                const currentVersion = versionIds.includes(task.id);
                 const label = currentVersion ? versionLabel(task) : `作品 ${i + 1}`;
                 return <article key={task.id}>
-                  <button className="open15" aria-current={task.id === active} title={name} onClick={() => {
-                    if (currentVersion) choose(task.id);
+                  <button className="open15" data-task={task.id} aria-current={task.id === active} title={name} onClick={() => {
+                    returnId.current = task.id;
+                    if (task.status === "done" && currentVersion) choose(task.id);
                     setPopup({ kind: "detail", task });
                   }}>
                     {task.status === "done" ? <StudioThumb id={task.id} load={api.thumbnail} cacheScope={scope} />
-                      : <span className="state15">{VIDEO_STATUS_TEXT[task.status]}</span>}
+                      : <span className="state15">{videoTaskStatus(task)}</span>}
                     {currentVersion && <b>{label}</b>}
                     <strong>{name}</strong><small>{summary(task)}</small>
+                    <small>{formatCreatedAt(task.createdAt)}{task.archived || archived.includes(task.id) ? " · 已归档" : ""}</small>
                   </button>
                   {star(task, label)}
                   <div className="bar15">
-                    <button aria-label={`复用描述和参数 ${label}`} title="复用描述和参数" onClick={() => act(() => props.onReuse(task))}><Copy /></button>
+                    {task.status !== "uncertain" && <button aria-label={`${task.status === "failed" ? "修改后再生成" : "复用描述和参数"} ${label}`}
+                      title={task.status === "failed" ? "修改后再生成" : "复用描述和参数"} onClick={() => props.onReuse(task, finishAction)}><Copy /></button>}
                     <button aria-label={`重命名 ${label}`} title="重命名" onClick={() => setPopup({ kind: "rename", task })}><SquarePen /></button>
                     <button aria-label={`删除 ${label}`} title="仅从本机隐藏" disabled={task.status === "queued" || task.status === "running"} onClick={() => {
                       update(task.id, { hidden: true });
@@ -305,7 +470,10 @@ function Results(props: Props) {
                   </div>
                 </article>;
               })}</div>
-            </> : <p className="empty15" role="status">{empty}</p>}
+            </> : (isDraft || page === "end") && <p className="empty15" role="status">{empty}</p>}
+            {!isDraft && page === "loading" && <p role="status">正在查找历史作品…</p>}
+            {!isDraft && page === "error" && <p role="alert">历史记录未加载完整<button onClick={() => { setPage("loading"); setAttempt(n => n + 1); }}>重新加载</button></p>}
+            {!isDraft && page === "more" && <button className="studioEntry15" onClick={() => { setPage("loading"); setOffset(n => n + 24); }}>加载更多</button>}
           </div>
           <button className="studioEntry15" onClick={() => act(props.onOpenStudio)}>专业工作台<ArrowUpRight /></button>
           <p className="note15">名称、收藏和移除记录仅保存在当前浏览器</p>
@@ -320,18 +488,37 @@ function Results(props: Props) {
           <div className="row"><button type="button" onClick={() => setPopup(null)}>取消</button><button className="primary" type="submit">保存</button></div>
         </form>}
         {detail && <div className="detail15">
-          {detail.status === "done" ? <Playback task={detail} api={api} /> : status(detail)}
+          {detail.status === "done" ? <div className="row delivery15">
+            <Playback task={detail} api={api} autoPlay={popup?.kind === "detail" && popup.autoPlay} />
+            {detail.archived || archived.includes(detail.id) ? (onOpenWorks
+              ? <button onClick={() => act(onOpenWorks)}>查看作品</button> : <small>已归档到我的作品</small>)
+              : <button disabled={!!saving} onClick={async () => {
+                setSaving(detail.id);
+                setArchiveError("");
+                try {
+                  await api.archive(detail.id);
+                  setArchived(ids => [...ids, detail.id]);
+                  props.onArchive?.(detail.id);
+                } catch {
+                  setArchiveError(detail.id);
+                } finally {
+                  setSaving("");
+                }
+              }}>{saving === detail.id ? "正在归档…" : "归档到我的作品"}</button>}
+            {archiveError === detail.id && <small role="alert">归档失败，请重试</small>}
+          </div> : status(detail)}
           <p>{detail.prompt}</p>
           <small>{Object.values(fields(detail)).slice(0, 7).join(" · ")}</small>
           <div className="row">
-            <button onClick={() => act(() => props.onReuse(detail))}><Copy />复用参数</button>
-            {detail.status === "done" && <button onClick={() => act(() => props.onContinue(detail))}><Film />续拍</button>}
-            <button className="primary" onClick={() => act(() => props.onProfessional(detail))}>专业工作台<ArrowUpRight /></button>
+            {detail.status !== "failed" && detail.status !== "uncertain" && <button onClick={() => props.onReuse(detail, finishAction)}><Copy />复用参数</button>}
+            {detail.status === "done" && <button onClick={() => props.onContinue(detail, finishAction)}><Film />续拍</button>}
+            <button className="bare" onClick={() => act(() => props.onProfessional(detail))}>专业工作台<ArrowUpRight /></button>
           </div>
         </div>}
+        {popup?.kind === "review" && <SyncReview api={api} picks={popup.pair} versionLabel={versionLabel} />}
         {popup?.kind === "diff" && <div className="comparison14">
-          <p>{changes.length ? `有 ${changes.length} 项不同，已标出差异` : "两版采用相同的描述、素材和参数"}</p>
-          <table><thead><tr><th>项目</th>{picks.map(task => <th scope="col" key={task.id}>{versionLabel(task)}{task.id === active && " · 当前"}</th>)}</tr></thead>
+          <p>{changes.length ? `有 ${changes.length} 项不同，已标出差异` : "已记录参数一致"}{compared.some(task => task.omniMedia) && "，混合素材仅能比较数量"}</p>
+          <table><thead><tr><th>项目</th>{compared.map(task => <th scope="col" key={task.id}>{versionLabel(task)}{task.id === active && " · 当前"}</th>)}</tr></thead>
             <tbody>{rows.map(({ key, changed, values }) => <tr key={key} className={`texts${changed ? " changed" : ""}`}>
               <th scope="row">{key}</th>
               {values.map((value, index) => <td key={index}>{changed && key.endsWith("描述") ? markedText(value, values[1 - index]) : value}</td>)}

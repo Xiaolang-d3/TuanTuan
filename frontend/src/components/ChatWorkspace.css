@@ -1539,6 +1539,8 @@
 }
 @media (max-height: 560px) {
   .assistant-page .chat-workspace.is-empty .chat-main > .chat-composer { align-self: end; }
+  /* 整页随键盘缩小的浏览器（如微信）不会标记键盘弹出，矮视口下快速开始会把输入框顶离键盘。 */
+  .assistant-page .chat-workspace.is-empty .chat-welcome-support { display: none; }
   .assistant-page .chat-workspace.is-empty .chat-welcome p { display: none; }
 }
 

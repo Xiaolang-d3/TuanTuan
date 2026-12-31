@@ -26,7 +26,10 @@ describe("mobile composer", () => {
   });
 
   it("bounds attachments and expanded editing independently on a short viewport", () => {
-    expect(rule(chat, ".assistant-page .chat-workspace.is-page:focus-within")).toContain("var(--composer-viewport-height, 100dvh)");
+    expect(chat).not.toContain(".chat-workspace.is-page:focus-within");
+    expect(rule(chat, ":root[data-keyboard-open] .assistant-page .chat-workspace.is-empty :is(.chat-welcome, .chat-welcome-support)")).toContain("display: none");
+    expect(rule(chat, ":root[data-keyboard-open] .assistant-page .chat-workspace.is-empty .chat-main > .chat-composer")).toContain("align-self: end");
+    expect(rule(workspace, ".assistant-page .chat-workspace.is-empty .chat-welcome-support")).toContain("display: none");
     const attachments = rule(chat, ".chat-workspace .chat-composer .composer-attachments");
     expect(attachments).toContain("var(--composer-viewport-height, 100dvh)");
     expect(attachments).toContain("overflow-y: auto");

@@ -15,8 +15,8 @@
   .chat-dock.assistant-popup { right: 12px; bottom: 82px; width: calc(100vw - 24px); height: min(680px, calc(100dvh - 156px)); }
 }
 @media (max-width: 600px) { .app-shell.chat-focused .chat-dock.assistant-page { top: 58px; } }
-/* 固定定位相对布局视口，键盘弹出后浏览器会平移可视视口（offsetTop），对话页需贴住可视视口，否则输入框与键盘间出现空白。 */
-@media (max-width: 820px) {
+/* 固定定位相对布局视口，键盘弹出后浏览器会平移可视视口，对话页需贴住可视视口，否则输入框与键盘间出现空白。横屏手机和平板宽度超过 820px，按触屏一并覆盖。 */
+@media (max-width: 820px), (any-pointer: coarse) {
   :root[data-keyboard-open] .app-shell.chat-focused .chat-dock.assistant-page { top: var(--keyboard-top, 0px); bottom: auto; height: var(--keyboard-viewport, 100dvh); }
   :root[data-keyboard-open] .assistant-page .chat-workspace .chat-composer { padding-bottom: 12px; }
 }
