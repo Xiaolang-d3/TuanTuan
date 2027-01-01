@@ -11,7 +11,7 @@ async function checkLayout(page: Page, width: number) {
   const logo = brand.locator("svg.final-brand-icon");
   await expect(logo).toBeVisible();
   await expect(logo.locator(".auth-brand-gradient-end")).toHaveCSS("stop-color", (await page.locator("html").getAttribute("data-theme")) === "dark" ? "rgb(109, 166, 244)" : "rgb(78, 125, 224)");
-  if (width >= 768) await expect(page.getByText("欢迎回到 TuanTuan", { exact: true })).toBeVisible();
+  if (width >= 768 || page.viewportSize()!.height >= 640) await expect(page.getByText("从对话开始，让工作更简单", { exact: true })).toBeVisible();
   const art = page.locator(".auth-artwork");
   const form = page.getByRole("form", { name: "欢迎登录" });
   await expect(form).toBeInViewport();
@@ -27,11 +27,7 @@ async function checkLayout(page: Page, width: number) {
   expect(artwork.y).toBe(0);
   expect(artwork.width).toBe(width);
   expect(artwork.height).toBe(page.viewportSize()!.height);
-  if (width >= 1024) {
-    expect(card.x + card.width / 2).toBeGreaterThan(width / 2);
-  } else {
-    expect(card.x + card.width / 2).toBeCloseTo(width / 2, 0);
-  }
+  expect(card.x + card.width / 2).toBeCloseTo(width / 2, 0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 }
 
@@ -97,20 +93,28 @@ test("the hero stays decorative and keyboard validation returns focus to the for
   const login = page.getByRole("button", { name: "切换到登录" });
   const register = page.getByRole("button", { name: "切换到注册" });
   const email = page.getByRole("combobox", { name: "邮箱" });
+  const title = page.getByText("从对话开始，让工作更简单", { exact: true });
+  // 关闭入场动画后再量位置。
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const titleTop = (await title.boundingBox())!.y;
   await login.press("ArrowRight");
   await expect(register).toBeFocused();
   await expect(register).toHaveAttribute("aria-pressed", "true");
+  expect((await title.boundingBox())!.y).toBeCloseTo(titleTop, 0);
   await register.press("ArrowLeft");
   await expect(login).toHaveAttribute("aria-pressed", "true");
   await register.focus();
   await page.keyboard.press("Tab");
   await expect(email).toBeFocused();
-  await page.getByRole("button", { name: "登录", exact: true }).press("Enter");
+  const submit = page.getByRole("button", { name: "登录", exact: true });
+  const initialTop = (await submit.boundingBox())!.y;
+  await submit.press("Enter");
   await expect(email).toBeFocused();
   await expect(page.getByText("请输入邮箱", { exact: true })).toBeVisible();
+  expect((await submit.boundingBox())!.y).toBeCloseTo(initialTop, 0);
 });
 
-test("the login layout switches at 1024px and keeps keyboard controls usable", async ({ page, baseURL }) => {
+test("the login form stays centered across 1024px and keeps keyboard controls usable", async ({ page, baseURL }) => {
   await mockHostedSite(page, baseURL);
   await page.setViewportSize({ width: 1024, height: 900 });
   await page.goto(hostedHome);
@@ -155,4 +159,20 @@ test("the login layout switches at 1024px and keeps keyboard controls usable", a
     await page.getByRole("button", { name: new RegExp(`切换到${label}$`) }).press("Enter");
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   }
+});
+
+test("the code-sent message stays below the verification code input", async ({ page, baseURL }) => {
+  await mockHostedSite(page, baseURL);
+  await page.route("**/auth/config", route => route.fulfill({
+    json: { enabled: true, setup_required: false, registration_open: true, email_otp_available: true }
+  }));
+  await page.route("**/auth/email-otp/login/request", route => route.fulfill({ json: { ok: true } }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(hostedHome);
+  await page.getByRole("button", { name: "使用邮箱验证码登录" }).click();
+  await page.getByRole("combobox", { name: "邮箱" }).fill("preview@example.com");
+  await page.getByRole("button", { name: "获取验证码" }).click();
+  const message = (await page.getByText("验证码发送成功").boundingBox())!;
+  const input = (await page.getByRole("dialog").getByRole("textbox", { name: "邮箱验证码" }).boundingBox())!;
+  expect(message.y).toBeGreaterThanOrEqual(input.y + input.height);
 });
