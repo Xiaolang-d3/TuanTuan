@@ -39,10 +39,11 @@ def run_delivery(*replies, excerpt=DATE):
     return result, model
 
 
-@pytest.mark.parametrize("review", [ModelResponse(content="invalid"), TimeoutError()])
-def test_invalid_evidence_review_lists_unchecked_goals_without_synthesis(review):
-    result, model = run_delivery(review, ModelResponse(content="免费入场。[[web:W1]]"))
-    assert len(model.requests) == 2
+# 超时会重试一次，重试仍超时才算复核失败；无效内容不重试。
+@pytest.mark.parametrize("reviews", [(ModelResponse(content="invalid"),), (TimeoutError(), TimeoutError())])
+def test_invalid_evidence_review_lists_unchecked_goals_without_synthesis(reviews):
+    result, model = run_delivery(*reviews, ModelResponse(content="免费入场。[[web:W1]]"))
+    assert len(model.requests) == 1 + len(reviews)
     assert all(item in result.content for item in CRITERIA)
     assert "复核" in result.content and "未通过引用校验" not in result.content
     assert "来源摘录" in result.content and DATE in result.content and URL in result.content

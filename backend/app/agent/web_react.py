@@ -5,6 +5,7 @@ import json
 from dataclasses import dataclass, field, replace
 
 from ..domain import AgentMessage, AgentPlan, ToolCall
+from .citations import quote_key
 from .egress_policy import normalize_query
 from .research_context import web_context_messages
 
@@ -118,10 +119,6 @@ def web_gap_query(plan: AgentPlan, missing: list[str], seen: set[str], request: 
     return query if len(query) <= 500 and normalize_query(query) not in seen else ""
 
 
-def _normalize_whitespace(text: str) -> str:
-    return " ".join(text.split())
-
-
 def parse_evidence_decision(
     raw: str, excerpts: dict[str, str], plan: AgentPlan, *, legacy_web: bool, prior_quotes: tuple[dict, ...] = (),
     issue: str = "",
@@ -163,7 +160,7 @@ def _parse_decision(payload: dict, excerpts: dict[str, str], plan: AgentPlan, le
         # 同一网址的摘录可能已更新或被压缩；旧引文须仍可定位，冲突项不得进入交付。
         excerpt = excerpts.get(source, "") if isinstance(source, str) else ""
         if (type(criterion) is not int or criterion not in conditions or not isinstance(quote, str)
-                or len(quote.strip()) < 4 or _normalize_whitespace(quote) not in _normalize_whitespace(excerpt)):
+                or len(quote.strip()) < 4 or quote_key(quote) not in quote_key(excerpt)):
             if index < len(items):
                 issue = "invalid_review_citation"
             continue
