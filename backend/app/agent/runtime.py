@@ -43,7 +43,7 @@ from ..workspace import current_user_id
 from .model_binding import internal_model_selection, is_bound_selection, is_legacy_selection, selection_identity
 from ..domain.agent import AnswerContext
 from .model_calls import MODEL_CALL_TIMEOUTS
-from .model_router import ModelRouter
+from .model_router import ModelRouter, restored_stages
 from .approval_policy import (
     TOOL_APPROVAL_REQUIRED,
     ToolApprovalState,
@@ -225,6 +225,7 @@ class AgentRuntime:
         if is_bound_selection(selection) and stored_stages is None and self._model_selection.get("stage_selections"):
             raise ModelProviderError("model_selection_unavailable", "运行的阶段模型绑定缺失，无法恢复")
         if stored_stages is not None:
+            stored_stages = restored_stages(stored_stages)
             expected_stages = self._model_selection.get("stage_selections", {})
             if (set(stored_stages) != set(expected_stages)
                 or selection.get("policy_version") != self._model_selection.get("policy_version")
@@ -1904,7 +1905,7 @@ class AgentRuntime:
 
     async def _delivery_review_json(self, ctx: RunContext, messages: list[AgentMessage], *, max_tokens: int, timeout: float) -> str:
         review = await self._await_with_cancellation(asyncio.wait_for(
-            self._generate_for_stage(provider=ctx.provider, stage="classify", request=ModelRequest(
+            self._generate_for_stage(provider=ctx.provider, stage="verify", request=ModelRequest(
                 messages=messages, tools=[], tool_choice="none", reasoning_effort="low",
                 parameters={"max_output_tokens": max_tokens},
                 include_chat_system_prompt=False,
