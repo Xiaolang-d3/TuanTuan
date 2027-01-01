@@ -496,7 +496,8 @@ html:has(.content.chat-content) { scrollbar-gutter: auto; }
   position: absolute;
   grid-area: 2 / 1 / -1 / -1;
   z-index: 72;
-  inset: 8px 8px 8px auto;
+  /* 与标题栏左侧的“对话记录”入口同侧打开。 */
+  inset: 8px auto 8px 8px;
   display: flex;
   width: min(310px, calc(100% - 16px));
   box-sizing: border-box;
