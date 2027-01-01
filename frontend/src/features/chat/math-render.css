@@ -15,6 +15,6 @@
 }
 
 .message-markdown .md-math.is-raw {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   color: var(--color-text-secondary);
 }
