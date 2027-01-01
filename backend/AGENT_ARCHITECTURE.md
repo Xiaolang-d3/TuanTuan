@@ -46,7 +46,20 @@ flowchart TD
 | 规划和复核 | [turn_planning.py](app/agent/turn_planning.py) 生成单步计划、校验规划模型的计划并补齐起草计划，规划模型由运行时调用。[plan_validator.py](app/agent/plan_validator.py) 校验计划及依赖。[plan_execution.py](app/agent/plan_execution.py) 的 `ready_steps`、`accepts_call` 核对成功回执和输入。普通依赖计划与证据复核有各自的调度路径。`revise_plan` 只对获准的只读证据步骤做有限修订。 |
 | 执行和恢复 | [turn_messages.py](app/agent/turn_messages.py) 拼装执行模型的初始消息。[run_context.py](app/agent/run_context.py) 承载本次运行上下文。[tool_batch.py](app/agent/tool_batch.py) 执行工具批次。运行时协调审批、预算、检查点和事件。已有搜索无进展计数、复核修订限制及部分参数纠错。 |
 | 专业交付 | [presentation_delivery.py](app/agent/presentation_delivery.py) 关联已复核摘要、当前对话的作业与可读 PPTX。[image_delivery.py](app/agent/image_delivery.py) 按调用状态和资产去重核对数量。识别 PDF、Word、Excel 请求本身不提供导出能力。 |
-| 验收和回答 | [completion.py](app/agent/completion.py) 的 `verify_attachments` 供 PPT 摘要提交前预检和 `verify_contract` 最终验收共用。[answer_delivery.py](app/agent/answer_delivery.py) 复核并按契约版本保存摘要，处理引用和部分交付。回答保留有效成果，说明等待项与缺口。 |
+| 验收和回答 | [completion.py](app/agent/completion.py) 的 `verify_attachments` 供 PPT 摘要提交前预检和 `verify_contract` 最终验收共用。[answer_delivery.py](app/agent/answer_delivery.py) 复核并按契约版本保存摘要，处理引用和部分交付。回答保留有效成果，说明等待项与缺口。进入工具循环后的结束路径都经 `AnswerDelivery.result` 组装结果，循环前终止的经运行时 `_stopped`。 |
+
+### 核验失败时的交付规则
+
+核验未通过时能交付什么，由场景决定。附草稿的规则集中在 `answer_delivery.py` 的 `UNVERIFIED_DRAFT_RULES`，调整时同步此表和[规则测试](tests/test_agent_web_delivery.py)。
+
+| 场景 | 核验超时或服务出错 | 判定不合格 |
+| --- | --- | --- |
+| 联网问答 | 交付来源摘录 | 只交付逐段核验通过的内容，一段都没通过时交付来源摘录 |
+| 简报 | 缺口说明，附上标注为未完成核验的草稿 | 同左 |
+| 起草任务 | 缺口说明，附上标注为未通过交付检查的草稿 | 只交付缺口说明 |
+| 核实模式的引用修正 | 只交付缺口说明 | 同左 |
+
+联网问答不经过该表，由 `check_delivery_citations` 逐段核对。四个场景的规则尚未统一，合并两套核验流程时再调整。
 
 ### 状态归属
 

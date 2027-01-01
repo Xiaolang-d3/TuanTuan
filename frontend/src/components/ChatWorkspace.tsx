@@ -16,7 +16,7 @@ import { DocumentReviewPanel } from "../features/chat/DocumentReviewPanel";
 import { AssetOriginalContext, LatestGeneratedImageContext, ProposalGalleryContext } from "../features/chat/GeneratedImage";
 import { AttachmentThumbnailContext } from "../features/chat/HistoryAttachment";
 import { WorkspaceFileLoaderContext } from "../features/chat/WorkspaceFiles";
-import { clarificationQuestion, DeleteTurnContext, QuoteSelectionContext, ReadingScope, ResearchPanel, ResearchPanelActionsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
+import { clarificationQuestion, DeleteTurnContext, QuoteSelectionContext, ReadingScope, ResearchPanel, ResearchPanelActionsContext, RunDiagnosticsContext, textFromAppendMessage } from "../features/chat/MessagePresentation";
 import { QuickReplyContext } from "../features/chat/ChatMarkdown";
 import { ResultDialog } from "../features/chat/ResultDialog";
 import { ResultActionsContext } from "../features/chat/result-types";
@@ -193,6 +193,13 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
       : null),
     [hasLoadWorkspaceFile, conversationId]
   );
+  const onLoadRunDiagnosticsRef = useRef(props.onLoadRunDiagnostics);
+  onLoadRunDiagnosticsRef.current = props.onLoadRunDiagnostics;
+  const hasLoadRunDiagnostics = Boolean(props.onLoadRunDiagnostics);
+  const runDiagnosticsLoader = useMemo(
+    () => (hasLoadRunDiagnostics ? (messageId: number) => onLoadRunDiagnosticsRef.current!(messageId) : null),
+    [hasLoadRunDiagnostics]
+  );
   const hasLoadResults = Boolean(props.onLoadResults);
   const resultActions = useMemo(
     () => (hasLoadResults ? (messageId: number, selector?: string, saving?: boolean) => setResultSelection({ messageId, selector, saving }) : null),
@@ -344,6 +351,7 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
       <AssetOriginalContext.Provider value={assetOriginalLoader}>
       <AttachmentThumbnailContext.Provider value={attachmentThumbnailLoader}>
       <WorkspaceFileLoaderContext.Provider value={workspaceFileLoader}>
+      <RunDiagnosticsContext.Provider value={runDiagnosticsLoader}>
       <ResultActionsContext.Provider value={resultActions}>
       <QuickReplyContext.Provider value={quickReplyValue}>
       <WorkbenchContext.Provider value={enabled ? openWorkbench : null}>
@@ -544,6 +552,7 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
       />
       {resultSelection ? <ResultDialog key={resultSelection.messageId} {...resultSelection} services={props} onClose={() => setResultSelection(null)} /> : null}
       </ResultActionsContext.Provider>
+      </RunDiagnosticsContext.Provider>
       </WorkspaceFileLoaderContext.Provider>
       </AttachmentThumbnailContext.Provider>
       </AssetOriginalContext.Provider>
