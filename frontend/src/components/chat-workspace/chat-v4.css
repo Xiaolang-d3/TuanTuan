@@ -471,3 +471,43 @@
 @keyframes chat-reveal { from { opacity: 0; transform: translateY(4px); } }
 
 .chat-thread-content[data-long] .history-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* 阅读节奏：同一轮问答靠近，轮次之间拉开；正文限制行长，表格和代码块仍用整栏宽度。 */
+.assistant-page .chat-workspace.is-page.has-history {
+  --chat-leading: 1.75;
+  --chat-measure: 42em;
+}
+.assistant-page .chat-workspace.is-page.has-history :is(.message-markdown, .message.user .message-dialog) { text-autospace: normal; }
+.assistant-page .chat-workspace.is-page.has-history .message-markdown > :is(p, ul, ol, blockquote, h1, h2, h3, h4) { max-width: var(--chat-measure); }
+.assistant-page .chat-workspace.is-page.has-history .message-markdown :is(p, li) { line-height: var(--chat-leading); }
+.assistant-page .chat-workspace.is-page.has-history .message-markdown p { margin-block: .75em; }
+.assistant-page .chat-workspace.is-page.has-history .message-markdown :is(ul, ol) { margin-block: .75em; }
+.assistant-page .chat-workspace.is-page.has-history .message-markdown li { margin-block: .25em; }
+.assistant-page .chat-workspace.is-page.has-history .message-markdown li > :is(ul, ol) { margin-block: .25em; }
+.assistant-page .chat-workspace.is-page.has-history .message-markdown :is(h1, h2) { margin-block: 1.6em .5em; }
+.assistant-page .chat-workspace.is-page.has-history .message-markdown :is(h3, h4) { margin-block: 1.4em .4em; }
+.assistant-page .chat-workspace.is-page.has-history .message-markdown > :first-child { margin-top: 0; }
+.assistant-page .chat-workspace.is-page.has-history .message-markdown > :last-child { margin-bottom: 0; }
+/* 精确指针下用户消息的操作栏只在悬停时出现，改为悬浮在气泡下方，不再撑开问答间距；
+   回答紧跟提问，下一轮提问前多留一段距离。虚拟列表的行有外层包裹，不受相邻选择器影响。 */
+@media (min-width: 821px) and (hover: hover) and (pointer: fine) {
+  .assistant-page .chat-workspace.is-page.has-history .chat-thread .message.assistant + .message.user { margin-top: 8px; }
+  .assistant-page .chat-workspace.is-page.has-history .chat-thread .message.user:not(.message-editing) { position: relative; }
+  .assistant-page .chat-workspace.is-page.has-history .chat-thread .message.user .user-message-actions {
+    position: absolute; top: 100%; right: 0; z-index: 1; margin-top: 2px;
+  }
+}
+/* 触屏上操作栏常驻，保留占位，只收紧它和回答之间的空白。 */
+@media (max-width: 820px), (hover: none), (any-pointer: coarse) {
+  .assistant-page .chat-workspace.is-page.has-history .chat-thread .message.user + .message.assistant { margin-top: -8px; }
+}
+/* 窄屏正文为 15px，提问气泡保持同一字号，避免提问比回答更显眼。 */
+@media (max-width: 759px) {
+  .assistant-page .chat-workspace.is-page.has-history .chat-thread .message.user .message-dialog { font-size: 15px; }
+}
+
+/* 表格：首列只做轻度强调，数字等宽便于上下对比；未启用的排序箭头降为弱提示，悬停、聚焦或已排序时恢复。 */
+.chat-workspace.is-page .message-markdown .chat-table-scroll td:first-child { font-weight: 500; color: var(--color-text); }
+.chat-workspace.is-page .message-markdown .chat-table-scroll td { font-variant-numeric: tabular-nums; }
+.chat-workspace .message-markdown th[aria-sort="none"]:not(:hover, :focus-within) .table-sort { opacity: .35; }
+.chat-workspace .message-markdown th:not([aria-sort="none"]) .table-sort { color: var(--reading-accent, var(--color-text)); }
