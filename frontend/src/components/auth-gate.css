@@ -989,21 +989,8 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
 .auth-mode-switch button:disabled { opacity: .6; cursor: wait; }
 
 .auth-email-toast {
-  position: fixed;
-  inset: max(72px, calc(env(safe-area-inset-top) + 56px)) 12px auto;
-  z-index: 10;
-  display: flex;
-  justify-content: center;
-  pointer-events: none;
-}
-.auth-email-toast span {
-  padding: 8px 16px;
-  border: 1px solid var(--auth-panel-edge);
-  border-radius: 999px;
-  background: var(--auth-panel-solid);
-  box-shadow: 0 6px 20px var(--auth-panel-shadow);
-  color: var(--auth-field-text);
-  font-size: 13.5px;
+  color: var(--color-text-muted, #596f8d);
+  font-size: 13px;
   line-height: 20px;
 }
 
@@ -1559,11 +1546,6 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
   justify-content: space-between;
   gap: 12px;
   min-height: 22px;
-}
-.auth-captcha-dialog .auth-email-toast {
-  min-height: 0;
-  margin: 0;
-  text-align: left;
 }
 .auth-captcha-dialog .auth-mode-switch {
   margin: 0;

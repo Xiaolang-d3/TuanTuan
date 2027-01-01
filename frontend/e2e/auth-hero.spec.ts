@@ -160,3 +160,19 @@ test("the login form stays centered across 1024px and keeps keyboard controls us
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   }
 });
+
+test("the code-sent message stays below the verification code input", async ({ page, baseURL }) => {
+  await mockHostedSite(page, baseURL);
+  await page.route("**/auth/config", route => route.fulfill({
+    json: { enabled: true, setup_required: false, registration_open: true, email_otp_available: true }
+  }));
+  await page.route("**/auth/email-otp/login/request", route => route.fulfill({ json: { ok: true } }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(hostedHome);
+  await page.getByRole("button", { name: "使用邮箱验证码登录" }).click();
+  await page.getByRole("combobox", { name: "邮箱" }).fill("preview@example.com");
+  await page.getByRole("button", { name: "获取验证码" }).click();
+  const message = (await page.getByText("验证码发送成功").boundingBox())!;
+  const input = (await page.getByRole("dialog").getByRole("textbox", { name: "邮箱验证码" }).boundingBox())!;
+  expect(message.y).toBeGreaterThanOrEqual(input.y + input.height);
+});
