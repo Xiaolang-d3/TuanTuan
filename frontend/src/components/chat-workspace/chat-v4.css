@@ -79,7 +79,7 @@
 }
 .chat-workspace.is-page .message-markdown .chat-table-scroll th { font-weight: 500; color: var(--color-text-secondary); }
 .chat-workspace.is-page .message-markdown .chat-table-scroll td:first-child { font-weight: 600; }
-.code-filename { font: 600 13px ui-monospace, monospace; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code-filename { font: 600 13px var(--font-mono); max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .table-sort, .table-fullscreen header button {
   cursor: pointer; padding: 4px 6px; border: none; border-radius: 6px;
   color: var(--color-text-secondary); background: transparent;
