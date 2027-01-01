@@ -7,6 +7,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from html import escape
+from typing import Literal
 
 from pydantic import ValidationError
 
@@ -38,6 +39,33 @@ from .run_context import RunContext, _canonical_citation_url, _web_source_urls, 
 DRAFT_REVIEW_TIMEOUT_SECONDS = 30
 DRAFT_REVIEW_MAX_OUTPUT_TOKENS = 1200
 logger = logging.getLogger(__name__)
+
+
+# 核验未通过时，各交付场景能否附上未核验的草稿：场景 -> (附草稿的条件, 草稿前的说明)。
+# 联网问答不经过此表：check_delivery_citations 只保留逐段核验通过的内容，否则交付来源摘录。
+# 规则与 AGENT_ARCHITECTURE.md 的“核验失败时的交付规则”一致，调整时同步两处和对应测试。
+UNVERIFIED_DRAFT_RULES: dict[str, tuple[Literal["always", "review_error", "never"], str]] = {
+    # 简报正文来自用户要求整理的材料，附上草稿并标明未完成核验。
+    "brief": ("always", "\n\n以下为尚未通过完整核验的草稿。\n\n"),
+    # 起草任务只在复核本身出错时附草稿；复核判定不合格时只说明缺口。
+    "draft": ("review_error", "\n\n以下为尚未通过交付检查的草稿：\n\n"),
+    # 引用修正失败时草稿里的结论未经核验，不附草稿。
+    "citation": ("never", ""),
+}
+
+
+def unverified_delivery(
+    scene: Literal["brief", "draft", "citation"], notice: str, draft: str | None, *, review_error: bool = False,
+) -> str:
+    """按 UNVERIFIED_DRAFT_RULES 拼装核验未通过时的交付正文。
+
+    参数：notice 为缺口说明；draft 为已处理好的草稿，没有可用草稿时为 None；
+    review_error 表示复核本身出错（超时、服务异常或结果无法解析），而非判定不合格。
+    返回：说明文字，规则允许时附上标注过的草稿。
+    """
+    when, label = UNVERIFIED_DRAFT_RULES[scene]
+    attach = draft is not None and (when == "always" or (when == "review_error" and review_error))
+    return notice + label + draft if attach else notice
 
 
 _PRICE_QUERY = re.compile(r"预算|价格|多少钱|性价比|值得买")
@@ -186,6 +214,21 @@ class AnswerDelivery:
     review_json: Callable[..., Awaitable[str]]
     cancelled_run_result: Callable[[str, int, list[ToolEvent], AgentPlan | None], AgentRunResult]
 
+    def result(
+        self, ctx: RunContext, rounds: int, content: str, *, status: Literal["done", "failed", "waiting_user"],
+        error: ToolError | None = None, stop_reason: str = "", snapshot: AgentRunSnapshot | None = None,
+    ) -> AgentRunResult:
+        """组装执行期间结束的运行结果，是工具循环内所有结束路径的唯一出口。
+
+        参数：ctx 提供平台、事件和计划；rounds 为已用轮次；其余参数由调用方决定交付正文和结论。
+        返回：填好当前模型配置的运行结果。正文推送仍由调用方决定。
+        """
+        return AgentRunResult(
+            content=content, provider=self.model_provider, model_selection=self.current_model_selection(),
+            platform=ctx.platform, rounds=rounds, status=status, error=error, stop_reason=stop_reason,
+            events=ctx.events, plan=ctx.plan, snapshot=snapshot,
+        )
+
     async def finish_brief(
         self, ctx: RunContext, brief: BriefDeliveryState, round_number: int, response: ModelResponse,
         missing_tools: tuple[str, ...], *, tool_specs: dict[str, ToolSpec], web_sources: dict[str, str], blocked: bool = False,
@@ -265,18 +308,15 @@ class AnswerDelivery:
                 detail += "。当前任务未能联网取材。"
             if brief.reason and brief.reason != reason and (keep_original or blocked or unavailable or not draft):
                 detail += "。上次未解决的缺项：" + brief.reason
-            content = f"部分结果：{detail}。"
-            if usable:
-                content += "\n\n以下为尚未通过完整核验的草稿。\n\n" + partial_brief(usable, urls)
+            content = unverified_delivery("brief", f"部分结果：{detail}。", partial_brief(usable, urls) if usable else None)
         else:
             content = draft
         await publish(ctx.event_callback, AgentStreamEvent(type="text_reset"))
         await publish(ctx.event_callback, AgentStreamEvent(type="text_delta", delta=content))
-        return AgentRunResult(
-            content=content, provider=self.model_provider, model_selection=self.current_model_selection(),
-            platform=ctx.platform, rounds=round_number, status="failed" if issue else "done",
+        return self.result(
+            ctx, round_number, content, status="failed" if issue else "done",
             error=ToolError(code="delivery_requirements_unmet", message=reason) if issue else None,
-            stop_reason="partial_result" if issue else "", events=ctx.events, plan=ctx.plan,
+            stop_reason="partial_result" if issue else "",
         )
 
     async def citation_failure(self, ctx: RunContext, round_number: int, message: str, *, reason_code: str = "") -> AgentRunResult:
@@ -288,14 +328,14 @@ class AnswerDelivery:
         )
         ctx.events.append(event)
         await publish(ctx.event_callback, AgentStreamEvent(type="agent_event", event=event))
-        content = "部分结论未能通过来源核验，本轮未生成可核验的最终答复。请补充可靠来源后继续。"
+        content = unverified_delivery(
+            "citation", "部分结论未能通过来源核验，本轮未生成可核验的最终答复。请补充可靠来源后继续。", ctx.citation_draft or None,
+        )
         await publish(ctx.event_callback, AgentStreamEvent(type="text_reset"))
         await publish(ctx.event_callback, AgentStreamEvent(type="text_delta", delta=content))
-        return AgentRunResult(
-            content=content, provider=self.model_provider, model_selection=self.current_model_selection(),
-            platform=ctx.platform, rounds=round_number, status="failed",
+        return self.result(
+            ctx, round_number, content, status="failed",
             error=ToolError(code="citation_validation_failed", message=message),
-            events=ctx.events, plan=ctx.plan,
             snapshot=self.build_snapshot(ctx, rounds_used=round_number),
         )
 
@@ -410,18 +450,10 @@ class AnswerDelivery:
                 and final_content != streamed_text):
             await publish(event_callback, AgentStreamEvent(type="text_reset"))
             await publish(event_callback, AgentStreamEvent(type="text_delta", delta=final_content))
-        return AgentRunResult(
-            content=final_content,
-            provider=self.model_provider,
-            model_selection=self.current_model_selection(),
-            platform=ctx.platform,
-            rounds=round_number,
-            status="failed" if unresolved_error else "done",
-            error=unresolved_error,
+        return self.result(
+            ctx, round_number, final_content, status="failed" if unresolved_error else "done", error=unresolved_error,
             stop_reason=("delivery_pending" if delivery_pending and not unresolved_error
                          else "partial_result" if unmet or ctx.degraded_tools or evidence_partial else ""),
-            events=events,
-            plan=ctx.plan,
         )
 
     async def check_delivery_citations(
@@ -714,21 +746,19 @@ class AnswerDelivery:
         await publish(event_callback, AgentStreamEvent(type="agent_event", event=event))
         if not verdict.complete:
             if ctx.delivery_retry_used or review_error:
-                content = "本轮尚未交付符合要求的草稿：" + (verdict.reason or "没有实际成果")
                 draft_text = response.content.strip()
-                if review_error and draft_text:
-                    if light_web_answer:
-                        draft_text = render_light_web_answer(draft_text, web_sources or {})
-                    elif web_sources:
-                        draft_text = render_web_references(normalize_web_citations(draft_text, web_sources), web_sources)
-                    content += "\n\n以下为尚未通过交付检查的草稿：\n\n" + draft_text
+                if draft_text and light_web_answer:
+                    draft_text = render_light_web_answer(draft_text, web_sources or {})
+                elif draft_text and web_sources:
+                    draft_text = render_web_references(normalize_web_citations(draft_text, web_sources), web_sources)
+                content = unverified_delivery(
+                    "draft", "本轮尚未交付符合要求的草稿：" + (verdict.reason or "没有实际成果"), draft_text or None,
+                    review_error=bool(review_error),
+                )
                 await publish(event_callback, AgentStreamEvent(type="text_reset"))
                 await publish(event_callback, AgentStreamEvent(type="text_delta", delta=content))
-                return AgentRunResult(content=content, provider=self.model_provider,
-                    model_selection=self.current_model_selection(),
-                    platform=ctx.platform, rounds=round_number, status="failed",
-                    error=ToolError(code="delivery_requirements_unmet", message=event.message),
-                    events=events, plan=ctx.plan)
+                return self.result(ctx, round_number, content, status="failed",
+                                   error=ToolError(code="delivery_requirements_unmet", message=event.message))
             ctx.delivery_retry_used = True
             messages.append(AgentMessage(role="assistant", content=response.content))
             messages.append(AgentMessage(role="system", content=(
