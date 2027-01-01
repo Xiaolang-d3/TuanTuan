@@ -10,13 +10,7 @@ describe("requiredDataForRoute", () => {
       "capabilities",
       "attachmentConfig"
     ]);
-    expect(requiredDataForRoute({ section: "settings", page: "overview" })).toEqual([
-      "library",
-      "agentSettings",
-      "conversations",
-      "capabilities",
-      "attachmentConfig"
-    ]);
+    expect(requiredDataForRoute({ section: "settings", page: "general" })).toEqual(["agentSettings", "capabilities"]);
     expect(requiredDataForRoute({ section: "settings", page: "model" })).toEqual([
       "agentSettings",
       "modelMonitor",
@@ -25,7 +19,7 @@ describe("requiredDataForRoute", () => {
       "capabilities",
       "attachmentConfig"
     ]);
-    expect(requiredDataForRoute({ section: "settings", page: "agent" })).toEqual([
+    expect(requiredDataForRoute({ section: "settings", page: "runs" })).toEqual([
       "agentSettings",
       "conversations",
       "capabilities",
@@ -35,8 +29,7 @@ describe("requiredDataForRoute", () => {
     expect(requiredDataForRoute({ section: "images" })).toEqual([]);
     expect(requiredDataForRoute({ section: "video" })).toEqual([]);
     expect(requiredDataForRoute({ section: "skills" })).toEqual(["capabilities"]);
-    expect(requiredDataForRoute({ section: "settings", page: "appearance" })).toEqual([]);
-    expect(requiredDataForRoute({ section: "settings", page: "personalization" })).toEqual([]);
+    expect(requiredDataForRoute({ section: "settings", page: "memory" })).toEqual([]);
   });
 });
 

@@ -44,7 +44,8 @@ import type { SearchHit } from "../features/product/GlobalSearch";
 import type { CreationRecord } from "../features/product/creationRecordsApi";
 import type { ImageCreationDraft } from "../features/product/ImageWorkspacePage";
 import { createProjectsApi, type Project, type ProjectItem } from "../features/product/projectsApi";
-import { pageMeta, topbarSectionForPage } from "../constants";
+import { pageMeta } from "../constants";
+import { settingsSections } from "../features/settings/settingsSections";
 import { createPagePrefetcher } from "../page-prefetch";
 import { createRouteDataCache, requiredDataForRoute, type RouteDataKey } from "../route-data";
 import { useAsyncPolling } from "../hooks/useAsyncPolling";
@@ -87,8 +88,8 @@ const SettingsWorkspace = lazy(() => loadSettingsWorkspace().then((module) => ({
   default: module.SettingsWorkspace
 })));
 
-const SettingsOverview = lazy(() => loadSettingsWorkspace().then((module) => ({
-  default: module.SettingsOverview
+const GeneralSettings = lazy(() => import("../features/settings/GeneralSettings").then((module) => ({
+  default: module.GeneralSettings
 })));
 
 const ExtensionsPage = lazy(() => import("../features/extensions/ExtensionsPage").then((module) => ({ default: module.ExtensionsPage })));
@@ -104,18 +105,6 @@ const AccountSettingsPage = lazy(() => loadAccountSettingsPage().then((module) =
 
 const MemorySettingsPage = lazy(() => loadMemorySettingsPage().then((module) => ({
   default: module.MemorySettingsPage
-})));
-
-const AppearanceSettingsPage = lazy(() => import("../features/settings/AppearanceSettingsPage").then((module) => ({
-  default: module.AppearanceSettingsPage
-})));
-
-const PersonalizationSettingsPage = lazy(() => import("../features/settings/PersonalizationSettingsPage").then((module) => ({
-  default: module.PersonalizationSettingsPage
-})));
-
-const AgentKernelSettings = lazy(() => import("../features/settings/AgentKernelSettings").then((module) => ({
-  default: module.AgentKernelSettings
 })));
 
 const WeixinSettingsPage = lazy(() => import("../features/settings/WeixinSettingsPage").then((module) => ({
@@ -168,10 +157,6 @@ function preferenceKey(base: string, email: string) {
 
 function readPreference(base: string, email: string) {
   return readStorageItem(preferenceKey(base, email)) ?? readStorageItem(base);
-}
-
-function appTopBarShowsTitle(route: AppRoute): boolean {
-  return route.section === "settings";
 }
 
 export function App({
@@ -660,19 +645,7 @@ export function App({
     });
   }, [currentConversationId]);
 
-  const routePageMeta = appRoute.section === "settings"
-    ? {
-      overview: pageMeta.settings,
-      extensions: { title: "扩展中心", description: "管理技能、插件与 MCP，预览新的工作方式" },
-      channels: { title: "消息渠道", description: "连接微信，在手机上向团团派任务" },
-      appearance: { title: "外观", description: "统一设置所有模块的主题" },
-      personalization: { title: "个性化", description: "调整对话里的界面细节，如图片生成中的动画" },
-      account: { title: "账号与安全", description: "管理跟随登录账号的昵称、头像和密码" },
-      model: { title: "模型设置", description: "填写服务地址、API Key，选择使用的模型" },
-      agent: { title: "智能体设置", description: "设置新对话的执行内核，查看 Agent 任务、工具使用和异常原因" },
-      memory: { title: "记忆与个性化", description: "跨会话记住你的事实与偏好，仅存本地" }
-    }[appRoute.page]
-    : pageMeta[appRoute.section];
+  const routePageMeta = appRoute.section === "settings" ? settingsSections[appRoute.page] : pageMeta[appRoute.section];
 
   const weixinChannel = useWeixinStatus(fetchJson, databaseReady);
   const weixinBot = useWeixinBot({ fetchJson, enabled: databaseReady, channel: weixinChannel,
@@ -708,7 +681,7 @@ export function App({
   }, []);
   const selectProductNav = useCallback((key: ProductNavKey) => {
     if (key === "chat") return navigateRouteRef.current({ section: "chat", conversationId: currentConversationIdRef.current ?? undefined });
-    if (key === "settings") return navigateRouteRef.current({ section: "settings", page: "overview" });
+    if (key === "settings") return navigateRouteRef.current({ section: "settings", page: "general" });
     navigateRouteRef.current({ section: key });
   }, [currentConversationIdRef]);
   const openProjects = useCallback((projectId?: string, startProjectChat?: boolean) => {
@@ -718,8 +691,6 @@ export function App({
   const documentPageTitle = appRoute.section === "chat"
     ? currentConversation?.title || "新对话"
     : routePageMeta.title;
-  const topbarTitle = appTopBarShowsTitle(appRoute) ? documentPageTitle : undefined;
-  const topbarSection = topbarTitle ? topbarSectionForPage(appRoute.section, topbarTitle) : undefined;
 
   useEffect(() => {
     document.title = `${documentPageTitle}｜TuanTuan`;
@@ -915,7 +886,7 @@ export function App({
         onOpenWeixin={handleOpenWeixin}
       />
 
-      <section ref={pageContent} data-direction={direction} data-page={activeView} className={`content${activeView === "chat" ? " chat-content is-chat-focus" : ""}${activeView === "dashboard" ? " home-content" : ""}${activeView === "files" ? " resources-host" : ""}${appRoute.section === "images" || appRoute.section === "works" || appRoute.section === "video" ? " image-studio-host" : ""}${appRoute.section === "works" ? " works-page-host" : ""}${topbarTitle ? "" : " is-titleless"}`}>
+      <section ref={pageContent} data-direction={direction} data-page={activeView} className={`content${activeView === "chat" ? " chat-content is-chat-focus" : ""}${activeView === "dashboard" ? " home-content" : ""}${activeView === "files" ? " resources-host" : ""}${appRoute.section === "images" || appRoute.section === "works" || appRoute.section === "video" ? " image-studio-host" : ""}${appRoute.section === "works" ? " works-page-host" : ""} is-titleless`}>
         {announcement?.enabled && !announcementDismissed && (announcement.title || announcement.body) ? (
           <div className={`feedback-banner announcement-banner announcement-${announcement.level}`} role="status">
             <span className="announcement-badge">{announcement.level === "danger" ? "紧急" : announcement.level === "warning" ? "提醒" : "公告"}</span>
@@ -927,7 +898,7 @@ export function App({
             <button type="button" aria-label="关闭公告" onClick={() => setAnnouncementDismissed(true)}>✕</button>
           </div>
         ) : null}
-        {activeView !== "chat" && activeView !== "files" && activeView !== "works" && activeView !== "skills" && activeView !== "video" && <AppTopBar section={topbarSection} title={topbarTitle}>
+        {activeView !== "chat" && activeView !== "files" && activeView !== "works" && activeView !== "skills" && activeView !== "video" && <AppTopBar>
           {workspaceActions}
           {appRoute.section === "dashboard" && databaseReady && <CreationRecordsPopover
             key={`${creationScope}:${appRoute.page ?? "home"}`} defaultOpen={appRoute.page === "records"}
@@ -1018,7 +989,7 @@ export function App({
             <SkillsCenterPage key={creationScope} capabilities={capabilities} conversationBusy={conversationBusy || chatBusy}
               workspaceActions={workspaceActions}
               onOpenExtensions={() => navigateRoute({ section: "settings", page: "extensions" })}
-              onOpenAgentSettings={() => navigateRoute({ section: "settings", page: "agent" })}
+              onOpenAgentSettings={() => navigateRoute({ section: "settings", page: "general" })}
               onOpenModelSettings={() => navigateRoute({ section: "settings", page: "model" })}
               onOpenSkill={skillId => homeCreation.openNewChatDraft("", "已选择技能，填写任务后发送", skillId)} />
           </Suspense>
@@ -1127,28 +1098,27 @@ export function App({
 
         {appRoute.section === "settings" ? (
           <Suspense fallback={<PageLoading label="正在加载设置…" />}>
-            <SettingsWorkspace
-              page={appRoute.page}
-              onBack={() => navigateRoute({ section: "settings", page: "overview" })}
-            >
-              {appRoute.page === "overview" ? (
-                <SettingsOverview
-                  webSearchSettings={{
+            <SettingsWorkspace page={appRoute.page}>
+              {appRoute.page === "general" ? (
+                <GeneralSettings
+                  webSearch={{
                     enabled: homeCreation.preferences.webSearch,
                     options: homeCreation.preferences.webSearchOptions,
                     capabilities: capabilities?.web_research,
-                    onChange: options => homeCreation.updateForm(form => ({ ...form, webSearch: options.enabled, webSearchOptions: options })),
-                    conversation: currentConversationId ? { options: conversationWebSearch.options, onChange: conversationWebSearch.setOptions } : undefined,
+                    onChange: options => homeCreation.updateForm(form => ({ ...form, webSearch: options.enabled, webSearchOptions: options }))
                   }}
-                  accountEmail={user.qq_only ? "QQ 登录" : user.email}
-                  accountName={user.display_name}
+                  kernel={{
+                    choices: kernels.catalog?.choices ?? [],
+                    value: savedAgentSettings.default_kernel,
+                    ready: modelSettingsReady,
+                    busy: agentSettingsBusy || modelSettingsEditing || Boolean(modelSaveUnknown) || kernels.busy,
+                    onChange: kernel => { void changeDefaultKernel(kernel); }
+                  }}
                   modelName={savedAgentSettings.model_name}
                   apiKeyConfigured={savedAgentSettings.api_key_configured}
-                  onOpen={(page) => navigateRoute({ section: "settings", page })}
+                  memoryEnabled={modelSettingsReady ? savedAgentSettings.user_memory_enabled : undefined}
                 />
               ) : null}
-              {appRoute.page === "appearance" ? <AppearanceSettingsPage /> : null}
-              {appRoute.page === "personalization" ? <PersonalizationSettingsPage /> : null}
               {appRoute.page === "extensions" ? <ExtensionsPage key={appRoute.activityJobId} activityJobId={appRoute.activityJobId} /> : null}
               {appRoute.page === "channels" ? <WeixinSettingsPage key={`${apiBase}:${user.id}`} apiBase={apiBase} accessToken={accessToken} channel={weixinChannel} /> : null}
               {appRoute.page === "account" ? (
@@ -1168,16 +1138,7 @@ export function App({
               {appRoute.page === "model" ? (
                 <ModelSettingsRoute preferences={agentPreferences} fetchJson={fetchJson} userEmail={userEmail} purpose={appRoute.purpose} errorMessage={errorMessage} onStartChat={() => void createNewConversation()} />
               ) : null}
-              {appRoute.page === "agent" ? <>
-                {modelSettingsReady ? <AgentKernelSettings
-                  choices={kernels.catalog?.choices ?? []}
-                  defaultKernel={savedAgentSettings.default_kernel}
-                  busy={agentSettingsBusy || modelSettingsEditing || Boolean(modelSaveUnknown) || kernels.busy}
-                  onChange={kernel => { void changeDefaultKernel(kernel); }}
-                /> : modelSettingsLoadError ? <section className="settings-card" role="alert">
-                  <h3>无法读取智能体配置</h3><p>读取成功前不会修改默认内核。</p>
-                  <button type="button" onClick={retryAgentSettings}>重新读取</button>
-                </section> : <PageLoading label="正在读取智能体配置…" />}
+              {appRoute.page === "runs" ? (
                 <Suspense fallback={<PageLoading label="正在加载 Agent 运行记录…" />}>
                   {databaseReady ? (
                     <AgentOperationsDashboard
@@ -1188,7 +1149,7 @@ export function App({
                     />
                   ) : <PageLoading label="正在连接本地数据…" />}
                 </Suspense>
-              </> : null}
+              ) : null}
             </SettingsWorkspace>
           </Suspense>
         ) : null}

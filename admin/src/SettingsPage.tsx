@@ -72,6 +72,10 @@ export function SettingsPage() {
         global_daily_cost_limit_usd: policy.global_daily_cost_limit_usd,
         user_daily_call_limit: policy.user_daily_call_limit,
         user_daily_token_limit: policy.user_daily_token_limit,
+        global_daily_image_limit: policy.global_daily_image_limit,
+        global_daily_video_limit: policy.global_daily_video_limit,
+        user_daily_image_limit: policy.user_daily_image_limit,
+        user_daily_video_limit: policy.user_daily_video_limit,
         announcement_enabled: policy.announcement_enabled,
         announcement_title: policy.announcement_title,
         announcement_body: policy.announcement_body,
@@ -268,6 +272,22 @@ export function SettingsPage() {
                 onChange={(event) => setPolicy({ ...policy, user_daily_token_limit: optInt(event.target.value) })}
               />
             </label>
+            {([
+              ["global_daily_image_limit", "全站每日生图上限（张）"],
+              ["global_daily_video_limit", "全站每日视频上限（个）"],
+              ["user_daily_image_limit", "单用户每日生图上限（张）"],
+              ["user_daily_video_limit", "单用户每日视频上限（个）"],
+            ] as const).map(([key, label]) => (
+              <label key={key}>{label}
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="不限"
+                  value={policy[key] ?? ""}
+                  onChange={(event) => setPolicy({ ...policy, [key]: optInt(event.target.value) })}
+                />
+              </label>
+            ))}
           </div>
         </section>
 

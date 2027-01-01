@@ -31,6 +31,7 @@ from ..models.video_providers import (
     build_video_provider,
 )
 from ..observability.model_context import model_call_scope
+from ..platform_ops import PlatformQuotaExceeded, media_charge
 from ..redaction import redact_secrets
 from ..workspace import resolve_db_path, resolve_document_dir
 from .media import decode_frame_data_url, decode_omni_media, decode_reference_video, extract_video_thumbnail, make_frame_preview_data_url, sniff_video_mime
@@ -450,7 +451,11 @@ async def _run_video_task(
     job_id = ""
     try:
         async with build_video_provider(connection) as provider:
-            with model_call_scope(connection, task_id, selection_reason=connection.get("selection_reason", "")):
+            with connect(db_path) as conn:
+                # 有参考视频时该列保存的是参考视频时长，否则是请求时长。
+                seconds = conn.execute("SELECT duration_sec FROM video_studio_tasks WHERE id = ?", (task_id,)).fetchone()[0]
+            with model_call_scope(connection, task_id, selection_reason=connection.get("selection_reason", "")), \
+                    media_charge(connection, task_id, "video", seconds):
                 created = await provider.create_video(params)
             job_id = created.job_id
             with connect(db_path) as conn:
@@ -495,6 +500,9 @@ async def _run_video_task(
                     ),
                 )
         raise
+    except PlatformQuotaExceeded as exc:
+        _mark_terminal_error(task_id, status="failed", error=str(exc),
+                             elapsed_sec=max(0, int(monotonic() - started)), db_path=db_path)
     except VideoRequestError as exc:
         elapsed = max(0, int(monotonic() - started))
         _mark_terminal_error(
@@ -827,7 +835,7 @@ async def _refresh_task(task_id: str, db_path: Path, *, query_upstream: bool) ->
         return _task_to_dict(row, is_live=is_live)
 
     try:
-        connection = get_profile_connection(row["profile_id"])
+        connection = get_profile_connection(row["profile_id"], check_quota=False)
     except Exception:
         return _task_to_dict(row)
 
@@ -936,7 +944,7 @@ async def cancel_task(task_id: str) -> dict[str, Any]:
 
     if upstream_job_id and row['upstream_protocol'] != 'fastaitoken_shared':
         try:
-            connection = get_profile_connection(profile_id)
+            connection = get_profile_connection(profile_id, check_quota=False)
             async with build_video_provider(connection) as provider:
                 await provider.cancel_video(upstream_job_id)
         except Exception:

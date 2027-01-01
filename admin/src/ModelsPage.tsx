@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Catalog, Connection, ModelHealthMap, ModelTestResult, Profile, request } from "./api";
+import { Catalog, Connection, MediaPrice, ModelHealthMap, ModelTestResult, Profile, request } from "./api";
 import { ConfirmDialog, EmptyState, Icon, LoadingBlock, Modal, StatusBadge, Toast, formatTime } from "./ui";
 
 /** 供应商预设：选择后自动填入名称、地址与协议，只需再填密钥。 */
@@ -38,11 +38,29 @@ function visionLabel(profile: Profile) {
   return "图像理解待确认";
 }
 
-function priceSummary(profile: Profile) {
+const MEDIA_KINDS = [
+  { kind: "image", label: "生图单价 ($/张)", unit: "张" },
+  { kind: "video", label: "视频单价 ($/秒)", unit: "秒" },
+] as const;
+type PriceMap = Record<string, number>;
+
+const mediaKinds = (profile: Profile) => MEDIA_KINDS.filter(({ kind }) => profile.supported_purposes.includes(kind) || profile.output_types?.includes(kind));
+const toPriceMap = (items: MediaPrice[]): PriceMap => Object.fromEntries(items.map((item) => [`${item.profile_id}:${item.kind}`, item.unit_price_usd]));
+// 单价未加载完时不标“未定价”，避免误报。
+const missingPrice = (profile: Profile, prices?: PriceMap) =>
+  Boolean(prices && profile.enabled && mediaKinds(profile).some(({ kind }) => prices[`${profile.id}:${kind}`] === undefined));
+
+function priceSummary(profile: Profile, prices?: PriceMap) {
   const input = profile.price_per_million_input;
   const output = profile.price_per_million_output;
-  if (input == null && output == null) return "未设定价";
-  return `输入 $${input ?? "-"} / 输出 $${output ?? "-"} (每百万 token)`;
+  const parts = [
+    ...(input == null && output == null ? [] : [`输入 $${input ?? "-"} / 输出 $${output ?? "-"} (每百万 token)`]),
+    ...mediaKinds(profile).flatMap(({ kind, unit }) => {
+      const price = prices?.[`${profile.id}:${kind}`];
+      return price === undefined ? [] : [`$${price} / ${unit}`];
+    }),
+  ];
+  return parts.join(" · ") || "未设定价";
 }
 
 const json = (method: string, body: unknown) => ({ method, body: JSON.stringify(body) });
@@ -50,6 +68,7 @@ const json = (method: string, body: unknown) => ({ method, body: JSON.stringify(
 type AllModelsProps = {
   catalog: Catalog;
   health: ModelHealthMap;
+  prices?: PriceMap;
   testResults: Record<string, ModelTestResult>;
   busy: string;
   picked: Set<string>;
@@ -61,7 +80,7 @@ type AllModelsProps = {
 };
 
 /** 跨供应商的全部模型视图：按名称、类型、发布状态与供应商筛选，批量操作只作用于当前筛选结果中的选中项。 */
-function AllModelsTable({ catalog, health, testResults, busy, picked, onPick, onToggle, onTest, onEdit, onBatchPublish }: AllModelsProps) {
+function AllModelsTable({ catalog, health, prices, testResults, busy, picked, onPick, onToggle, onTest, onEdit, onBatchPublish }: AllModelsProps) {
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");
   const [status, setStatus] = useState<"" | "published" | "draft">("");
@@ -149,8 +168,9 @@ function AllModelsTable({ catalog, health, testResults, busy, picked, onPick, on
                         <strong>{profile.model_name}</strong>
                         <StatusBadge>{typeText(profile.output_types)}</StatusBadge>
                         {result && <StatusBadge tone={result.ok ? "success" : "danger"}>{result.ok ? `测试通过 ${result.latency_ms}ms` : `测试失败：${result.message}`}</StatusBadge>}
+                        {missingPrice(profile, prices) && <StatusBadge tone="warning">未定价，不计费用</StatusBadge>}
                       </div>
-                      <div className="muted">{priceSummary(profile)}</div>
+                      <div className="muted">{priceSummary(profile, prices)}</div>
                     </td>
                     <td data-label="供应商">
                       <div>
@@ -185,6 +205,7 @@ export function ModelsPage() {
   const [catalog, setCatalog] = useState<Catalog>();
   const [health, setHealth] = useState<ModelHealthMap>({});
   const [testResults, setTestResults] = useState<Record<string, ModelTestResult>>({});
+  const [prices, setPrices] = useState<PriceMap>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [selectedId, setSelectedId] = useState<string | "new">();
@@ -229,6 +250,9 @@ export function ModelsPage() {
       setCatalog(next);
       setSelectedId(next.connections[0]?.id);
       loadHealth();
+      void request<MediaPrice[]>("/admin/model/media-prices")
+        .then((items) => setPrices(toPriceMap(items)))
+        .catch((reason: Error) => setError(`媒体单价加载失败：${reason.message}`));
     });
   }, []);
 
@@ -589,9 +613,10 @@ export function ModelsPage() {
                               {testResult.ok ? `测试通过 ${testResult.latency_ms}ms` : `测试失败：${testResult.message}`}
                             </StatusBadge>
                           )}
+                          {missingPrice(profile, prices) && <StatusBadge tone="warning">未定价，不计费用</StatusBadge>}
                         </div>
                         <div className="muted">
-                          上下文 {profile.context_limit ?? "默认"} · 推理 {profile.reasoning_effort ?? "默认"} · {priceSummary(profile)}
+                          上下文 {profile.context_limit ?? "默认"} · 推理 {profile.reasoning_effort ?? "默认"} · {priceSummary(profile, prices)}
                         </div>
                         {stat && stat.calls > 0 && (
                           <div className="muted">
@@ -665,6 +690,7 @@ export function ModelsPage() {
         <AllModelsTable
           catalog={catalog}
           health={health}
+          prices={prices}
           testResults={testResults}
           busy={busy}
           picked={pickedProfiles}
@@ -723,7 +749,7 @@ export function ModelsPage() {
         {editingProfile && (
             <form
               className="stack"
-              onSubmit={(event) => {
+              onSubmit={async (event) => {
                 event.preventDefault();
                 const data = new FormData(event.currentTarget);
                 const limit = String(data.get("context_limit") ?? "").trim();
@@ -733,6 +759,15 @@ export function ModelsPage() {
                 const temperature = String(data.get("temperature") ?? "").trim();
                 const maxOutput = String(data.get("max_output_tokens") ?? "").trim();
                 const capabilities = Object.fromEntries(CAPABILITIES.map(([key]) => [key, data.get(key)]));
+                // 单价存在平台库，单独保存；先存单价，失败时档案版本号不变，可直接重试。
+                for (const { kind } of mediaKinds(editingProfile)) {
+                  const value = String(data.get(`media_price_${kind}`) ?? "").trim();
+                  const price = value ? Number(value) : null;
+                  if (price === (prices?.[`${editingProfile.id}:${kind}`] ?? null)) continue;
+                  const saved = await run("save", () => request<MediaPrice[]>(`/admin/model/media-prices/${editingProfile.id}`, json("PUT", { kind, unit_price_usd: price })));
+                  if (!saved) return;
+                  setPrices(toPriceMap(saved));
+                }
                 void mutate(`/admin/model/profiles/${editingProfile.id}`, json("PATCH", {
                   expected_revision: editingProfile.revision,
                   context_limit: limit ? Number(limit) : null,
@@ -764,6 +799,9 @@ export function ModelsPage() {
                 </label>
                 <label>输入单价 ($/1M tokens)<input name="price_per_million_input" type="number" min={0} step="any" placeholder="如 2.5" defaultValue={editingProfile.price_per_million_input ?? ""} /></label>
                 <label>输出单价 ($/1M tokens)<input name="price_per_million_output" type="number" min={0} step="any" placeholder="如 10" defaultValue={editingProfile.price_per_million_output ?? ""} /></label>
+                {mediaKinds(editingProfile).map(({ kind, label }) => (
+                  <label key={kind}>{label}<input name={`media_price_${kind}`} type="number" min={0} step="any" placeholder="未定价" defaultValue={prices?.[`${editingProfile.id}:${kind}`] ?? ""} /></label>
+                ))}
                 {(editingProfile.output_types ?? ["chat"]).includes("chat") && (
                   <>
                     <label>温度 (temperature)<input name="temperature" type="number" min={0} max={2} step="any" placeholder="默认" defaultValue={editingProfile.parameters?.temperature ?? ""} /></label>

@@ -115,10 +115,10 @@ def platform_default_profile_id() -> str | None:
     return _prefixed(get_model_catalog(path)["default_profile_id"])
 
 
-def resolve_platform_profile(profile_id: str, selection: dict[str, Any] | None, resolve_credentials: bool) -> dict[str, Any]:
+def resolve_platform_profile(profile_id: str, selection: dict[str, Any] | None, resolve_credentials: bool, check_quota: bool) -> dict[str, Any]:
     """在平台库解析带前缀的档案，结果 id 回写成带前缀形式。"""
     from .agent.model_catalog import get_profile_connection
-    if resolve_credentials:
+    if resolve_credentials and check_quota:
         from . import platform_ops
         from .workspace import current_user_id
         platform_ops.check_platform_quota(current_user_id())

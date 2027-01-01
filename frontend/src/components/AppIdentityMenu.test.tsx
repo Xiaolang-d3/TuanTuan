@@ -157,7 +157,7 @@ describe("AppIdentityMenu", () => {
     expect(onOpenAccount).toHaveBeenCalledOnce();
   });
 
-  it.each<SettingsPage>(["overview", "account", "model", "appearance", "agent"])(
+  it.each<SettingsPage>(["general", "account", "model", "runs", "memory"])(
     "indicates the active settings destination on %s",
     (settingsPage) => {
       render(<AppIdentityMenu userEmail="owner@example.com" activeView="settings" settingsPage={settingsPage}

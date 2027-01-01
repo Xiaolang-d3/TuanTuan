@@ -168,7 +168,7 @@ export const AppSidebar = memo(function AppSidebar({
     { key: "chat", label: "对话", icon: <MessageCircle size={18} />, href: appRouteHash({ section: "chat" }), active: inChat, current: inChat ? "page" : undefined, prefetch: "chat", onClick: () => onSelectNav("chat") },
     { key: "works", label: "我的作品", mobileLabel: "作品", icon: <GalleryThumbnails size={18} />, href: appRouteHash({ section: "works" }), active: isActive("works"), current: isActive("works") ? "page" : undefined, prefetch: "works", onClick: () => onSelectNav("works") },
     { key: "skills", label: "技能中心", mobileLabel: "技能", icon: <BookOpen size={18} />, href: appRouteHash({ section: "skills" }), active: isActive("skills"), current: isActive("skills") ? "page" : undefined, prefetch: "skills", onClick: () => onSelectNav("skills") },
-    { key: "settings", label: "设置", icon: <Settings size={18} />, href: appRouteHash({ section: "settings", page: "overview" }), active: isActive("settings"), current: isActive("settings") ? "page" : undefined, prefetch: "settings", onClick: () => onSelectNav("settings") }
+    { key: "settings", label: "设置", icon: <Settings size={18} />, href: appRouteHash({ section: "settings", page: "general" }), active: isActive("settings"), current: isActive("settings") ? "page" : undefined, prefetch: "settings", onClick: () => onSelectNav("settings") }
   ];
   const [dashboard, chat, works, skills, settings] = primaryItems;
   const desktopItems = [dashboard, chat, works, skills];

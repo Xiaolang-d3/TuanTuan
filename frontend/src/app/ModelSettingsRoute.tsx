@@ -1,7 +1,6 @@
 import { lazy } from "react";
 import type { createApiClient } from "../api/client";
 import { PageLoading } from "../components/PageLoading";
-const AgentKernelSettings = lazy(() => import("../features/settings/AgentKernelSettings").then((module) => ({ default: module.AgentKernelSettings })));
 import type { useAgentPreferences } from "./useAgentPreferences";
 
 const ModelConnectionManager = lazy(() => import("../features/settings/ModelConnectionManager").then((module) => ({ default: module.ModelConnectionManager })));
@@ -24,7 +23,7 @@ type Props = {
 };
 
 /**
- * 组装模型设置路由中的管理面板、内核设置与读取反馈。
+ * 组装模型设置路由中的管理面板与读取反馈。
  * @param props 当前账号的配置状态以及进入页面时选中的用途。
  * @returns 模型设置页面、读取状态或重试提示。
  */
@@ -33,7 +32,7 @@ export function ModelSettingsRoute({ preferences, fetchJson, userEmail, purpose,
     modelSettingsReady, modelSettingsLoadError, modelSettingsEditing, modelSaveUnknown,
     agentSettings, savedAgentSettings, agentSettingsBusy, defaultModelHasDraft,
     modelMonitor, modelMonitorBusy, modelCapabilities, modelCapabilitiesBusy,
-    availableModels, modelDiscoveryBusy, modelDiscoveryError, modelCatalog, kernels, changeDefaultKernel,
+    availableModels, modelDiscoveryBusy, modelDiscoveryError, modelCatalog,
     refreshModelCapabilities, retryAgentSettings, refreshChatGPTSubscription, refreshDefaultModelSelection,
     confirmModelSave, resumeModelEditing, discoverCurrentModels, changeModelSettings, beginModelSettingsEdit,
     cancelModelSettingsEdit, saveAgentPreferences, checkModelService
@@ -58,12 +57,6 @@ export function ModelSettingsRoute({ preferences, fetchJson, userEmail, purpose,
   return (
     <ModelSettingsPage
       fetchJson={fetchJson}
-      kernelSettings={<AgentKernelSettings
-        choices={kernels.catalog?.choices ?? []}
-        defaultKernel={savedAgentSettings.default_kernel}
-        busy={agentSettingsBusy || modelSettingsEditing || Boolean(modelSaveUnknown) || kernels.busy}
-        onChange={(kernel) => { void changeDefaultKernel(kernel); }}
-      />}
       manager={modelCatalog.catalog.purpose_defaults ? advanced => <UnifiedModelManager
         key={`${userEmail}:${purpose ?? "overview"}`} catalog={modelCatalog.catalog} loading={modelCatalog.loading}
         busy={modelCatalog.busy || agentSettingsBusy || Boolean(modelSaveUnknown)} error={modelCatalog.error}

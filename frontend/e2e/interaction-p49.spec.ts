@@ -103,7 +103,7 @@ for (const width of [1360, 390]) {
       el.scrollTop = 680;
     }));
     await visit("/settings/appearance");
-    await expect(page.getByText("当前使用").first()).toBeVisible();
+    await expect(page.getByRole("radiogroup", { name: "主题" })).toBeVisible();
     await page.goBack();
     await expect(filter).toHaveAttribute("aria-pressed", "true");
     await expect(cards).toHaveCount(48);

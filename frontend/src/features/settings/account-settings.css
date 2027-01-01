@@ -1,13 +1,9 @@
-.account-settings-page { display: grid; gap: 16px; width: min(760px, 100%); }
-.account-card {
-  display: grid;
-  gap: 18px;
-  padding: 20px;
-  border: 1px solid var(--color-border, #e3e3e3);
-  border-radius: 14px;
-  background: rgba(255,255,255,.84);
-  box-shadow: var(--shadow-sm);
-}
+/* 账号页沿用设置分组；面板内是表单，用内边距和间距排版。 */
+.account-settings-page .ui-button-primary:disabled { border-color: var(--color-border); color: var(--color-text-secondary); background: var(--color-surface-emphasis); box-shadow: none; opacity: 1; }
+.account-settings-page { display: grid; gap: 28px; }
+.account-storage-note { margin: -8px 0 0; color: var(--color-text-muted); font-size: 12px; line-height: 1.6; }
+.account-panel { display: grid; gap: 18px; padding: 20px; }
+.settings-group-panel.account-panel > * + * { border-top: 0; }
 .account-identity { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 28px; align-items: start; }
 .account-avatar-block { display: grid; justify-items: center; gap: 10px; width: 148px; }
 .account-avatar-block input[type="file"] { display: none; }
@@ -87,7 +83,7 @@
   border: 1px solid var(--color-border, #e3e3e3);
   border-radius: 8px;
   color: var(--color-text-secondary, #535353);
-  background: #fff;
+  background: var(--color-surface);
   font: inherit;
   font-size: 12px;
   font-weight: 650;
@@ -114,7 +110,7 @@
   border-radius: 10px;
   outline: 0;
   color: var(--color-text, #232323);
-  background: #ffffff;
+  background: var(--color-surface);
   font: inherit;
   font-size: 13px;
 }
@@ -190,7 +186,7 @@
   font-weight: 650;
 }
 .account-password-hints li.ok { color: var(--color-success, #646464); background: var(--color-success-soft, #f2f2f2); }
-.account-card-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.account-card-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 -20px -20px; padding: 14px 20px; border-top: 1px solid var(--color-border); }
 .account-card-footer > span { color: var(--color-text-muted, #868686); font-size: 12px; }
 .account-notice { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: var(--color-success, #157b67); font-size: 12px; font-weight: 650; }
 .account-field-error { margin: 0; color: #b42318; font-size: 12px; font-weight: 650; line-height: 1.45; }
@@ -198,20 +194,11 @@
 .account-preset-block {
   display: grid;
   gap: 12px;
-  padding-top: 18px;
-  border-top: 1px solid var(--color-border, #e3e3e3);
+  margin: 0 -20px;
+  padding: 18px 20px 0;
+  border-top: 1px solid var(--color-border);
 }
 .account-preset-heading { display: flex; align-items: center; gap: 10px; }
-.account-preset-heading > span {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 9px;
-  color: var(--color-brand, #5e5e5e);
-  background: var(--color-brand-soft, #f2f2f2);
-}
 .account-preset-heading div { display: grid; gap: 2px; }
 .account-preset-heading h4 {
   margin: 0;
@@ -232,6 +219,14 @@
   font-weight: 650;
 }
 .account-preset-error { color: #b42318; }
+
+@container settings (max-width: 520px) {
+  .account-panel { padding: 16px; }
+  .account-preset-block { margin-inline: -16px; padding-inline: 16px; }
+  .account-card-footer { margin: 0 -16px -16px; padding-inline: 16px; }
+  .account-sessions-list { margin-inline: -16px; }
+  .account-session-row { padding-inline: 16px; }
+}
 
 @media (max-width: 640px) {
   .account-identity { grid-template-columns: 1fr; justify-items: center; }
@@ -276,17 +271,16 @@
   cursor: pointer;
 }
 .account-text-action:hover { background: var(--color-surface-subtle, #f3f4f6); }
-.account-sessions-list { display: grid; gap: 10px; }
+.account-sessions-list { display: grid; margin: -6px -20px 0; }
 .account-sessions-empty { margin: 0; color: var(--color-text-muted, #868686); font-size: 13px; }
 .account-session-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--color-border, #e5e7eb);
-  border-radius: 10px;
+  padding: 12px 20px;
 }
+.account-session-row + .account-session-row { border-top: 1px solid var(--color-border); }
 .account-session-meta { display: grid; gap: 3px; }
 .account-session-meta strong {
   display: inline-flex;
@@ -299,7 +293,7 @@
 .account-session-badge {
   padding: 1px 7px;
   border-radius: 999px;
-  background: var(--color-brand-soft, #eff6ff);
+  background: var(--color-surface-emphasis);
   color: var(--color-brand, #2563eb);
   font-size: 11px;
   font-weight: 600;
