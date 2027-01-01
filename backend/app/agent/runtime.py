@@ -42,6 +42,7 @@ from ..observability.model_context import model_call_scope
 from ..workspace import current_user_id
 from .model_binding import internal_model_selection, is_bound_selection, is_legacy_selection, selection_identity
 from ..domain.agent import AnswerContext
+from .model_calls import MODEL_CALL_TIMEOUTS
 from .model_router import ModelRouter
 from .approval_policy import (
     TOOL_APPROVAL_REQUIRED,
@@ -104,13 +105,9 @@ from .tool_batch import ToolBatch, _can_parallelize_tool_batch, _requires_search
 
 
 MAX_INVALID_ARGUMENT_RETRIES = 2
-CITATION_REPAIR_TIMEOUT_SECONDS = 30
-# 证据复核的逐次等待上限：首次覆盖常规耗时，超时或临时故障后重试一次并放宽等待。
-EVIDENCE_REVIEW_TIMEOUTS = (15, 30)
 CITATION_REPAIR_MAX_OUTPUT_TOKENS = 3000
 CLASSIFICATION_MAX_OUTPUT_TOKENS = 1024
 PLAN_MAX_OUTPUT_TOKENS = 2048
-FINAL_ANSWER_TIMEOUT_SECONDS = 60
 logger = logging.getLogger(__name__)
 
 
@@ -1764,7 +1761,7 @@ class AgentRuntime:
         issue = ""
         # 复核失败会让本轮只剩来源摘录，因此超时或可重试的服务故障在剩余预算内重试一次。
         # 模型已返回但内容无效、或服务明确拒绝时不重试。
-        for cap in EVIDENCE_REVIEW_TIMEOUTS:
+        for cap in MODEL_CALL_TIMEOUTS["evidence_review"]:
             ctx.budget.tick()
             remaining = ctx.budget.limits.max_active_seconds - ctx.budget.state.active_seconds
             if remaining <= 0:
@@ -1905,7 +1902,7 @@ class AgentRuntime:
         await self._publish(ctx.event_callback, AgentStreamEvent(type="agent_event", event=event))
         return event
 
-    async def _delivery_review_json(self, ctx: RunContext, messages: list[AgentMessage], *, max_tokens: int, timeout: float = 15) -> str:
+    async def _delivery_review_json(self, ctx: RunContext, messages: list[AgentMessage], *, max_tokens: int, timeout: float) -> str:
         review = await self._await_with_cancellation(asyncio.wait_for(
             self._generate_for_stage(provider=ctx.provider, stage="classify", request=ModelRequest(
                 messages=messages, tools=[], tool_choice="none", reasoning_effort="low",
@@ -2883,7 +2880,7 @@ class AgentRuntime:
                         ctx.provider, request, ctx.event_callback, stream_text=stream_text,
                         stream_cite_sources=stream_cite_sources, streamed_chunks=streamed_chunks,
                     ),
-                    timeout=FINAL_ANSWER_TIMEOUT_SECONDS,
+                    timeout=MODEL_CALL_TIMEOUTS["final_answer"][0],
                 ),
                 ctx.run_id,
             )
@@ -2907,7 +2904,8 @@ class AgentRuntime:
         )
         try:
             response = await self._await_with_cancellation(
-                asyncio.wait_for(self._generate_response(ctx.provider, request, None), timeout=CITATION_REPAIR_TIMEOUT_SECONDS),
+                asyncio.wait_for(self._generate_response(ctx.provider, request, None),
+                                 timeout=MODEL_CALL_TIMEOUTS["citation_repair"][0]),
                 ctx.run_id,
             )
         except TimeoutError as exc:
