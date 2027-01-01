@@ -105,6 +105,8 @@ from .tool_batch import ToolBatch, _can_parallelize_tool_batch, _requires_search
 
 MAX_INVALID_ARGUMENT_RETRIES = 2
 CITATION_REPAIR_TIMEOUT_SECONDS = 30
+# 证据复核的逐次等待上限：首次覆盖常规耗时，超时或临时故障后重试一次并放宽等待。
+EVIDENCE_REVIEW_TIMEOUTS = (15, 30)
 CITATION_REPAIR_MAX_OUTPUT_TOKENS = 3000
 CLASSIFICATION_MAX_OUTPUT_TOKENS = 1024
 PLAN_MAX_OUTPUT_TOKENS = 2048
@@ -947,7 +949,10 @@ class AgentRuntime:
             citation_draft=resume.citation_draft,
             citation_sources=resume.citation_sources,
             citation_allowed_urls=resume.citation_allowed_urls,
-            verify_web_claims=resume.verify_web_claims or requests_web_fact_check(user_content),
+            # 逐项复核网页证据的运行从不走整篇引用修正（含接续上轮缺口），恢复时不能按原话重新切换。
+            verify_web_claims=resume.verify_web_claims or (
+                requests_web_fact_check(user_content) and not (plan and plan.review_web_evidence)
+            ),
             expects_draft=resume.expects_draft,
             delivery_retry_used=resume.delivery_retry_used,
             brief_delivery=resume.brief_delivery.model_copy() if resume.brief_delivery else None,
@@ -1835,19 +1840,29 @@ class AgentRuntime:
                 "rounds": max(0, self._max_tool_rounds - round_number + 1),
                 "revisions": ctx.budget.remaining_revisions(plan) if plan.strategy else int(not ctx.replan_used),
             })
-        ctx.budget.tick()
-        remaining = ctx.budget.limits.max_active_seconds - ctx.budget.state.active_seconds
         raw = ""
-        issue = "review_timeout" if remaining <= 0 else ""
-        if remaining > 0:
+        issue = ""
+        # 复核失败会让本轮只剩来源摘录，因此超时或可重试的服务故障在剩余预算内重试一次。
+        # 模型已返回但内容无效、或服务明确拒绝时不重试。
+        for cap in EVIDENCE_REVIEW_TIMEOUTS:
+            ctx.budget.tick()
+            remaining = ctx.budget.limits.max_active_seconds - ctx.budget.state.active_seconds
+            if remaining <= 0:
+                issue = "review_timeout"
+                break
             try:
-                raw = await self._delivery_review_json(ctx, messages, max_tokens=1000, timeout=min(15, remaining))
+                raw = await self._delivery_review_json(ctx, messages, max_tokens=1000, timeout=min(cap, remaining))
+                issue = ""
+                break
             except TimeoutError:
                 issue = "review_timeout"
             except ModelProviderError as exc:
                 issue = "review_timeout" if exc.code == "request_timeout" else "review_provider_error"
+                if not (exc.retryable or exc.code == "request_timeout"):
+                    break
             except ValueError:
                 issue = "invalid_review_response"
+                break
         # 复核服务异常时也要按当前可见原文重新匹配上轮引文。
         decision = parse_evidence_decision(raw, excerpts, plan, legacy_web=plan.review_web_evidence,
                                            prior_quotes=prior_quotes, issue=issue)

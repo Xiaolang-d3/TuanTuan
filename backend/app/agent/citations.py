@@ -33,6 +33,16 @@ _FACT_CHECK_REQUEST = re.compile(
     re.IGNORECASE,
 )
 MAX_REPAIR_CONTEXT_CHARS = 24000
+# 模型转述引文时常把中文引号、全角标点写成半角，或增删空白；比对前统一这些排版差异，文字本身仍须逐字一致。
+_QUOTE_TYPOGRAPHY = str.maketrans({
+    "“": '"', "”": '"', "„": '"', "‘": "'", "’": "'", "「": '"', "」": '"', "『": '"', "』": '"',
+    "，": ",", "。": ".", "：": ":", "；": ";", "！": "!", "？": "?", "（": "(", "）": ")",
+})
+
+
+def quote_key(text: str) -> str:
+    """返回用于引文比对的文本：统一引号与全半角标点，并去掉全部空白。"""
+    return "".join(text.translate(_QUOTE_TYPOGRAPHY).split())
 
 
 def _grams(text: str) -> set[str]:
@@ -343,7 +353,7 @@ def evaluate_citation_patches(draft: str, cards: list[dict], response: ModelResp
         source = known.get(patch.source_id)
         if source is None:
             return None, "unknown_source"
-        if len(patch.quote) < 12 or patch.quote not in source["excerpt"]:
+        if len(patch.quote) < 12 or quote_key(patch.quote) not in quote_key(source["excerpt"]):
             return None, "quote_not_found"
         if patch.action == "replace_url":
             links = [match for match in _LINK.finditer(draft)

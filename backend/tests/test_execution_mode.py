@@ -77,6 +77,14 @@ def test_verify_followup_requires_previous_public_query(route, text, previous_qu
         assert mode.single_step_plan
 
 
+@pytest.mark.parametrize("understanding", [None, _understood(web_verify_mode="light")])
+def test_resuming_previous_gaps_keeps_evidence_review_instead_of_strict_rewrite(understanding):
+    mode = _mode(WEB, "继续核实上次未确认的信息", previous_query="复仇者联盟5 剧情", understanding=understanding)
+    assert (mode.verify_followup, mode.verify_web_claims, mode.light_web, mode.review_web_evidence) == (True, False, False, True)
+    # 没有上轮公开检索可接续时，仍按用户明确的核实要求处理。
+    assert _mode(WEB, "继续核实上次未确认的信息").verify_web_claims
+
+
 def _direct(text, route=NONE, **overrides):
     signals = {"single_complete_document": True, "follow_up_reply": False, "skill_bound": False,
                "has_images": False, "requested_web": False, "expects_draft": False, **overrides}
