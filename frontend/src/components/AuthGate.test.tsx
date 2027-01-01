@@ -52,6 +52,31 @@ describe("AuthGate", () => {
     expect(screen.queryByRole("button", { name: "使用 QQ 登录" })).not.toBeInTheDocument();
   });
 
+  it("重置密码时只保留表单标题", async () => {
+    vi.stubGlobal("fetch", noCookieOnRestore(() => Response.json({ setup_required: false, email_otp_available: true })));
+    render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
+    fireEvent.click(await screen.findByRole("button", { name: "忘记密码？" }));
+    expect(screen.queryByText("从对话开始，让工作更简单")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "返回登录" }));
+    expect(screen.getByText("从对话开始，让工作更简单")).toBeInTheDocument();
+  });
+
+  it.each([["qq", "使用 QQ 登录"], ["email-otp", "使用邮箱验证码登录"]])("标记上次使用的 %s 登录方式", async (method, name) => {
+    window.localStorage.setItem("tuantuan-last-login", method);
+    vi.stubGlobal("fetch", noCookieOnRestore(() => Response.json({ setup_required: false, qq_enabled: true, email_otp_available: true })));
+    render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
+    expect(await screen.findByRole("button", { name })).toHaveAccessibleDescription("上次使用");
+    expect(screen.getAllByText("上次使用")).toHaveLength(1);
+  });
+
+  it("QQ 登录成功后记录登录方式", async () => {
+    window.history.replaceState(null, "", "/?qq_auth=login");
+    vi.stubGlobal("fetch", noCookieOnRestore(() => cookieSession("qq-session")));
+    render(<AuthGate apiBase={window.location.origin}>{() => <div>已进入应用</div>}</AuthGate>);
+    await screen.findByText("已进入应用");
+    expect(window.localStorage.getItem("tuantuan-last-login")).toBe("qq");
+  });
+
   it.each([undefined, false, "true"])("hides email code login when availability is %s", async (available) => {
     vi.stubGlobal("fetch", noCookieOnRestore(() => Response.json({ setup_required: false, email_otp_available: available })));
     render(<AuthGate apiBase={window.location.origin}>{() => null}</AuthGate>);
@@ -355,6 +380,7 @@ describe("AuthGate", () => {
     await screen.findByText("owner@example.com");
     expect(window.sessionStorage.getItem(tokenStorageKey)).toBeNull();
     expect(window.localStorage.getItem(tokenStorageKey)).toBeNull();
+    expect(window.localStorage.getItem("tuantuan-last-login")).toBe("password");
 
     initial.unmount();
     fetchMock.mockClear();
@@ -539,7 +565,7 @@ describe("AuthGate", () => {
     expect(screen.getByRole("main")).toHaveClass("auth-gate");
     const brand = screen.getByRole("heading", { name: "TuanTuan" });
     expect(within(brand).getByRole("img", { name: "TuanTuan" })).toBeVisible();
-    expect(within(screen.getByText("欢迎回到")).getByRole("img", { name: "TuanTuan" })).toBeVisible();
+    expect(screen.getByText("从对话开始，让工作更简单")).toBeInTheDocument();
     expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
     expect(screen.queryByText(/沉淀到你的本地知识库/)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "关于 团团" })).not.toBeInTheDocument();

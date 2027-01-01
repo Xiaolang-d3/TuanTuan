@@ -31,12 +31,7 @@ test("the sign-in page adapts to desktop and mobile and the product page opens d
     const card = (await signIn.boundingBox())!;
     const art = page.locator(".auth-artwork");
     await expect(art).toBeVisible();
-    if (viewport.width >= 1024) {
-      expect(card.x + card.width / 2).toBeGreaterThan(viewport.width * 0.7);
-      expect(card.x + card.width).toBeLessThan(viewport.width);
-    } else {
-      expect(card.x + card.width / 2).toBeCloseTo(viewport.width / 2, 0);
-    }
+    expect(card.x + card.width / 2).toBeCloseTo(viewport.width / 2, 0);
     await page.screenshot({ path: resolve(evidenceDir, `login-only-${viewport.width}.png`), animations: "disabled" });
     await expect(page.getByRole("link", { name: "关于 团团" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "交流群" })).toBeVisible();
