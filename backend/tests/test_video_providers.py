@@ -524,6 +524,7 @@ async def test_gemini_veo_lifecycle_frames_base64_and_uri():
         assert created.job_id == "models/veo-3.0-generate-001/operations/op-9"
 
         poll1 = await provider.poll_video(created.job_id)
+        assert created.progress == 0
         assert poll1.status == "running" and poll1.progress == 60
 
         poll2 = await provider.poll_video(created.job_id)
