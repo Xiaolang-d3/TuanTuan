@@ -14,6 +14,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useStudioBlob } from "./StudioMedia";
+import { useWorkVideo } from "./useWorkVideo";
 import { buildWaveformBars, formatTimecode, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
 
 export type StageTransport = {
@@ -45,12 +46,12 @@ function formatStageTime(seconds: number, precise: boolean): string {
 export function VideoCardPreview({
   task,
   loadThumbnail,
-  loadVideo,
+  videoStream,
   galleryLayout = "grid",
 }: {
   task: VideoTask;
   loadThumbnail: VideoStudioApi["thumbnail"];
-  loadVideo: VideoStudioApi["videoFile"];
+  videoStream: VideoStudioApi["videoStream"];
   galleryLayout?: "grid" | "natural";
 }) {
   const rootRef = useRef<HTMLSpanElement>(null);
@@ -76,7 +77,9 @@ export function VideoCardPreview({
 
   const reducedMotion = prefersReducedMotion();
   const thumb = useStudioBlob(visible ? task.id : undefined, loadThumbnail);
-  const hoverVideo = useStudioBlob(hovering && !reducedMotion ? task.id : undefined, loadVideo);
+  // 悬停预览边下边播，不再为几秒静音预览下载整段视频。
+  const hoverVideo = useWorkVideo(hovering && !reducedMotion ? videoStream.path(task.id) : undefined,
+    videoStream.load, videoStream.apiBase, videoStream.accessToken);
   const letterbox = galleryLayout === "grid" && task.aspectRatio !== "16:9";
   const coverUrl = thumb.file?.url ?? task.firstFrame?.url;
 
@@ -98,9 +101,10 @@ export function VideoCardPreview({
       onMouseEnter={startHover}
       onMouseLeave={stopHover}
     >
-      {hovering && hoverVideo.file ? (
+      {hovering && hoverVideo.src ? (
         <video
-          src={hoverVideo.file.url}
+          src={hoverVideo.src}
+          onError={hoverVideo.onError}
           muted
           autoPlay
           loop
@@ -138,7 +142,7 @@ export function VideoCardPreview({
  */
 export function VideoStagePlayer({
   task,
-  loadVideo,
+  videoStream,
   loadThumbnail,
   hasAudio,
   onAudioChange,
@@ -153,7 +157,7 @@ export function VideoStagePlayer({
   onProgress?: (time: number, duration: number) => void;
   onAdvance?: () => void;
   task: VideoTask;
-  loadVideo: VideoStudioApi["videoFile"];
+  videoStream: VideoStudioApi["videoStream"];
   loadThumbnail: VideoStudioApi["thumbnail"];
   hasAudio: boolean | undefined;
   onAudioChange: (present: boolean) => void;
@@ -164,7 +168,8 @@ export function VideoStagePlayer({
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
 
-  const media = useStudioBlob(task.id, loadVideo);
+  // 经 Service Worker 按 Range 边下边播；同源流地址不会污染截帧画布。
+  const media = useWorkVideo(videoStream.path(task.id), videoStream.load, videoStream.apiBase, videoStream.accessToken);
   const poster = useStudioBlob(task.id, loadThumbnail);
 
   const [playing, setPlaying] = useState(() => autoPlay && !prefersReducedMotion());
@@ -197,7 +202,7 @@ export function VideoStagePlayer({
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !media.file) return;
+    if (!video || !media.src) return;
     video.playbackRate = speed;
     video.loop = loop && !onAdvance;
     if (comparingFirst || !playing) {
@@ -208,7 +213,7 @@ export function VideoStagePlayer({
     void video.play?.()?.catch(error => {
       if (error.name === "NotAllowedError" && videoRef.current === video) setPlaying(false);
     });
-  }, [comparingFirst, loop, media.file, playing, speed, Boolean(onAdvance)]);
+  }, [comparingFirst, loop, media.src, playing, speed, Boolean(onAdvance)]);
 
   function detectAudio(video: HTMLVideoElement & {
     audioTracks?: { length: number };
@@ -315,7 +320,7 @@ export function VideoStagePlayer({
   }
 
   const playProgress = Math.min(1, currentSec / duration);
-  const canCapture = Boolean(media.file || poster.file || task.firstFrame?.url);
+  const canCapture = Boolean(media.src || poster.file || task.firstFrame?.url);
 
   return (
     <div
@@ -337,12 +342,14 @@ export function VideoStagePlayer({
             <p role="alert">{media.error}</p>
             <button type="button" onClick={media.retry}>重新加载视频</button>
           </div>
-        ) : media.file ? (
+        ) : media.src ? (
           <video
             ref={videoRef}
             muted={muted}
-            src={media.file.url}
+            src={media.src}
             poster={poster.file?.url}
+            preload="auto"
+            onError={media.onError}
             playsInline
             className="video-stage-canvas"
             onLoadedMetadata={event => {
@@ -368,7 +375,7 @@ export function VideoStagePlayer({
           <p className="video-stage-loading" role="status">正在读取视频…</p>
         )}
 
-        {!comparingFirst && media.file && (
+        {!comparingFirst && media.src && (
           <button
             type="button"
             className="video-stage-overlay-play"

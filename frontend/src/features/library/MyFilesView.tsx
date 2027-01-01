@@ -76,6 +76,8 @@ export type MyFilesViewProps = {
   ) => void | Promise<void>;
   onLoadSource: (id: number) => Promise<LibrarySourceDetail>;
   onLoadOriginal?: (source: LibrarySourceDetail, signal?: AbortSignal) => Promise<Blob>;
+  /** 读取图片网格用的受限尺寸缩略图。 */
+  onLoadThumbnail?: (source: LibrarySource, signal?: AbortSignal) => Promise<Blob>;
   onLoadAsset?: (sourceId: number, assetId: string, signal?: AbortSignal) => Promise<Blob>;
   onUpdateSource: (
     id: number,
@@ -1114,7 +1116,7 @@ export function MyFilesView(props: MyFilesViewProps) {
                             }}
                             onDoubleClick={() => void open(source.id, true)}
                           >
-                            <LibraryImageThumbnail source={source} loadOriginal={props.onLoadOriginal} />
+                            <LibraryImageThumbnail source={source} load={props.onLoadThumbnail} />
                           </button>
                         ))}
                       </div>

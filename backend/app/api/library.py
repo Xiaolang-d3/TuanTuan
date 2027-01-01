@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status, Query, Response
 from fastapi.responses import FileResponse, JSONResponse
+from ..chat.image_assets import image_file_thumbnail
 from ..library.repository import save_metadata
 from ..jobs.service import job_service
 from ..library.document_review import DocumentReviewInput, create_document_review, public_document_review
@@ -249,6 +250,19 @@ def library_source_file_get(source_id: int) -> FileResponse:
         return FileResponse(path, filename=filename, media_type=mime_type)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/library/sources/{source_id}/thumbnail")
+def library_source_thumbnail_get(source_id: int, size: Literal["480", "1600"] = "480") -> Response:
+    """按来源 ID 和长边返回图片原文件的 WebP 预览，来源不存在或不是可解码图片时返回 404。"""
+    try:
+        path, _, mime_type = get_source_file(source_id)
+        if not mime_type.startswith("image/"):
+            raise ValueError("该来源不是图片")
+        data = image_file_thumbnail(path, size=int(size))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=404, detail="图片预览不可用") from exc
+    return Response(data, media_type="image/webp", headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/library/sources/{source_id}/assets/{asset_id}/file")

@@ -216,7 +216,7 @@ export function VideoTaskDetail({
               hasAudio={hasAudio}
               onAudioChange={setHasAudio}
               task={task}
-              loadVideo={api.videoFile}
+              videoStream={api.videoStream}
               loadThumbnail={api.thumbnail}
               onSaveFrame={handleUseCapturedFrame}
               onDownloadFrame={handleDownloadFrame}

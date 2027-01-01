@@ -3,6 +3,7 @@ import { Check, Download, Pause, Play, X, ZoomIn } from "lucide-react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "../../components/ui/Dialog";
 import { downloadBlob } from "../chat/result-files";
 import { useStudioBlob } from "./StudioMedia";
+import { useWorkVideo } from "./useWorkVideo";
 import { formatCreatedAt, formatTimecode, taskModelLabel, type VideoFrameRef, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
 
 // 左右同步对比最常用，作为默认布局；其余布局使用较少，收在「对比布局」下拉里。
@@ -20,10 +21,11 @@ function CompareFilm({ api, task, selected, choose }: {
   selected: boolean;
   choose: () => void;
 }) {
-  const media = useStudioBlob(task.id, api.videoFile);
+  // 每个画格边下边播，四宫格不再同时下载四段完整视频。
+  const media = useWorkVideo(api.videoStream.path(task.id), api.videoStream.load, api.videoStream.apiBase, api.videoStream.accessToken);
   return (
     <button className="vu-pane" aria-pressed={selected} onClick={choose}>
-      {media.file ? <video muted playsInline src={media.file.url} /> : <span>{media.error || "正在读取视频…"}</span>}
+      {media.src ? <video muted playsInline preload="auto" src={media.src} onError={media.onError} /> : <span>{media.error || "正在读取视频…"}</span>}
       <b>{selected && <Check size={14} />} {clipName(task)}</b>
       <small>{taskModelLabel(task)} · {task.aspectRatio} · {task.resolution} · {task.durationSec}s</small>
     </button>

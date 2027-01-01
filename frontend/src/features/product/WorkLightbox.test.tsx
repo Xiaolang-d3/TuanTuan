@@ -137,6 +137,8 @@ it("streams only the active video and revokes the path on fallback", async () =>
   await waitFor(() => expect(screen.getByLabelText("日落", { selector: "video" })).toHaveAttribute("src", "blob:fallback"));
   request(path);
   expect(fetchFile).toHaveBeenCalledOnce();
+  // 已释放的地址立即回复失败，Worker 不必等待超时。
+  expect(port.postMessage).toHaveBeenLastCalledWith(null);
 });
 
 it("opens from the gallery without zooming and fades before close", () => {

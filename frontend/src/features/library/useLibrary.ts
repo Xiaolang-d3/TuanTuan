@@ -425,6 +425,16 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
     return response.blob();
   }
 
+  /** 读取图片来源长边 480 像素的 WebP 缩略图，供文件网格使用，不下载原图。 */
+  async function loadLibraryThumbnail(source: LibrarySource, signal?: AbortSignal) {
+    const response = await fetchWithTimeout(`${apiBase}/library/sources/${source.id}/thumbnail`, {
+      headers: sessionHeaders(apiBase, accessToken),
+      signal
+    });
+    if (!response.ok) throw new Error("图片预览读取失败");
+    return response.blob();
+  }
+
   async function organizeLibrarySource(sourceId: number, changes: LibraryOrganization) {
     await fetchJson(`/library/sources/${sourceId}/organization`, {
       method: "PATCH",
@@ -501,6 +511,7 @@ export function useLibrary({ fetchJson, apiBase, accessToken, setErrorMessage, s
     deleteLibraryCollection,
     updateLibraryCollectionSources,
     loadLibraryOriginal,
+    loadLibraryThumbnail,
     organizeLibrarySource,
     createLibraryFolder,
     searchLibrarySources,
