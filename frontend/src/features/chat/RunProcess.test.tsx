@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ComposerClarification, RunProcess } from "./MessagePresentation";
+import { ComposerClarification, RunDiagnosticsContext, RunProcess } from "./MessagePresentation";
 import { ImageGenerationProgress } from "./ImageGenerationProgress";
 import type { AgentRunResult } from "./types";
 
@@ -852,5 +852,46 @@ describe("execution record interaction", () => {
     expect(screen.queryByText("这次调用未保留更多说明。")).not.toBeInTheDocument();
     expect(screen.queryByText("未记录")).not.toBeInTheDocument();
     expect(screen.queryByText("另一处错误")).not.toBeInTheDocument();
+  });
+});
+
+describe("RunProcess diagnostics export", () => {
+  const finished = run({ status: "failed", error: { code: "web_evidence_incomplete", message: "来源复核超时", retryable: false },
+    events: [event("check", "来源复核超时", { tool_name: "web_evidence_check", status: "failed" })] });
+
+  it("downloads the saved run's diagnostics as JSON and reports a failed request", async () => {
+    const load = vi.fn().mockResolvedValueOnce({ run_id: "run-1", steps: [] }).mockRejectedValueOnce(new Error("404"));
+    const createObjectURL = vi.fn((blob: Blob) => (void blob, "blob:diagnostics"));
+    vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL: vi.fn() }));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.download).toBe("run-diagnostics-42.json");
+    });
+    render(<RunDiagnosticsContext.Provider value={load}><RunProcess streaming={false} agent={finished} messageId={42} /></RunDiagnosticsContext.Provider>);
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    fireEvent.click(screen.getByRole("button", { name: "导出诊断" }));
+    await vi.waitFor(() => expect(click).toHaveBeenCalledOnce());
+    expect(load).toHaveBeenCalledWith(42);
+    const downloaded = await new Promise<string>(resolve => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(createObjectURL.mock.calls[0][0]);
+    });
+    expect(JSON.parse(downloaded)).toEqual({ run_id: "run-1", steps: [] });
+    fireEvent.click(screen.getByRole("button", { name: "导出诊断" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("诊断记录导出失败");
+    click.mockRestore();
+    vi.unstubAllGlobals();
+  });
+
+  it("offers export only for a finished, saved message when diagnostics can be loaded", () => {
+    const load = vi.fn();
+    const view = render(<RunDiagnosticsContext.Provider value={load}><RunProcess streaming={false} agent={finished} /></RunDiagnosticsContext.Provider>);
+    fireEvent.click(screen.getByRole("button", { name: "展开思考与执行过程" }));
+    expect(screen.queryByRole("button", { name: "导出诊断" })).not.toBeInTheDocument();
+    view.rerender(<RunDiagnosticsContext.Provider value={load}><RunProcess streaming agent={finished} messageId={42} /></RunDiagnosticsContext.Provider>);
+    expect(screen.queryByRole("button", { name: "导出诊断" })).not.toBeInTheDocument();
+    view.rerender(<RunProcess streaming={false} agent={finished} messageId={42} />);
+    expect(screen.queryByRole("button", { name: "导出诊断" })).not.toBeInTheDocument();
+    expect(load).not.toHaveBeenCalled();
   });
 });

@@ -23,6 +23,7 @@ from ..chat import execution
 from ..chat.execution import stream_chat_response, is_chat_running
 from ..observability.first_token import FirstTokenTiming, current_timing
 from ..chat.artifacts import ArtifactConflict, SaveArtifactIn, message_artifacts, save_artifact
+from ..chat.run_diagnostics import run_diagnostics
 from ..chat.image_assets import with_generation_prompts
 
 
@@ -75,6 +76,14 @@ def chat_message_artifacts(message_id: int) -> dict[str, Any]:
         return message_artifacts(message_id)
     except ValueError as exc:
         raise HTTPException(status_code=409 if isinstance(exc, ArtifactConflict) else 404, detail=str(exc)) from exc
+
+
+@router.get("/chat/messages/{message_id}/diagnostics")
+def chat_message_diagnostics(message_id: int) -> dict[str, Any]:
+    diagnostics = run_diagnostics(message_id)
+    if diagnostics is None:
+        raise HTTPException(status_code=404, detail="这条回答没有可导出的运行记录")
+    return diagnostics
 
 
 @router.post("/chat/messages/{message_id}/save-to-library")

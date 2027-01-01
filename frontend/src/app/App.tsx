@@ -1267,6 +1267,7 @@ export function App({
             onLoadAttachment={loadChatAttachment}
             onLoadAttachmentThumbnail={handleLoadAttachmentThumbnail}
             onLoadWorkspaceFile={handleLoadWorkspaceFile}
+            onLoadRunDiagnostics={messageId => fetchJson<unknown>(`/chat/messages/${messageId}/diagnostics`)}
             resultFolders={libraryFolders}
             onLoadResults={handleLoadResults}
             onSaveResult={async (messageId, request, signal) => {
