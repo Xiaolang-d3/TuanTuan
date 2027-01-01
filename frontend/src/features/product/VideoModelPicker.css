@@ -15,7 +15,7 @@
 .video15 .model-number {
   flex: none;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--grey15);
 }

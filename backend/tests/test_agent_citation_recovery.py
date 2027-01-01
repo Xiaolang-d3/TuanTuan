@@ -126,6 +126,17 @@ def test_unverified_verdict_and_partial_sentence_deletions_are_rejected(payload)
 def test_invalid_or_off_topic_repairs_are_rejected(response):
     assert apply_citation_patches(DRAFT, CARDS, response) is None
 
+@pytest.mark.parametrize("quote", [
+    '小罗伯特·唐尼出演终极反派"毁灭博士"',
+    "小罗伯特·唐尼出演终极反派“毁灭博士”,罗素兄弟执导",
+    "小罗伯特·唐尼出演终极反派 “毁灭博士”",
+])
+def test_quote_typography_variants_still_match_the_source(quote):
+    cards = [{"url": URL, "title": "剧情", "excerpt": "小罗伯特·唐尼出演终极反派“毁灭博士”，罗素兄弟执导。"}]
+    plain = "唐尼饰演反派毁灭博士。"
+    assert apply_citation_patches(plain, cards, patch_response("cite_after", plain, quote=quote)) == plain + f"[来源]({URL})"
+
+
 def test_insertion_cannot_change_existing_link_labels_or_urls():
     assert apply_citation_patches(DRAFT, CARDS, patch_response("cite_after", "https://invented.example/report")) is None
 

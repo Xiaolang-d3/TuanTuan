@@ -6,7 +6,7 @@ import { inferVideoModelOption } from "./videoStudioApi";
 
 const model = {
   ...inferVideoModelOption({ id: "lite", connection_id: "a", model_name: "hseedance-2.0-lite-time", enabled: true, revision: 1 }),
-  serviceName: "视频服务", usdPerSec720p: null,
+  serviceName: "视频服务", displayName: "H-Seedance 2.0 Lite",
 };
 const draft: VideoDraft15 = {
   mode: "text_to_video", prompt: "固定镜头、均匀白光。", modelId: model.id, durationSec: 8,
@@ -26,7 +26,8 @@ it("只采用主动选择的短语，允许撤销并单独核对实际提交文�
   render(<Editor submittedPrompt={submittedPrompt} />);
   fireEvent.click(screen.getByText("实际提交描述"));
   expect(screen.getByText(submittedPrompt)).toBeVisible();
-  fireEvent.click(button("润色提示词"));
+  fireEvent.click(button("补充镜头细节"));
+  expect(screen.getByRole("region", { name: "镜头细节建议" })).toBeVisible();
   expect(button("采用建议")).toBeDisabled();
   fireEvent.click(button("景深 · 背景由虚到实"));
   expect(screen.getByLabelText("画面描述")).toHaveValue(draft.prompt);
@@ -38,17 +39,29 @@ it("只采用主动选择的短语，允许撤销并单独核对实际提交文�
 
 it("按所选短语判断字数限制", () => {
   render(<Editor draft={{ ...draft, prompt: "光".repeat(1498) }} />);
-  fireEvent.click(button("润色提示词"));
+  fireEvent.click(button("补充镜头细节"));
   fireEvent.click(button("景深 · 背景由虚到实"));
   expect(button("采用建议")).toBeDisabled();
-  expect(screen.getByRole("alert")).toHaveTextContent("超过 1500 字");
+  expect(screen.getByRole("alert")).toHaveTextContent("追加后将超过 1500 字");
 });
 
-it("生成前常驻显示总调用次数和费用", () => {
+it("常驻显示调用次数；远程服务不显示费用，本地服务说明不计费", () => {
   const { rerender } = render(<Editor />);
-  expect(screen.getByText(/2 版 · 每版 8 秒 · 调用 2 次/)).toHaveTextContent("按服务商计费");
-  rerender(<Editor models={[{ ...model, usdPerSec720p: 0.1 }]} />);
-  expect(screen.getByText(/2 版 · 每版 8 秒 · 调用 2 次/)).toHaveTextContent("合计约 $1.60");
+  const summary = screen.getByText(/2 版 · 每版 8 秒 · 调用 2 次/);
+  expect(summary).not.toHaveTextContent(/计费|\$|免费/);
+  expect(screen.getByRole("button", { name: /^生成视频/ })).toHaveAttribute("title", "生成视频 (Ctrl / ⌘ + Enter)");
+  rerender(<Editor models={[{ ...model, isLocalFree: true }]} />);
+  expect(screen.getByText(/2 版 · 每版 8 秒 · 调用 2 次/)).toHaveTextContent("本地免费");
+});
+
+it("「设置」只在偏离模型默认值时标记已调整", () => {
+  const audio = { ...model, supportsAudio: true };
+  const { rerender } = render(<Editor key="default" models={[audio]} draft={{ ...draft, count: 1, resolution: "1080p", withAudio: true }} />);
+  expect(button("更多设置")).toBeInTheDocument();
+  rerender(<Editor key="resolution" models={[audio]} draft={{ ...draft, count: 1, resolution: "720p", withAudio: true }} />);
+  expect(button("更多设置，已调整")).toBeInTheDocument();
+  rerender(<Editor key="mute" models={[audio]} draft={{ ...draft, count: 1, resolution: "1080p", withAudio: false }} />);
+  expect(button("更多设置，已调整")).toBeInTheDocument();
 });
 
 it("重复任务点击和快捷键只查看进度，显式再生成才调用 repeat", () => {
@@ -74,9 +87,22 @@ it("达到并发上限仍可查看进度，禁止再次提交", () => {
   expect(button("再生成一版")).toBeDisabled();
 });
 
-it("模型按钮显示短名，弹层保留完整型号和服务", async () => {
+it("模型按钮和列表显示展示名，列表说明保留接口型号和服务", async () => {
   render(<Editor />);
-  fireEvent.click(screen.getByText("H-Seedance 2.0 Lite"));
-  expect(await screen.findByRole("option", { name: /hseedance-2.0-lite-time/ })).toBeVisible();
+  fireEvent.click(button("视频模型 H-Seedance 2.0 Lite"));
+  expect(await screen.findByRole("option", { name: /^H-Seedance 2\.0 Lite.*hseedance-2\.0-lite-time/ })).toBeVisible();
   expect(screen.getByText("视频服务")).toBeVisible();
+});
+
+it("高级参数按需展开，恢复设置不覆盖描述", async () => {
+  render(<Editor />);
+  fireEvent.click(button("更多设置，已调整"));
+  const advanced = await screen.findByText("高级参数");
+  expect(advanced.closest("details")).not.toHaveAttribute("open");
+  fireEvent.click(advanced);
+  fireEvent.change(screen.getByLabelText("反向提示词"), { target: { value: "噪点" } });
+  fireEvent.click(button("恢复默认设置"));
+  expect(screen.getByLabelText("反向提示词")).toHaveValue("");
+  expect(button("生成数量 1 个版本")).toBeVisible();
+  expect(screen.getByLabelText("画面描述")).toHaveValue(draft.prompt);
 });

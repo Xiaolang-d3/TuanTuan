@@ -152,7 +152,7 @@ async def _download_video_url(
                 async with client.stream("GET", current_url, headers=headers) as response:
                     if 300 <= response.status_code < 400 and response.headers.get("location"):
                         if hop >= 2:
-                            raise VideoRequestError("video_download_failed", "视频下载重定向次数过多，请稍后查询状态", definitely_rejected=False)
+                            raise VideoRequestError("video_download_failed", "视频下载重定向次数过多，请稍后查询任务状态", definitely_rejected=False)
                         current_url = urljoin(current_url, response.headers["location"])
                         continue
                     response.raise_for_status()
@@ -343,7 +343,7 @@ class OpenAIVideosProvider(_BaseVideoProvider):
                 raise VideoRequestError("invalid_provider_response", "视频服务未返回有效任务编号", definitely_rejected=False)
             raw_status = str(payload.get("status") or "queued").lower()
             status: Literal["queued", "running"] = "running" if raw_status in {"in_progress", "processing", "running"} else "queued"
-            progress = _clamp_progress(payload.get("progress"), 5 if status == "running" else 0)
+            progress = _clamp_progress(payload.get("progress"), 0)
             self._record("video_create", started_at)
             return UpstreamVideoCreate(job_id=job_id, status=status, progress=progress)
         except VideoRequestError as exc:
@@ -408,7 +408,7 @@ class OpenAIVideosProvider(_BaseVideoProvider):
         mapped: Literal["queued", "running"] = "queued" if raw_status in {"queued", "pending", "submitted"} else "running"
         return UpstreamVideoStatus(
             status=mapped,
-            progress=_clamp_progress(payload.get("progress"), 5 if mapped == "queued" else 25),
+            progress=_clamp_progress(payload.get("progress"), 0),
         )
 
     async def download_video(self, job_id: str, download_url: str | None = None) -> tuple[bytes, str]:
@@ -444,7 +444,7 @@ _FASTAI_HINTS = {
     'resolution_unavailable': '当前分辨率暂不可用，请切换分辨率',
     'content_policy_violation': '请检查提示词和素材是否符合内容要求',
     'invalid_resolution': '请核对分辨率',
-    'invalid_ratio': '请核对画面比例', 'invalid_duration': '请核对视频时长',
+    'invalid_ratio': '请核对画幅', 'invalid_duration': '请核对视频时长',
     'idempotency_conflict': '请求编号已被使用，请核对原任务',
     'model_unavailable': '模型暂不可用', 'pricing_unavailable': '模型尚未配置价格',
     'settlement_reserve_failed': '预扣失败，请核对模型名称和计费设置',
@@ -624,7 +624,7 @@ class GeminiVeoProvider(_BaseVideoProvider):
             if not job_id:
                 raise VideoRequestError("invalid_provider_response", "Veo 服务未返回有效操作编号", definitely_rejected=False)
             self._record("video_create", started_at)
-            return UpstreamVideoCreate(job_id=job_id, status="running", progress=10)
+            return UpstreamVideoCreate(job_id=job_id, status="running")
         except VideoRequestError as exc:
             self._record("video_create", started_at, status="error", error_code=exc.code)
             raise
@@ -666,7 +666,7 @@ class GeminiVeoProvider(_BaseVideoProvider):
 
         if payload.get("done") is not True:
             meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
-            progress = _clamp_progress(meta.get("progressPercent") or payload.get("progress"), 30)
+            progress = _clamp_progress(meta.get("progressPercent", payload.get("progress")), 0)
             return UpstreamVideoStatus(status="running", progress=progress)
 
         if payload.get("error"):
@@ -857,7 +857,7 @@ class _NativeVideoProvider(_BaseVideoProvider):
                 return UpstreamVideoStatus('queued')
             if status in {'running', 'processing', 'dreaming'}:
                 progress = body.get('progress')
-                return UpstreamVideoStatus('running', _clamp_progress(progress * 100 if isinstance(progress, float) else progress, 25))
+                return UpstreamVideoStatus('running', _clamp_progress(progress * 100 if isinstance(progress, float) else progress, 0))
             if status not in {'succeeded', 'completed'}:
                 raise ValueError('未知任务状态')
             if self.protocol == 'minimax':

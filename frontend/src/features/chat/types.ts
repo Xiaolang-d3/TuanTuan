@@ -18,10 +18,9 @@ export type WebSearchOptions = {
   provider?: string;
 };
 
-/** 设置页分别编辑首页和已选对话的联网条件。 */
+/** 设置页编辑首页与新对话的联网条件。 */
 export type WebSearchSettings = {
   enabled: boolean;
-  conversation?: { options: WebSearchOptions; onChange: (options: WebSearchOptions) => void };
   options?: WebSearchOptions;
   capabilities?: AgentCapabilities["web_research"];
   onChange: (options: WebSearchOptions) => void;

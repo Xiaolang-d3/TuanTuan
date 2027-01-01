@@ -28,6 +28,7 @@ from ..models.image_adapters import ImageAdapter, ImageSize, connection_image_ad
 from ..models.image_errors import ImageRequestError, image_request_error
 from ..models.selection import select_model_for_purpose
 from ..observability.model_context import model_call_scope
+from ..platform_ops import PlatformQuotaExceeded, media_charge
 from ..secret_store import SecretStoreUnavailable
 from ..workspace import resolve_db_path
 from .image_assets import _operation_selection, begin_generation, persist_images
@@ -369,7 +370,8 @@ async def _execute_chat(task: Row, connection: dict, render: Callable[[], Awaita
         return
     task_id, message_id = task['id'], task['assistant_message_id']
     try:
-        with model_call_scope(connection, task_id, selection_reason=connection.get('selection_reason', '')):
+        with model_call_scope(connection, task_id, selection_reason=connection.get('selection_reason', '')), \
+                media_charge(connection, task_id, 'image', 1):
             response = await render()
         result = persist_images(task_id, response, connection['model_name'], prompt=task['prompt'],
                                 run_started_at=task['run_started_at'])
@@ -377,6 +379,8 @@ async def _execute_chat(task: Row, connection: dict, render: Callable[[], Awaita
     except asyncio.CancelledError:
         _set_error(task_id, 'uncertain', _UNCERTAIN, message_id)
         raise
+    except PlatformQuotaExceeded as exc:
+        _set_error(task_id, 'failed', str(exc), message_id)
     except Exception as exc:
         upstream = exc.__cause__ if isinstance(exc, ModelProviderError) else exc
         error = image_request_error(upstream) if isinstance(upstream, APIError) else exc
@@ -394,7 +398,7 @@ async def resume_chat_proposal(message_id: int, request_id: str) -> bool:
                 # 恢复扫描可能遇到在用的编辑或生图槽位，待其释放后重新核对持久状态。
                 while current_task_id() is not None:
                     await asyncio.sleep(0.1)
-    except (ValueError, SecretStoreUnavailable) as exc:
+    except (ValueError, SecretStoreUnavailable, PlatformQuotaExceeded) as exc:
         reason = submission_error_message(exc)
         if record_chat_submission_failure(message_id, request_id, reason):
             from ..db import row_to_dict
@@ -422,7 +426,8 @@ async def recover_chat_proposals() -> None:
 async def submit_chat_proposal(message_id: int, request_id: str) -> str:
     """把对话里已落库的图片请求直接提交到所属会话，使用默认图片模型和自动画幅。
 
-    返回图片任务编号；模型未配置、工作台正忙等情况抛出 ``ValueError`` 或 ``SecretStoreUnavailable``。
+    返回图片任务编号；模型未配置、工作台正忙等情况抛出 ``ValueError`` 或 ``SecretStoreUnavailable``，
+    平台模型额度用完时抛出 ``PlatformQuotaExceeded``。
     """
     if not _schedule_chat_proposal(message_id, request_id):
         raise StudioConflict('原图片任务未提交，请重新发送生成请求。')
@@ -624,7 +629,8 @@ async def _execute(task_id: str, cid: int, connection: dict,
         async with renderer as (render, provider_name, prompt):
             cached = begin_generation(task_id, cid, connection, agent_run_id=agent_run_id)
             if cached is None:
-                with model_call_scope(connection, task_id, selection_reason=connection.get("selection_reason", "")):
+                with model_call_scope(connection, task_id, selection_reason=connection.get("selection_reason", "")), \
+                        media_charge(connection, task_id, "image", 1):
                     sent = True
                     try:
                         response = await render()
@@ -641,6 +647,9 @@ async def _execute(task_id: str, cid: int, connection: dict,
             record_error("uncertain" if sent else "failed", _UNCERTAIN if sent else "任务已在调用前停止。")
         raise
     except Exception as exc:
+        if isinstance(exc, PlatformQuotaExceeded):
+            record_error("failed", str(exc))
+            return
         # 下游保存或解码失败，以及网络中断和 5xx，都不能证明服务没有执行。
         if isinstance(exc, ImageRequestError):
             record_error("failed" if exc.definitely_rejected else "uncertain", str(exc))

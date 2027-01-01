@@ -137,7 +137,7 @@ def test_h3_rejects_stale_parameters_before_creating_tasks(video_client, monkeyp
     monkeypatch.setattr(video_service, 'build_video_provider', lambda connection: build(connection, transport=httpx.MockTransport(reject)))
     body = dict(mode='text_to_video', prompt='云', profile_id=profile['id'], resolution='768p')
     for patch, hint in [({'resolution': '1080p'}, '768p'), ({'duration_sec': 25}, '时长'),
-                        ({'aspect_ratio': '9:16'}, '比例'), ({'with_audio': True}, '音频'), ({'motion_level': 'gentle'}, '运动')]:
+                        ({'aspect_ratio': '9:16'}, '画幅'), ({'with_audio': True}, '有声'), ({'motion_level': 'gentle'}, '运动')]:
         task_id = str(uuid4())
         response = client.post('/video-studio/generate', json={**body, **patch, 'request_id': task_id})
         assert response.status_code == 400 and hint in response.json()['detail']
@@ -242,6 +242,42 @@ def test_video_generation_lifecycle_files_archive_and_delete(video_client, monke
     assert client.get(f"/video-studio/tasks/{req_id}").status_code == 404
     assert client.post("/video-studio/generate", json=payload).status_code == 409
     assert client.get(f"/video-studio/works/{work_id}/file").status_code == 200
+
+
+def test_history_shares_work_title_and_star_with_works(video_client, monkeypatch, mp4):
+    client, profiles = video_client
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and str(request.url).endswith("/videos"):
+            return httpx.Response(200, json={"id": "up-star", "status": "queued"})
+        if request.method == "GET" and str(request.url).endswith("/videos/up-star"):
+            return httpx.Response(200, json={"id": "up-star", "status": "completed"})
+        if request.method == "GET" and str(request.url).endswith("/videos/up-star/content"):
+            return httpx.Response(200, content=mp4, headers={"Content-Type": "video/mp4"})
+        return httpx.Response(404)
+
+    real_build = video_service.build_video_provider
+    monkeypatch.setattr(video_service, "build_video_provider",
+                        lambda connection: real_build(connection, transport=httpx.MockTransport(handler)))
+    req_id = str(uuid4())
+    created = client.post("/video-studio/generate", json={
+        "request_id": req_id, "mode": "text_to_video", "prompt": "海边日出延时", "profile_id": profiles["external"],
+        "aspect_ratio": "16:9", "duration_sec": 5, "resolution": "720p", "with_audio": False,
+    })
+    assert created.status_code == 202
+    assert created.json()["starred"] is False and "title" not in created.json()
+    assert _wait_until_settled(client, req_id)["status"] == "done"
+
+    patched = client.patch(f"/works/item/video_task:{req_id}", json={"title": "清晨海岸", "starred": True})
+    assert patched.status_code == 200
+    item = client.get(f"/video-studio/tasks/{req_id}").json()
+    assert item["title"] == "清晨海岸" and item["starred"] is True
+    assert [entry["id"] for entry in client.get("/video-studio/history", params={"q": "清晨海岸"}).json()["items"]] == [req_id]
+    assert [entry["id"] for entry in client.get("/video-studio/history", params={"starred": "true"}).json()["items"]] == [req_id]
+
+    assert client.patch(f"/works/item/video_task:{req_id}", json={"starred": False}).status_code == 200
+    assert client.get("/video-studio/history", params={"starred": "true"}).json()["items"] == []
+    assert client.get(f"/video-studio/tasks/{req_id}").json()["title"] == "清晨海岸"
 
 
 def test_boundary_confirmation_busy_limit_and_history_filters(video_client, monkeypatch):
@@ -628,6 +664,7 @@ def test_hseedance_mixed_media_lifecycle(video_client, monkeypatch, mp4):
     task = _wait_until_settled(client, body['request_id'])
     assert task['status'] == 'done', task
     assert task['omniMedia'] == {'images': 1, 'videos': 1, 'audio': 1}
+    assert task['modelName'] == 'hseedance-2.0-lite-time' and task['modelDisplayName'] == 'H-Seedance 2.0 Lite'
     assert 'firstFrame' not in task and 'base64' not in json.dumps(task)
     assert client.get('/video-studio/history').json()['items'][0]['omniMedia'] == task['omniMedia']
     assert client.post(submit, json=body).status_code == 202
@@ -703,7 +740,7 @@ def test_reference_video_validation_and_submission(video_client, monkeypatch, mp
 
 @pytest.mark.parametrize('model, url, ratio, hint', [
     ('sora-2', 'https://api.openai.com/v1', '16:9', '停用'),
-    ('gen4.5', 'https://api.dev.runwayml.com/v1', '21:9', '比例'),
+    ('gen4.5', 'https://api.dev.runwayml.com/v1', '21:9', '画幅'),
 ])
 def test_invalid_official_video_request_is_not_queued(video_client, model, url, ratio, hint):
     client, _ = video_client

@@ -67,3 +67,14 @@ it("最后一项移除后可撤销，禁用时禁止修改，外部变更后旧�
   rerender(view(empty));
   expect(screen.queryByRole("button", { name: /撤销/ })).toBeNull();
 });
+
+it("同类素材移动保留其他类型的位置", () => {
+  const onChange = vi.fn<(next: File[]) => void>();
+  render(<VideoOmniFiles files={[first, audio, second]} disabled={false} onChange={onChange} />);
+  expect(screen.getByText("图片 2/9")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "前移图片 2" }));
+  const next = onChange.mock.calls[0][0];
+  expect(next[0]).toBe(second);
+  expect(next[1]).toBe(audio);
+  expect(next[2]).toBe(first);
+});

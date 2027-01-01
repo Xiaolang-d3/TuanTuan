@@ -47,6 +47,19 @@ def validate_video_override(value: object) -> dict:
     return fields
 
 
+# 内置适配的 FastAIToken 型号带网关后缀，界面改用展示名；其余型号继续显示接口名。
+_DISPLAY_NAMES = {
+    'kling-2.5-time': '可灵 2.5', 'kling-3.0-time': '可灵 3.0', 'kling-3.0-audio-time': '可灵 3.0 有声',
+    'kling-4.0-time': '可灵 4.0', 'seedance-2.6-time': 'Seedance 2.6',
+    'hseedance-2.0-lite-time': 'H-Seedance 2.0 Lite', 'veo3.1-time': 'Veo 3.1',
+}
+
+
+def video_display_name(model_name: str) -> str | None:
+    """返回内置适配型号的展示名，没有时返回 None，调用方继续使用接口型号名。"""
+    return _DISPLAY_NAMES.get(model_name)
+
+
 def _fastaitoken_options(model_name: str) -> dict | None:
     if model_name == 'kling-2.5-time':
         return {'durations': [5], 'endFrameResolution': '1080p'}
@@ -64,7 +77,13 @@ def _fastaitoken_options(model_name: str) -> dict | None:
 
 
 def resolve_video_options(model_name: str, parameters: dict, discovery: dict | None, base_url: str = '', protocol: str = 'auto', *, personal: bool = True) -> dict:
-    """由模型名、目录声明和已校验的用户配置解析工作台及运行时使用的参数。"""
+    """由模型名、目录声明和已校验的用户配置解析工作台及运行时使用的参数；内置型号附带 displayName。"""
+    options = _resolve_options(model_name, parameters, discovery, base_url, protocol, personal=personal)
+    display = video_display_name(model_name)
+    return {**options, 'displayName': display} if display else options
+
+
+def _resolve_options(model_name: str, parameters: dict, discovery: dict | None, base_url: str, protocol: str, *, personal: bool) -> dict:
     name = model_name.lower().split('/')[-1]
     options = _VideoOptions().model_dump()
     source = 'default'

@@ -94,12 +94,15 @@ def test_budget_keeps_only_verified_goal_and_reports_gap():
     assert DATE in result.content and "参与方式" in result.content and JOIN not in result.content
 
 
-@pytest.mark.parametrize("review", [TimeoutError(), ModelResponse(content="{"), ModelResponse(content='{"support":null}')])
-def test_broken_follow_up_keeps_only_still_visible_proof(review):
+# 超时会重试一次，重试仍超时才算复核失败；无效内容不重试。
+@pytest.mark.parametrize("reviews", [
+    (TimeoutError(), TimeoutError()), (ModelResponse(content="{"),), (ModelResponse(content='{"support":null}'),),
+])
+def test_broken_follow_up_keeps_only_still_visible_proof(reviews):
     search = StationSearch()
     model = ScriptedModel([
         CLASSIFICATION, ModelResponse(content=json.dumps({"action": "deliver", "support": [DATE_PROOF]})),
-        review, ModelResponse(content=f"{DATE}[[web:W1]]"), FINAL_EVIDENCE_VERIFIED,
+        *reviews, ModelResponse(content=f"{DATE}[[web:W1]]"), FINAL_EVIDENCE_VERIFIED,
     ])
     result = asyncio.run(runtime_for(model, search).run(GOAL, web_search_options=WebSearchOptions(enabled=True)))
     assert result.stop_reason == "partial_result" and len(search.queries) == 2

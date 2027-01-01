@@ -34,8 +34,9 @@ def video_studio_history(
     q: str = Query("", max_length=4000),
     mode: Literal["text_to_video", "image_to_video"] | None = None,
     status: Literal["queued", "running", "done", "failed", "uncertain", "cancelled"] | None = None,
+    starred: bool = False,
 ) -> dict:
-    return list_history(limit=limit, offset=offset, q=q, mode=mode, status=status)
+    return list_history(limit=limit, offset=offset, q=q, mode=mode, status=status, starred=starred)
 
 
 @router.post("/video-studio/generate", status_code=202)

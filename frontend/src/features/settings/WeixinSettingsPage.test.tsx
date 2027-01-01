@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { WeixinSettingsPage } from "./WeixinSettingsPage";
 
@@ -39,6 +39,26 @@ it("shows a QR code, accepts phone verification and connects without exposing cr
   expect(await screen.findByText("已连接微信")).toBeInTheDocument();
   await waitFor(() => expect(screen.queryByRole("img")).not.toBeInTheDocument());
   expect(requests.some(request => request.body?.includes('"verify_code":"1234"'))).toBe(true);
+});
+
+it("asks before unbinding a connected account and keeps the binding on cancel", async () => {
+  const fetchMock = vi.fn(async (_url: string, options?: RequestInit) => new Response(JSON.stringify(
+    options?.method === "DELETE" ? { connected: false, enabled: false, error: "" } : { connected: true, enabled: true, error: "" }
+  ), { headers: { "Content-Type": "application/json" } }));
+  vi.stubGlobal("fetch", fetchMock);
+  render(<WeixinSettingsPage apiBase="http://local" accessToken="token" />);
+  const deletes = () => fetchMock.mock.calls.filter(([, options]) => options?.method === "DELETE");
+
+  fireEvent.click(await screen.findByRole("button", { name: "解除绑定" }));
+  expect(screen.getByRole("alertdialog", { name: "解除微信绑定？" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+  expect(deletes()).toHaveLength(0);
+
+  fireEvent.click(screen.getByRole("button", { name: "解除绑定" }));
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "解除绑定" }));
+  expect(await screen.findByText("尚未连接微信")).toBeInTheDocument();
+  expect(deletes()).toHaveLength(1);
 });
 
 it("shows connection errors and keeps retry available", async () => {

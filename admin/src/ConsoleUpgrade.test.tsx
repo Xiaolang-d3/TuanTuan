@@ -24,7 +24,7 @@ test("用户详情抽屉展示配额与会话，并可单独下线会话", async
     if (url.endsWith("/admin/users/2")) {
       return Response.json({
         ...user(2, "alice@example.com"), sessions, storage: null,
-        usage: { start_date: "2026-11-30", end_date: "2026-12-29", today: { calls: 8, tokens: 1200, call_limit: 10, token_limit: null }, rows: [{ model_name: "gpt-4.1", calls: 30, errors: 1, input_tokens: 900, output_tokens: 300, cost_usd: 0.12 }] },
+        usage: { start_date: "2026-11-30", end_date: "2026-12-29", today: { calls: 8, tokens: 1200, call_limit: 10, token_limit: null, images: 3, videos: 1, image_limit: 5, video_limit: null }, rows: [{ model_name: "gpt-4.1", calls: 30, errors: 1, input_tokens: 900, output_tokens: 300, cost_usd: 0.12 }] },
       });
     }
     if (url.includes("/admin/users")) return Response.json({ items: [user(2, "alice@example.com")], total: 1, page: 1, page_size: 20 });
@@ -38,6 +38,8 @@ test("用户详情抽屉展示配额与会话，并可单独下线会话", async
   await within(drawer).findByText("Chrome · Windows");
   within(drawer).getByText("8 / 10");
   within(drawer).getByText("1,200 / 不限");
+  within(drawer).getByText("3 / 5");
+  within(drawer).getByText("1 / 不限");
   within(drawer).getByText("0.1200");
 
   fireEvent.click(within(drawer).getAllByRole("button", { name: "下线" })[0]);

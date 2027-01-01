@@ -1,7 +1,12 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ThemeProvider, THEME_STORAGE_KEY, useTheme } from "./ThemeProvider";
-import { AppearanceSettingsPage } from "../settings/AppearanceSettingsPage";
+import { GeneralSettings } from "../settings/GeneralSettings";
+
+const generalProps = {
+  webSearch: { enabled: false, onChange: vi.fn() },
+  kernel: { choices: [], value: "tuantuan" as const, ready: true, busy: false, onChange: vi.fn() }
+};
 
 beforeEach(() => {
   localStorage.clear();
@@ -11,7 +16,7 @@ function Migration({ account }: { account: string }) {
   const { migrateHomeTheme } = useTheme();
   return <button onClick={() => migrateHomeTheme(account)}>迁移</button>;
 }
-function Page() { return <ThemeProvider><AppearanceSettingsPage /></ThemeProvider>; }
+function Page() { return <ThemeProvider><GeneralSettings {...generalProps} /></ThemeProvider>; }
 it("applies and persists the same document theme across page remounts", () => {
   const view = render(<Page />);
   fireEvent.click(screen.getByRole("radio", { name: /深色/ }));
@@ -29,8 +34,8 @@ it("applies and persists the same document theme across page remounts", () => {
 it("shows only light and dark and falls back to light for a saved blue theme", () => {
   localStorage.setItem(THEME_STORAGE_KEY, "blue");
   localStorage.setItem("tuantuan-home-theme:account-a", "dark");
-  render(<ThemeProvider><Migration account="account-a" /><AppearanceSettingsPage /></ThemeProvider>);
-  expect(screen.getAllByRole("radio")).toHaveLength(2);
+  render(<ThemeProvider><Migration account="account-a" /><GeneralSettings {...generalProps} /></ThemeProvider>);
+  expect(screen.getAllByRole("radio", { name: /浅色|深色/ })).toHaveLength(2);
   expect(screen.getByRole("radio", { name: /浅色/ })).toBeChecked();
   expect(document.documentElement).toHaveAttribute("data-theme", "light");
   fireEvent.click(screen.getByRole("button", { name: "迁移" }));
@@ -50,11 +55,11 @@ it("syncs another tab's preference and safely falls back for invalid values", ()
 it("migrates the current account's home preference once without overriding a global choice", () => {
   localStorage.setItem("tuantuan-home-theme:account-a", "dark");
   localStorage.setItem("tuantuan-home-theme:account-b", "light");
-  const view = render(<ThemeProvider><Migration account="account-a" /><AppearanceSettingsPage /></ThemeProvider>);
+  const view = render(<ThemeProvider><Migration account="account-a" /><GeneralSettings {...generalProps} /></ThemeProvider>);
   fireEvent.click(screen.getByRole("button", { name: "迁移" }));
   expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
   expect(localStorage.getItem("tuantuan-home-theme:account-a")).toBeNull();
-  view.rerender(<ThemeProvider><Migration account="account-b" /><AppearanceSettingsPage /></ThemeProvider>);
+  view.rerender(<ThemeProvider><Migration account="account-b" /><GeneralSettings {...generalProps} /></ThemeProvider>);
   fireEvent.click(screen.getByRole("button", { name: "迁移" }));
   expect(document.documentElement).toHaveAttribute("data-theme", "dark");
 });

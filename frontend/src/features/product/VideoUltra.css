@@ -1,26 +1,17 @@
 /* 视频工作区 */
 .vu-workspace {
-  --vu-accent: #006957;
-  --vu-tag: #dcf4ec;
-  --vu-on: white;
-  --color-brand: var(--vu-accent);
-  --color-brand-soft: var(--vu-tag);
-  --color-on-brand: var(--vu-on);
-  --color-brand-strong: #04594f;
   --vu-pad: clamp(12px, 1.4vw, 24px);
-  --vu-side: clamp(320px, 26vw, 366px);
   display: grid;
-  grid-template-columns: var(--vu-side) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   gap: 16px var(--vu-pad);
   padding: 0 var(--vu-pad) 16px;
-  background: var(--color-surface-subtle);
+  background: var(--color-bg);
   box-sizing: border-box;
   font-size: 13px;
 }
 .vu-workspace *, .vu-modal * { box-sizing: border-box; }
-.vu-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-:root[data-theme="dark"] .vu-workspace, .vu-cinema:is(.vu-workspace,.video-mobile-sheet,.video-spec-popover) {
+.vu-cinema.vu-workspace {
   --color-text: #f4f5f6;
   --color-text-secondary: #c5c6cd;
   --color-text-muted: #a3a5af;
@@ -29,43 +20,20 @@
   --color-bg: #141519;
   --color-border: #303137;
   --color-border-strong: #53565f;
-  --vu-accent: #ffbe70;
-  --vu-tag: #483623;
-  --vu-on: #20160d;
-  --color-brand-strong: #ffd192;
   color: var(--color-text);
   color-scheme: dark;
 }
-.vu-workspace.vu-closed, .vu-workspace.vu-cinema { grid-template-columns: minmax(0,1fr); }
-.vu-workspace > .studio-head {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  grid-column: 1 / -1;
-  margin: 0 calc(-1 * var(--vu-pad));
-  padding: 10px var(--vu-pad);
-  background: var(--color-surface);
-  border-bottom: 1px solid var(--color-border);
+/* 影院模式和审片弹窗固定深色，浅色主题下也取全站深色主题的品牌色。 */
+.vu-cinema.vu-workspace, .vu-modal {
+  --color-brand: #ededed;
+  --color-brand-strong: #ffffff;
+  --color-brand-soft: #2e2e2e;
+  --color-on-brand: #171717;
 }
-.vu-workspace .video-head-title, .vu-editor-head, .vu-reel-head, .vu-top, .vu-tools, .vu-bar, .vu-tabs, .vu-dock {
+.vu-reel-head, .vu-top, .vu-bar, .vu-dock {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-.vu-workspace .video-head-title h1 { font-size: 16px; }
-.vu-workspace .video-head-title > svg {
-  padding: 6px; width: 32px; height: 32px;
-  color: var(--vu-on); background: var(--vu-accent); border-radius: 10px;
-}
-.vu-workspace .video-head-title small { color: var(--vu-accent); font: 700 10px system-ui; letter-spacing: 1.4px; }
-.vu-workspace .studio-head .studio-actions { justify-content: flex-end; gap: 6px; }
-.vu-workspace .studio-head .studio-actions button { min-height: 32px; padding: 6px 9px; font-size: 12px; }
-.vu-tabs { padding: 3px; gap: 2px; background: var(--color-surface-subtle); border-radius: 11px; }
-.vu-workspace .vu-tabs button {
-  min-height: 31px; padding: 6px 20px; background: transparent;
-  border: none; font-weight: 550; color: var(--color-text-muted);
-}
-.vu-workspace .vu-tabs button[aria-pressed="true"] {
-  background: var(--color-surface); color: var(--vu-accent); box-shadow: 0 1px 4px #0001;
 }
 .vu-workspace .vu-library { display: none; }
 .vu-gallery .vu-library {
@@ -74,110 +42,31 @@
 .vu-workspace .vu-library :is(.studio-tools,.studio-scroll) { padding-inline: 0; }
 .vu-workspace .vu-library .studio-tools { flex-wrap: wrap; }
 .vu-workspace .vu-library .studio-scroll { padding-bottom: 20px; flex: 1; }
-.vu-workspace.vu-gallery .vu-screen, .vu-workspace.vu-closed > .studio-bottom { display: none; }
-.vu-workspace .studio-bottom {
-  grid-column: 1; grid-row: 2; position: relative; padding: 0; min-height: 0;
-  background: var(--color-surface); border: 1px solid var(--color-border);
-  border-radius: 18px; overflow: auto; scrollbar-width: thin;
+.vu-workspace.vu-gallery .vu-screen { display: none; }
+/* 网络与回执提示作为页头的第二行，不占画布所在的网格行。 */
+.vu-workspace > .videoHeader .studio-feedback { grid-column: 1 / -1; margin: 8px 0 0; padding: 8px 14px; font-size: 12px; }
+.vu-screen button[aria-pressed="true"] {
+  background: var(--color-brand-soft); color: var(--color-brand-strong); border-color: var(--color-brand);
 }
-.vu-workspace .studio-bottom .video-composer {
-  margin: 0; width: 100%; box-shadow: none; border: 0; background: transparent;
-  padding: 16px; display: flex; flex-direction: column; gap: 13px; min-height: 100%;
-}
-.vu-editor-head strong { font-size: 16px; margin-right: auto; }
-.vu-workspace .vu-editor-head button { border: 0; background: transparent; padding: 4px; min-height: 25px; font-size: 12px; }
-.vu-workspace .studio-feedback:not(:empty) { padding: 8px 14px; font-size: 12px; }
-.vu-workspace .studio-bottom:has(.studio-feedback:not(:empty)) .video-composer { min-height: calc(100% - 40px); }
-.vu-motion .video-motion-preview img + span { display: none; }
-.vu-workspace .video-prompt-assist .video-motion-chips { display: contents; }
-.vu-workspace .video-prompt-assist .video-motion-chips button { padding-inline: 5px; }
-.vu-workspace .studio-feedback:empty, .vu-workspace .video-composer .video-composer-mini { display: none; }
-.vu-workspace .video-composer .video-composer-top { display: contents; }
-.vu-workspace .video-composer-top-left { display: grid; grid-template-columns: 1fr; }
-.vu-workspace .video-mode-tabs { display: flex; width: 100%; }
-.vu-workspace .video-mode-tab { flex: 1; }
-.vu-workspace .video-composer-top .video-model-picker {
-  order: 2; width: 100%; flex-wrap: nowrap; padding: 12px 0 0; margin: auto 0 0;
-  border-top: 1px solid var(--color-border);
-}
-.vu-workspace .video-model-picker label { flex: 1; min-width: 0; justify-content: space-between; }
-.vu-workspace .video-model-picker select { max-width: 78%; min-width: 0; text-overflow: ellipsis; }
-.vu-workspace .video-model-info { flex-shrink: 0; }
-.vu-workspace .video-composer .video-composer-body { display: grid; padding: 0; grid-template-columns: minmax(0,1fr); gap: 15px; }
-.vu-workspace .video-composer .video-frame-slots { display: flex; width: 100%; align-items: center; }
-.vu-workspace .video-frame-slot { display: flex; flex: 1; min-width: 0; }
-.vu-workspace .video-frame-trigger { width: 100%; height: 84px; grid-template-rows: minmax(0,1fr); }
-.vu-workspace .video-frame-trigger:not(.has-frame) { grid-template-rows: auto auto; }
-.vu-workspace .video-frame-trigger img { position: absolute; inset: 0; }
-.vu-workspace .video-composer .video-prompt-column { display: grid; width: 100%; gap: 8px; }
-.vu-workspace .video-composer .video-prompt-column textarea {
-  background: var(--color-surface-subtle); min-height: 106px; padding: 12px; font-size: 14px;
-  border: 1px solid var(--color-border); border-radius: 11px; line-height: 1.65; resize: vertical;
-}
-.vu-workspace .video-composer .video-prompt-column textarea:focus { border-color: var(--vu-accent); }
-.vu-workspace .video-composer .video-prompt-assist, .vu-workspace .video-composer .video-composer-hint {
-  display: flex; flex-wrap: wrap; gap: 6px;
-}
-.vu-workspace .video-composer .video-boundary-confirmation { display: flex; }
-.vu-workspace .video-motion-chips { flex-wrap: wrap; gap: 4px; }
-.vu-workspace .video-motion-chips button { padding: 4px 6px; min-height: 28px; }
-.vu-workspace .video-enhance-actions { margin-left: auto; }
-.vu-motion > div { display: grid; grid-template-columns: repeat(3,1fr); gap: 8px; margin-top: 9px; }
-.vu-workspace .vu-motion button {
-  display: grid; grid-template-columns: 1fr; padding: 4px 4px 6px; min-width: 0;
-  border-radius: 10px; font-size: 12px; gap: 6px;
-}
-.vu-workspace .vu-motion button[aria-pressed="true"], .vu-screen button[aria-pressed="true"] {
-  background: var(--vu-tag); color: var(--vu-accent); border-color: var(--vu-accent);
-}
-.vu-motion .video-motion-preview { display: block; position: relative; overflow: hidden; width: 100%; height: 54px; border-radius: 7px; }
-.vu-motion img { height: 100%; width: 100%; object-fit: cover; transition: transform .55s; }
-.vu-motion button:hover img { transform: scale(1.25); }
-.vu-motion button:nth-child(2) img { transform: scale(1.25); }
-.vu-motion button:nth-child(2):hover img { transform: scale(1); }
-.vu-motion button:nth-child(3) img { transform: scale(1.22) translateX(8%); }
-.vu-motion button:nth-child(3):hover img { transform: scale(1.22) translateX(-8%); }
-.vu-workspace .video-composer .studio-controls {
-  display: grid; grid-template-columns: minmax(0,1fr); order: 3; gap: 12px; width: 100%;
-}
-.vu-workspace .video-desktop-params { width: 100%; gap: 6px; flex-wrap: wrap; justify-content: space-between; }
-.vu-workspace .video-spec-btn { width: 100%; justify-content: space-between; min-height: 38px; }
-.vu-workspace .video-submit-group { margin: 0; display: grid; width: 100%; gap: 8px; }
-.vu-workspace .video-composer .studio-controls { position: sticky; bottom: -1px; z-index: 2; background: var(--color-surface); padding-block: 10px; }
-.vu-workspace .studio-bottom .video-composer { padding-bottom: 6px; }
-.vu-workspace .video-submit-group .studio-primary { min-height: 44px; width: 100%; margin: 0; }
-.vu-workspace .video-estimate { white-space: normal; text-align: center; }
-.vu-spec-preview span { position: absolute; bottom: 7px; left: 8px; padding: 3px 7px; background: #101318b8; color: white; border-radius: 5px; font-size: 11px; }
-.vu-spec-preview { position: relative; display: flex; justify-content: center; height: 112px; background: #0b0e13; border-radius: 9px; overflow: hidden; }
-.vu-spec-preview img { height: 100%; max-width: 100%; object-fit: cover; }
-:is(.video-mobile-sheet,.video-spec-popover):not(.vu-cinema) { --color-brand: #006957; }
-.vu-cinema:is(.video-mobile-sheet,.video-spec-popover) { --color-brand: #ffbe70; background: #191a1e; }
-:is(.video-mobile-sheet,.video-spec-popover) .video-duration-range input { accent-color: var(--color-brand); }
-.vu-workspace .video-submit-group { grid-template-columns: minmax(0,1fr); }
 .vu-screen { container-type: inline-size; }
 @container (max-width: 740px) {
-  .vu-screen .vu-tools { order: 2; width: 100%; justify-content: flex-end; }
   .vu-screen .vu-top { flex-wrap: wrap; }
   .vu-top h2 { flex: 1; margin-right: auto; }
   .vu-top > small { display: none; }
 }
-.vu-workspace.vu-drawer {
-  display: block; justify-self: end; width: 386px; max-width: 100%; padding: 0;
-  border-radius: 18px; max-height: 94dvh; overflow-y: auto;
-}
-.vu-drawer .studio-bottom { height: 100%; }
 .vu-shade { position: fixed; inset: 0; z-index: 89; background: #04080c99; }
 
 .vu-screen {
-  display: grid; grid-template-rows: auto minmax(220px,1fr) auto auto; gap: 10px;
+  display: grid; grid-template-rows: minmax(0,1fr) auto; gap: 10px; position: relative;
   min-width: 0; min-height: 0; overflow: auto; scrollbar-width: thin;
 }
+.vu-screen .reviewCard { display: grid; grid-template-rows: auto minmax(220px,1fr) auto; gap: 10px; min-height: 0; position: relative; }
 .vu-screen.vu-focus { position: fixed; inset: 0; z-index: 66; background: var(--color-bg); padding: 16px; }
 .vu-focus .vu-reel { display: none; }
 .vu-cinema .vu-screen { padding: 0 clamp(0px,2vw,40px); }
 .vu-top h2 { font-size: 19px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .vu-screen small { color: var(--color-text-secondary); font-size: 12px; }
-.vu-tools { margin-left: auto; }
+.vu-top .vu-options { margin-left: auto; }
 .vu-screen :is(button,select) { min-height: 31px; padding: 6px 9px; font-size: 12px; white-space: nowrap; }
 .vu-screen select { width: auto; }
 .vu-canvas { display: grid; min-height: 0; position: relative; overflow: hidden; background: #060708; border-radius: 14px; }
@@ -202,7 +91,7 @@
 .vu-canvas .video-stage-controls .video-stage-btn:hover { background: #ffffff24; }
 .vu-canvas .video-stage-time { color: white; }
 .vu-canvas .video-stage-timeline { order: -1; flex: 1 0 100%; height: 14px; }
-.vu-canvas .video-stage-timeline input { width: 100%; padding: 0; border: 0; background: transparent; accent-color: #ffbf75; }
+.vu-canvas .video-stage-timeline input { width: 100%; padding: 0; border: 0; background: transparent; accent-color: #fff; }
 .vu-canvas .video-stage-time { margin-right: auto; }
 .vu-workspace .vu-canvas button.video-stage-overlay-play {
   position: absolute; top: 47%; left: 50%; transform: translate(-50%,-50%);
@@ -218,26 +107,24 @@
   background-size: 33.333% 33.333%;
 }
 .vu-guide[data-guide="中心线"] { background-size: 50% 50%; }
-.vu-dock {
-  position: absolute; bottom: 72px; left: 50%; transform: translateX(-50%); z-index: 4;
-  padding: 4px; gap: 2px; border-radius: 12px; background: #0b1014ac; border: 1px solid #ffffff36; backdrop-filter: blur(14px);
-}
-.vu-workspace .vu-dock button { color: white; border: none; background: transparent; padding: 7px 12px; }
+.vu-bar > small { min-width: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vu-bar .vu-dock { gap: 4px; padding-right: 8px; border-right: 1px solid var(--color-border); }
+.vu-bar .vu-dock button { background: var(--color-surface); border-color: var(--color-border); }
 .vu-screen .vu-error { position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%); z-index: 4; }
-.vu-workspace .vu-dock button:hover { background: #fff3; }
 .vu-bar, .vu-reel-head { flex-wrap: wrap; gap: 6px; }
-.vu-bar strong { font: 600 13px monospace; color: var(--vu-accent); }
 .vu-spacer { flex: 1; }
+@container (max-width: 660px) {
+  .vu-bar .vu-dock { order: -1; flex: 1 0 100%; padding: 0; border: none; }
+  .vu-bar .vu-dock button { flex: 1; padding-inline: 4px; }
+}
 .vu-bar button, .vu-reel-head button { background: transparent; border-color: transparent; min-height: 28px; }
 .vu-cinema .vu-bar button { background: #1b1c20; border-color: #292b30; }
-.vu-screen button.vu-primary { background: var(--vu-accent); color: var(--vu-on); padding: 8px 14px; font-weight: 600; }
-.vu-screen button.vu-primary:hover { background: var(--color-brand-strong); }
 .vu-wait { display: grid; align-content: center; justify-items: center; gap: 14px; color: white; }
 .vu-wait button { background: #242529; color: white; border-color: #fff3; }
 .vu-reel { min-width: 0; border-top: 1px solid var(--color-border); padding-top: 10px; }
 .vu-cinema .vu-reel { border: 1px solid var(--color-border); background: var(--color-surface); padding: 12px; border-radius: 14px; }
 .vu-reel-head b { font-size: 15px; }
-.vu-reel-head input[type="range"] { width: 100px; accent-color: var(--vu-accent); padding: 0; }
+.vu-reel-head input[type="range"] { width: 100px; accent-color: var(--color-brand); padding: 0; }
 .vu-strip { display: flex; gap: 10px; overflow-x: auto; scrollbar-width: thin; margin-top: 8px; }
 .vu-workspace .vu-strip button {
   flex: none; width: clamp(136px,13vw,215px); padding: 0; display: block;
@@ -245,17 +132,17 @@
 }
 .vu-strip button div { display: grid; place-items: center; position: relative; border-radius: 10px; height: clamp(76px,10.8vh,127px); overflow: hidden; background: var(--color-bg); }
 .vu-strip img { width: 100%; height: 100%; position: absolute; inset: 0; object-fit: cover; }
-.vu-strip button span { position: absolute; right: 6px; bottom: 6px; border-radius: 5px; background: #080a0ebd; padding: 3px 5px; font-size: 10px; color: white; }
+.vu-strip button span { position: absolute; right: 6px; bottom: 6px; border-radius: 5px; background: #080a0ebd; padding: 3px 5px; font-size: 12px; color: white; }
 .vu-strip button small { display: block; padding: 6px 4px; text-overflow: ellipsis; overflow: hidden; }
-.vu-strip button[aria-current="true"] div::after { content:""; position: absolute; inset: 0; border: 2px solid var(--vu-accent); border-radius: inherit; }
-.vu-strip button[aria-current="true"] small { color: var(--vu-accent); font-weight: 600; }
+.vu-strip button[aria-current="true"] div::after { content:""; position: absolute; inset: 0; border: 2px solid var(--color-brand); border-radius: inherit; }
+.vu-strip button[aria-current="true"] small { color: var(--color-brand-strong); font-weight: 600; }
 .vu-cinema .vu-strip { gap: 3px; padding-top: 12px; background: repeating-linear-gradient(to right,#ffffff52 0 1px,transparent 1px 16px) top/100% 6px no-repeat; }
 .vu-cinema .vu-strip button div { height: 78px; border-radius: 5px; }
 .vu-cinema .vu-strip button small { background: #26272c; }
-.vu-cinema .vu-strip button[aria-current="true"] small { background: var(--vu-tag); }
+.vu-cinema .vu-strip button[aria-current="true"] small { background: var(--color-brand-soft); }
 .vu-strip canvas { position: absolute; width: 100%; height: 100%; inset: 0; }
 .vu-cinema .vu-strip button[aria-current="true"] { cursor: ew-resize; }
-.vu-strip i { position: absolute; width: 2px; background: var(--vu-accent); height: 100%; }
+.vu-strip i { position: absolute; width: 2px; background: var(--color-brand); height: 100%; }
 
 .vu-modal {
   color-scheme: dark; color: #fafafa; background: #15161a; border: 1px solid #ffffff25; border-radius: 18px;
@@ -270,19 +157,18 @@
   font: inherit; font-size: 13px; color: #f1f2f4; background: #24252b; border: 1px solid #36373e;
   padding: 8px 12px; border-radius: 8px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center;
 }
-.vu-modal button:hover { border-color: #ffbe70; }
+.vu-modal button:hover { border-color: var(--color-brand); }
 .vu-modal button:disabled { opacity: .5; cursor: default; }
-.vu-modal button[aria-pressed=true] { color: #ffbe70; background: #463522; border-color: #ffbe70; }
-.vu-modal button.vu-primary { color: #17120e; background: #ffbe70; font-weight: 600; }
-.vu-modal .vu-tabs { background: none; }
+.vu-modal button[aria-pressed=true] { color: var(--color-brand-strong); background: var(--color-brand-soft); border-color: var(--color-brand); }
+.vu-modal button.vu-primary { color: var(--color-on-brand); background: var(--color-brand); font-weight: 600; }
 .vu-modal small { color: #bdbec7; }
-.vu-modal input { accent-color: #ffbe70; }
+.vu-modal input { accent-color: var(--color-brand); }
 .vu-wall { overflow: hidden; position: relative; display: grid; gap: 6px; grid-template-columns: repeat(2,minmax(0,1fr)); }
 .vu-wall button.vu-pane { display: grid; place-items: center; position: relative; padding: 0; height: 49dvh; overflow: hidden; background: #070809; }
 .vu-pane video { position: absolute; width: 100%; height: 100%; object-fit: contain; }
 .vu-pane :is(b,small) { position: absolute; top: 10px; left: 10px; color: white; background: #0c1116bd; padding: 5px 9px; border-radius: 6px; }
 .vu-pane small { top: auto; bottom: 10px; }
-.vu-pane[aria-pressed=true] b { background: #ffbe70; color: #17120e; }
+.vu-pane[aria-pressed=true] b { background: var(--color-brand); color: var(--color-on-brand); }
 .vu-wall:is([data-layout="四宫格"],[data-layout="上下"]) .vu-pane { height: 28dvh; }
 .vu-wall:not([data-layout="左右"],[data-layout="四宫格"]) { grid-template-columns: 1fr; }
 .vu-wall:is([data-layout="滑动"],[data-layout="A/B"]) .vu-pane { grid-area: 1/1; }
@@ -296,7 +182,8 @@
 .vu-modal table { table-layout: fixed; width: 100%; font-size: 13px; margin-top: 12px; }
 .vu-modal th { width: 70px; }
 .vu-modal td { background: #24252a; padding: 8px; overflow-wrap: anywhere; }
-.vu-modal td[data-changed=true] { color: #ffbe70; }
+/* 品牌色是中性色，改用加粗和左侧色条标出不同的参数。 */
+.vu-modal td[data-changed=true] { color: var(--color-brand-strong); font-weight: 600; box-shadow: inset 3px 0 var(--color-brand); }
 .vu-modal.vu-history { justify-self: end; width: min(440px,95vw); height: 94dvh; display: flex; flex-direction: column; }
 .vu-history p,.vu-log span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; flex: none; }
 .vu-history img { width: 100%; height: 22dvh; object-fit: contain; background: black; border-radius: 10px; }
@@ -308,83 +195,103 @@
 .vu-frames button { display: grid; padding: 3px; font: 12px monospace; flex: 1 0 66px; }
 .vu-frames canvas { width: 100%; min-width: 0; border-radius: 6px; }
 @media(max-width:1100px){
-  .vu-tools { order: 2; width: 100%; justify-content: flex-end; }
   .vu-top { flex-wrap: wrap; }
   .vu-top h2 { margin-right: auto; }
   .vu-top > small { display: none; }
-  .vu-workspace .studio-head { grid-template-columns: auto auto 1fr; }
   .vu-workspace .studio-actions button { white-space: nowrap; }
-  .vu-workspace .vu-tabs button { padding-inline: 10px; }
-  .vu-workspace .video-head-title small { display: none; }
 }
 @media(max-width:820px){
-  .vu-workspace:not(.vu-drawer) { display: flex; flex-direction: column; overflow-y: auto; padding: 0 12px 18px; gap: 12px; }
-  .vu-workspace > .studio-head { flex: none; grid-template-columns: auto 1fr; margin: 0 -12px; padding: 10px 12px; gap: 9px; }
-  .vu-workspace .studio-head .vu-tabs { order: 3; grid-column: 1/-1; }
-  .vu-workspace .vu-tabs button { flex: 1; min-height: 34px; }
-  .vu-workspace .studio-head .studio-actions button:not(.video-tray-trigger) { font-size: 0; padding: 7px; gap: 0; }
-  .vu-workspace .studio-head .studio-actions { flex-wrap: nowrap; }
+  .vu-workspace { display: flex; flex-direction: column; overflow-y: auto; padding: 0 12px 18px; gap: 12px; }
   .vu-workspace .studio-actions .video-tray-trigger { font-size: 12px; }
   .vu-workspace .vu-screen { flex: none; display: flex; flex-direction: column; gap: 9px; padding: 0; overflow: visible; }
   .vu-workspace.vu-gallery .vu-screen { display: none; }
   .vu-workspace .vu-screen.vu-focus { overflow-y: auto; padding: 12px; }
   .vu-top { gap: 5px; }
   .vu-top h2 { flex: 1; font-size: 16px; }
-  .vu-top button, .vu-tools select, .vu-tools button { font-size: 11px; min-height: 32px; padding: 5px 7px; }
-  .vu-screen .vu-tools { justify-content: flex-start; gap: 5px; }
+  .vu-top button { font-size: 12px; min-height: 32px; padding: 5px 7px; }
   .vu-canvas { flex: none; height: clamp(212px,56vw,380px); }
   .vu-cinema .vu-canvas { height: clamp(224px,31svh,440px); }
   .vu-screen.vu-focus .vu-canvas { flex: 1; }
-  .vu-dock { bottom: 53px; padding: 2px; }
-  .vu-workspace .vu-dock button { font-size: 11px; padding: 5px 7px; min-height: 28px; gap: 4px; }
-  .vu-workspace .vu-canvas button.video-stage-overlay-play { width: 38px; height: 38px; top: 38%; }
   .vu-canvas .video-stage-controls { padding: 7px 8px 5px; gap: 2px; }
   .vu-canvas .video-stage-controls .video-stage-btn { padding: 3px; min-width: 24px; }
-  .vu-canvas .video-stage-time { font-size: 10px; }
+  .vu-canvas .video-stage-time { font-size: 12px; }
   .vu-bar { gap: 3px; }
   .vu-bar button { padding: 5px 6px; min-height: 32px; }
   .vu-bar small { flex: 1; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
-  .vu-cinema .vu-bar .vu-spacer { flex-basis: 100%; }
-  .vu-bar .vu-primary { margin-left: auto; }
   .vu-reel-head { gap: 3px; }
   .vu-reel-head button { padding: 6px; }
   .vu-reel-head input[type="range"] { width: 52px; }
   .vu-workspace .vu-strip button { width: 130px; }
   .vu-strip button div { height: 70px; }
-  .vu-workspace > .studio-bottom { flex: none; overflow: visible; min-height: auto; max-height: none; }
-  .vu-workspace.vu-drawer > .studio-bottom { overflow-y: auto; }
-  .vu-workspace .video-composer .video-submit-group { justify-content: stretch; }
-  .vu-workspace .video-composer .studio-controls { position: static; }
   .studio.vu-workspace .vu-screen :is(button,select) { min-width: 0; min-height: 32px; }
   .studio.vu-workspace .vu-screen .video-stage-controls button { min-width: 27px; min-height: 30px; padding: 2px; }
-  .studio.vu-workspace .vu-screen .vu-dock button { min-height: 28px; padding: 5px 8px; }
   .studio.vu-workspace .vu-canvas :is(.video-stage-timeline,.video-stage-scrubber) { height: 21px; min-height: 21px; }
-  .vu-workspace .vu-screen .vu-dock { bottom: 61px; }
-  .vu-workspace .vu-screen .vu-tools select { font-size: 12px; }
   .studio.vu-workspace .vu-screen .vu-top button { font-size: 12px; }
-  .vu-workspace .studio-bottom::before { display: none; }
-  .vu-workspace .studio-bottom .video-composer { padding: 14px; gap: 13px; }
-  .vu-workspace .video-composer .video-prompt-column textarea { min-height: 92px; }
-  .vu-workspace .video-motion-chips { overflow: visible; }
-  .vu-workspace .video-frame-slot { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .vu-workspace .video-frame-slot .video-frame-trigger { grid-column: 1/-1; }
-  .vu-workspace .video-frame-slot :is(.video-frame-clear,.video-frame-crop) { width: 100%; border-radius: 9px; }
-  .vu-workspace .vu-screen .vu-bar small { font-size: 11px; }
+  .vu-workspace .vu-screen .vu-bar small { font-size: 12px; }
   .vu-workspace.vu-gallery .vu-library { flex: none; max-height: 60dvh; }
   .vu-cinema.vu-gallery .vu-library { max-height: none; }
-  .vu-workspace.vu-drawer { align-self: end; width: 100%; max-height: 90dvh; height: auto; overflow: auto; }
   .vu-modal { padding: 12px; font-size: 12px; }
   .vu-modal header { gap: 4px; }
-  .vu-modal .vu-tabs { order: 2; width: 100%; justify-content: space-between; }
   .vu-modal :is(button,select) { font-size: 12px; padding: 7px; }
   .vu-modal .vu-sides select { max-width: 45%; }
   .vu-wall button.vu-pane { height: 29dvh; }
   .vu-wall:is([data-layout="上下"],[data-layout="四宫格"]) button.vu-pane { height: 20dvh; }
-  .vu-pane :is(b,small) { font-size: 10px; left: 4px; padding: 4px; }
+  .vu-pane :is(b,small) { font-size: 12px; left: 4px; padding: 4px; }
   .vu-zoom,.vu-zoom img { height: 32dvh; }
   .vu-modal footer { gap: 6px; }
   .vu-modal footer small { width: 100%; }
 }
 @media(prefers-reduced-motion:reduce){
   .vu-workspace * { transition: none !important; animation: none !important; }
+}
+
+.vu-bar .vu-dock button:hover { background: var(--color-surface-emphasis); border-color: var(--color-border-strong); }
+.vu-workspace .vu-screen button:focus-visible { outline: 2px solid var(--focus-color); outline-offset: 2px; }
+@media (pointer: coarse), (max-width: 820px) {
+  .studio.vu-workspace .videoHeader button, .studio.vu-workspace .vu-screen :is(.vu-top,.vu-bar,.vu-reel-head) button,
+  .studio.vu-workspace .vu-screen .video-stage-controls button, .vu-modal :is(button,select),
+  .video-popover .video-filter-pills button { min-height: 44px; min-width: 44px; }
+  .vu-workspace .vu-screen .vu-bar { gap: 8px; }
+  .vu-workspace .vu-screen .vu-bar button { border-radius: 10px; }
+  .vu-workspace .vu-reel-head { row-gap: 4px; }
+}
+@container (max-width: 500px) {
+  .vu-screen .vu-top h2 { flex-basis: 100%; }
+  .vu-screen .vu-top .vu-options { margin-left: 0; }
+  .vu-screen .vu-top button:last-child { margin-left: auto; }
+  /* 时间码和进度条占第一行，七个播放控件均分第二行。 */
+  .vu-screen .vu-canvas .video-stage-time { order: -2; flex: 0 0 96px; }
+  .vu-screen .vu-canvas .video-stage-timeline { flex: 1 0 calc(100% - 100px); }
+  .studio.vu-workspace .vu-screen .video-stage-controls button { flex: 1 0 12%; min-width: 0; padding-inline: 2px; }
+  .vu-screen .vu-reel-head .vu-spacer { flex-basis: 60%; }
+}
+/* 常规审片沿用创作页的内容列、卡片和整页滚动；影院与专注模式仍按视口铺满。 */
+.studio.vu-workspace:not(.vu-cinema) { display: block; overflow-y: auto; padding: 0 0 32px; }
+.vu-workspace:not(.vu-cinema) > #head.videoHeader { margin-inline: 0; }
+.vu-workspace:not(.vu-cinema) .vu-screen:not(.vu-focus) { display: flex; flex-direction: column; gap: var(--video-gap); overflow: visible; }
+.vu-workspace:not(.vu-cinema) .vu-screen:not(.vu-focus) .reviewCard {
+  display: flex; flex-direction: column; gap: 12px; padding: 16px 20px 18px;
+  background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--video-radius); box-shadow: var(--video-shadow);
+}
+.vu-workspace:not(.vu-cinema) .vu-screen:not(.vu-focus) .vu-canvas { flex: none; height: clamp(240px, 54vh, 560px); border-radius: 12px; }
+.vu-workspace:not(.vu-cinema) .vu-screen:not(.vu-focus) .vu-top > small { margin-right: auto; }
+.vu-workspace:not(.vu-cinema) .vu-screen:not(.vu-focus) .vu-reel { padding-top: 0; border: 0; }
+.vu-workspace:not(.vu-cinema) .vu-screen:not(.vu-focus) .vu-reel-head b { font-size: 15px; font-weight: 600; }
+.vu-workspace:not(.vu-cinema) .vu-screen:not(.vu-focus) .vu-strip { gap: var(--video-grid-gap); margin-top: 13px; padding-bottom: 4px; }
+.vu-workspace:not(.vu-cinema) .vu-screen:not(.vu-focus) .vu-strip button { width: calc((100% - 3 * var(--video-grid-gap)) / 4); min-width: 150px; }
+.vu-workspace:not(.vu-cinema) .vu-screen:not(.vu-focus) .vu-strip button div { height: auto; aspect-ratio: 16 / 9; border-radius: 12px; }
+.vu-workspace:not(.vu-cinema) .vu-screen:not(.vu-focus) .vu-strip button small { padding: 8px 2px 0; white-space: nowrap; font-size: 13px; color: var(--color-text-secondary); }
+.vu-workspace.vu-gallery:not(.vu-cinema) .vu-library { display: block; padding-top: var(--video-top); }
+.vu-workspace.vu-gallery:not(.vu-cinema) .vu-library .studio-scroll { overflow: visible; }
+@media (max-width: 820px) {
+  .studio.vu-workspace:not(.vu-cinema) { padding: 0 0 24px; }
+  .vu-workspace:not(.vu-cinema) .vu-screen:not(.vu-focus) .reviewCard { padding: 12px; }
+  .vu-workspace:not(.vu-cinema) .vu-screen:not(.vu-focus) .vu-canvas { height: clamp(240px, 62vw, 380px); }
+  .vu-workspace:not(.vu-cinema) .vu-screen:not(.vu-focus) .vu-strip button { width: calc((100% - var(--video-grid-gap)) / 2); min-width: 0; }
+}
+@container (max-width: 340px) {
+  /* 极窄屏将全屏按钮放到进度条右侧，给下方六个控件留足触控宽度。 */
+  .vu-screen .vu-canvas .video-stage-timeline { flex-basis: calc(100% - 144px); }
+  .studio.vu-workspace .vu-screen .video-stage-controls button:last-child { order: -1; flex: 0 0 44px; }
+  .vu-screen .vu-canvas { height: max(260px, 32svh); }
 }

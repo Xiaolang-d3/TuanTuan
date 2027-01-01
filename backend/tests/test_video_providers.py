@@ -43,6 +43,15 @@ def test_fastaitoken_direct_only_models_keep_main_site_behavior(model):
     assert direct['publicMediaUpload'] and not direct.get('unavailableReason')
 
 
+def test_builtin_models_carry_display_names_and_others_keep_api_names():
+    for base in (_MAIN, _GATEWAY, 'https://other.example.test/v1'):
+        assert resolve_video_options(_HSEEDANCE, {}, None, base)['displayName'] == 'H-Seedance 2.0 Lite'
+    assert resolve_video_options('kling-3.0-audio-time', {}, None, _GATEWAY)['displayName'] == '可灵 3.0 有声'
+    assert resolve_video_options('veo3.1-time', {}, None, _GATEWAY)['displayName'] == 'Veo 3.1'
+    assert 'displayName' not in resolve_video_options('kling-v2-6', {}, None, 'https://api-beijing.klingai.com')
+    assert 'displayName' not in resolve_video_options('other', {}, None)
+
+
 def test_fastaitoken_hseedance_options_and_unconfirmed_veo():
     options = resolve_video_options(_HSEEDANCE, {}, None, _MAIN)
     assert options['durations'] == list(range(4, 16))
@@ -515,6 +524,7 @@ async def test_gemini_veo_lifecycle_frames_base64_and_uri():
         assert created.job_id == "models/veo-3.0-generate-001/operations/op-9"
 
         poll1 = await provider.poll_video(created.job_id)
+        assert created.progress == 0
         assert poll1.status == "running" and poll1.progress == 60
 
         poll2 = await provider.poll_video(created.job_id)
