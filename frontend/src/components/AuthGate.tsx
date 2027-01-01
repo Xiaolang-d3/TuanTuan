@@ -1,5 +1,5 @@
 import { FormEvent, KeyboardEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AlertTriangle, Check, Eye, EyeOff, FolderKanban, KeyRound, Loader2, Lock, Mail, Moon, RefreshCw, ShieldCheck, Sparkles, Sun, Ticket, Wand2, X } from "lucide-react";
+import { AlertTriangle, Check, Eye, EyeOff, KeyRound, Loader2, Lock, Mail, Moon, RefreshCw, ShieldCheck, Sun, Ticket, X } from "lucide-react";
 import qqConnectLogo from "./qq-connect-logo.png";
 import { ApiError, createApiClient } from "../api/client";
 import { COOKIE_SESSION_MARKER, SESSION_HEADER, supportsCookieSession } from "../api/sessionHeaders";
@@ -59,6 +59,7 @@ declare global {
 
 const rememberedEmailKey = "tuantuan-remembered-email";
 const onboardingDonePrefix = "tuantuan-onboarding-done:";
+const lastLoginKey = "tuantuan-last-login";
 const emailResendDelayMs = 60_000;
 const emailToastDurationMs = 3_000;
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -340,6 +341,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
         acceptSessionRef.current({ ...authenticated, user: validateAuthUser(payload) });
       } else {
         acceptSessionRef.current(validateSession(payload, cookie));
+        writeStorageItem(lastLoginKey, "qq");
       }
       complete(binding ? qqBoundMessage : "", false);
     }).catch((reason: unknown) => {
@@ -581,6 +583,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
           setShowOnboarding(true);
         }
         dismissQqReturn();
+        writeStorageItem(lastLoginKey, "qq");
         acceptSessionRef.current(next);
       }
     } catch (reason) {
@@ -829,6 +832,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
         writeStorageItem(rememberedEmailKey, normalizedEmail);
       }
       closeEmailOtpModal(false);
+      writeStorageItem(lastLoginKey, emailOtp ? "email-otp" : "password");
       acceptSession(next);
     } catch (reason) {
       if (controller.signal.aborted) return;
@@ -1148,40 +1152,13 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
   const submitLabel = emailOtp ? (codeRequested ? "输入邮箱验证码" : "获取验证码") : bindingQq ? "登录并绑定 QQ" : pendingCreation ? "创建并登录" : registering ? "创建账号" : "登录";
   const submittingForm = busy && !(emailOtp && codeRequested && requestingEmailCode);
   const submittingLabel = emailOtp && (!codeRequested || requestingEmailCode) ? "正在发送…" : bindingQq ? "正在登录并绑定…" : creating ? "正在创建…" : "正在登录…";
+  const lastLogin = creating ? null : readStorageItem(lastLoginKey);
   return (
     <AuthGateShell>
       <div className="auth-layout">
-        <div className="auth-welcome">
-          <span className="auth-welcome-badge">
-            <span className="auth-welcome-badge-dot" aria-hidden="true" />
-            智能工作伙伴
-          </span>
-          <p className="auth-welcome-title">欢迎回到 <strong lang="en"><BrandWordmark /></strong></p>
-          <p className="auth-welcome-copy">让创造与灵感，自然流动</p>
-          <ul className="auth-welcome-highlights" aria-label="核心能力">
-            <li>
-              <span className="auth-highlight-icon" aria-hidden="true"><Sparkles size={16} /></span>
-              <span className="auth-highlight-copy">
-                <strong>深度对话与联网研究</strong>
-                <small>实时溯源检索，复杂思路清晰展开</small>
-              </span>
-            </li>
-            <li>
-              <span className="auth-highlight-icon" aria-hidden="true"><FolderKanban size={16} /></span>
-              <span className="auth-highlight-copy">
-                <strong>个人资料库与知识沉淀</strong>
-                <small>私有文档随查随用，上下文秒级联动</small>
-              </span>
-            </li>
-            <li>
-              <span className="auth-highlight-icon" aria-hidden="true"><Wand2 size={16} /></span>
-              <span className="auth-highlight-copy">
-                <strong>多模态创作与文档协作</strong>
-                <small>图文排版与灵感草稿一站式完成</small>
-              </span>
-            </li>
-          </ul>
-        </div>
+        {choosingQq || bindingQq || resetMode !== "none" ? null : <div className="auth-welcome">
+          <p className="auth-welcome-title">从对话开始，让工作更简单</p>
+        </div>}
         <div className="auth-shell">
         {choosingQq ? <section className="auth-card" aria-labelledby="auth-qq-choice-title" aria-busy={busy}>
           <div className="auth-heading">
@@ -1425,7 +1402,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
             <PublicSiteLinks links={authSupportLinks} label="登录帮助" />
           </form>
         ) : <form ref={authFormRef} className="auth-card" onSubmit={(event) => void submit(event)} noValidate aria-busy={busy} aria-labelledby="auth-form-title">
-          <h2 className={showModeButtons ? "auth-visually-hidden" : "auth-form-title"} id="auth-form-title">{title}</h2>
+          <h2 className={showModeButtons || title === "欢迎登录" ? "auth-visually-hidden" : "auth-form-title"} id="auth-form-title">{title}</h2>
           {showModeButtons ? (
             <div className="auth-mode-buttons" role="group" aria-label="账号操作" onKeyDown={(event) => {
               if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -1642,6 +1619,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
                     type="button"
                     disabled={busy || qqBusy}
                     aria-label={emailOtp ? "返回密码登录" : "使用邮箱验证码登录"}
+                    aria-describedby={!emailOtp && lastLogin === "email-otp" ? "auth-last-used" : undefined}
                     onClick={() => {
                       switchLoginMethod(!emailOtp);
                       emailInputRef.current?.focus();
@@ -1651,6 +1629,7 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
                       {emailOtp ? <Lock aria-hidden="true" /> : <Mail aria-hidden="true" />}
                     </span>
                     {emailOtp ? "密码登录" : "邮箱验证码"}
+                    {!emailOtp && lastLogin === "email-otp" ? <span className="auth-last-used" id="auth-last-used">上次使用</span> : null}
                   </button>
                 ) : null}
                 {showQq && !bindingQq ? (
@@ -1660,10 +1639,12 @@ export function AuthGate({ apiBase, children, publicPage }: { apiBase: string; c
                     disabled={!qqEnabled || busy || qqBusy}
                     aria-label={creating ? "使用 QQ 注册" : "使用 QQ 登录"}
                     aria-busy={qqBusy}
+                    aria-describedby={lastLogin === "qq" ? "auth-last-used" : undefined}
                     onClick={() => void startQq()}
                   >
                     <span className="auth-option-icon"><img src={qqConnectLogo} alt="" /></span>
                     {creating ? "QQ 注册" : "QQ 登录"}
+                    {lastLogin === "qq" ? <span className="auth-last-used" id="auth-last-used">上次使用</span> : null}
                   </button>
                 ) : null}
               </div>
