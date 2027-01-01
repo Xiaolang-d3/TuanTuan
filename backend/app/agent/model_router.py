@@ -18,14 +18,24 @@ from .model_binding import internal_model_selection, is_bound_selection, selecti
 from . import settings
 
 
-STAGES = ("classify", "plan", "execute")
+# verify 承担证据复核与终稿核验，排在 classify 之后，未单独配置时沿用其绑定。
+STAGES = ("classify", "plan", "execute", "verify")
 _SUBSCRIPTION_STAGE_ERROR = "ChatGPT 订阅只能统一用于当前聊天的所有阶段，不能单独配置为阶段模型"
 
 
 class RoutingPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    roles: dict[Literal["classify", "plan", "execute"], str | None] = Field(default_factory=dict)
+    roles: dict[Literal["classify", "plan", "execute", "verify"], str | None] = Field(default_factory=dict)
     strict_capabilities: bool = False
+
+
+def restored_stages(stored: dict[str, Any]) -> dict[str, Any]:
+    """补齐新增核验阶段之前保存的阶段绑定。
+
+    参数：stored 为运行保存的 stage_selections。
+    返回：缺少 verify 时按当时实际承担核验的 classify 绑定补齐，其余情况原样返回。
+    """
+    return stored if "verify" in stored or "classify" not in stored else {**stored, "verify": stored["classify"]}
 
 
 def get_routing_policy(db_path=None) -> dict[str, Any]:
@@ -79,6 +89,8 @@ def bind_model_stages(
                 raise ValueError("运行的阶段模型绑定缺失，无法恢复")
             # Runs created before stage routing used one provider in every stage.
             return result
+        if isinstance(stored, dict):
+            stored = restored_stages(stored)
         if not isinstance(stored, dict) or set(stored) != set(STAGES) or not all(isinstance(value, dict) and is_bound_selection(value) for value in stored.values()):
             raise ValueError("运行的阶段模型绑定不完整，无法恢复")
         if not isinstance(selection.get("policy_version"), int) or selection["policy_version"] < 1 or not isinstance(selection.get("strict_capabilities", False), bool):
@@ -109,6 +121,9 @@ def bind_model_stages(
                     chosen, reason = connection, "explicit_profile"
                 elif roles.get(stage):
                     chosen, reason = resolve(roles[stage]), "stage_role"
+                elif stage == "verify":
+                    # 核验原先由 classify 档案承担，未单独配置时不能因新增阶段改用默认模型。
+                    chosen, reason = stages["classify"], stages["classify"]["selection_reason"]
                 else:
                     chosen, reason = default, "default_profile"
                 stages[stage] = {**chosen, "selection_reason": reason}

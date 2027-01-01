@@ -50,9 +50,6 @@ class ReplayProvider:
         identity = current_model_call()
         router_stage = identity.get("stage", "execute")
         stage = {"image.review": "verify", "ppt.quick_plan": "execute"}.get(router_stage, router_stage)
-        # 产品把只读复核绑定到 classify 档案；路由分类的首条消息是 user。
-        if router_stage == "classify" and request.messages and request.messages[0].role == "system":
-            stage = "verify"
         prompt_hashes = [fingerprint(item.content) for item in request.messages if item.role == "system"]
         observation = {
             "turn": self.turn, "stage": stage, "router_stage": router_stage, "call_id": identity.get("call_id"),

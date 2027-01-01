@@ -3,12 +3,13 @@ import type { createApiClient } from "../../api/client";
 import type { ModelCatalog } from "../../types";
 import "./model-connections.css";
 
-type Stage = "classify" | "plan" | "execute";
+type Stage = "classify" | "plan" | "execute" | "verify";
 type Policy = { version: number; roles: Partial<Record<Stage, string | null>>; strict_capabilities: boolean };
 const stages: [Stage, string, string][] = [
-  ["classify", "意图识别", "识别任务并承担证据与终稿复核（推荐轻快模型）"],
+  ["classify", "意图识别", "识别任务类型与检索需求（推荐轻快模型）"],
   ["plan", "任务规划", "安排步骤与失败后的重规划（推荐轻快模型）"],
-  ["execute", "执行回答", "调用工具并生成最终回答"]
+  ["execute", "执行回答", "调用工具并生成最终回答"],
+  ["verify", "证据与终稿核验", "核对来源证据和最终回答，未指定时沿用意图识别的模型（推荐轻快模型）"]
 ];
 const FAST_MODEL_PATTERN = /(?:^|[-_/.:])(mini|flash|lite|nano|haiku|fast|turbo|quick|small|instant|air|speed)(?:$|[-_/.:\d])/i;
 const REASONING_MODEL_PATTERN = /(?:^|[-_/.:])(r1|reasoner|thinking)(?:$|[-_/.:\d])/i;
@@ -103,7 +104,7 @@ export function ModelRoutingPanel({ fetchJson, catalog, disabled = false, onAppl
       {draft ? <fieldset disabled={busy || disabled} className="model-routing-fields">
         {stages.map(([stage, title, description]) => <label key={stage}><span>{title}<small>{description}</small></span>
           <select aria-label={`${title}模型`} value={draft.roles[stage] || ""} onChange={event => setDraft({ ...draft, roles: { ...draft.roles, [stage]: event.target.value || null } })}>
-            <option value="">使用账号默认模型</option>
+            <option value="">{stage === "verify" ? "沿用意图识别的模型" : "使用账号默认模型"}</option>
             {draft.roles[stage] && !profiles.some(profile => profile.id === draft.roles[stage]) ? <option value={draft.roles[stage]!} disabled>{catalog.profiles.find(profile => profile.id === draft.roles[stage])?.model_name || "已停用或不存在的模型"}{catalog.profiles.some(profile => profile.id === draft.roles[stage] && catalog.service_connection_id && profile.connection_id !== catalog.service_connection_id) ? "（历史服务配置）" : ""}</option> : null}
             {profiles.map(profile => <option key={profile.id} value={profile.id}>{catalog.connections.find(connection => connection.id === profile.connection_id)?.name} / {profile.model_name}</option>)}
           </select></label>)}

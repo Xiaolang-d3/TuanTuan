@@ -51,7 +51,9 @@ def bind(profiles, path, explicit=False):
 def test_role_priority_and_explicit_execute_override(catalog):
     path, profiles = catalog
     routed = bind(profiles, path)
-    assert {stage: value["model_name"] for stage, value in routed["stage_connections"].items()} == {stage: stage for stage in ("classify", "plan", "execute")}
+    # 核验阶段未单独配置时沿用意图识别的档案。
+    assert {stage: value["model_name"] for stage, value in routed["stage_connections"].items()} == {
+        "classify": "classify", "plan": "plan", "execute": "execute", "verify": "classify"}
     assert routed["selection_reason"] == "stage_role"
     explicit = bind(profiles, path, True)
     assert explicit["model_name"] == "explicit"
@@ -77,6 +79,28 @@ def test_resume_uses_fixed_roles_versions_and_policy(catalog):
     assert restored["stage_selections"]["plan"]["model_name"] == "plan"
     assert restored["stage_selections"]["plan"]["profile_revision"] == 1
     assert "synthetic-key" not in str(selection)
+
+
+def test_verify_role_overrides_classify_and_defaults_to_it(catalog):
+    path, profiles = catalog
+    policy = policy_for(profiles)
+    policy["roles"]["verify"] = profiles["explicit"]["profile_id"]
+    routed = bind_model_stages(profiles["default"], explicit_profile=False, selection=None, resolve=resolve_in(path), policy=policy)
+    assert routed["stage_selections"]["verify"]["model_name"] == "explicit"
+    assert routed["stage_selections"]["verify"]["selection_reason"] == "stage_role"
+    unset = bind_model_stages(profiles["explicit"], explicit_profile=True, selection=None, resolve=resolve_in(path),
+                              policy={"roles": {}, "version": 1, "strict_capabilities": False})
+    assert unset["stage_selections"]["verify"]["model_name"] == unset["stage_selections"]["classify"]["model_name"] == "default"
+
+
+def test_run_saved_before_verify_stage_restores_with_its_classify_binding(catalog):
+    path, profiles = catalog
+    selection = internal_model_selection(bind(profiles, path))
+    selection["stage_selections"].pop("verify")
+    restored = bind_model_stages(get_profile_connection(db_path=path, selection=selection), explicit_profile=False,
+                                 selection=selection, resolve=resolve_in(path))
+    assert restored["stage_selections"]["verify"]["model_name"] == "classify"
+    assert set(restored["stage_selections"]) == {"classify", "plan", "execute", "verify"}
 
 
 @pytest.mark.parametrize("damage", ["missing", "different_execute", "incomplete"])
@@ -245,6 +269,10 @@ def test_runtime_calls_three_roles_and_records_actual_stage(catalog, monkeypatch
     forged["stage_selections"]["plan"] = internal_model_selection(profiles["explicit"])
     with pytest.raises(ModelProviderError, match="阶段模型版本"):
         asyncio.run(restored.run("继续", model_selection=forged))
+    # 新增核验阶段之前保存的运行没有 verify 绑定，仍按原 classify 绑定恢复。
+    legacy = deepcopy(selection)
+    legacy["stage_selections"].pop("verify")
+    bootstrap.get_agent_runtime(selection=legacy)._validate_model_binding(legacy)
 
 
 @pytest.mark.parametrize("stage", ["classify", "execute"])
