@@ -287,10 +287,8 @@ class AgentRuntime:
             is_approval_reply(user_content) and not pending_search and not (resume and resume.resume_mode == "checkpoint")
         ):
             message = "这张联网确认卡已失效，请查看最新确认卡或重新发起任务。"
-            return AgentRunResult(
-                content=message, provider=self._model_provider, platform=platform_name or self._platform_name,
-                rounds=0, status="failed", error=ToolError(code="expired_search_approval", message=message),
-            )
+            return self._stopped(platform_name or self._platform_name, message,
+                                 ToolError(code="expired_search_approval", message=message))
         if resume is not None:
             inherited_selection = resume.model_selection
             if options is None:
@@ -386,10 +384,9 @@ class AgentRuntime:
             prepared = (stored_run or {}).get("mixed_text_result")
             if stored_run and (stored_run.get("checkpoint_invalid") or stored_run.get("mixed_text_result_invalid")):
                 message = "文字部分的保存记录不可用，未再次调用生图模型。"
-                return AgentRunResult(
-                    content=message, provider=self._model_provider, platform=platform_name or self._platform_name,
-                    rounds=0, model_selection=self._current_model_selection(), status="failed",
-                    error=ToolError(code="mixed_image_checkpoint_unavailable", message=message, retryable=False),
+                return self._stopped(
+                    platform_name or self._platform_name, message,
+                    ToolError(code="mixed_image_checkpoint_unavailable", message=message, retryable=False),
                     stop_reason="mixed_image_checkpoint_unavailable",
                     events=[ToolEvent(round=0, tool_call_id="mixed-image-checkpoint", tool_name="image_generation",
                                       status="failed", message=message)],
@@ -501,8 +498,7 @@ class AgentRuntime:
         )
         if turn.web_unavailable:
             message = "当前联网搜索服务不可用，本轮信息未核实。请检查搜索服务配置后重试。"
-            return AgentRunResult(content=message, provider=self._model_provider, platform=selected_platform,
-                                  rounds=0, status="failed", error=ToolError(code="web_search_unavailable", message=message))
+            return self._stopped(selected_platform, message, ToolError(code="web_search_unavailable", message=message))
         history = turn.history
         route = turn.route
         task_goal = turn.request_goal
@@ -652,9 +648,8 @@ class AgentRuntime:
         ) if turn.force_web else ""
         if turn.force_web and len(forced_query) < 2:
             message = "未能生成有效的联网关键词，本轮信息未核实。请补充至少两个字符的关键词。"
-            return AgentRunResult(content=message, provider=self._model_provider, platform=selected_platform,
-                                  rounds=0, status="failed", events=events,
-                                  error=ToolError(code="web_search_query_missing", message=message))
+            return self._stopped(selected_platform, message, ToolError(code="web_search_query_missing", message=message),
+                                 events=events)
 
         async def plan_event(status: str, message: str, **data: Any) -> None:
             event = ToolEvent(round=0, tool_call_id="agent-plan", tool_name="agent_planner",
@@ -698,45 +693,24 @@ class AgentRuntime:
                 return self._cancelled_run_result(selected_platform, 0, events, None)
             except ModelProviderError as exc:
                 await plan_event("failed", f"规划失败：{exc}", code=exc.code, retryable=exc.retryable)
-                return AgentRunResult(
-                    content="这次分析超时了，请重试。" if exc.code == "request_timeout" else f"任务规划失败：{exc}。",
-                    provider=self._model_provider,
-                    model_selection=self._current_model_selection(),
-                    platform=selected_platform,
-                    rounds=0,
-                    status="failed",
-                    error=ToolError(code=exc.code, message=str(exc), retryable=exc.retryable),
-                    events=events,
+                return self._stopped(
+                    selected_platform, "这次分析超时了，请重试。" if exc.code == "request_timeout" else f"任务规划失败：{exc}。",
+                    ToolError(code=exc.code, message=str(exc), retryable=exc.retryable), events=events,
                 )
             except InvalidReviewPlan as exc:
-                return AgentRunResult(content=str(exc), provider=self._model_provider, platform=selected_platform,
-                                      model_selection=self._current_model_selection(), rounds=0, status="failed",
-                                      error=ToolError(code="plan_validation_failed", message=str(exc)), events=events)
+                return self._stopped(selected_platform, str(exc), ToolError(code="plan_validation_failed", message=str(exc)),
+                                     events=events)
             except Exception:
                 await plan_event("failed", "模型未能生成执行计划")
-                return AgentRunResult(
-                    content="模型未能生成执行计划。本次执行已终止，请重新提问。",
-                    provider=self._model_provider,
-                    model_selection=self._current_model_selection(),
-                    platform=selected_platform,
-                    rounds=0,
-                    status="failed",
-                    error=ToolError(code="planning_failed", message="模型未能生成执行计划"),
-                    events=events,
-                )
+                return self._stopped(selected_platform, "模型未能生成执行计划。本次执行已终止，请重新提问。",
+                                     ToolError(code="planning_failed", message="模型未能生成执行计划"), events=events)
             reviewed = review_model_plan(plan, route, tool_specs, execution=execution, task_goal=task_goal,
                                          web_criteria=web_criteria)
             if reviewed.plan is None:
                 await plan_event("failed", f"规划校验失败：{reviewed.error}", code="plan_validation_failed", reason=reviewed.error)
-                return AgentRunResult(
-                    content=f"任务计划未通过安全校验（{reviewed.error}）。本次执行已终止，请重新提问。",
-                    provider=self._model_provider,
-                    model_selection=self._current_model_selection(),
-                    platform=selected_platform,
-                    rounds=0,
-                    status="failed",
-                    error=ToolError(code="plan_validation_failed", message=reviewed.error),
-                    events=events,
+                return self._stopped(
+                    selected_platform, f"任务计划未通过安全校验（{reviewed.error}）。本次执行已终止，请重新提问。",
+                    ToolError(code="plan_validation_failed", message=reviewed.error), events=events,
                 )
             plan = reviewed.plan
             await plan_event("done", f"已规划 {len(plan.steps)} 个步骤：{plan.goal}", route=route.kind, mode=mode,
@@ -850,9 +824,8 @@ class AgentRuntime:
             required_tools=tuple(resume.required_tools),
         )
         if resume.plan and not valid_dependencies(resume.plan):
-            return AgentRunResult(content=INVALID_DEPENDENCIES, provider=self._model_provider, platform=selected_platform,
-                                  rounds=resume.rounds_used, status="failed",
-                                  error=ToolError(code="plan_validation_failed", message=INVALID_DEPENDENCIES))
+            return self._stopped(selected_platform, INVALID_DEPENDENCIES,
+                                 ToolError(code="plan_validation_failed", message=INVALID_DEPENDENCIES), rounds=resume.rounds_used)
         library_read_allowed = resume.library_read_allowed
         if resume.contract and resume.contract.attachment_scope is not None:
             library_read_allowed = False
@@ -1141,18 +1114,8 @@ class AgentRuntime:
                 else clarification_from_events(ctx.events)
             ),
         )
-        return AgentRunResult(
-            content=content,
-            provider=self._model_provider,
-            model_selection=self._current_model_selection(),
-            platform=ctx.platform,
-            rounds=round_number,
-            status="waiting_user",
-            error=error,
-            events=ctx.events,
-            plan=ctx.plan,
-            snapshot=snapshot,
-        )
+        return self._answer_delivery().result(ctx, round_number, content, status="waiting_user", error=error,
+                                              snapshot=snapshot)
 
     def _build_snapshot(
         self,
@@ -1362,9 +1325,8 @@ class AgentRuntime:
             if (finalizing and _requires_search(self._search_context.get())
                     and SEARCH_TOOL_NAME in route.required_tools and SEARCH_TOOL_NAME not in completed_tools):
                 message = "执行预算已用完，未能完成联网搜索，本轮信息未核实。"
-                return AgentRunResult(content=message, provider=self._model_provider, platform=selected_platform,
-                                      rounds=round_number - 1, status="failed", events=events, plan=ctx.plan,
-                                      error=ToolError(code=ctx.budget.state.finalization_reason, message=message))
+                return delivery.result(ctx, round_number - 1, message, status="failed",
+                                       error=ToolError(code=ctx.budget.state.finalization_reason, message=message))
             if not repairing_citations:
                 await self._publish(event_callback, AgentStreamEvent(type="text_reset"))
             else:
@@ -1568,16 +1530,9 @@ class AgentRuntime:
                 )
                 events.append(event)
                 await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=event))
-                return AgentRunResult(
-                    content=f"模型服务不可用：{exc}。本次执行已终止，请处理后重新提问。",
-                    provider=self._model_provider,
-                    model_selection=self._current_model_selection(),
-                    platform=selected_platform,
-                    rounds=round_number,
-                    status="failed",
+                return delivery.result(
+                    ctx, round_number, f"模型服务不可用：{exc}。本次执行已终止，请处理后重新提问。", status="failed",
                     error=ToolError(code=exc.code, message=str(exc), retryable=exc.retryable),
-                    events=events,
-                    plan=ctx.plan,
                 )
             except RunClaimConflict:
                 raise
@@ -1600,16 +1555,9 @@ class AgentRuntime:
                 )
                 events.append(event)
                 await self._publish(event_callback, AgentStreamEvent(type="agent_event", event=event))
-                return AgentRunResult(
-                    content="模型服务发生未知异常。本次执行已终止，请检查服务日志后重新提问。",
-                    provider=self._model_provider,
-                    model_selection=self._current_model_selection(),
-                    platform=selected_platform,
-                    rounds=round_number,
-                    status="failed",
+                return delivery.result(
+                    ctx, round_number, "模型服务发生未知异常。本次执行已终止，请检查服务日志后重新提问。", status="failed",
                     error=ToolError(code="unknown_model_error", message="模型服务发生未知异常"),
-                    events=events,
-                    plan=ctx.plan,
                 )
             if brief and (finalizing or not response.tool_calls or (brief.repair and (
                 len(response.tool_calls) != 1 or response.tool_calls[0].name != SEARCH_TOOL_NAME
@@ -1668,20 +1616,9 @@ class AgentRuntime:
                         AgentStreamEvent(type="agent_event", event=event),
                     )
                     if repeated:
-                        return AgentRunResult(
-                            content="模型未执行完成任务所需的必要步骤。本次执行已终止，请重试。",
-                            provider=self._model_provider,
-                            model_selection=self._current_model_selection(),
-                            platform=selected_platform,
-                            rounds=round_number,
-                            status="failed",
-                            error=ToolError(
-                                code="completion_obligations_unmet",
-                                message="模型重复跳过必要工具",
-                                retryable=True,
-                            ),
-                            events=events,
-                            plan=ctx.plan,
+                        return delivery.result(
+                            ctx, round_number, "模型未执行完成任务所需的必要步骤。本次执行已终止，请重试。", status="failed",
+                            error=ToolError(code="completion_obligations_unmet", message="模型重复跳过必要工具", retryable=True),
                         )
                     rejected_completions.add(signature)
                     if response.content:
@@ -1702,19 +1639,9 @@ class AgentRuntime:
                     continue
                 return answer
             if not response.tool_calls:
-                return AgentRunResult(
-                    content="模型没有返回可执行工具或最终回答。本次执行已终止，请重新提问。",
-                    provider=self._model_provider,
-                    model_selection=self._current_model_selection(),
-                    platform=selected_platform,
-                    rounds=round_number,
-                    status="failed",
-                    error=ToolError(
-                        code="empty_model_response",
-                        message="模型没有返回可执行工具或最终回答",
-                    ),
-                    events=events,
-                    plan=ctx.plan,
+                return delivery.result(
+                    ctx, round_number, "模型没有返回可执行工具或最终回答。本次执行已终止，请重新提问。", status="failed",
+                    error=ToolError(code="empty_model_response", message="模型没有返回可执行工具或最终回答"),
                 )
             if brief and brief.repair and brief.pending_search is None:
                 brief.pending_search = response.tool_calls[0]
@@ -1790,16 +1717,9 @@ class AgentRuntime:
             ),
             "",
         )
-        return AgentRunResult(
-            content=f"{partial}\n\n> {notice}" if partial else notice,
-            provider=self._model_provider,
-            model_selection=self._current_model_selection(),
-            platform=selected_platform,
-            rounds=self._max_tool_rounds,
-            status="failed",
+        return delivery.result(
+            ctx, self._max_tool_rounds, f"{partial}\n\n> {notice}" if partial else notice, status="failed",
             error=ToolError(code=ctx.budget.state.finalization_reason or "round_limit_reached", message=notice),
-            events=events,
-            plan=ctx.plan,
         )
 
     async def _check_task_observations(
@@ -2056,9 +1976,8 @@ class AgentRuntime:
             if (tool_call.name == SEARCH_TOOL_NAME and _requires_search(self._search_context.get())
                     and SEARCH_TOOL_NAME not in ctx.completed_tools):
                 error = result.error or ToolError(code="web_search_failed", message=result.message)
-                return "return", AgentRunResult(
-                    content=f"联网搜索未完成，本轮信息未核实。{error.message}", provider=self._model_provider,
-                    platform=ctx.platform, rounds=round_number, status="failed", error=error, events=ctx.events, plan=ctx.plan,
+                return "return", self._answer_delivery().result(
+                    ctx, round_number, f"联网搜索未完成，本轮信息未核实。{error.message}", status="failed", error=error,
                 ), None, invalid_argument_retries
             if ctx.plan and (ctx.plan.review_task_evidence or ctx.plan.review_web_evidence) and tool_call.name in (
                 LOCAL_READ_TOOLS | {SEARCH_TOOL_NAME}
@@ -2138,17 +2057,10 @@ class AgentRuntime:
                 ctx.events.append(event)
                 await self._publish(ctx.event_callback, AgentStreamEvent(type="agent_event", event=event))
                 return "next", None, round_error, invalid_argument_retries
-            return "return", AgentRunResult(
-                content=(result.message if round_error and round_error.code == "tool_execution_uncertain"
-                         else f"{result.message}。本次执行已终止，请处理后重新提问。"),
-                provider=self._model_provider,
-                model_selection=self._current_model_selection(),
-                platform=ctx.platform,
-                rounds=round_number,
-                status="failed",
-                error=round_error,
-                events=ctx.events,
-                plan=ctx.plan,
+            return "return", self._answer_delivery().result(
+                ctx, round_number, (result.message if round_error and round_error.code == "tool_execution_uncertain"
+                                    else f"{result.message}。本次执行已终止，请处理后重新提问。"),
+                status="failed", error=round_error,
             ), None, invalid_argument_retries
         if result.status == "waiting_approval":
             return "return", self._waiting_result(
@@ -2305,6 +2217,22 @@ class AgentRuntime:
             error=ToolError(code="user_cancelled", message="用户已停止生成"),
             events=events,
             plan=plan,
+        )
+
+    def _stopped(
+        self, platform: str, content: str, error: ToolError | None, *, status: Literal["failed", "cancelled"] = "failed",
+        rounds: int = 0, events: tuple[ToolEvent, ...] | list[ToolEvent] = (), stop_reason: str = "",
+        model_selection: dict[str, Any] | None = None,
+    ) -> AgentRunResult:
+        """组装尚未进入工具循环就结束的运行结果，进入循环后改用 AnswerDelivery.result。
+
+        参数：platform 为本轮平台；model_selection 为空时取当前模型配置；其余参数由调用方决定结论。
+        返回：没有计划的失败或取消结果。
+        """
+        return AgentRunResult(
+            content=content, provider=self._model_provider,
+            model_selection=self._current_model_selection() if model_selection is None else model_selection,
+            platform=platform, rounds=rounds, status=status, error=error, stop_reason=stop_reason, events=list(events),
         )
 
     async def _execute_tool_with_retry(
@@ -2547,15 +2475,9 @@ class AgentRuntime:
                     if result.content:
                         await publish(AgentStreamEvent(type="text_delta", delta=result.content))
                 elif interrupted_write is not None:
-                    result = AgentRunResult(
-                        content=interrupted_write.message,
-                        provider=self._model_provider,
-                        model_selection=effective_selection,
-                        platform=platform_name or self._platform_name,
-                        rounds=0,
-                        status="failed",
-                        error=interrupted_write.error,
-                        stop_reason="tool_execution_uncertain",
+                    result = self._stopped(
+                        platform_name or self._platform_name, interrupted_write.message, interrupted_write.error,
+                        stop_reason="tool_execution_uncertain", model_selection=effective_selection,
                     )
                     if self._run_store is not None:
                         result = self._run_store.finish(execution_id, result) or result
@@ -2592,14 +2514,10 @@ class AgentRuntime:
                     return
                 if self._run_store is not None and self._run_store.interrupt_run(execution_id):
                     return
-                cancelled = AgentRunResult(
-                    content="已停止生成。",
-                    provider=self._model_provider,
+                cancelled = self._stopped(
+                    platform_name or self._platform_name, "已停止生成。",
+                    ToolError(code="user_cancelled", message="用户已停止生成"), status="cancelled",
                     model_selection=deepcopy(effective_selection),
-                    platform=platform_name or self._platform_name,
-                    rounds=0,
-                    status="cancelled",
-                    error=ToolError(code="user_cancelled", message="用户已停止生成"),
                 )
                 if self._run_store is not None:
                     if effective_selection.get("image_intent") == "mixed":
@@ -2616,17 +2534,12 @@ class AgentRuntime:
                 ))
             except Exception as exc:
                 model_error = exc if isinstance(exc, ModelProviderError) else None
-                failed = AgentRunResult(
-                    content=str(model_error) if model_error else "Agent 流式执行发生未知异常。",
-                    provider=self._model_provider,
+                failed = self._stopped(
+                    platform_name or self._platform_name,
+                    str(model_error) if model_error else "Agent 流式执行发生未知异常。",
+                    ToolError(code=model_error.code if model_error else "stream_failed",
+                              message=str(exc), retryable=model_error.retryable if model_error else False),
                     model_selection=deepcopy(effective_selection),
-                    platform=platform_name or self._platform_name,
-                    rounds=0,
-                    status="failed",
-                    error=ToolError(
-                        code=model_error.code if model_error else "stream_failed",
-                        message=str(exc), retryable=model_error.retryable if model_error else False,
-                    ),
                 )
                 if self._run_store is not None:
                     failed = self._run_store.finish(execution_id, failed) or failed
@@ -2742,12 +2655,10 @@ class AgentRuntime:
         并以明确的失败码说明缺少授权、服务或指代；已提交的原始描述保存在运行输入里，供后续沿用。
         """
         verification = VerificationResult(criterion_id="image", status="unsatisfied", method="image_receipt", reason=route.message)
-        return AgentRunResult(
-            content=route.message, provider=self._model_provider, platform=platform, rounds=1,
-            model_selection=self._current_model_selection(), status="failed",
+        return self._stopped(
+            platform, route.message, ToolError(code=route.code, message=route.message, retryable=False), rounds=1,
             events=[ToolEvent(round=1, tool_call_id="image-contract", tool_name="completion_validator", status="failed",
                               message=route.message, data={"contract_version": 1, "verification": [verification.model_dump(mode="json")]})],
-            error=ToolError(code=route.code, message=route.message, retryable=False),
             stop_reason=route.code,
         )
 
@@ -2767,9 +2678,8 @@ class AgentRuntime:
             message, code = "无法确认本次生图结果，系统不会自动重试。", "image_generation_uncertain"
         event = ToolEvent(round=1, tool_call_id=f"image-{run_id}", tool_name="image_generation", status="failed", message=message)
         await self._publish(callback, AgentStreamEvent(type="agent_event", event=event))
-        return AgentRunResult(content=message, provider=self._model_provider, platform=platform, rounds=1,
-                              status="failed", error=ToolError(code=code, message=message, retryable=False),
-                              stop_reason=code, events=[event])
+        return self._stopped(platform, message, ToolError(code=code, message=message, retryable=False), rounds=1,
+                             stop_reason=code, events=[event])
 
     def _prompt_cache_key(self) -> str | None:
         conversation_id = self._document_conversation.get()
