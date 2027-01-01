@@ -39,10 +39,8 @@ export function AuthFlowScene() {
         surfaces.forEach((surface, index) => {
           const path = curve(surface.map((value, coordinate) => coordinate % 2 === 0 ? value : value +
             Math.sin(elapsed * (.105 + index * .014) + coordinate * .47 + index * 1.8) *
-            (index === 0 ? 16 : 22) * Math.sin((coordinate + 2) / 22 * Math.PI)));
+            (index === 0 ? 9 : 13) * Math.sin((coordinate + 2) / 22 * Math.PI)));
           groups[index].children[0].setAttribute("d", path + closure);
-          groups[index].children[1].setAttribute("d", path);
-          groups[index].children[2].setAttribute("d", path);
         });
         lastDraw = now;
       }
@@ -75,34 +73,13 @@ export function AuthFlowScene() {
             ))}
           </linearGradient>
         ))}
-        <radialGradient id="auth-orb-primary" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="var(--auth-orb-primary)" stopOpacity=".55" />
-          <stop offset="65%" stopColor="var(--auth-orb-primary)" stopOpacity=".16" />
-          <stop offset="100%" stopColor="var(--auth-orb-primary)" stopOpacity="0" />
-        </radialGradient>
-        <radialGradient id="auth-orb-secondary" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="var(--auth-orb-secondary)" stopOpacity=".42" />
-          <stop offset="65%" stopColor="var(--auth-orb-secondary)" stopOpacity=".12" />
-          <stop offset="100%" stopColor="var(--auth-orb-secondary)" stopOpacity="0" />
-        </radialGradient>
-        <filter id="auth-wave-glow" x="-20%" y="-80%" width="140%" height="260%"><feGaussianBlur stdDeviation="12" /></filter>
       </defs>
-      <ellipse className="auth-ambient-orb auth-ambient-orb-primary" cx="460" cy="340" rx="540" ry="420" fill="url(#auth-orb-primary)" />
-      <ellipse className="auth-ambient-orb auth-ambient-orb-secondary" cx="1480" cy="240" rx="480" ry="380" fill="url(#auth-orb-secondary)" />
       {surfaces.map((surface, index) => {
         const path = curve(surface);
         return <g className="auth-wave" key={index}>
           <path d={path + closure} fill={`url(#auth-wave-${index})`} />
-          <path d={path} className="auth-wave-glow" fill="none" strokeWidth="13" filter="url(#auth-wave-glow)" />
-          <path d={path} className="auth-wave-line" fill="none" strokeWidth="1.7" />
         </g>;
       })}
-      <g className="auth-particles">
-        {Array.from({ length: 22 }, (_, index) => (
-          <circle key={index} cx={1920 * ((index * .618034 + .13) % 1)} cy={1080 * (.43 + ((index * .381966 + .17) % 1) * .5)}
-            r={.6 + (index % 5) * .24} style={{ animationDelay: `${index * -1.7}s` }} />
-        ))}
-      </g>
     </svg>
   );
 }
