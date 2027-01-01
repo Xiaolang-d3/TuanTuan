@@ -30,13 +30,13 @@ from .citations import (
     local_citation_ids, normalize_web_citations, render_web_references, render_light_web_answer,
     repair_messages,
 )
+from .model_calls import MODEL_CALL_TIMEOUTS
 from .web_react import LOCAL_READ_TOOLS, REVIEW_EVENTS
 from .progress import DeliveryValidation, delivery_review_messages, parse_delivery_validation
 from .run_cancellation import RunCancellationRequested
 from .run_context import RunContext, _canonical_citation_url, _web_source_urls, publish
 
 
-DRAFT_REVIEW_TIMEOUT_SECONDS = 30
 DRAFT_REVIEW_MAX_OUTPUT_TOKENS = 1200
 logger = logging.getLogger(__name__)
 
@@ -251,6 +251,7 @@ class AnswerDelivery:
             try:
                 raw = await self.review_json(
                     ctx, brief_review_messages(brief.request, ctx.plan, draft, cards), max_tokens=1600,
+                    timeout=MODEL_CALL_TIMEOUTS["brief_review"][0],
                 )
                 verdict = BriefReview.model_validate_json(raw)
                 if verdict.complete == bool(verdict.issue):
@@ -540,7 +541,7 @@ class AnswerDelivery:
                             "excerpts": {key: evidence[key] if key in web_sources else evidence[key][:800]
                                          for key in sorted(valid_ids)},
                         }, ensure_ascii=False)),
-                    ], max_tokens=400, timeout=min(15, remaining))
+                    ], max_tokens=400, timeout=min(MODEL_CALL_TIMEOUTS["delivery_review"][0], remaining))
                     verified, reason, review_gap, verified_blocks = _parse_delivery_review_verdict(raw, len(blocks))
                 except TimeoutError:
                     reason = "review_timeout"
@@ -661,7 +662,8 @@ class AnswerDelivery:
         if len(messages[1].content) > MAX_REPAIR_CONTEXT_CHARS:
             return None
         try:
-            raw = await self.review_json(ctx, messages, max_tokens=800, timeout=min(15, remaining))
+            raw = await self.review_json(ctx, messages, max_tokens=800,
+                                         timeout=min(MODEL_CALL_TIMEOUTS["citation_patch"][0], remaining))
         except (TimeoutError, ModelProviderError, ValueError):
             return None
         patched, _ = evaluate_citation_patches(response.content, cards, ModelResponse(content=raw))
@@ -706,7 +708,7 @@ class AnswerDelivery:
                 else ctx.plan.expected_output if ctx.plan else "交付实际草稿",
                 ctx.plan.success_criteria if ctx.plan else [],
                 messages, response.content,
-            ), max_tokens=DRAFT_REVIEW_MAX_OUTPUT_TOKENS, timeout=min(DRAFT_REVIEW_TIMEOUT_SECONDS, remaining))
+            ), max_tokens=DRAFT_REVIEW_MAX_OUTPUT_TOKENS, timeout=min(MODEL_CALL_TIMEOUTS["draft_review"][0], remaining))
             verdict = parse_delivery_validation(raw_review)
         except (RunCancellationRequested, asyncio.CancelledError) as exc:
             cancelled = checking.model_copy(update={"status": "cancelled", "message": "已停止核对草稿"})

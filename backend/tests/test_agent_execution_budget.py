@@ -6,6 +6,7 @@ import json
 
 from app.agent.execution_budget import ExecutionBudget, ExecutionLimits
 from app.agent.capability_resolver import TaskRoute
+from app.agent.model_calls import MODEL_CALL_TIMEOUTS
 from app.agent.runtime import AgentRuntime, RunContext
 from app.agent.web_react import EvidenceDecision
 from app.domain import ToolEvent
@@ -316,7 +317,7 @@ def test_expired_model_request_is_cancelled_before_reserved_synthesis():
 
 
 def test_final_synthesis_timeout_is_bounded_and_not_retried(monkeypatch):
-    monkeypatch.setattr("app.agent.runtime.FINAL_ANSWER_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setitem(MODEL_CALL_TIMEOUTS, "final_answer", (0.01,))
     class SlowSummary(ScriptedModel):
         cancelled = False
         async def generate(self, request):
