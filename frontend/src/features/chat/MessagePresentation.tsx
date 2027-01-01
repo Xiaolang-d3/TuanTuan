@@ -23,6 +23,7 @@ import { GeneratedImage, GeneratedImageActions, ProposalGalleryContext } from ".
 import { ImageGenerationProgress } from "./ImageGenerationProgress";
 import { copyMessageText, MessageCopyInProgressError } from "./messageCopy";
 import { formatRichBlocksForCopy } from "./rich-copy";
+import { downloadText } from "./result-files";
 import { SelectionQuoteToolbar, type SelectionAnchorRect } from "./SelectionQuoteToolbar";
 import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { ActionBarPrimitive, ComposerPrimitive, MessagePrimitive, type AppendMessage, type ThreadPrimitive } from "@assistant-ui/react";
@@ -125,6 +126,8 @@ export const ReadingScope = createContext("local");
 /** 引用选区，按需附加用户选择的编辑指令。 */
 export const QuoteSelectionContext = createContext<((quote: string, action?: string) => void) | null>(null);
 export const DeleteTurnContext = createContext<((userMessageId: number) => Promise<void>) | null>(null);
+/** 按助手消息 ID 读取运行诊断记录，未提供时执行过程面板不显示导出入口。 */
+export const RunDiagnosticsContext = createContext<((messageId: number) => Promise<unknown>) | null>(null);
 
 /** 渲染历史消息的行内编辑框，使用当前消息的编辑会话处理取消与发送。 */
 export function EditMessageComposer() {
@@ -519,8 +522,9 @@ function formatDuration(ms?: number | null) {
  * @param props.sources 消息已有的去重来源，与侧栏使用相同的编号。
  * @param props.imageDeliveryPending 图片尚未交付时保留执行记录，暂不显示成功摘要。
  * @param props.imageDurationMs 独立图片任务的服务端耗时。null 表示回执没有耗时，undefined 表示使用智能体运行耗时。
+ * @param props.messageId 已保存的助手消息 ID。运行结束且提供了诊断读取函数时，展开后可导出诊断记录。
  */
-export const RunProcess = memo(function RunProcess({ agent, sources: suppliedSources, streaming, stopping = false, content = "", imageDeliveryPending = false, imageDurationMs }: {
+export const RunProcess = memo(function RunProcess({ agent, sources: suppliedSources, streaming, stopping = false, content = "", imageDeliveryPending = false, imageDurationMs, messageId }: {
   agent?: AgentRunResult;
   sources?: WebSource[];
   imageDeliveryPending?: boolean;
@@ -528,9 +532,13 @@ export const RunProcess = memo(function RunProcess({ agent, sources: suppliedSou
   streaming: boolean;
   stopping?: boolean;
   content?: string;
+  /** 已保存的助手消息 ID，提供时可导出本次运行的诊断记录。 */
+  messageId?: number;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  const loadDiagnostics = useContext(RunDiagnosticsContext);
+  const [diagnosticsError, setDiagnosticsError] = useState("");
 
   // 流式正文更新时沿用同一份事件快照，避免按字重建计划和记录。
   const { steps, entries, latest, sources, searchCount, concurrent } = useMemo(() => {
@@ -675,6 +683,16 @@ export const RunProcess = memo(function RunProcess({ agent, sources: suppliedSou
           })}</ol>}
           {renderRecords(remaining, "任务过程")}
           {sources.length > 0 && <TraceSources sources={sources} agent={agent} />}
+          {!streaming && loadDiagnostics && messageId && <button type="button" className="trace-history"
+            title="下载本次运行的步骤、耗时和错误码，不含回答正文和网页内容"
+            onClick={() => {
+              setDiagnosticsError("");
+              loadDiagnostics(messageId).then(
+                data => downloadText(JSON.stringify(data, null, 2), `run-diagnostics-${messageId}.json`, "application/json"),
+                () => setDiagnosticsError("诊断记录导出失败"),
+              );
+            }}>导出诊断</button>}
+          {diagnosticsError && <span role="alert">{diagnosticsError}</span>}
         </TraceCollapsibleContent>}
       </TraceCollapsible>
       {!streaming && <RunErrorNote run={agent} content={`${title}\n${missing}\n${content}`} />}
@@ -1285,7 +1303,8 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
             {cancelledPrompt ? <span role="status">已停止</span> : !waiting && (
               <RunProcess agent={agent} sources={webSources} streaming={isActiveAssistant} stopping={stopping && isActiveAssistant}
                 content={draftPending ? "" : resultContent} imageDeliveryPending={imageDeliveryPending}
-                imageDurationMs={proposal ? currentProposal?.durationMs ?? null : undefined} />
+                imageDurationMs={proposal ? currentProposal?.durationMs ?? null : undefined}
+                messageId={source.id > 0 ? source.id : undefined} />
             )}
             {agent?.attachment_readings?.length ? <AttachmentReadings readings={agent.attachment_readings} evidence={localEvidence} /> : null}
             {imagePending ? <section className="message-image-output" aria-label="输出结果">{resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}<ImageGenerationProgress /></section> : assets.length ? <section className="message-image-output" aria-label="输出结果">{blocks.length ? blocks.map((block, index) => block.type === "image" ? imageBlock(block.asset_id) : <MarkdownContent key={`text-${index}`} sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{block.text}</MarkdownContent>) : resultContent ? <MarkdownContent sources={webSources} localEvidence={localEvidence} streaming={isActiveAssistant} onOpenSource={openResearch}>{resultContent}</MarkdownContent> : null}{assets.filter(asset => !seenAssets.has(asset.id)).map(asset => imageBlock(asset.id))}</section> : <>

@@ -34,3 +34,16 @@ def test_adaptive_evals_are_independent_and_gate_critical_outcomes():
         assert critical[case_id]["tool_count", "search_public_web"] == count
     for case_id in ("p0_empty_directory", "p0_unsupported", "p0_stale", "p0_round_limit"):
         assert critical[case_id]["stop_reason", ""] == "partial_result"
+
+
+def test_web_qa_evals_need_a_real_model_and_gate_the_blocked_answer():
+    web_qa = load_dataset(DATASETS / "web_qa" / "web_qa.json")
+    assert web_qa.version == "1.0.0" and len(web_qa.cases) == 7
+    assert not {case.case_id for case in web_qa.cases} & {case.case_id for case in load_dataset(DATASETS).cases}
+    for case in web_qa.cases:
+        # 搜索结果固定，模型回复来自真实模型，离线模式没有可回放的回答。
+        assert case.modes == ["model"] and case.web_enabled and not case.responses
+        urls = [source["url"] for fixture in case.fixtures.tools["search_public_web"] for source in fixture.data["sources"]]
+        assert all(url.startswith("https://example.invalid/") for url in urls)
+        blocked = [item for item in case.assertions if item.kind == "text_absent" and item.critical]
+        assert blocked and all("部分结论未能通过来源核验" in item.expected for item in blocked)

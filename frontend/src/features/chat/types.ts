@@ -371,6 +371,8 @@ export type ChatWorkspaceProps = ResultServices & {
   onLoadAttachmentThumbnail?: (attachment: ChatAttachment, signal?: AbortSignal) => Promise<Blob>;
   /** 下载智能体写入对话文件工作区的文件，path 为工作区内的相对路径。 */
   onLoadWorkspaceFile?: (conversationId: number, path: string) => Promise<Blob>;
+  /** 读取助手消息所绑定运行的诊断记录，只含步骤状态、耗时、错误码、检索词和来源域名。 */
+  onLoadRunDiagnostics?: (messageId: number) => Promise<unknown>;
   onSaveAttachmentToFiles?: (attachment: ChatAttachment) => Promise<void>;
   onRemoveAttachment: (attachmentId: string) => Promise<void>;
   onAttachmentInvalid: (message: string) => void;

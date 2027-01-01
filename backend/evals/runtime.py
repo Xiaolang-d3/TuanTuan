@@ -12,6 +12,7 @@ from app.agent.model_router import STAGES, ModelRouter
 from app.agent.run_store import AgentRunStore
 from app.agent.runtime import AgentRuntime
 from app.chat.conversations import create_conversation, ensure_active_task
+from app.chat.service import _history_turn
 from app.domain import AgentMessage, ModelRequest, ModelResponse, ToolDefinition, ToolError, ToolResult
 from app.models import ModelProviderError, ModelProviderRegistry
 from app.observability.model_context import current_model_call
@@ -384,7 +385,11 @@ async def run_runtime(case: EvalCase, provider: ReplayProvider, trace: dict) -> 
         for event in turn["events"]:
             if event["status"] in {"waiting_approval", "blocked"}:
                 trace["authorizations"].append({"turn": index, "tool": event["tool_name"], "decision": event["status"]})
-        history.extend((AgentMessage(role="user", content=text), AgentMessage(role="assistant", content=result.content)))
+        # 助手历史按生产对话的同一规则拼装，追问才能像线上一样接续上轮的公开检索词。
+        history.extend((AgentMessage(role="user", content=text), _history_turn({
+            "role": "assistant", "content": result.content,
+            "payload_json": json.dumps({"agent": result.model_dump(mode="json")}, ensure_ascii=False),
+        })))
         resume = result.snapshot if result.status == "waiting_user" else None
 
 
