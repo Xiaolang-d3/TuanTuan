@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AudioLines, X } from "lucide-react";
+import { ArrowDown, ArrowUp, AudioLines, X } from "lucide-react";
 import { ActionButton } from "../../components/ui";
 import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "../../components/ui/Dialog";
 import "./VideoOmniFiles.css";
@@ -41,14 +41,22 @@ function OmniPreview({ file, label }: { file: File; label: string }) {
   </Dialog>;
 }
 
-/** 按提交顺序预览已验证的混合素材，移除和撤销时回传新的完整文件数组。 */
+/** 按类型展示已验证的 files，排序、移除及撤销通过 onChange 回传完整数组，disabled 时仅允许预览。 */
 export function VideoOmniFiles({ files, onChange, disabled }: Props) {
   const [undo, setUndo] = useState<{ before: File[]; after: File[]; label: string }>();
   // 只允许撤销最近一次移除。父级替换列表后，即使切回旧数组也不能恢复旧记录。
   useEffect(() => {
     setUndo(previous => previous?.after === files ? previous : undefined);
   }, [files]);
-  const counts = { 图片: 0, 视频: 0, 音频: 0 };
+  const groups = ([['image', '图片', 9], ['video', '视频', 3], ['audio', '音频', 3]] as const).map(([type, kind, limit]) => ({
+    kind, limit, indices: files.flatMap((file, index) => file.type.startsWith(`${type}/`) ? [index] : []),
+  }));
+  // 只交换同类文件在原数组里的位置，跨类型提交顺序保持不变。
+  function move(index: number, target: number) {
+    const next = [...files];
+    [next[index], next[target]] = [next[target], next[index]];
+    onChange(next);
+  }
   const remaining = 30 - files.reduce((sum, file) => sum + file.size, 0) / (1024 * 1024);
 
   return <div className="omni-selection">
@@ -56,12 +64,20 @@ export function VideoOmniFiles({ files, onChange, disabled }: Props) {
       合计 ≤ 30 MiB · 剩余 {remaining > 0 && remaining < 0.01 ? "< 0.01" : Number(remaining.toFixed(2))} MiB
       {files.length > 0 && " · 同类按编号提交"}
     </div>
-    {files.length > 0 && <div className="omni-list">
-      {files.map((file, index) => {
-        const kind = file.type.startsWith("image/") ? "图片" : file.type.startsWith("video/") ? "视频" : "音频";
-        const label = `${kind} ${++counts[kind]}`;
+    <div className="omni-counts">{groups.map(({ kind, indices, limit }) =>
+      <span key={kind}>{kind} {indices.length}/{limit}</span>)}</div>
+    {groups.map(({ kind, indices }) => indices.length > 0 && <div className="omni-list" role="group" aria-label={kind} key={kind}>
+      {indices.map((index, position) => {
+        const file = files[index];
+        const label = `${kind} ${position + 1}`;
         return <div className="omni-item" key={`${index}-${file.name}`}>
           <OmniPreview file={file} label={label} />
+          {indices.length > 1 && <>
+            <ActionButton variant="ghost" size="sm" aria-label={`前移${label}`} disabled={disabled || position === 0}
+              onClick={() => move(index, indices[position - 1])}><ArrowUp size={16} /></ActionButton>
+            <ActionButton variant="ghost" size="sm" aria-label={`后移${label}`} disabled={disabled || position === indices.length - 1}
+              onClick={() => move(index, indices[position + 1])}><ArrowDown size={16} /></ActionButton>
+          </>}
           <ActionButton variant="ghost" size="sm" aria-label={`移除${label} ${file.name}`} disabled={disabled}
             onClick={() => {
               const after = files.filter((_, i) => i !== index);
@@ -70,7 +86,7 @@ export function VideoOmniFiles({ files, onChange, disabled }: Props) {
             }}><X size={16} aria-hidden="true" /></ActionButton>
         </div>;
       })}
-    </div>}
+    </div>)}
     {undo?.after === files && <ActionButton size="sm" disabled={disabled} onClick={() => {
       setUndo(undefined);
       onChange([...undo.before]);

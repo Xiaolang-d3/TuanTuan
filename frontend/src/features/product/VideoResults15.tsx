@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUpRight, Copy, Film, Layers, Maximize2, Play, RotateCcw, SquarePen, Star, Trash2, X } from "lucide-react";
+import { ArrowUpRight, Copy, EyeOff, Film, Layers, Maximize2, Play, RotateCcw, SquarePen, Star, X } from "lucide-react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "../../components/ui/Dialog";
 import { downloadBlob } from "../chat/result-files";
 import { StudioThumb, useStudioBlob } from "./StudioMedia";
-import { VIDEO_MODE_TEXT, VIDEO_MOTION_TEXT, videoTaskStatus, failureHint, formatCreatedAt, omniSummary, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
+import { VIDEO_MODE_TEXT, VIDEO_MOTION_TEXT, taskModelLabel, videoFailureMessage, videoTaskStatus, failureHint, formatCreatedAt, formatTimecode, omniSummary, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
 import "./VideoResults15.css";
 
 type Props = {
@@ -24,22 +24,23 @@ type Props = {
   onProfessional: (task: VideoTask) => void;
   onCancel: (task: VideoTask) => void;
   onRetry: (task: VideoTask) => void;
+  /** 名称或收藏保存到服务端后，通知父级更新任务快照。 */
+  onTaskChange: (task: VideoTask) => void;
 };
 
-type Metadata = { name?: string; star?: boolean; hidden?: boolean };
 type Library = {
-  works: Record<string, Metadata>;
+  works: Record<string, { hidden?: boolean }>;
   selection?: { latest: string; active: string; pair: string[] };
 };
 type Popup = { kind: "rename" | "detail"; task: VideoTask; autoPlay?: boolean } | { kind: "diff" | "review"; pair: VideoTask[] };
 
+// 名称和收藏已改存服务端。这里只保留本机隐藏和版本选择，读取时丢弃旧字段，避免写回过期名称。
 function readLibrary(key: string): { library: Library; error: string } {
   try {
     const data: Library = JSON.parse(localStorage.getItem(key) ?? '{"works":{}}');
-    const valid = Object.values(data.works).every(item =>
-      (!item.name || typeof item.name === "string") && (!item.star || item.star === true) && (!item.hidden || item.hidden === true));
-    if (!valid || (data.selection && !Array.isArray(data.selection.pair))) throw new Error();
-    return { library: data, error: "" };
+    if (data.selection && !Array.isArray(data.selection.pair)) throw new Error();
+    const works = Object.fromEntries(Object.entries(data.works).filter(([, meta]) => meta.hidden === true).map(([id]) => [id, { hidden: true }]));
+    return { library: { works, selection: data.selection }, error: "" };
   } catch {
     return { library: { works: {} }, error: "无法读取本机作品设置" };
   }
@@ -47,15 +48,18 @@ function readLibrary(key: string): { library: Library; error: string } {
 
 function summary(task: VideoTask) {
   const media = task.omniMedia ? `${omniSummary(task.omniMedia)} · ` : "";
-  return `${media}${task.modelName} · ${task.aspectRatio} · ${task.durationSec} 秒 · ${task.resolution}`;
+  return `${media}${taskModelLabel(task)} · ${task.aspectRatio} · ${task.durationSec} 秒 · ${task.resolution}`;
 }
+
+// 文本类字段在差异表里逐字标出不同之处，其余字段只比较是否相同。
+const TEXT_FIELDS = ["反向提示词", "画面描述"];
 
 function fields(task: VideoTask) {
   return {
-    模式: task.omniMedia ? omniSummary(task.omniMedia) : VIDEO_MODE_TEXT[task.mode], 模型: task.modelName, 画幅: task.aspectRatio,
-    时长: `${task.durationSec} 秒`, 运镜: task.motionLevel ? VIDEO_MOTION_TEXT[task.motionLevel] : "默认",
-    清晰度: task.resolution, 声音: task.withAudio ? "有声" : "静音", 种子: task.seed || "随机",
-    首帧: task.firstFrame?.label, 尾帧: task.lastFrame?.label, 反向描述: task.negativePrompt, 描述: task.prompt,
+    模式: task.omniMedia ? omniSummary(task.omniMedia) : VIDEO_MODE_TEXT[task.mode], 模型: taskModelLabel(task), 画幅: task.aspectRatio,
+    时长: `${task.durationSec} 秒`, 运动强度: task.motionLevel ? VIDEO_MOTION_TEXT[task.motionLevel] : "默认",
+    分辨率: task.resolution, 声音: task.withAudio ? "有声" : "静音", 随机种子: task.seed || "随机",
+    首帧: task.firstFrame?.label, 尾帧: task.lastFrame?.label, 反向提示词: task.negativePrompt, 画面描述: task.prompt,
   };
 }
 
@@ -172,7 +176,7 @@ function SyncReview({ api, picks, versionLabel }: Pick<Props, "api"> & {
   </div>;
 }
 
-/** 按账号隔离作品设置，使用父级提供的任务快照展示当前版本与历史作品。 */
+/** 按账号隔离本机隐藏记录，使用父级提供的任务快照展示本次创作的版本和生成记录。 */
 export function VideoResults15(props: Props) {
   return <Results key={props.accountKey} {...props} />;
 }
@@ -194,6 +198,8 @@ function Results(props: Props) {
   const [archived, setArchived] = useState<string[]>([]);
   const [saving, setSaving] = useState("");
   const [archiveError, setArchiveError] = useState("");
+  const [workError, setWorkError] = useState("");
+  const [renameError, setRenameError] = useState("");
   const [extra, setExtra] = useState<VideoTask[]>([]);
   const [offset, setOffset] = useState(0);
   const [page, setPage] = useState<"loading" | "more" | "end" | "error">("loading");
@@ -207,27 +213,11 @@ function Results(props: Props) {
     const { signal } = controller;
     const timer = window.setTimeout(async () => {
       try {
-        const result = await api.history({ offset, limit: 24, q: keyword || undefined, signal });
+        // 服务端按描述、模型和作品名称检索，收藏也在服务端筛选。
+        const result = await api.history({ offset, limit: 24, q: keyword || undefined, starred: filter === "已收藏" || undefined, signal });
         if (signal.aborted) return;
         if (!result.serviceReady) throw new Error();
-        const found = [...result.items];
-        // 服务端只检索描述。本机名称和收藏按 ID 从未过滤的历史分页补齐。
-        if (!offset && (keyword || filter === "已收藏")) {
-          const missing = new Set(Object.entries(library.works).filter(([, meta]) => !meta.hidden &&
-            (filter !== "已收藏" || meta.star) && (!keyword || (meta.name && matches(meta.name))))
-            .map(([id]) => id));
-          for (const item of [...tasks, ...found]) missing.delete(item.id);
-          let start = keyword ? 0 : result.items.length;
-          while (missing.size && (keyword || result.has_more)) {
-            const batch = await api.history({ offset: start, limit: 100, signal });
-            if (signal.aborted) return;
-            if (!batch.serviceReady) throw new Error();
-            for (const item of batch.items) if (missing.delete(item.id)) found.push(item);
-            if (!batch.has_more || !batch.items.length) break;
-            start += batch.items.length;
-          }
-        }
-        setExtra(prev => [...prev, ...found]);
+        setExtra(prev => [...prev, ...result.items]);
         setPage(result.has_more ? "more" : "end");
       } catch {
         if (!signal.aborted) setPage("error");
@@ -287,8 +277,29 @@ function Results(props: Props) {
     }
   }
 
-  function update(id: string, change: Metadata) {
-    save({ ...library, works: { ...library.works, [id]: { ...library.works[id], ...change } } });
+  function hide(id: string, hidden: boolean) {
+    save({ ...library, works: { ...library.works, [id]: { hidden } } });
+  }
+
+  function openRename(task: VideoTask) {
+    setRenameError("");
+    setWorkError("");
+    setPopup({ kind: "rename", task });
+  }
+
+  // 名称和收藏写入「我的作品」的作品状态，成功后同步父级任务和抽屉里已加载的分页。
+  async function saveWork(task: VideoTask, patch: { title?: string; starred?: boolean }) {
+    setWorkError("");
+    try {
+      await api.updateWork(task.id, patch);
+    } catch (reason) {
+      setWorkError(`未能保存：${videoFailureMessage(reason)}`);
+      return false;
+    }
+    const next = { ...task, ...patch };
+    setExtra(prev => prev.map(item => item.id === task.id ? next : item));
+    props.onTaskChange(next);
+    return true;
   }
 
   function choose(id: string, side?: number) {
@@ -328,46 +339,49 @@ function Results(props: Props) {
   }
 
   function star(task: VideoTask, label: string) {
-    const starred = Boolean(library.works[task.id]?.star);
+    // 只有已完成的视频会进入「我的作品」，其余任务不能收藏。
+    if (task.status !== "done") return null;
+    const starred = Boolean(task.starred);
     const title = `${starred ? "取消收藏" : "收藏"} ${label}`;
     return <button className={`icon15${starred ? " pop15" : ""}`} aria-label={title} title={title} aria-pressed={starred}
       onClick={() => {
-        update(task.id, { star: !starred });
+        void saveWork(task, { starred: !starred });
         if (drawer && filter === "已收藏") search.current?.focus();
       }}><Star size={18} /></button>;
   }
 
   function status(task: VideoTask) {
     const busy = task.status === "queued" || task.status === "running";
-    const label = versionIds.includes(task.id) ? versionLabel(task) : "历史任务";
+    const label = versionIds.includes(task.id) ? versionLabel(task) : "生成记录";
     return <div key={task.id} className="row retry14 task15" id={`video-task-${task.id}`} tabIndex={-1}>
       <div>
         <strong>{label} · {task.prompt.split("\n", 1)[0]}</strong>
         <small>{summary(task)} · <time dateTime={task.createdAt}>{formatCreatedAt(task.createdAt)}</time></small>
-        <small role="status">{videoTaskStatus(task)} {busy ? `${task.progress}%` : task.status !== "cancelled" && task.error} {task.status === "failed" && failureHint(task.error)}</small>
+        <small role="status">{videoTaskStatus(task)} {busy ? `${task.progress ? `· ${task.progress}% ` : ""}· 已耗时 ${formatTimecode(task.elapsedSec)}` : task.status !== "cancelled" && task.error} {task.status === "failed" && failureHint(task.error)}</small>
         {busy && <small>停止跟踪后，服务商可能继续生成并计费</small>}
         {((task.status === "cancelled" && !task.providerCancelled) || (task.status === "uncertain" && task.canQuery === false)) &&
           <small>请核对服务商记录，避免重复计费 · {task.serviceName} · {task.id}</small>}
       </div>
-      {busy && <><progress value={task.progress} max={100} aria-label="生成进度" />
+      {busy && <><progress value={task.progress || undefined} max={100} aria-label="生成进度" />
         <button className="bare" onClick={() => props.onCancel(task)}><X />停止跟踪</button></>}
-      {task.status === "uncertain" && task.canQuery !== false && <button onClick={() => props.onRetry(task)}>查询原任务</button>}
-      {task.status === "failed" && <button onClick={() => props.onReuse(task, finishAction)}><SquarePen />修改后再生成</button>}
+      {task.status === "uncertain" && task.canQuery !== false && <button onClick={() => props.onRetry(task)}>查询任务状态</button>}
+      {task.status === "failed" && <button onClick={() => props.onReuse(task, finishAction)}><Copy />复用参数</button>}
     </div>;
   }
 
 
-  const filtered = records.filter(task => (filter !== "已收藏" || library.works[task.id]?.star)
-    && matches(`${library.works[task.id]?.name || ""} ${task.prompt}`));
+  const filtered = records.filter(task => (filter !== "已收藏" || task.starred)
+    && matches(`${task.title || ""} ${task.prompt}`));
   const empty = query.trim() ? "没有匹配的记录" : isDraft ? "还没有草稿，输入描述后会自动保存"
-    : filter === "已收藏" ? "还没有收藏，点击作品上的星标即可收藏" : "还没有历史作品";
-  const title = drawer ? "历史作品" : rename ? "重命名作品" : detail ? library.works[detail.id]?.name || "作品详情" : "版本对比";
+    : filter === "已收藏" ? "还没有收藏，点击视频上的星标即可收藏" : "还没有生成记录";
+  const title = drawer ? "生成记录" : rename ? "重命名作品" : detail ? detail.title || "视频详情" : "版本对比";
+  const alert = workError || error;
   return <>
     <div ref={portal} className="resultsPortal15" />
-    {error && !historyOpen && <small role="alert">{error}</small>}
+    {alert && !historyOpen && !popup && <small role="alert">{alert}</small>}
     {!!current.length && <div id="output" className={`result arrived${versions.length > 1 ? " multi" : ""}${versions.length ? "" : " loading"}`}>
       <div className="spread">
-        <h2>本次创作 {!!versions.length && <small role="status">{versions.length} 版</small>}</h2>
+        <h2>本次创作 {!!versions.length && <small role="status">已完成 {versions.length} 版</small>}</h2>
         {versions.length > 1 && <div className="row switches">
           {compare && <button className="bare" onClick={() => setPopup({ kind: "diff", pair: picks })}>查看差异</button>}
           <button className={compare ? "selected" : ""} onClick={toggleCompare}><Layers />{compare ? "单版查看" : "并排对比"}</button>
@@ -376,22 +390,21 @@ function Results(props: Props) {
       {compare && <button className="reviewEntry15" onClick={() => setPopup({ kind: "review", pair: picks })}>同步审片</button>}
       {current.filter(task => task.status !== "done").map(status)}
       {!versions.length && !!pending.length && <div className={`pair${pending.length === 1 ? " one" : ""}`}>
-        {pending.map(task => <section key={task.id}><div className="still waiting"><div className="ghost" style={{ aspectRatio: task.aspectRatio.replace(":", "/") }}><Film /></div></div><div className="waitLine" /></section>)}
+        {pending.map(task => <section key={task.id}><div className="still waiting"><div className="ghost" style={{ aspectRatio: task.aspectRatio.replace(":", "/") }}>{task.firstFrame ? <img src={task.firstFrame.url} alt="" /> : <Film />}</div></div><div className="waitLine" /></section>)}
       </div>}
       {versions.length > 1 && <div className="row versions">{versions.map(task => {
-        const meta = library.works[task.id];
         const selected = task.id === active;
         const label = versionLabel(task);
-        return <button key={task.id} id={picks.some(item => item.id === task.id) ? undefined : `video-task-${task.id}`} aria-label={label} aria-pressed={selected} title={`${label} · ${meta?.name || summary(task)}`}
-          className={`${selected ? "selected" : compare && pair.includes(task.id) ? "peer" : ""}${meta?.star ? " starred15" : ""}`}
+        return <button key={task.id} id={picks.some(item => item.id === task.id) ? undefined : `video-task-${task.id}`} aria-label={label} aria-pressed={selected} title={`${label} · ${task.title || summary(task)}`}
+          className={`${selected ? "selected" : compare && pair.includes(task.id) ? "peer" : ""}${task.starred ? " starred15" : ""}`}
           onClick={() => choose(task.id)}>
           <StudioThumb id={task.id} load={api.thumbnail} cacheScope={scope} showPlaceholderText={false} /><b>{label}</b>
         </button>;
       })}</div>}
       {!!picks.length && <div className={`pair${compare ? "" : " one"}`}>{picks.map((task, side) => {
-        const name = library.works[task.id]?.name;
+        const name = task.title;
         const label = versionLabel(task);
-        const info = changes.length ? changes.map(row => ["描述", "反向描述", "首帧", "尾帧"].includes(row.key) ? `${row.key}不同` : row.values[side]).join(" · ") : summary(task);
+        const info = changes.length ? changes.map(row => [...TEXT_FIELDS, "首帧", "尾帧"].includes(row.key) ? `${row.key}不同` : row.values[side]).join(" · ") : summary(task);
         return <section key={side} data-selected={task.id === active}>
           <div className="spread">
             {compare ? <label className="versionChoice"><select aria-label={`${side ? "右" : "左"}侧版本`} value={task.id} onChange={e => choose(e.target.value, side)}>
@@ -407,7 +420,7 @@ function Results(props: Props) {
               <Poster id={task.id} api={api} scope={scope} /><span>{task.aspectRatio} · {task.durationSec} 秒</span>
             </button>
             <div className="frameTools15">
-              <button className={name ? "name15 named" : "name15"} title={name || "重命名"} aria-label={`重命名 ${label}`} onClick={() => setPopup({ kind: "rename", task })}><span>{name || "命名"}</span><SquarePen /></button>
+              <button className={name ? "name15 named" : "name15"} title={name || "重命名"} aria-label={`重命名 ${label}`} onClick={() => openRename(task)}><span>{name || "命名"}</span><SquarePen /></button>
               {star(task, label)}
             </div>
           </div>
@@ -431,9 +444,9 @@ function Results(props: Props) {
             <input id="query15" type="search" ref={search} aria-label="搜索名称或描述" placeholder="搜索名称或描述" value={query} maxLength={4000} onChange={e => { setQuery(e.target.value); resetPage(); }} />
             <div className="row">{["全部", "已收藏", "草稿"].map(key => <button key={key} className="bare" aria-pressed={filter === key} onClick={() => { setFilter(key); resetPage(); }}>{key}</button>)}</div>
           </div>
-          {error && <small role="alert">{error}</small>}
-          <div id="undo15" role="status">{deleted && <>已从本机移除作品<button className="bare" autoFocus onClick={() => {
-            update(deleted, { hidden: false });
+          {alert && <small role="alert">{alert}</small>}
+          <div id="undo15" role="status">{deleted && <>已在当前浏览器隐藏<button className="bare" autoFocus onClick={() => {
+            hide(deleted, false);
             setDeleted("");
             search.current?.focus();
           }}><RotateCcw />撤销</button></>}</div>
@@ -441,11 +454,11 @@ function Results(props: Props) {
             {isDraft && draft && matches(draft.title) ? <button className="open15 draft15" onClick={() => act(props.onEditDraft)}>
               <strong>{draft.title}</strong><small>{draft.summary}</small><span>继续编辑 <ArrowUpRight /></span>
             </button> : !isDraft && filtered.length ? <>
-              <h3>历史任务</h3>
+              <h3>{filter === "已收藏" ? "已收藏" : "全部记录"}</h3>
               <div className="grid15">{filtered.map((task, i) => {
-                const name = library.works[task.id]?.name || task.prompt;
+                const name = task.title || task.prompt;
                 const currentVersion = versionIds.includes(task.id);
-                const label = currentVersion ? versionLabel(task) : `作品 ${i + 1}`;
+                const label = currentVersion ? versionLabel(task) : `第 ${i + 1} 条`;
                 return <article key={task.id}>
                   <button className="open15" data-task={task.id} aria-current={task.id === active} title={name} onClick={() => {
                     returnId.current = task.id;
@@ -460,31 +473,37 @@ function Results(props: Props) {
                   </button>
                   {star(task, label)}
                   <div className="bar15">
-                    {task.status !== "uncertain" && <button aria-label={`${task.status === "failed" ? "修改后再生成" : "复用描述和参数"} ${label}`}
-                      title={task.status === "failed" ? "修改后再生成" : "复用描述和参数"} onClick={() => props.onReuse(task, finishAction)}><Copy /></button>}
-                    <button aria-label={`重命名 ${label}`} title="重命名" onClick={() => setPopup({ kind: "rename", task })}><SquarePen /></button>
-                    <button aria-label={`删除 ${label}`} title="仅从本机隐藏" disabled={task.status === "queued" || task.status === "running"} onClick={() => {
-                      update(task.id, { hidden: true });
+                    {task.status !== "uncertain" && <button aria-label={`复用参数 ${label}`} title="复用参数"
+                      onClick={() => props.onReuse(task, finishAction)}><Copy /></button>}
+                    {task.status === "done" && <button aria-label={`重命名 ${label}`} title="重命名" onClick={() => openRename(task)}><SquarePen /></button>}
+                    <button aria-label={`隐藏 ${label}`} title="仅在当前浏览器隐藏，不删除视频" disabled={task.status === "queued" || task.status === "running"} onClick={() => {
+                      hide(task.id, true);
                       setDeleted(task.id);
-                    }}><Trash2 /></button>
+                    }}><EyeOff /></button>
                   </div>
                 </article>;
               })}</div>
             </> : (isDraft || page === "end") && <p className="empty15" role="status">{empty}</p>}
-            {!isDraft && page === "loading" && <p role="status">正在查找历史作品…</p>}
-            {!isDraft && page === "error" && <p role="alert">历史记录未加载完整<button onClick={() => { setPage("loading"); setAttempt(n => n + 1); }}>重新加载</button></p>}
+            {!isDraft && page === "loading" && <p role="status">正在加载生成记录…</p>}
+            {!isDraft && page === "error" && <p role="alert">生成记录未加载完整<button onClick={() => { setPage("loading"); setAttempt(n => n + 1); }}>重新加载</button></p>}
             {!isDraft && page === "more" && <button className="studioEntry15" onClick={() => { setPage("loading"); setOffset(n => n + 24); }}>加载更多</button>}
           </div>
-          <button className="studioEntry15" onClick={() => act(props.onOpenStudio)}>专业工作台<ArrowUpRight /></button>
-          <p className="note15">名称、收藏和移除记录仅保存在当前浏览器</p>
+          <button className="studioEntry15" onClick={() => act(props.onOpenStudio)}>进入审片<ArrowUpRight /></button>
+          <p className="note15">名称和收藏与「我的作品」同步；隐藏只在当前浏览器生效，不删除视频</p>
         </>}
-        {rename && <form id="rename15" onSubmit={e => {
+        {rename && <form id="rename15" onSubmit={async e => {
           e.preventDefault();
-          update(rename.id, { name: String(new FormData(e.currentTarget).get("name")).trim() });
-          setPopup(null);
+          const title = String(new FormData(e.currentTarget).get("name")).trim();
+          // 与「我的作品」一致，名称不能为空。
+          if (!title) return setRenameError("名称不能为空");
+          if (title === rename.title) return setPopup(null);
+          setRenameError("");
+          if (await saveWork(rename, { title })) setPopup(null);
         }}>
           <label htmlFor="name15">作品名称</label>
-          <input id="name15" name="name" maxLength={36} autoFocus autoComplete="off" defaultValue={library.works[rename.id]?.name} onFocus={e => e.target.select()} placeholder="留空恢复默认名称" />
+          <input id="name15" name="name" maxLength={36} autoFocus autoComplete="off" defaultValue={rename.title} onFocus={e => e.target.select()}
+            placeholder={rename.prompt.slice(0, 36)} aria-describedby="rename15-error" onChange={() => setRenameError("")} />
+          <small id="rename15-error" role="alert">{renameError || workError}</small>
           <div className="row"><button type="button" onClick={() => setPopup(null)}>取消</button><button className="primary" type="submit">保存</button></div>
         </form>}
         {detail && <div className="detail15">
@@ -512,7 +531,7 @@ function Results(props: Props) {
           <div className="row">
             {detail.status !== "failed" && detail.status !== "uncertain" && <button onClick={() => props.onReuse(detail, finishAction)}><Copy />复用参数</button>}
             {detail.status === "done" && <button onClick={() => props.onContinue(detail, finishAction)}><Film />续拍</button>}
-            <button className="bare" onClick={() => act(() => props.onProfessional(detail))}>专业工作台<ArrowUpRight /></button>
+            <button className="bare" onClick={() => act(() => props.onProfessional(detail))}>在审片页查看<ArrowUpRight /></button>
           </div>
         </div>}
         {popup?.kind === "review" && <SyncReview api={api} picks={popup.pair} versionLabel={versionLabel} />}
@@ -521,7 +540,7 @@ function Results(props: Props) {
           <table><thead><tr><th>项目</th>{compared.map(task => <th scope="col" key={task.id}>{versionLabel(task)}{task.id === active && " · 当前"}</th>)}</tr></thead>
             <tbody>{rows.map(({ key, changed, values }) => <tr key={key} className={`texts${changed ? " changed" : ""}`}>
               <th scope="row">{key}</th>
-              {values.map((value, index) => <td key={index}>{changed && key.endsWith("描述") ? markedText(value, values[1 - index]) : value}</td>)}
+              {values.map((value, index) => <td key={index}>{changed && TEXT_FIELDS.includes(key) ? markedText(value, values[1 - index]) : value}</td>)}
             </tr>)}</tbody>
           </table>
         </div>}

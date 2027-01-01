@@ -20,6 +20,7 @@ import { VideoStagePlayer } from "./VideoStagePlayer";
 import {
   formatTimecode,
   omniSummary,
+  taskModelLabel,
   VIDEO_MODE_TEXT,
   VIDEO_MOTION_TEXT,
   videoTaskStatus,
@@ -94,6 +95,7 @@ export function VideoTaskDetail({
   const [actionMessage, setActionMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [capturedUrl, setCapturedUrl] = useState<string | null>(null);
   const downloadAbort = useRef<AbortController | null>(null);
 
@@ -125,7 +127,7 @@ export function VideoTaskDetail({
     }
     try {
       await navigator.clipboard.writeText(task.prompt);
-      setCopyMessage("已复制提示词");
+      setCopyMessage("已复制描述");
     } catch {
       setCopyMessage("复制失败，请手动复制");
     }
@@ -223,7 +225,7 @@ export function VideoTaskDetail({
             <div className="studio-generation-animation video-detail-running">
               <span className="studio-dot-matrix" />
               <div className="video-detail-running-copy">
-                <StatusBadge tone="info">{videoTaskStatus(task)} · {task.progress}%</StatusBadge>
+                <StatusBadge tone="info">{videoTaskStatus(task)}{task.progress ? ` · ${task.progress}%` : ""}</StatusBadge>
                 <p>已耗时 {formatTimecode(task.elapsedSec)}，完成后自动展示播放舞台</p>
                 <div className="video-progress-track" aria-hidden="true">
                   <span style={{ width: `${task.progress}%` }} />
@@ -276,7 +278,7 @@ export function VideoTaskDetail({
           <div className="video-detail-prompt-head">
             <h3>画面描述</h3>
             <button type="button" className="video-inline-btn" onClick={() => void copyPrompt()}>
-              {copyMessage === "已复制提示词" ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+              {copyMessage === "已复制描述" ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
               复制描述
             </button>
           </div>
@@ -312,14 +314,14 @@ export function VideoTaskDetail({
 
           <dl>
             <dt>视频模型</dt>
-            <dd>{task.modelName}</dd>
+            <dd>{taskModelLabel(task)}</dd>
             <dt>模型服务</dt>
             <dd>{task.serviceName}</dd>
             <dt>视频规格</dt>
             <dd>{task.aspectRatio} · {task.resolution} · {task.durationSec} 秒</dd>
             {task.omniMedia && <><dt>参考素材</dt><dd>{omniSummary(task.omniMedia)}</dd></>}
-            <dt>音频轨道</dt>
-            <dd>{hasAudio === undefined ? "未知" : hasAudio ? "有音轨" : "无音轨"}</dd>
+            <dt>声音</dt>
+            <dd>{hasAudio === undefined ? "未知" : hasAudio ? "有声" : "无声"}</dd>
             {task.motionLevel && (
               <>
                 <dt>运动强度</dt>
@@ -399,19 +401,28 @@ export function VideoTaskDetail({
             )}
 
             <button type="button" onClick={() => onReuse(task)}>
-              <RotateCcw size={15} aria-hidden="true" />
-              {task.status === "failed" || task.status === "cancelled" ? "复用参数重试" : "复用参数与描述"}
+              <RotateCcw size={15} aria-hidden="true" />复用参数
             </button>
 
-            <button
-              type="button"
-              disabled={!!busyAction}
-              onClick={() => void handleDelete()}
-            >
-              <Trash2 size={15} aria-hidden="true" />
-              {busyAction === "delete" ? "正在删除…" : "删除记录"}
-            </button>
+            {!confirmingDelete && (
+              <button type="button" disabled={!!busyAction} onClick={() => setConfirmingDelete(true)}>
+                <Trash2 size={15} aria-hidden="true" />删除记录
+              </button>
+            )}
           </div>
+          {/* 删除会同时移除服务器上的视频文件，在详情里二次确认，不再叠一层对话框。 */}
+          {confirmingDelete && (
+            <div className="video-detail-confirm" role="group" aria-label="确认删除">
+              <p>删除后视频文件会一并移除，无法恢复。</p>
+              <div className="studio-actions">
+                <button type="button" autoFocus disabled={busyAction === "delete"} onClick={() => setConfirmingDelete(false)}>取消</button>
+                <button type="button" className="video-batch-danger" disabled={!!busyAction} onClick={() => void handleDelete()}>
+                  <Trash2 size={15} aria-hidden="true" />
+                  {busyAction === "delete" ? "正在删除…" : "删除"}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </StudioDialog>

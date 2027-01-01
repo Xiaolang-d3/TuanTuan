@@ -23,7 +23,7 @@ from ..agent.model_purposes import resolve_purpose_connection
 from ..chat.artifacts import ArtifactConflict, write_archive_snapshot
 from ..db import connect, json_dump
 from ..library.sources import _safe_filename, get_source_file
-from ..models.video_options import VideoAspectRatio, VideoResolution
+from ..models.video_options import VideoAspectRatio, VideoResolution, video_display_name
 from ..models.video_providers import (
     VideoFrameInput,
     VideoGenerationParams,
@@ -182,7 +182,12 @@ def _task_to_dict(row: Row | dict[str, Any], *, is_live: bool = True) -> dict[st
         "modelName": data["model_name"],
         "serviceName": data["service_name"] or "模型连接",
         "archived": bool(data.get("work_id") and not data.get("work_trashed")),
+        "starred": bool(data.get("work_starred")),
     }
+    if data.get("work_title"):
+        item["title"] = data["work_title"]
+    if display := video_display_name(data["model_name"]):
+        item["modelDisplayName"] = display
     if status == "uncertain":
         item["canQuery"] = bool(data.get("upstream_job_id"))
     if data.get("negative_prompt"):
@@ -206,13 +211,17 @@ def _task_to_dict(row: Row | dict[str, Any], *, is_live: bool = True) -> dict[st
     return item
 
 
+# 名称和收藏与「我的作品」共用作品状态，键为 video_task:<任务编号>。
 _TASK_SELECT = """
 SELECT t.*,
        w.id AS work_id,
-       json_extract(s.metadata_json, '$.organization.trashed_at') AS work_trashed
+       json_extract(s.metadata_json, '$.organization.trashed_at') AS work_trashed,
+       ws.custom_title AS work_title,
+       ws.starred AS work_starred
 FROM video_studio_tasks t
 LEFT JOIN video_studio_works w ON w.task_id = t.id
 LEFT JOIN library_sources s ON s.id = w.source_id
+LEFT JOIN work_item_states ws ON ws.work_key = 'video_task:' || t.id
 """
 
 
@@ -663,7 +672,7 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
         raise ValueError('当前模型需要上传参考视频' if not clip else '当前模型不支持参考视频')
     for label, value, key in (
         ('分辨率', request.resolution, 'resolutions'), ('时长', request.duration_sec, 'durations'),
-        ('画面比例', request.aspect_ratio, ratio_key), ('生成模式', request.mode, 'modes'),
+        ('画幅', request.aspect_ratio, ratio_key), ('生成模式', request.mode, 'modes'),
     ):
         if value not in options[key]:
             allowed = '、'.join(str(item) for item in options[key])
@@ -671,7 +680,7 @@ async def submit_video(request: VideoGenerateIn) -> dict[str, Any]:
     if options.get('publicMediaUpload') and request.seed.strip():
         raise ValueError('当前模型不支持指定随机种子')
     if request.with_audio and not options['supportsAudio'] and not options.get('nativeAudio'):
-        raise ValueError('当前模型不支持生成音频')
+        raise ValueError('当前模型不支持有声视频')
     if request.motion_level and not options['supportsMotionLevel']:
         raise ValueError('当前模型不支持运动强度')
     if request.last_frame and (request.mode != 'image_to_video' or not options['supportsEndFrame']):
@@ -778,13 +787,18 @@ def list_history(
     q: str = "",
     mode: str | None = None,
     status: str | None = None,
+    starred: bool = False,
 ) -> dict[str, Any]:
+    """分页列出视频任务，可按描述、模型或作品名称搜索，并按模式、状态和收藏筛选。"""
     clauses: list[str] = []
     args: list[Any] = []
     if q.strip():
-        clauses.append("(instr(lower(t.prompt), lower(?)) > 0 OR instr(lower(t.model_name), lower(?)) > 0)")
+        clauses.append("(instr(lower(t.prompt), lower(?)) > 0 OR instr(lower(t.model_name), lower(?)) > 0"
+                       " OR instr(lower(COALESCE(ws.custom_title, '')), lower(?)) > 0)")
         term = q.strip()
-        args.extend([term, term])
+        args.extend([term, term, term])
+    if starred:
+        clauses.append("ws.starred = 1")
     if mode:
         clauses.append("t.mode = ?")
         args.append(mode)

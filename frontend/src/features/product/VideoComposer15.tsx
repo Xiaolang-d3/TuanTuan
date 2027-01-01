@@ -8,7 +8,7 @@ import { DropdownMenu, DropdownMenuContent } from "../../components/ui/DropdownM
 import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { useMediaQuery } from "../../hooks/useKeyboardHints";
 import {
-  estimateGenerationCostUsd, formatEstimatedCost, VIDEO_MODE_TEXT, VIDEO_MOTION_TEXT,
+  defaultVideoResolution, VIDEO_MODE_TEXT, VIDEO_MOTION_TEXT,
   type VideoAspectRatio, type VideoMode, type VideoModelOption, type VideoMotionLevel, type VideoResolution,
   VIDEO_STYLE_PRESETS, type VideoStylePreset,
 } from "./videoStudioApi";
@@ -41,6 +41,7 @@ type ComposerProps = {
   submittedPrompt?: string;
   duplicate?: { done?: boolean; show: () => void; repeat: () => void };
   disabledReason?: string;
+  reasonTone?: "hint" | "warning" | "error";
   busy?: boolean;
   children?: ReactNode;
   onExample?: () => void;
@@ -135,33 +136,44 @@ function CameraPicker({ portal, value, choose }: { portal: Portal; value: string
   );
 }
 
-function MoreSettings({ draft, model, portal, onChange, cost }: PickProps & { cost: string }) {
+function MoreSettings({ draft, model, portal, onChange, free }: PickProps & { free: string }) {
   const mobile = useMediaQuery("(max-width: 620px)");
+  // 与工作区的新草稿默认值比较：分辨率按模型默认，声音在支持时默认开启，只有改动过才标记。
   const custom = draft.count > 1 || (draft.style && draft.style !== "none") || draft.negativePrompt || (!model?.publicMediaUpload && draft.seed)
-    || draft.motionLevel !== "normal" || (model && draft.resolution !== model.resolutions[0]) || draft.withAudio;
+    || draft.motionLevel !== "normal" || (model && draft.resolution !== defaultVideoResolution(model))
+    || Boolean(model?.supportsAudio && !model.nativeAudio && !draft.withAudio);
   const trigger = {
     "data-a": "more", title: "更多设置", "aria-label": custom ? "更多设置，已调整" : "更多设置",
     className: custom ? "custom" : "", children: <><SlidersHorizontal /><span>设置</span></>,
   };
   const controls = (
     <div className="extra">
+      <strong>生成规格</strong>
       <Pick kind="batch" title="生成数量" value={draft.count} icon={<Copy />} portal={portal}
         options={[1, 2].map(value => ({ label: `${value} 个版本`, value }))} choose={({ value }) => onChange({ count: value })} />
-      <Pick kind="res" title="清晰度" value={draft.resolution} icon={<ScanLine />} portal={portal}
+      <Pick kind="res" title="分辨率" value={draft.resolution} icon={<ScanLine />} portal={portal}
         options={model?.resolutions.map(value => ({ label: value, value })) ?? []} disabled={model?.resolutions.length === 1}
         choose={({ value }) => onChange({ resolution: value })} />
+      <strong>画面与声音</strong>
       <Pick kind="style" title="画面风格" value={draft.style ?? "none"} icon={<WandSparkles />} portal={portal}
         options={VIDEO_STYLE_PRESETS.map(item => ({ label: item.id === "none" ? "自然" : item.label, value: item.id }))}
         choose={({ value }) => onChange({ style: value })} />
       <Pick kind="audio" title="声音" value={Boolean(model?.nativeAudio || draft.withAudio)} icon={<Film />} portal={portal}
-        options={[{ label: "静音", value: false }, { label: model?.nativeAudio ? "原生音频" : "环境音", value: true }]}
+        options={[{ label: "静音", value: false }, { label: model?.nativeAudio ? "自带声音" : "有声", value: true }]}
         disabled={!model?.supportsAudio || model.nativeAudio} choose={({ value }) => onChange({ withAudio: value })} />
       {model?.supportsMotionLevel && <Pick kind="level" title="运动强度" value={draft.motionLevel} icon={<Activity />} portal={portal}
         options={(["gentle", "normal", "dynamic"] as const).map(value => ({ label: VIDEO_MOTION_TEXT[value], value }))}
         choose={({ value }) => onChange({ motionLevel: value })} />}
-      {!model?.publicMediaUpload && <label>随机种子<input value={draft.seed} placeholder="随机" onChange={event => onChange({ seed: event.target.value })} /></label>}
-      <label>负面提示词<input value={draft.negativePrompt} placeholder="不希望出现的内容" onChange={event => onChange({ negativePrompt: event.target.value })} /></label>
-      <small role="status">{draft.count === 2 ? "2 个版本 · 调用模型 2 次" : "1 个版本"} · {cost}</small>
+      <details className="advanced15">
+        <summary>高级参数{(draft.negativePrompt || (!model?.publicMediaUpload && draft.seed)) && " · 已调整"}</summary>
+        {!model?.publicMediaUpload && <label>随机种子<input value={draft.seed} placeholder="随机" onChange={event => onChange({ seed: event.target.value })} /></label>}
+        <label>反向提示词<input value={draft.negativePrompt} placeholder="不希望出现的内容" onChange={event => onChange({ negativePrompt: event.target.value })} /></label>
+      </details>
+      <button type="button" className="bare reset15" disabled={!model || !custom} onClick={() => model && onChange({
+        count: 1, resolution: defaultVideoResolution(model), withAudio: model.supportsAudio,
+        motionLevel: "normal", style: "none", negativePrompt: "", seed: "",
+      })}><RotateCcw />恢复默认设置</button>
+      <small role="status">{draft.count === 2 ? "2 个版本 · 调用模型 2 次" : "1 个版本"}{free}</small>
     </div>
   );
   if (mobile) return (
@@ -187,7 +199,7 @@ type PickProps = Pick<ComposerProps, "draft" | "onChange"> & { model?: VideoMode
 
 /** 渲染受控的视频编辑区，向工作区提交草稿变动与生成意图，素材控件由 children 提供。 */
 export function VideoComposer15({
-  draft, models, onChange, onGenerate, submittedPrompt, duplicate, disabledReason, busy, children, onExample, onSettings, saveStatus, draftStatus, hasOutput,
+  draft, models, onChange, onGenerate, submittedPrompt, duplicate, disabledReason, reasonTone = "hint", busy, children, onExample, onSettings, saveStatus, draftStatus, hasOutput,
 }: ComposerProps) {
   const portal = useRef<HTMLDivElement>(null);
   const prompt = useRef<HTMLTextAreaElement>(null);
@@ -205,10 +217,9 @@ export function VideoComposer15({
   const followsFrame = usesFrames && (model?.followsFirstFrame ||
     (model?.fixedParameters && model.name.toLowerCase() === "kling-v2-6"));
   const ratios = usesFrames ? model?.imageAspectRatios ?? model?.aspectRatios : model?.aspectRatios;
-  const unitCost = model ? estimateGenerationCostUsd(model, draft.durationSec, draft.resolution, draft.withAudio) : null;
-  const cost = unitCost === null ? "按服务商计费" : formatEstimatedCost(unitCost * draft.count).text;
+  // 远程服务没有可靠的单价数据，只在本地服务时说明不计费，其余情况不显示费用。
+  const free = model?.isLocalFree ? " · 本地免费" : "";
   const calls = duplicate ? 1 : draft.count;
-  const total = unitCost === null || unitCost === 0 ? cost : `合计${formatEstimatedCost(unitCost * calls).text}`;
   const reason = disabledReason || model?.unavailableReason || (!model ? "请选择可用的视频模型" : "");
   const blocked = busy || !!reason || !text.trim();
   const viewLabel = duplicate?.done ? "查看成片" : "查看生成进度";
@@ -222,6 +233,9 @@ export function VideoComposer15({
   const base = text.trimEnd();
   const addition = phrases?.length ? `${/[。！？.!?，,]$/.test(base) ? "" : "。"}${phrases.join("，")}。` : "";
   const tooLong = (base + addition).length > 1500;
+
+  const inputError = tooLong ? "追加后将超过 1500 字，请减少短语或精简描述。" : error;
+  const tone = inputError ? "error" : reasonTone;
 
   useEffect(() => {
     setPhrases(undefined);
@@ -248,7 +262,7 @@ export function VideoComposer15({
   }
 
   function offerPolish() {
-    const message = !text.trim() ? "写下画面描述后即可润色。" : "";
+    const message = !text.trim() ? "写下画面描述后才能补充镜头细节。" : "";
     setError(message);
     if (message) return prompt.current?.focus();
     setPhrases([]);
@@ -257,7 +271,7 @@ export function VideoComposer15({
   return (
     <>
       <div ref={portal} className="composerPortal15" />
-      <section className={`editor${writing ? " writing" : ""}`} aria-label="视频编辑器"
+      <section className={`editor${writing ? " writing" : ""}`} aria-label="视频编辑器" data-filled={Boolean(text.trim())}
         onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setWriting(false); }}
         onKeyDown={event => {
           if (event.key === "Escape" && preview && !event.defaultPrevented && !event.nativeEvent.isComposing) cancelPreview();
@@ -297,13 +311,14 @@ export function VideoComposer15({
                 onChange({ prompt: undo.before });
                 prompt.current?.focus();
               }}><RotateCcw />撤销</button>}
-              <button type="button" ref={polish} data-a="polish" className="bare" title="先预览建议，再决定是否修改原文"
-                aria-expanded={preview} onClick={preview ? cancelPreview : offerPolish}><WandSparkles />润色提示词</button>
+              {/* 只追加固定的运镜、光线、景深短语，不调用模型，所以不叫「AI 润色」。 */}
+              <button type="button" ref={polish} data-a="polish" className="bare" title="选择要追加的运镜、光线或景深短语，预览后再决定"
+                aria-expanded={preview} onClick={preview ? cancelPreview : offerPolish}><WandSparkles />补充镜头细节</button>
             </div>
           </div>
         </div>
-        {preview && <section id="proposal" aria-label="润色建议">
-          <strong><WandSparkles />润色建议</strong>
+        {preview && <section id="proposal" aria-label="镜头细节建议">
+          <strong><WandSparkles />可追加的镜头细节</strong>
           <div className="phraseChoices" role="group" aria-label="选择要追加的短语">
             {options.map(([label, phrase]) => (
               <button type="button" key={label} aria-pressed={phrases.includes(phrase)} onClick={() => setPhrases(
@@ -325,7 +340,7 @@ export function VideoComposer15({
           <summary>实际提交描述</summary>
           <p>{submittedPrompt}</p>
         </details>}
-        <div id="err" className="error" role="alert">{tooLong ? "润色后将超过 1500 字，请减少短语或精简描述。" : error || (!busy && reason)}</div>
+        <div id="err" className={tone} role={tone === "error" ? "alert" : "status"}>{inputError || (!busy && reason)}</div>
         <div className="rule" />
         <div className="params">
           <VideoModelPicker models={available} value={draft.modelId} portal={portal} onSettings={onSettings}
@@ -339,16 +354,16 @@ export function VideoComposer15({
             disabled={model?.durations.length === 1} options={model?.durations.map(value => ({ label: `${value} 秒`, value })) ?? []}
             choose={({ value }) => onChange({ durationSec: value })} />
           <CameraPicker portal={portal} value={camera} choose={value => onChange({ camera: value })} />
-          <MoreSettings draft={draft} model={model} portal={portal} onChange={onChange} cost={cost} />
+          <MoreSettings draft={draft} model={model} portal={portal} onChange={onChange} free={free} />
           {duplicate && <button type="button" className="repeatVideo" disabled={blocked} onClick={duplicate.repeat}>再生成一版</button>}
           <button key={duplicate ? "view" : "generate"} type="button" data-a="generate" aria-keyshortcuts="Control+Enter Meta+Enter" disabled={primaryDisabled}
-            className={`primary${primaryDisabled && !busy ? " idle" : ""}`} title={duplicate ? `${viewLabel} (Ctrl / ⌘ + Enter)` : reason || `生成视频 (Ctrl / ⌘ + Enter) · ${cost}`}
+            className={`primary${primaryDisabled && !busy ? " idle" : ""}`} title={duplicate ? `${viewLabel} (Ctrl / ⌘ + Enter)` : reason || "生成视频 (Ctrl / ⌘ + Enter)"}
             onClick={primaryAction}>
             {duplicate ? viewLabel : busy ? <><RefreshCw />生成中</> : <>{hasOutput || draftStatus ? "再次生成" : "生成视频"}{draft.count > 1 && " ×2"}<ArrowUpRight /></>}
           </button>
         </div>
         <div className="generationSummary" role="status">
-          {duplicate && "再生成时 · "}{calls} 版 · 每版 {draft.durationSec} 秒 · 调用 {calls} 次 · {total}
+          {duplicate && "再生成时 · "}{calls} 版 · 每版 {draft.durationSec} 秒 · 调用 {calls} 次{free}
         </div>
       </section>
     </>

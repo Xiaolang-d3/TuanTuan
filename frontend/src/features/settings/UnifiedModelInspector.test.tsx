@@ -43,7 +43,7 @@ it("edits video options, validates the request format and preserves other parame
   fireEvent.click(screen.getByRole("button", { name: "编辑视频参数" }));
   fireEvent.click(screen.getByLabelText("图生视频"));
   expect(screen.getByLabelText("尾帧")).toBeDisabled();
-  fireEvent.click(screen.getByLabelText("音频"));
+  fireEvent.click(screen.getByLabelText("声音"));
   fireEvent.click(screen.getByLabelText("768P"));
   expect(onDirtyChange).toHaveBeenLastCalledWith(true);
   expect(screen.getByRole("alert")).toHaveTextContent("720P");

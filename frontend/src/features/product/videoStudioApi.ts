@@ -10,7 +10,6 @@ export type VideoAspectRatio = VideoOptions["aspectRatios"][number];
 export type VideoResolution = VideoOptions["resolutions"][number];
 export type VideoMotionLevel = "gentle" | "normal" | "dynamic";
 export type VideoStylePreset = "none" | "product_ad" | "cinema" | "anime" | "aerial_timelapse" | "documentary";
-export type VideoEnhanceMode = "balanced" | "realistic_camera" | "mood_atmosphere" | "ambient_audio";
 
 export type VideoFrameRef = {
   id: string;
@@ -31,7 +30,7 @@ export type VideoReferenceCandidate = {
   loadOriginal: (signal?: AbortSignal) => Promise<Blob>;
 };
 
-/** 可供视频工作区选择的模型参数、来源与计费信息。 */
+/** 可供视频工作区选择的模型参数与来源。远程服务没有单价数据，只有本地服务能确定不计费。 */
 export type VideoModelOption = VideoOptions & {
   id: string;
   name: string;
@@ -39,9 +38,6 @@ export type VideoModelOption = VideoOptions & {
   summary: string;
   requiresBoundaryConfirmation: boolean;
   gatewayConnection?: string;
-  usdPerSec720p: number | null;
-  usdPerSec1080p: number | null;
-  audioMultiplier: number;
   isLocalFree?: boolean;
 };
 
@@ -76,13 +72,29 @@ export type VideoTask = {
   seed?: string;
   modelId: string;
   modelName: string;
+  /** 内置适配型号的展示名，界面优先显示它，modelName 仍用于匹配模型。 */
+  modelDisplayName?: string;
   serviceName: string;
   firstFrame?: VideoFrameRef;
   lastFrame?: VideoFrameRef;
   parentTaskId?: string;
   error?: string;
   archived?: boolean;
+  /** 用户在作品里起的名称，与「我的作品」共用；没有时显示描述。 */
+  title?: string;
+  /** 与「我的作品」共用的收藏状态，只有已完成的视频可以收藏。 */
+  starred?: boolean;
 };
+
+/** 界面显示的任务型号名：内置适配型号用展示名，其余用接口型号名。 */
+export function taskModelLabel(task: Pick<VideoTask, "modelName" | "modelDisplayName">) {
+  return task.modelDisplayName || task.modelName;
+}
+
+/** 界面显示的模型名：内置适配型号用展示名，其余用接口型号名。 */
+export function modelOptionLabel(model: Pick<VideoModelOption, "name" | "displayName">) {
+  return model.displayName || model.name;
+}
 
 /** 按服务商回执显示任务状态，缺少取消回执时仅说明已停止跟踪。 */
 export function videoTaskStatus(task: VideoTask) {
@@ -122,6 +134,7 @@ export type VideoHistoryQuery = {
   q?: string;
   mode?: VideoMode;
   status?: VideoStatus;
+  starred?: boolean;
   signal?: AbortSignal;
 };
 
@@ -150,26 +163,6 @@ export const VIDEO_MOTION_TEXT: Record<VideoMotionLevel, string> = {
   normal: "自然运镜",
   dynamic: "高动态",
 };
-
-/** 镜头运动库：label 会拼进提示词，motion 对应预览动画的 data-motion。 */
-export const CAMERA_MOTIONS = [
-  { label: "缓慢推镜", motion: "push" },
-  { label: "缓慢拉远", motion: "pull" },
-  { label: "向左横摇", motion: "pan-left" },
-  { label: "向右横摇", motion: "pan-right" },
-  { label: "环绕拍摄", motion: "orbit" },
-  { label: "手持跟拍", motion: "handheld" },
-  { label: "升降镜头", motion: "crane" },
-  { label: "固定机位", motion: "static" },
-] as const;
-
-/** 描述词库：点选后拼进提示词，景别词与运镜库互补。 */
-export const PROMPT_TERM_GROUPS = [
-  { label: "主体", terms: ["年轻女子", "老人", "小猫", "机器人", "跑车", "花朵"] },
-  { label: "动作", terms: ["奔跑", "转身", "微笑", "挥手", "漫步", "随风飘动", "缓缓盛开", "起飞"] },
-  { label: "景别", terms: ["特写", "近景", "中景", "全景", "远景", "俯拍", "仰拍", "微距"] },
-  { label: "光线", terms: ["黄金时刻", "逆光", "柔和漫射光", "霓虹灯光", "月光", "晨雾光线"] },
-] as const;
 
 /** 按服务商错误文本给出下一步建议，无法归类时返回 null。 */
 export function failureHint(error: string | undefined): string | null {
@@ -202,41 +195,6 @@ export const VIDEO_STYLE_PRESETS: {
   { id: "anime", label: "动漫二次元", promptTag: "日系动画电影质感，通透赛璐璐色彩与细腻光斑", description: "适合插画角色与奇幻场景" },
   { id: "aerial_timelapse", label: "航拍延时", promptTag: "高空广角航拍，流畅延时推进与宏大空间纵深", description: "适合自然风光、城市天际线" },
   { id: "documentary", label: "纪录片手持", promptTag: "自然光写实纪录片质感，轻度手持呼吸感", description: "适合真实生活切片与街拍" },
-];
-
-export const VIDEO_ENHANCE_MODES: {
-  id: VideoEnhanceMode;
-  label: string;
-  hint: string;
-  audioRecommended?: boolean;
-}[] = [
-  { id: "balanced", label: "综合润色", hint: "补全镜头运动与光影细节" },
-  { id: "realistic_camera", label: "偏写实运镜", hint: "强化机位、焦段与物理运动轨迹" },
-  { id: "mood_atmosphere", label: "偏情绪氛围", hint: "强化色调、天气与环境层次" },
-  { id: "ambient_audio", label: "补全环境音效", hint: "补充自然声场与环境音提示", audioRecommended: true },
-];
-
-export const VIDEO_PROMPT_EXAMPLES: { label: string; mode: VideoMode; prompt: string }[] = [
-  {
-    label: "雨夜街景",
-    mode: "text_to_video",
-    prompt: "雨夜霓虹街道慢推镜头，潮湿路面倒映青紫霓虹灯光，细雨轻轻飘落，电影质感。",
-  },
-  {
-    label: "微观水滴",
-    mode: "text_to_video",
-    prompt: "微距镜头拍摄荷叶上的晶莹水滴缓缓凝聚并滑落，清晨柔和逆光，浅景深。",
-  },
-  {
-    label: "咖啡升温",
-    mode: "image_to_video",
-    prompt: "固定机位，窗边晨光缓缓移动，陶瓷咖啡杯口升起细腻柔和的热气，氛围宁静温暖。",
-  },
-  {
-    label: "森林漫步",
-    mode: "image_to_video",
-    prompt: "缓慢推镜，雨后森林里的小狐狸轻轻转动耳朵并向前迈步，露珠从叶片滴落。",
-  },
 ];
 
 function isLocalEndpoint(baseUrl: string): boolean {
@@ -283,7 +241,7 @@ export function inferVideoModelOption(profile: ModelProfile, connection?: ModelC
     options.modes.length > 1 ? "图生/文生" : `仅${VIDEO_MODE_TEXT[options.modes[0]]}`,
     options.supportsEndFrame && "首尾帧",
     options.supportsOmni && "混合参考",
-    options.supportsAudio || options.nativeAudio ? "原生音频" : "无声",
+    options.nativeAudio ? "自带声音" : options.supportsAudio ? "可选声音" : "无声",
     options.supportsMotionLevel && "运动强度",
   ];
   return {
@@ -294,11 +252,16 @@ export function inferVideoModelOption(profile: ModelProfile, connection?: ModelC
     gatewayConnection: `${profile.connection_id}:${connection?.revision ?? 0}`,
     summary: options.supportsReferenceVideo ? "视频编辑" : tags.filter(Boolean).join(" · "),
     requiresBoundaryConfirmation: Boolean(options.publicMediaUpload || (!local && baseUrl)),
-    usdPerSec720p: local ? 0 : null,
-    usdPerSec1080p: local ? 0 : null,
-    audioMultiplier: 1.2,
     isLocalFree: local,
   };
+}
+
+/**
+ * 新草稿使用的分辨率：混合参考模型和不支持 1080p 的模型取列表第一项，其余默认 1080p。
+ * 编辑器据此判断「设置」是否被调整过，工作区据此给新草稿赋值。
+ */
+export function defaultVideoResolution(model: Pick<VideoOptions, "resolutions" | "supportsOmni">): VideoResolution {
+  return model.supportsOmni || !model.resolutions.includes("1080p") ? model.resolutions[0] : "1080p";
 }
 
 /** 参考帧裁剪与续拍预览使用的各画幅像素尺寸。 */
@@ -326,89 +289,6 @@ export function formatTimecode(seconds: number): string {
   const min = Math.floor(safe / 60);
   const sec = safe % 60;
   return `${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
-}
-
-/** 根据模型、时长、分辨率与音频开关估算生成所需秒数。 */
-export function estimateGenerationSeconds(
-  model: VideoModelOption,
-  durationSec: number,
-  resolution: VideoResolution,
-  withAudio: boolean,
-): number {
-  const base = model.isLocalFree ? 35 : 45;
-  const durationFactor = durationSec * (resolution === "1080p" ? 6 : 4);
-  const audioFactor = model.supportsAudio && withAudio ? 12 : 0;
-  return base + durationFactor + audioFactor;
-}
-
-/** 根据模型单价元数据计算预估费用（无单价时返回 null，本地模型返回 0）。 */
-export function estimateGenerationCostUsd(
-  model: VideoModelOption,
-  durationSec: number,
-  resolution: VideoResolution,
-  withAudio: boolean,
-): number | null {
-  if (model.isLocalFree) return 0;
-  const perSec = resolution === "1080p" ? model.usdPerSec1080p : resolution === "720p" ? model.usdPerSec720p : null;
-  if (perSec === null) return null;
-  const multiplier = model.supportsAudio && withAudio ? model.audioMultiplier : 1;
-  return Number((perSec * durationSec * multiplier).toFixed(2));
-}
-
-/** 格式化费用展示文案，并标记高规格消耗阈值。 */
-export function formatEstimatedCost(usd: number | null): { text: string; isHighCost: boolean } {
-  if (usd === null) return { text: "费用以服务商为准", isHighCost: false };
-  if (usd === 0) return { text: "本地免费", isHighCost: false };
-  return {
-    text: `约 $${usd.toFixed(2)}`,
-    isHighCost: usd >= 0.6,
-  };
-}
-
-/** 对视频描述进行结构化润色，支持细分方向与风格预设。 */
-export function enhanceVideoPrompt(
-  rawPrompt: string,
-  mode: VideoMode,
-  options?: {
-    frameLabel?: string;
-    style?: VideoStylePreset;
-    enhanceMode?: VideoEnhanceMode;
-    withAudio?: boolean;
-  },
-): string {
-  const trimmed = rawPrompt.trim().replace(/[。！!]+$/, "");
-  const enhanceMode = options?.enhanceMode ?? "balanced";
-  const stylePreset = VIDEO_STYLE_PRESETS.find(item => item.id === options?.style);
-
-  const base = trimmed || (mode === "image_to_video"
-    ? `围绕「${options?.frameLabel || "参考画面"}」呈现自然微动`
-    : "电影级宽幅构图，主体动作流畅自然");
-
-  const parts = [base];
-  if (stylePreset?.promptTag && !base.includes(stylePreset.promptTag)) {
-    parts.push(stylePreset.promptTag);
-  }
-  if (enhanceMode === "realistic_camera") {
-    parts.push("50mm 标准焦段缓慢推进，机位稳定，物理光影与材质细节真实自然");
-    return `${parts.join("，")}。`;
-  }
-  if (enhanceMode === "mood_atmosphere") {
-    parts.push("空气感柔光与细腻丁达尔光影，环境氛围浓厚，浅景深层次分明");
-    return `${parts.join("，")}。`;
-  }
-  if (enhanceMode === "ambient_audio") {
-    parts.push(options?.withAudio === false
-      ? "画面伴随微风拂过、环境轻响与空间氛围提示"
-      : "伴随真实环境音效、细微空气声场与清晰空间混响");
-    return `${parts.join("，")}。`;
-  }
-  if (!/推镜|拉镜|环绕|跟拍|固定机位|俯拍|航拍/.test(base)) {
-    parts.push(mode === "image_to_video" ? "镜头平滑微推" : "电影级缓慢推镜");
-  }
-  if (!/光|影|逆光|柔光|霓虹|氛围|景深|质感/.test(base)) {
-    parts.push("自然光影层次分明，浅景深质感");
-  }
-  return `${parts.join("，")}。`;
 }
 
 /** 按任务 ID 生成确定性的轻量音频波形柱高度数组（0.18–1.0）。 */
@@ -540,13 +420,14 @@ export function createVideoStudioApi(
         }));
     },
 
-    async history({ offset, limit, q, mode, status, signal }: VideoHistoryQuery = {}): Promise<VideoHistoryResult> {
+    async history({ offset, limit, q, mode, status, starred, signal }: VideoHistoryQuery = {}): Promise<VideoHistoryResult> {
       const params = new URLSearchParams();
       if (offset != null) params.set("offset", String(offset));
       if (limit != null) params.set("limit", String(limit));
       if (q?.trim()) params.set("q", q.trim());
       if (mode) params.set("mode", mode);
       if (status) params.set("status", status);
+      if (starred) params.set("starred", "true");
       try {
         const res = await fetchJson<{ items: VideoTask[]; has_more: boolean }>(
           `/video-studio/history${params.size ? `?${params}` : ""}`,
@@ -575,6 +456,14 @@ export function createVideoStudioApi(
 
     remove: (id: string) =>
       fetchJson<void>(`/video-studio/tasks/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+    /** 修改已完成视频的名称或收藏，写入「我的作品」的作品状态；名称不能为空。 */
+    updateWork: (id: string, patch: { title?: string; starred?: boolean }) =>
+      fetchJson<unknown>(`/works/item/${encodeURIComponent(`video_task:${id}`)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      }),
 
     videoFile: (id: string, signal?: AbortSignal) =>
       fetchBlob(`/video-studio/tasks/${encodeURIComponent(id)}/file`, signal),
