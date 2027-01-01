@@ -1041,7 +1041,8 @@ describe("ChatWorkspace", () => {
     expect(quote.closest(".message-footer")).toBeNull();
     fireEvent.click(quote);
     expect(screen.getByRole("textbox", { name: "输入消息" })).toHaveValue("> 可以核对的句子\n\n针对这段：");
-    fireEvent.click(screen.getByRole("button", { name: "导出对话" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "导出对话" }));
     expect(onExportConversation).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "删除这轮问答" }));
     const confirmation = within(screen.getByRole("dialog", { name: "删除这轮问答" })).getByRole("button", { name: "确认删除这轮问答" });
@@ -1582,6 +1583,27 @@ describe("ChatWorkspace", () => {
     expect(props.onRenameConversation).toHaveBeenCalledWith(conversation);
   });
 
+  it("places history before the title and keeps low-frequency actions in the more menu", async () => {
+    const onExportConversation = vi.fn();
+    const props = renderChat([message, assistantMessage("回答")], { density: "page", onExportConversation });
+    const header = screen.getByLabelText("对话操作栏");
+    const history = within(header).getByRole("button", { name: "对话记录" });
+    const title = within(header).getByRole("button", { name: "重命名对话：" + conversation.title });
+    expect(history.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const tools = within(screen.getByRole("toolbar", { name: "对话操作" }));
+    // 分屏编辑与左侧导航的“工作台”首页区分命名。
+    expect(tools.getByRole("button", { name: "分屏编辑" })).toHaveTextContent("分屏编辑");
+    expect(tools.queryByRole("button", { name: /工作台/ })).not.toBeInTheDocument();
+    expect(tools.queryByRole("button", { name: "导出对话" })).not.toBeInTheDocument();
+    fireEvent.click(tools.getByRole("button", { name: "更多操作" }));
+    const menu = await screen.findByRole("menu", { name: "更多对话操作" });
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "重命名对话" }));
+    expect(props.onRenameConversation).toHaveBeenCalledWith(conversation);
+    fireEvent.click(tools.getByRole("button", { name: "更多操作" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "导出对话" }));
+    expect(onExportConversation).toHaveBeenCalledOnce();
+  });
+
   it("recalls only the latest submitted question into an empty composer", () => {
     const props = renderChat([message, assistantMessage("答复"), { ...message, id: 13, content: "下一问" }]);
     const input = screen.getByRole("textbox", { name: "输入消息" });
@@ -1812,7 +1834,8 @@ describe("ChatWorkspace", () => {
     expect(header.querySelector(".chat-session-tools")).toBe(screen.getByRole("toolbar", { name: "对话操作" }));
     expect(screen.getByRole("button", { name: "新建对话" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "对话记录" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "导出对话" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "更多操作" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "导出对话" })).not.toBeInTheDocument();
     expect(within(header).getAllByRole("button")).toHaveLength(3);
     expect(within(header).queryByRole("button", { name: "来源详情" })).not.toBeInTheDocument();
     expect(header.querySelector(".chat-session-tools")).not.toHaveTextContent("新对话");

@@ -8,7 +8,7 @@ import { documentItem, WorkbenchContext, type WorkItem } from "../features/chat/
 import { ConversationFiles } from "../features/chat/AttachmentReadings";
 import { RevisionContext } from "../features/chat/AnswerVersions";
 import { AssistantRuntimeProvider, ThreadPrimitive, type ThreadMessageLike, useExternalStoreRuntime } from "@assistant-ui/react";
-import { CheckCircle2, Download, History, PanelsTopLeft, Pencil, Plus, TriangleAlert, X } from "lucide-react";
+import { CheckCircle2, Download, History, MoreHorizontal, PanelsTopLeft, Pencil, Plus, TriangleAlert, X } from "lucide-react";
 import { PageMemory } from "../app/pageMemory";
 import { useContext, useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AttachmentPreviewContext, AttachmentPreviewDialog } from "../features/chat/AttachmentPreviewDialog";
@@ -33,6 +33,7 @@ import { useConversationComposer } from "./chat-workspace/useConversationCompose
 import { useQuickPresentationComposer } from "./chat-workspace/useQuickPresentationComposer";
 import { useWorkspacePanels } from "./chat-workspace/useWorkspacePanels";
 import { ConversationHistoryPanel } from "./ConversationHistoryPanel";
+import { DropdownMenu, DropdownMenuContent } from "./ui/DropdownMenu";
 import "./ChatWorkspace.css";
 import "./ChatComposer.css";
 import "./chat-workspace/chat-v4.css";
@@ -363,6 +364,18 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
           attachmentInput.selectAttachments(Array.from(event.dataTransfer.files), quickMode);
         }}>
         <header className="chat-session-header" aria-label="对话操作栏">
+          {/* 对话记录抽屉从左侧打开，入口放在标题前，与抽屉同侧。 */}
+          <button
+            className={`chat-session-tool chat-history-toggle${conversationListOpen ? " is-open" : ""}`}
+            type="button"
+            onClick={() => setConversationListOpen((open) => !open)}
+            aria-label="对话记录"
+            aria-expanded={conversationListOpen}
+            aria-controls="conversation-history-drawer"
+            title="对话记录"
+          >
+            <History size={16} /><span>记录</span>
+          </button>
           {enabled && currentConversation && !projectContext && <button type="button" className="chat-name"
             title={currentConversation.title + " · 重命名"} aria-label={"重命名对话：" + currentConversation.title}
             disabled={props.conversationBusy} onClick={() => props.onRenameConversation(currentConversation)}>
@@ -377,14 +390,15 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
             </div>
           </details>}
           <div className="chat-session-tools" role="toolbar" aria-label="对话操作">
-            {enabled && <button type="button" className="chat-session-tool desk-toggle" aria-label="对话工作台" title="对话工作台" aria-expanded={!!showDesk}
+            {/* 与左侧导航的“工作台”首页区分：这里打开对话旁的分屏编辑面板。 */}
+            {enabled && <button type="button" className="chat-session-tool desk-toggle" aria-label="分屏编辑" title="分屏编辑" aria-expanded={!!showDesk}
               onClick={() => {
                 if (active) return setDesk({ ...active, visible: !showDesk });
                 const last = props.messages.filter(m => m.role === "assistant").at(-1);
                 openWorkbench(documentItem(last?.id ?? 0, last?.content ?? ""));
-              }}><PanelsTopLeft size={16} /><span>工作台</span></button>}
+              }}><PanelsTopLeft size={16} /><span>分屏编辑</span></button>}
             <button
-              className="chat-session-tool"
+              className="chat-session-tool chat-session-new"
               type="button"
               onClick={props.onCreateConversation}
               disabled={props.conversationBusy}
@@ -393,27 +407,25 @@ function ChatWorkspaceContent({ attachments, attachmentInput, webSearchActive, .
             >
               <Plus size={16} /><span>新建</span>
             </button>
-            <button
-              className={`chat-session-tool chat-history-toggle${conversationListOpen ? " is-open" : ""}`}
-              type="button"
-              onClick={() => setConversationListOpen((open) => !open)}
-              aria-label="对话记录"
-              aria-expanded={conversationListOpen}
-              aria-controls="conversation-history-drawer"
-              title="对话记录"
-            >
-              <History size={16} /><span>记录</span>
-            </button>
-            <button
-              className="chat-session-tool"
-              type="button"
-              onClick={props.onExportConversation}
-              disabled={!props.onExportConversation || (!props.messages.some((message) => message.id > 0) && props.hiddenMessageCount === 0)}
-              aria-label="导出对话"
-              title="导出对话"
-            >
-              <Download size={16} /><span>导出</span>
-            </button>
+            {/* 低频操作收进菜单，顶栏只保留常用入口。 */}
+            <DropdownMenu.Root modal={false}>
+              <DropdownMenu.Trigger className="chat-session-tool" aria-label="更多操作" title="更多操作">
+                <MoreHorizontal size={16} aria-hidden="true" />
+              </DropdownMenu.Trigger>
+              <DropdownMenuContent className="conversation-history-menu" aria-label="更多对话操作" align="end">
+                {enabled && currentConversation && !projectContext && (
+                  <DropdownMenu.Item disabled={props.conversationBusy} onClick={() => props.onRenameConversation(currentConversation)}>
+                    <Pencil size={13} aria-hidden="true" />重命名对话
+                  </DropdownMenu.Item>
+                )}
+                <DropdownMenu.Item
+                  disabled={!props.onExportConversation || (!props.messages.some((message) => message.id > 0) && props.hiddenMessageCount === 0)}
+                  onClick={() => props.onExportConversation?.()}
+                >
+                  <Download size={13} aria-hidden="true" />导出对话
+                </DropdownMenu.Item>
+              </DropdownMenuContent>
+            </DropdownMenu.Root>
           </div>
           {props.renderWorkspaceActions?.(enabled ? openCommands : undefined)}
         </header>

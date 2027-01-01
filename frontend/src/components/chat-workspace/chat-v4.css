@@ -383,6 +383,8 @@
   padding: 7px 8px; color: var(--color-text); font: inherit; font-weight: 600;
   border: 0; border-radius: 9px; background: transparent; cursor: pointer;
 }
+/* 没有标题可撑开时（空白对话、小窗），对话记录入口仍靠左，与左侧抽屉同侧。 */
+.chat-session-header > .chat-history-toggle:not(:has(+ :is(.chat-name, .chat-project-scope))) { margin-right: auto; }
 .chat-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-name svg { flex: none; color: var(--color-text-muted); opacity: .64; }
 .chat-name:is(:hover,:focus-visible) { background: var(--color-surface-subtle); }
@@ -402,6 +404,15 @@
 @media (min-width: 700px) {
   .assistant-page .chat-workspace.is-page .chat-session-header .chat-session-tools .desk-toggle { width: auto; padding: 0 10px; }
   .assistant-page .chat-workspace.is-page .chat-session-header .chat-session-tools .desk-toggle span { display: inline; font-size: 13px; }
+  .assistant-page .chat-workspace.is-page .chat-session-header .chat-session-tools .chat-session-new { width: auto; padding: 0 10px; gap: 4px; }
+  .assistant-page .chat-workspace.is-page .chat-session-header .chat-session-tools .chat-session-new span { display: inline; font-size: 13px; }
+}
+/* 平板等宽屏触控设备同样需要 44px 触控区；600px 以下由下方窄屏规则按宽度分配。 */
+@media (min-width: 601px) and (any-pointer: coarse) {
+  .assistant-page .chat-workspace.is-page .chat-session-header :is(.workspace-actions button,.chat-session-tool) {
+    min-width: var(--touch-target, 44px); min-height: var(--touch-target, 44px); height: var(--touch-target, 44px);
+  }
+  .assistant-page .chat-workspace.is-page .chat-session-header .chat-name { min-height: var(--touch-target, 44px); }
 }
 @media (max-width: 600px) {
   .assistant-page .chat-workspace.is-page .chat-main > .chat-session-header {

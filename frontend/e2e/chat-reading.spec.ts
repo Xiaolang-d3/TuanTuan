@@ -363,7 +363,7 @@ for (const width of [1280, 390]) {
       return route.fulfill({ contentType: "text/event-stream", body: events.map(event => "data: " + JSON.stringify(event) + "\n\n").join("") });
     });
     await page.goto("/#/chat/1");
-    await page.getByRole("button", { name: "对话工作台" }).click();
+    await page.getByRole("button", { name: "分屏编辑" }).click();
     const desk = page.locator("aside.desk");
     const button = (name: string) => desk.getByRole("button", { name, exact: true });
     const original = "# 不发送\n\n原句甲\n\n原句甲\n\n原句乙\n\n保留末段";
@@ -397,7 +397,7 @@ for (const width of [1280, 390]) {
   test("多标签、富文本与章节导航 " + width, async ({ page, baseURL }) => {
     await prepare(page, baseURL);
     await page.goto("/#/chat/1");
-    await page.getByRole("button", { name: "对话工作台" }).click();
+    await page.getByRole("button", { name: "分屏编辑" }).click();
     const desk = page.locator("aside.desk");
     const source = desk.getByRole("textbox", { name: "工作台正文" });
     const tabs = desk.getByRole("tablist", { name: "打开的内容" });
@@ -457,7 +457,7 @@ for (const width of [1280, 390]) {
     await page.goto("/#/chat/1");
     const input = page.getByLabel("输入消息", { exact: true });
     const desk = page.locator("aside.desk");
-    const openDesk = page.getByRole("button", { name: "对话工作台" });
+    const openDesk = page.getByRole("button", { name: "分屏编辑" });
     await openDesk.click();
     const editor = desk.getByLabel("工作台正文");
     await expect(editor).toHaveValue(/人均五百元/);
@@ -604,7 +604,7 @@ for (const width of [1280, 390]) {
     await page.keyboard.press("Control+k");
     await dialog.getByText("切换为紧凑布局").click();
     await expect(page.locator(".chat-workspace.is-page")).toHaveAttribute("data-spacing", "compact");
-    await page.getByRole("button", { name: "对话工作台" }).click();
+    await page.getByRole("button", { name: "分屏编辑" }).click();
     const desk = page.locator("aside.desk");
     await desk.getByLabel("打开内容", { exact: true }).click();
     await desk.getByRole("button", { name: "对话笔记", exact: true }).click();
