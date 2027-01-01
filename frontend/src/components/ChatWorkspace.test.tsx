@@ -3136,14 +3136,13 @@ it("supports global shortcuts, thread search bar, and shortcut cheatsheet modal"
   expect(props.onStop).toHaveBeenCalledTimes(1);
 });
 
-it("未附建议时从回答标题生成可编辑追问，忽略示例代码中的标题", async () => {
-  const chat = renderChat([message, assistantMessage("## 缓存淘汰策略\n比较 LRU 和 LFU 在资源受限场景下的表现。\n```python\n# 不应提取\nprint(1)\n```")]);
-  const panel = screen.getByRole("region", { name: "接下来可以" });
-  expect(panel).not.toHaveTextContent("不应提取");
-  const suggestion = within(panel).getByRole("button", { name: /缓存淘汰策略.*测试/ });
-  fireEvent.click(suggestion);
-  await waitFor(() => expect(screen.getByLabelText("输入消息")).toHaveValue(suggestion.getAttribute("aria-label")));
-  expect(chat.onSend).not.toHaveBeenCalled();
+it.each([
+  "可以。FTS5 配合 jieba 分词的做法是先在写入时分好词，再把结果存进虚拟表。",
+  "## 结论\n\n推荐先用 SQLite 起步，等并发写入超过每秒 200 次再迁移到 PostgreSQL。\n\n## 两种方案对比\n\n各有取舍。",
+  "## 缓存淘汰策略\n比较 LRU 和 LFU 在资源受限场景下的表现。\n```python\nprint(1)\n```"
+])("模型未附建议时不拼接模板追问：%s", (answer) => {
+  renderChat([message, assistantMessage(answer)]);
+  expect(screen.queryByRole("region", { name: "接下来可以" })).toBeNull();
 });
 
 const followUpAnswer = "产品方案\n\n~~~choices\n" + JSON.stringify({
