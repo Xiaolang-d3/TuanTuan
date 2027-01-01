@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from app.agent.answer_delivery import UNVERIFIED_DRAFT_RULES, unverified_delivery
 from app.agent.execution_budget import ExecutionLimits
 from app.domain import ModelResponse, ToolResult
 from app.models import ModelProviderError
@@ -90,3 +91,15 @@ def test_delivery_review_receives_the_entire_matched_web_excerpt():
                                  ModelResponse(content='{"verified":true}'), excerpt="赛事历史资料。" * 120 + DATE)
     assert DATE in json.loads(model.requests[-1].messages[-1].content)["excerpts"]["W1"]
     assert DATE in result.content and URL in result.content
+
+
+@pytest.mark.parametrize(("scene", "review_error", "attached"), [
+    ("brief", False, True), ("brief", True, True),
+    ("draft", False, False), ("draft", True, True),
+    ("citation", False, False), ("citation", True, False),
+])
+def test_unverified_draft_rules_decide_each_scene(scene, review_error, attached):
+    content = unverified_delivery(scene, "缺口说明。", "草稿正文", review_error=review_error)
+    assert content.startswith("缺口说明。") and ("草稿正文" in content) is attached
+    assert unverified_delivery(scene, "缺口说明。", None, review_error=review_error) == "缺口说明。"
+    assert set(UNVERIFIED_DRAFT_RULES) == {"brief", "draft", "citation"}
