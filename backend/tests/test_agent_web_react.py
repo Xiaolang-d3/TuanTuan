@@ -7,9 +7,11 @@ import json
 import pytest
 
 from app.agent.execution_budget import ExecutionLimits
+from app.agent.run_cancellation import RunCancellationRequested
 from app.agent.run_store import AgentRunStore, RunClaimConflict
 from app.db import init_db
-from app.domain import AgentRunSnapshot, ModelResponse, ToolCall, ToolResult
+from app.domain import AgentMessage, AgentRunSnapshot, ModelResponse, ToolCall, ToolResult
+from app.models import ModelProviderError
 from app.search_options import WebSearchOptions
 from test_agent_runtime import FINAL_EVIDENCE_VERIFIED, CountingTool, ScriptedModel, WEB_PLAN, runtime_for, web_evidence_ready
 
@@ -485,6 +487,13 @@ def test_evidence_decision_allows_whitespace_normalized_quote():
     decision = parse_evidence_decision(raw, {"W1": "常规日\n门票   475 元起，提前购票更省心。"}, plan, legacy_web=False)
     assert decision.action == "deliver"
     assert decision.support == {1: ["W1"]}
+    # 复核模型把中文引号和全角逗号写成半角时，原文仍可定位。
+    raw = json.dumps({
+        "action": "deliver",
+        "support": [{"criterion": 1, "source_id": "W1", "quote": '反派"毁灭博士",罗素兄弟执导'}],
+    }, ensure_ascii=False)
+    decision = parse_evidence_decision(raw, {"W1": "唐尼出演终极反派“毁灭博士”，罗素兄弟执导。"}, plan, legacy_web=False)
+    assert decision.support == {1: ["W1"]} and not decision.issue
 
 
 def test_delivery_review_strips_plain_fence_and_cleans_fallback_excerpt():
@@ -680,6 +689,83 @@ def test_delivery_review_distinguishes_incomplete_and_timeout_from_unsupported_f
     assert res_fabricated.status == "failed" and res_fabricated.stop_reason == "partial_result"
     assert "张三" not in res_fabricated.content
     assert QUOTES[0] in res_fabricated.content
+
+
+@pytest.mark.parametrize("failure", [
+    TimeoutError("evidence review timeout"), ModelProviderError("service_unavailable", "暂时不可用", retryable=True),
+])
+def test_transient_evidence_review_failure_is_retried_once_before_drafting(failure):
+    draft = "首份文档说明可从描述生成示例模型。[[web:W1]]"
+    model = ScriptedModel([
+        WEB_PLAN,
+        ModelResponse(tool_calls=[ToolCall(id="first", name="search_public_web", arguments={"query": FIRST_QUERY})]),
+        failure,
+        web_evidence_ready(QUOTES[0]),
+        ModelResponse(content=draft),
+        FINAL_EVIDENCE_VERIFIED,
+    ])
+    result = asyncio.run(runtime_for(model, WebTool()).run(GOAL, web_search_options=WebSearchOptions(enabled=True)))
+    assert result.status == "done" and "首份文档说明可从描述生成示例模型" in result.content
+
+
+@pytest.mark.parametrize("failures,gap", [
+    ([TimeoutError("evidence review timeout"), TimeoutError("evidence review timeout")], "来源复核超时"),
+    ([ModelProviderError("invalid_request", "请求无效")], "来源复核服务暂时不可用"),
+])
+def test_unrecoverable_evidence_review_keeps_source_excerpts_without_extra_attempts(failures, gap):
+    model = ScriptedModel([
+        WEB_PLAN,
+        ModelResponse(tool_calls=[ToolCall(id="first", name="search_public_web", arguments={"query": FIRST_QUERY})]),
+        *failures,
+    ])
+    result = asyncio.run(runtime_for(model, WebTool()).run(GOAL, web_search_options=WebSearchOptions(enabled=True)))
+    assert result.status == "failed" and result.stop_reason == "partial_result"
+    assert gap in result.content and QUOTES[0] in result.content
+    assert not model.responses
+
+
+GAP_FOLLOW_UP = "继续核实上次未确认的信息"
+GAP_HISTORY = [
+    AgentMessage(role="user", content=GOAL),
+    AgentMessage(role="assistant", content="> 仍待核实：来源支持核心问题。来源复核超时。",
+                 payload={"optional_history": True, "previous_web_query": FIRST_QUERY}),
+]
+GAP_CLASSIFICATION = ModelResponse(content=json.dumps(
+    {"kind": "web_search", "sources": ["public_web"], "web_verify_mode": "light", "search_query": "可修改现有模型"},
+    ensure_ascii=False,
+))
+
+
+def test_gap_follow_up_reviews_evidence_without_strict_citation_rewrite():
+    model = ScriptedModel([
+        GAP_CLASSIFICATION, web_evidence_ready(QUOTES[0]),
+        ModelResponse(content="首份文档说明可从描述生成示例模型。[[web:W1]]"), FINAL_EVIDENCE_VERIFIED,
+    ])
+    tool = WebTool()
+    result = asyncio.run(runtime_for(model, tool).run(
+        GAP_FOLLOW_UP, history=GAP_HISTORY, web_search_options=WebSearchOptions(enabled=True),
+    ))
+    assert result.status == "done", result.error
+    assert FIRST_QUERY.split()[0] in tool.queries[0]
+    assert not any(event.tool_name == "citation_validator" for event in result.events)
+    assert not any(message.payload.get("citation_repair") for request in model.requests for message in request.messages)
+
+
+def test_resumed_gap_follow_up_keeps_evidence_review_mode():
+    snapshots = []
+    first = ScriptedModel([GAP_CLASSIFICATION, RunCancellationRequested()])
+    runtime = runtime_for(first, WebTool())
+    runtime._checkpoint_run = lambda ctx, rounds_used: snapshots.append(runtime._build_snapshot(ctx, rounds_used=rounds_used))
+    asyncio.run(runtime.run(GAP_FOLLOW_UP, history=GAP_HISTORY, web_search_options=WebSearchOptions(enabled=True)))
+    restored = AgentRunSnapshot.model_validate_json(snapshots[-1].model_dump_json())
+    assert restored.verify_web_claims is False
+    model = ScriptedModel([
+        web_evidence_ready(QUOTES[0]), ModelResponse(content="首份文档说明可从描述生成示例模型。[[web:W1]]"),
+        FINAL_EVIDENCE_VERIFIED,
+    ])
+    result = asyncio.run(runtime_for(model, WebTool()).run(GAP_FOLLOW_UP, resume=restored))
+    assert result.status == "done", result.error
+    assert not any(event.tool_name == "citation_validator" for event in result.events)
 
 
 def test_streaming_web_citation_buffer_resolves_split_tokens_and_preserves_code():

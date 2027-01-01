@@ -18,6 +18,8 @@ _DOCUMENT_ESCALATION = re.compile(
     r"核对|核实|核查|查证|引用|逐[页条段]|对比|比较|检索|搜索|联网|生成|导出|制作|画图|知识库|资料库|并且|然后|再帮"
 )
 _FOLLOWUP_VERIFY_PREFIXES = ("继续核实同款", "继续核实上次")
+# 部分结果的“继续核实”入口，用于补查上轮缺口，不表示要求逐句核实整篇回答。
+_RESUME_GAPS_PREFIX = "继续核实上次"
 
 
 @dataclass(frozen=True)
@@ -92,14 +94,18 @@ def decide_execution_mode(
     previous_query 为上轮助手记录的公开检索词。
     返回：不可变的 ExecutionMode。
     """
-    verify = requests_web_fact_check(request_goal)
     strict = requires_strict_web_evidence(request_goal)
     planning = bool(understanding and understanding.needs_planning)
     web_only = route.allowed_tools == (WEB_TOOL,)
+    followup = (bool(previous_query) and routing_text.strip().startswith(_FOLLOWUP_VERIFY_PREFIXES)
+                and web_only and not expects_draft and not private_context)
+    # 接续上轮缺口时沿用逐项证据复核；改走整篇引用修正会重写回答，且任何一条补丁出错都会拦下全文。
+    resume_gaps = followup and routing_text.strip().startswith(_RESUME_GAPS_PREFIX)
+    verify = requests_web_fact_check(request_goal) and not resume_gaps
     # 只联网、无私人上下文、非起草且未要求核实的任务，才在轻量综合与逐项复核之间选择。
     open_web = web_only and not private_context and not expects_draft and not verify
     verify_mode = understanding.web_verify_mode if understanding else None
-    light = open_web and not strict and not planning and (
+    light = open_web and not strict and not planning and not resume_gaps and (
         verify_mode == "light" or (verify_mode is None and is_open_web_recommendation(request_goal))
     )
     review_web = open_web and not light
@@ -116,10 +122,7 @@ def decide_execution_mode(
         light_web=light,
         review_web_evidence=review_web,
         review_task=review_task,
-        verify_followup=(
-            verify and bool(previous_query) and routing_text.strip().startswith(_FOLLOWUP_VERIFY_PREFIXES)
-            and web_only and not expects_draft and not private_context
-        ),
+        verify_followup=followup,
         strategy=strategy,
         reason=reason,
     )
