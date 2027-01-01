@@ -33,6 +33,9 @@ function stubAccountFetch(handler?: (input: RequestInfo | URL, init?: RequestIni
   }));
 }
 
+const openPasswordForm = () => fireEvent.click(screen.getByRole("button", { name: "修改密码" }));
+const openPresets = () => fireEvent.click(screen.getByRole("button", { name: "选择预设头像" }));
+
 describe("AccountSettingsPage", () => {
   beforeEach(() => stubAccountFetch());
   afterEach(() => {
@@ -132,6 +135,28 @@ describe("AccountSettingsPage", () => {
     expect(screen.queryByLabelText("邮箱验证码")).not.toBeInTheDocument();
   });
 
+  it("labels each account area with the shared settings group heading", () => {
+    render(<AccountSettingsPage {...props()} />);
+
+    expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual(["账号信息", "修改密码", "活跃设备与会话"]);
+    expect(screen.getByRole("region", { name: "活跃设备与会话" })).toContainElement(screen.getByRole("button", { name: "查看活跃设备" }));
+  });
+
+  it("keeps the password form and preset avatars folded until asked, and drops typed passwords on cancel", () => {
+    render(<AccountSettingsPage {...props()} />);
+    expect(screen.queryByLabelText("当前密码")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "奶龙头像" })).not.toBeInTheDocument();
+
+    openPasswordForm();
+    fireEvent.change(screen.getByLabelText("当前密码"), { target: { value: "old-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    openPasswordForm();
+    expect(screen.getByLabelText("当前密码")).toHaveValue("");
+
+    openPresets();
+    expect(screen.getByRole("group", { name: "奶龙头像" })).toBeInTheDocument();
+  });
+
   it("keeps account identity separate from the career profile", () => {
     render(<AccountSettingsPage {...props()} />);
 
@@ -184,6 +209,7 @@ describe("AccountSettingsPage", () => {
     const fetchMock = vi.fn();
     stubAccountFetch(fetchMock);
     render(<AccountSettingsPage {...props()} />);
+    openPasswordForm();
 
     fireEvent.change(screen.getByLabelText("当前密码"), { target: { value: "old-password" } });
     fireEvent.change(screen.getByLabelText("新密码"), { target: { value: "a-new-test-password" } });
@@ -205,6 +231,7 @@ describe("AccountSettingsPage", () => {
     }));
 
     render(<AccountSettingsPage {...props({ onPasswordChanged })} />);
+    openPasswordForm();
     fireEvent.change(screen.getByLabelText("当前密码"), { target: { value: "old-password" } });
     fireEvent.change(screen.getByLabelText("新密码"), { target: { value: "rkt9876543!" } });
     fireEvent.change(screen.getByLabelText("确认新密码"), { target: { value: "rkt9876543!" } });
@@ -226,6 +253,7 @@ describe("AccountSettingsPage", () => {
       return Response.json({ user: account, session_id: "rotated-session", expires_at: expiresAt });
     }));
     render(<AccountSettingsPage {...props({ apiBase, accessToken: cookieSessionReference("old-session"), onPasswordChanged })} />);
+    openPasswordForm();
     fireEvent.change(screen.getByLabelText("当前密码"), { target: { value: "old-password" } });
     fireEvent.change(screen.getByLabelText("新密码"), { target: { value: "a long memorable phrase" } });
     fireEvent.change(screen.getByLabelText("确认新密码"), { target: { value: "a long memorable phrase" } });
@@ -236,6 +264,7 @@ describe("AccountSettingsPage", () => {
 
   it("requires the new policy at password change and leaves the old password unrestricted", () => {
     render(<AccountSettingsPage {...props()} />);
+    openPasswordForm();
     fireEvent.change(screen.getByLabelText("当前密码"), { target: { value: "old" } });
     const password = screen.getByLabelText("新密码");
     expect(password).not.toHaveAttribute("maxlength");
@@ -286,6 +315,7 @@ describe("AccountSettingsPage", () => {
 
   it("offers a row of built-in avatars next to the upload entry", () => {
     render(<AccountSettingsPage {...props()} />);
+    openPresets();
 
     const picker = screen.getByRole("group", { name: "奶龙头像" });
     const tiles = within(picker).getAllByRole("button");
@@ -311,6 +341,7 @@ describe("AccountSettingsPage", () => {
     }));
 
     render(<AccountSettingsPage {...props({ onAccountChange })} />);
+    openPresets();
     const picker = screen.getByRole("group", { name: "奶龙头像" });
     const cheer = within(picker).getByRole("button", { name: "使用加油奶龙" });
     fireEvent.click(cheer);
@@ -328,6 +359,7 @@ describe("AccountSettingsPage", () => {
     stubAccountFetch(fetchMock);
 
     render(<AccountSettingsPage {...props({ onAccountChange })} />);
+    openPresets();
     const cheff = within(screen.getByRole("group", { name: "奶龙头像" })).getByRole("button", { name: "使用开心奶龙" });
     fireEvent.click(cheff);
 
@@ -343,6 +375,7 @@ describe("AccountSettingsPage", () => {
     stubAccountFetch(vi.fn(async () => new Response(JSON.stringify({ user: nextUser }), { status: 200 })));
 
     render(<AccountSettingsPage {...props()} />);
+    openPresets();
     const picker = screen.getByRole("group", { name: "奶龙头像" });
     const wink = within(picker).getByRole("button", { name: "使用眨眼奶龙" });
     fireEvent.click(wink);
@@ -480,6 +513,9 @@ describe("AccountSettingsPage", () => {
     expect(screen.getByText("Safari · macOS")).toBeInTheDocument();
     expect(screen.getByText("当前设备")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "下线" }));
+    // 确认前不发请求。
+    expect(screen.getByRole("alertdialog", { name: "下线这台设备？" })).toHaveTextContent("Safari · macOS 需要重新登录");
+    fireEvent.click(screen.getByRole("button", { name: "确认下线" }));
     await waitFor(() => expect(screen.queryByText("Safari · macOS")).not.toBeInTheDocument());
   });
 });

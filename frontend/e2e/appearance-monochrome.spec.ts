@@ -220,7 +220,7 @@ for (const theme of ["light", "dark"] as const) {
     await sidebarToggle.click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await page.goto("/#/settings/appearance");
-    await expect(page.getByRole("radio", { name: theme === "dark" ? /深色/ : /浅色/ })).toBeChecked();
+    await expect(page.getByRole("radio", { name: theme === "dark" ? "深色" : "浅色", exact: true })).toBeChecked();
     await page.getByRole("radio", { name: nextLabel }).check();
     await page.getByRole("button", { name: "账号菜单", exact: true }).click();
     await page.getByRole("menuitem", { name: "退出登录" }).click();
@@ -237,7 +237,7 @@ for (const theme of ["light", "dark"] as const) {
     for (const route of ["settings/appearance", "home", "chat/1", "library"]) {
       await page.goto(`/#/${route}`);
       await expect(page.locator(".app-shell")).toBeVisible();
-      const view = route === "home" ? ".home-page" : route === "library" ? ".file-library" : route.startsWith("chat") ? ".chat-workspace" : ".appearance-settings";
+      const view = route === "home" ? ".home-page" : route === "library" ? ".file-library" : route.startsWith("chat") ? ".chat-workspace" : ".general-settings";
       await expect(page.locator(view)).toBeVisible();
       const colors = await page.evaluate(() => {
         const root = getComputedStyle(document.documentElement);
@@ -260,7 +260,7 @@ for (const theme of ["light", "dark"] as const) {
         return {
           brand: root.getPropertyValue("--color-brand").trim(),
           image: getComputedStyle(document.body).backgroundImage,
-          values: [...sample("body"), ...sample(".sidebar"), ...sample(".content"), ...sample(".home-page"), ...sample(".file-library"), ...primary],
+          values: [...sample("body"), ...sample(".sidebar"), ...sample(".content"), ...sample(".home-page"), ...sample(".file-library"), ...sample(".settings-group-panel"), ...sample(".settings-nav-item[aria-current=page]"), ...primary],
           primary, contrast: (Math.max(...levels) + .05) / (Math.min(...levels) + .05)
         };
       });

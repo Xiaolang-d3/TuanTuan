@@ -98,6 +98,17 @@ describe("extensions UI", () => {
     expect(screen.getByText(/配置草稿 · 未连接/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: /技能/ }));
     expect(screen.queryByText("资料服务")).not.toBeInTheDocument();
+
+    // 删除连接前先确认，取消则保留。
+    fireEvent.click(screen.getByRole("tab", { name: /MCP/ }));
+    fireEvent.click(screen.getByRole("button", { name: "删除 资料服务" }));
+    expect(screen.getByRole("alertdialog", { name: "删除这个 MCP 连接？" })).toHaveTextContent("资料服务");
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(screen.getByText(/配置草稿 · 未连接/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "删除 资料服务" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(screen.queryByText("资料服务")).not.toBeInTheDocument());
   });
 
   it("presents only skill icons and names without a separate normal conversation option", async () => {

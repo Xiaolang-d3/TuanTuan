@@ -102,6 +102,8 @@ function createApi(initial: { overview: MemoryOverview; settings: AgentSettings 
   return { calls, fetchJson: fetchJson as unknown as FetchJson, mock: fetchJson, memory, settings };
 }
 
+const confirmDelete = () => fireEvent.click(screen.getByRole("button", { name: "删除" }));
+
 describe("MemorySettingsPage", () => {
   afterEach(() => {
     cleanup();
@@ -160,11 +162,27 @@ describe("MemorySettingsPage", () => {
 
     await screen.findByText("用户住在杭州");
     fireEvent.click(screen.getByRole("button", { name: "删除记忆：用户住在杭州" }));
+    confirmDelete();
     await waitFor(() => expect(screen.queryByText("用户住在杭州")).not.toBeInTheDocument());
 
     expect(api.calls.some((call) => call.path === "/memory/items/1" && call.options?.method === "DELETE")).toBe(true);
     expect(screen.getByRole("status")).toHaveTextContent("已删除一条记忆");
     expect(screen.getByText(/来自对话的自动抽取，共 1 条/)).toBeInTheDocument();
+  });
+
+  it("does not delete a memory or a rule when the confirmation is cancelled", async () => {
+    const api = createApi({ overview, settings: agentSettings });
+    render(<MemorySettingsPage fetchJson={api.fetchJson} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "删除记忆：用户住在杭州" }));
+    expect(screen.getByRole("alertdialog", { name: "删除这条记忆？" })).toHaveTextContent("用户住在杭州");
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除规则：回答时默认使用中文" }));
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(api.calls.some((call) => call.options?.method === "DELETE")).toBe(false);
+    expect(screen.getByText("用户住在杭州")).toBeInTheDocument();
   });
 
   it("restores a deleted item when the delete fails", async () => {
@@ -178,6 +196,7 @@ describe("MemorySettingsPage", () => {
 
     await screen.findByText("用户住在杭州");
     fireEvent.click(screen.getByRole("button", { name: "删除记忆：用户住在杭州" }));
+    confirmDelete();
     await screen.findByRole("alert");
 
     expect(screen.getByRole("alert")).toHaveTextContent("服务器开小差了");
@@ -250,6 +269,7 @@ describe("MemorySettingsPage", () => {
 
     await screen.findByText("回答时默认使用中文");
     fireEvent.click(screen.getByRole("button", { name: "删除规则：回答时默认使用中文" }));
+    confirmDelete();
     await waitFor(() => expect(screen.queryByText("回答时默认使用中文")).not.toBeInTheDocument());
 
     expect(api.calls.some((call) => call.path === "/memory/rules/1" && call.options?.method === "DELETE")).toBe(true);

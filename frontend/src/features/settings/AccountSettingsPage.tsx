@@ -1,4 +1,4 @@
-import { Camera, Check, Eye, EyeOff, KeyRound, Link2, LoaderCircle, LogOut, Mail, MonitorSmartphone, Save, ShieldCheck, Sparkles, Trash2, UserRound, X } from "lucide-react";
+import { Camera, Check, Eye, EyeOff, LoaderCircle, LogOut, Save, Trash2, X } from "lucide-react";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { createApiClient } from "../../api/client";
 import { isCookieSessionReference } from "../../api/sessionHeaders";
@@ -12,6 +12,7 @@ import { presetAvatarFile } from "./avatar-raster";
 import { avatarPresets, type AvatarPreset } from "./avatar-presets";
 import { PresetAvatarPicker } from "./PresetAvatarPicker";
 import { EmailOtpSettings, type EmailOtpStatus } from "./EmailOtpSettings";
+import { ConfirmAction, type PendingAction } from "./ConfirmAction";
 import "./account-settings.css";
 
 type ActiveSessionItem = {
@@ -115,6 +116,9 @@ export function AccountSettingsPage({
   const [sessionsBusy, setSessionsBusy] = useState(false);
   const [sessionsError, setSessionsError] = useState("");
   const [sessionsNotice, setSessionsNotice] = useState("");
+  const [pending, setPending] = useState<PendingAction | null>(null);
+  const [presetsOpen, setPresetsOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
 
   useEffect(() => {
     setDisplayName(account.display_name || "");
@@ -294,6 +298,7 @@ export function AccountSettingsPage({
       setNewPassword("");
       setConfirmPassword("");
       setVisibleFields({ current: false, next: false, confirm: false });
+      setPasswordOpen(false);
       if (cookie && next.expiresAt !== null) onPasswordChanged(next.token, next.user, next.expiresAt);
       else onPasswordChanged(next.token, next.user);
       setPasswordNotice("密码已更新，当前登录仍然有效");
@@ -304,6 +309,17 @@ export function AccountSettingsPage({
     } finally {
       setPasswordBusy(false);
     }
+  }
+
+  /** 收起修改密码表单并丢弃已输入的密码，避免明文留在内存里。 */
+  function closePasswordForm() {
+    setPasswordOpen(false);
+    setCurrentPassword("");
+    setNewPassword("");
+    setConfirmPassword("");
+    setVisibleFields({ current: false, next: false, confirm: false });
+    setPasswordError("");
+    setCurrentPasswordError("");
   }
 
   function toggleVisible(field: keyof typeof visibleFields) {
@@ -533,20 +549,16 @@ export function AccountSettingsPage({
 
   return (
     <section className="account-settings-page">
-      <header className="library-page-heading">
-        <div>
-          <p>昵称和头像保存在{account.qq_enabled || account.qq_bound ? "团团" : "本机"}账户中，与资料库内容分开。</p>
-        </div>
-      </header>
+      <p className="account-storage-note">昵称和头像保存在{account.qq_enabled || account.qq_bound ? "团团" : "本机"}账户中，与资料库内容分开。</p>
 
-      <form className="account-card" onSubmit={(event) => void saveProfile(event)}>
-        <header className="library-foundation-heading">
-          <span><UserRound size={18} /></span>
+      <form className="settings-group" aria-labelledby="account-profile-title" onSubmit={(event) => void saveProfile(event)}>
+        <header className="settings-group-header">
           <div>
-            <h3>账号信息</h3>
+            <h2 id="account-profile-title">账号信息</h2>
             <p>点头像即可更换。改完昵称后保存，侧栏会马上更新。</p>
           </div>
         </header>
+        <div className="settings-group-panel account-panel">
         <div className="account-identity">
           <div
             className={`account-avatar-block ${dragOver ? "is-drop" : ""} ${avatarBusy ? "is-busy" : ""}`}
@@ -675,34 +687,39 @@ export function AccountSettingsPage({
         </div>
         <section className="account-preset-block" aria-labelledby="account-preset-title">
           <header className="account-preset-heading">
-            <span><Sparkles size={16} aria-hidden="true" /></span>
             <div>
               <h4 id="account-preset-title">奶龙头像</h4>
               <small>挑一个直接换上，也可以继续用自己的照片。</small>
             </div>
+            <button type="button" className="setting-button" aria-expanded={presetsOpen} aria-controls="account-preset-list" onClick={() => setPresetsOpen(open => !open)}>
+              {presetsOpen ? "收起" : "选择预设头像"}
+            </button>
           </header>
-          <PresetAvatarPicker
-            presets={avatarPresets}
-            activeId={presetActiveId}
-            busyId={presetBusyId}
-            disabled={avatarLocked}
-            onSelect={(preset) => void applyPreset(preset)}
-          />
+          <div id="account-preset-list" hidden={!presetsOpen}>
+            {presetsOpen ? <PresetAvatarPicker
+              presets={avatarPresets}
+              activeId={presetActiveId}
+              busyId={presetBusyId}
+              disabled={avatarLocked}
+              onSelect={(preset) => void applyPreset(preset)}
+            /> : null}
+          </div>
           {presetStatus ? (presetStatus.tone === "error"
             ? <p className="account-preset-status account-preset-error" role="alert">{presetStatus.text}</p>
             : <p className="account-preset-status" role="status"><Check size={14} aria-hidden="true" />{presetStatus.text}</p>) : null}
         </section>
+        </div>
       </form>
 
       {emailBindStep !== "idle" ? (
-        <form className="account-card" aria-labelledby="account-bind-email-title" onSubmit={(event) => void submitEmailBind(event)}>
-          <header className="library-foundation-heading">
-            <span><Mail size={18} aria-hidden="true" /></span>
+        <form className="settings-group" aria-labelledby="account-bind-email-title" onSubmit={(event) => void submitEmailBind(event)}>
+          <header className="settings-group-header">
             <div>
-              <h3 id="account-bind-email-title">{account.qq_only ? "绑定登录邮箱" : "更换登录邮箱"}</h3>
+              <h2 id="account-bind-email-title">{account.qq_only ? "绑定登录邮箱" : "更换登录邮箱"}</h2>
               <p>{emailBindStep === "code" ? `验证码已发送至 ${bindEmail.trim().toLowerCase()}` : "验证新邮箱后，即可用该邮箱接收验证码或找回密码。"}</p>
             </div>
           </header>
+          <div className="settings-group-panel account-panel">
           <div className="account-fields">
             {emailBindStep === "input" ? (
               <>
@@ -772,17 +789,18 @@ export function AccountSettingsPage({
               </ActionButton>
             </div>
           </div>
+          </div>
         </form>
       ) : null}
 
-      {qqAvailable || account.qq_bound ? <section className="account-card" aria-labelledby="account-qq-title">
-        <header className="library-foundation-heading">
-          <span><Link2 size={18} aria-hidden="true" /></span>
+      {qqAvailable || account.qq_bound ? <section className="settings-group" aria-labelledby="account-qq-title">
+        <header className="settings-group-header">
           <div>
-            <h3 id="account-qq-title">QQ 登录</h3>
+            <h2 id="account-qq-title">QQ 登录</h2>
             <p>{account.qq_only ? "此账户使用 QQ 登录。" : account.password_enabled === false ? "绑定后也可用 QQ 登录当前账户。" : "绑定后可用 QQ 登录当前账户，邮箱密码仍然可用。"}</p>
           </div>
         </header>
+        <div className="settings-group-panel account-panel">
         {qqError ? <p className="account-field-error" role="alert">{qqError}</p> : null}
         <footer className="account-card-footer">
           <span>{!qqAvailable && !account.qq_bound ? "QQ 登录暂不可用" : account.qq_bound ? "已绑定 QQ" : "尚未绑定"}</span>
@@ -804,19 +822,20 @@ export function AccountSettingsPage({
             )
           ) : null}
         </footer>
+        </div>
       </section> : null}
 
       {!account.qq_only ? <EmailOtpSettings key={`${apiBase}:${account.id}:${account.email}:${accessToken}`} apiBase={apiBase} accessToken={accessToken} email={account.email} onStatusChange={setEmailOtpStatus} /> : null}
 
       {!account.qq_only && account.password_enabled === false ? (
-        <form className="account-card" onSubmit={(event) => void submitSetPassword(event)} noValidate>
-          <header className="library-foundation-heading">
-            <span><KeyRound size={18} /></span>
+        <form className="settings-group" aria-labelledby="account-set-password-title" onSubmit={(event) => void submitSetPassword(event)} noValidate>
+          <header className="settings-group-header">
             <div>
-              <h3>设置登录密码</h3>
+              <h2 id="account-set-password-title">设置登录密码</h2>
               <p>设置后，除了验证码外也可以使用邮箱和密码登录。</p>
             </div>
           </header>
+          <div className="settings-group-panel account-panel">
           <div className="account-password-fields">
             <label htmlFor="account-init-new-password">
               <span id="account-init-new-password-label">新密码</span>
@@ -877,17 +896,19 @@ export function AccountSettingsPage({
               {initialPasswordBusy ? "设置中…" : "设置密码"}
             </ActionButton>
           </footer>
+          </div>
         </form>
       ) : null}
 
-      {!account.qq_only && account.password_enabled !== false ? <form className="account-card" onSubmit={(event) => void savePassword(event)} noValidate>
-        <header className="library-foundation-heading">
-          <span><ShieldCheck size={18} /></span>
+      {!account.qq_only && account.password_enabled !== false ? <form className="settings-group" aria-labelledby="account-password-title" onSubmit={(event) => void savePassword(event)} noValidate>
+        <header className="settings-group-header">
           <div>
-            <h3>修改密码</h3>
+            <h2 id="account-password-title">修改密码</h2>
             <p>更新后其他登录会话失效，当前标签页继续使用。</p>
           </div>
         </header>
+        <div className="settings-group-panel account-panel">
+        {passwordOpen ? <>
         <div className="account-password-fields">
           <label htmlFor="account-current-password">
             <span id="account-current-password-label">当前密码</span>
@@ -971,21 +992,32 @@ export function AccountSettingsPage({
         {passwordNotice ? <p className="account-notice"><Check size={14} />{passwordNotice}</p> : null}
         <footer className="account-card-footer">
           <span>{passwordReady ? "可以更新密码" : "填完三项后即可更新"}</span>
-          <ActionButton variant="primary" type="submit" disabled={passwordBusy || !passwordReady}>
-            {passwordBusy ? <LoaderCircle className="spinning" size={16} /> : <Save size={16} />}
-            {passwordBusy ? "更新中…" : "更新密码"}
-          </ActionButton>
+          <div className="account-inline-actions">
+            <ActionButton variant="secondary" type="button" disabled={passwordBusy} onClick={closePasswordForm}>取消</ActionButton>
+            <ActionButton variant="primary" type="submit" disabled={passwordBusy || !passwordReady}>
+              {passwordBusy ? <LoaderCircle className="spinning" size={16} /> : <Save size={16} />}
+              {passwordBusy ? "更新中…" : "更新密码"}
+            </ActionButton>
+          </div>
         </footer>
+        </> : <>
+          {passwordNotice ? <p className="account-notice"><Check size={14} />{passwordNotice}</p> : null}
+          <div className="account-collapsed-row">
+            <span>密码已设置</span>
+            <ActionButton variant="secondary" type="button" onClick={() => { setPasswordNotice(""); setPasswordOpen(true); }}>修改密码</ActionButton>
+          </div>
+        </>}
+        </div>
       </form> : null}
 
-      <section className="account-card" aria-labelledby="account-sessions-title">
-        <header className="library-foundation-heading">
-          <span><MonitorSmartphone size={18} aria-hidden="true" /></span>
+      <section className="settings-group" aria-labelledby="account-sessions-title">
+        <header className="settings-group-header">
           <div>
-            <h3 id="account-sessions-title">活跃设备与会话</h3>
+            <h2 id="account-sessions-title">活跃设备与会话</h2>
             <p>查看当前已登录的设备，支持单独下线或一键踢出其他设备。</p>
           </div>
         </header>
+        <div className="settings-group-panel account-panel">
         {sessionsError ? <p className="account-field-error" role="alert">{sessionsError}</p> : null}
         {sessionsNotice ? <p className="account-notice"><Check size={14} />{sessionsNotice}</p> : null}
         {sessions ? (
@@ -1003,7 +1035,7 @@ export function AccountSettingsPage({
                   </small>
                 </div>
                 {!item.current ? (
-                  <ActionButton variant="secondary" type="button" disabled={sessionsBusy} onClick={() => void revokeSingleSession(item.id)}>
+                  <ActionButton variant="secondary" type="button" disabled={sessionsBusy} onClick={() => setPending({ title: "下线这台设备？", description: `${item.user_agent || "浏览器 / 客户端"} 需要重新登录才能继续使用。`, confirmLabel: "确认下线", run: () => void revokeSingleSession(item.id) })}>
                     <LogOut size={14} />下线
                   </ActionButton>
                 ) : null}
@@ -1015,7 +1047,7 @@ export function AccountSettingsPage({
           <span>{sessions ? `共 ${sessions.length} 个活跃会话` : "点击查看当前账号的所有在线会话"}</span>
           <div className="account-inline-actions">
             {sessions && sessions.some((item) => !item.current) ? (
-              <ActionButton variant="secondary" type="button" disabled={sessionsBusy} onClick={() => void revokeOtherDevices()}>
+              <ActionButton variant="secondary" type="button" disabled={sessionsBusy} onClick={() => setPending({ title: "下线其他设备？", description: "除当前设备外，其他已登录的设备都需要重新登录。", confirmLabel: "全部下线", run: () => void revokeOtherDevices() })}>
                 下线其他设备
               </ActionButton>
             ) : null}
@@ -1024,7 +1056,9 @@ export function AccountSettingsPage({
             </ActionButton>
           </div>
         </footer>
+        </div>
       </section>
+      <ConfirmAction action={pending} onClose={() => setPending(null)} />
     </section>
   );
 }
