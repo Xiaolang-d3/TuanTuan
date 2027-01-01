@@ -27,7 +27,7 @@ import { SelectionQuoteToolbar, type SelectionAnchorRect } from "./SelectionQuot
 import { Popover, PopoverContent } from "../../components/ui/Popover";
 import { ActionBarPrimitive, ComposerPrimitive, MessagePrimitive, type AppendMessage, type ThreadPrimitive } from "@assistant-ui/react";
 import { ArrowUp, BookOpen, Check, CheckCircle2, ChevronRight, Circle, CircleAlert, CircleDot, CircleHelp, Copy, FolderPlus, Image as ImageIcon, ListChecks, Minus, Pencil, RefreshCw, Search, ShieldCheck, Sparkles, Trash2, X, PanelRightOpen } from "lucide-react";
-import { AnswerFollowUps, FollowUpContext } from "../../components/ChatWorkspaceChoices";
+import { FollowUpContext } from "../../components/ChatWorkspaceChoices";
 import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "../../components/ui/Dialog";
 import { readStorageItem, writeStorageItem } from "../../storage";
 import { BookMarked, List, SlidersHorizontal, Star } from "lucide-react";
@@ -1295,9 +1295,6 @@ export const ChatTurn = memo(function ChatTurn({ state, chatBusy, stopping = fal
             {webAnswer && (
               <WebAnswerLinks links={answerLinks} partial={partialWebAnswer} last={state.isLast} />
             )}
-            {state.isLast && !isActiveAssistant && !uncertainWrite && !proposal && !assets.length && !shopping && !answerLinks.length &&
-              (!agent || agent.status === "done" && agent.stop_reason !== "partial_result") &&
-              <AnswerFollowUps key={source.id} content={resultContent} />}
             {source.id > 0 && !isActiveAssistant && (!agent || agent.status === "done") && proposal && imageProposals ? (
               <ImageProposal
                 key={`${source.id}:${proposal.request_id}`}
