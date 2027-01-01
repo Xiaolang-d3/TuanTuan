@@ -41,6 +41,7 @@ type ComposerProps = {
   submittedPrompt?: string;
   duplicate?: { done?: boolean; show: () => void; repeat: () => void };
   disabledReason?: string;
+  reasonTone?: "hint" | "warning" | "error";
   busy?: boolean;
   children?: ReactNode;
   onExample?: () => void;
@@ -147,11 +148,13 @@ function MoreSettings({ draft, model, portal, onChange, free }: PickProps & { fr
   };
   const controls = (
     <div className="extra">
+      <strong>生成规格</strong>
       <Pick kind="batch" title="生成数量" value={draft.count} icon={<Copy />} portal={portal}
         options={[1, 2].map(value => ({ label: `${value} 个版本`, value }))} choose={({ value }) => onChange({ count: value })} />
       <Pick kind="res" title="分辨率" value={draft.resolution} icon={<ScanLine />} portal={portal}
         options={model?.resolutions.map(value => ({ label: value, value })) ?? []} disabled={model?.resolutions.length === 1}
         choose={({ value }) => onChange({ resolution: value })} />
+      <strong>画面与声音</strong>
       <Pick kind="style" title="画面风格" value={draft.style ?? "none"} icon={<WandSparkles />} portal={portal}
         options={VIDEO_STYLE_PRESETS.map(item => ({ label: item.id === "none" ? "自然" : item.label, value: item.id }))}
         choose={({ value }) => onChange({ style: value })} />
@@ -161,8 +164,15 @@ function MoreSettings({ draft, model, portal, onChange, free }: PickProps & { fr
       {model?.supportsMotionLevel && <Pick kind="level" title="运动强度" value={draft.motionLevel} icon={<Activity />} portal={portal}
         options={(["gentle", "normal", "dynamic"] as const).map(value => ({ label: VIDEO_MOTION_TEXT[value], value }))}
         choose={({ value }) => onChange({ motionLevel: value })} />}
-      {!model?.publicMediaUpload && <label>随机种子<input value={draft.seed} placeholder="随机" onChange={event => onChange({ seed: event.target.value })} /></label>}
-      <label>反向提示词<input value={draft.negativePrompt} placeholder="不希望出现的内容" onChange={event => onChange({ negativePrompt: event.target.value })} /></label>
+      <details className="advanced15">
+        <summary>高级参数{(draft.negativePrompt || (!model?.publicMediaUpload && draft.seed)) && " · 已调整"}</summary>
+        {!model?.publicMediaUpload && <label>随机种子<input value={draft.seed} placeholder="随机" onChange={event => onChange({ seed: event.target.value })} /></label>}
+        <label>反向提示词<input value={draft.negativePrompt} placeholder="不希望出现的内容" onChange={event => onChange({ negativePrompt: event.target.value })} /></label>
+      </details>
+      <button type="button" className="bare reset15" disabled={!model || !custom} onClick={() => model && onChange({
+        count: 1, resolution: defaultVideoResolution(model), withAudio: model.supportsAudio,
+        motionLevel: "normal", style: "none", negativePrompt: "", seed: "",
+      })}><RotateCcw />恢复默认设置</button>
       <small role="status">{draft.count === 2 ? "2 个版本 · 调用模型 2 次" : "1 个版本"}{free}</small>
     </div>
   );
@@ -189,7 +199,7 @@ type PickProps = Pick<ComposerProps, "draft" | "onChange"> & { model?: VideoMode
 
 /** 渲染受控的视频编辑区，向工作区提交草稿变动与生成意图，素材控件由 children 提供。 */
 export function VideoComposer15({
-  draft, models, onChange, onGenerate, submittedPrompt, duplicate, disabledReason, busy, children, onExample, onSettings, saveStatus, draftStatus, hasOutput,
+  draft, models, onChange, onGenerate, submittedPrompt, duplicate, disabledReason, reasonTone = "hint", busy, children, onExample, onSettings, saveStatus, draftStatus, hasOutput,
 }: ComposerProps) {
   const portal = useRef<HTMLDivElement>(null);
   const prompt = useRef<HTMLTextAreaElement>(null);
@@ -223,6 +233,9 @@ export function VideoComposer15({
   const base = text.trimEnd();
   const addition = phrases?.length ? `${/[。！？.!?，,]$/.test(base) ? "" : "。"}${phrases.join("，")}。` : "";
   const tooLong = (base + addition).length > 1500;
+
+  const inputError = tooLong ? "追加后将超过 1500 字，请减少短语或精简描述。" : error;
+  const tone = inputError ? "error" : reasonTone;
 
   useEffect(() => {
     setPhrases(undefined);
@@ -258,7 +271,7 @@ export function VideoComposer15({
   return (
     <>
       <div ref={portal} className="composerPortal15" />
-      <section className={`editor${writing ? " writing" : ""}`} aria-label="视频编辑器"
+      <section className={`editor${writing ? " writing" : ""}`} aria-label="视频编辑器" data-filled={Boolean(text.trim())}
         onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setWriting(false); }}
         onKeyDown={event => {
           if (event.key === "Escape" && preview && !event.defaultPrevented && !event.nativeEvent.isComposing) cancelPreview();
@@ -327,7 +340,7 @@ export function VideoComposer15({
           <summary>实际提交描述</summary>
           <p>{submittedPrompt}</p>
         </details>}
-        <div id="err" className="error" role="alert">{tooLong ? "追加后将超过 1500 字，请减少短语或精简描述。" : error || (!busy && reason)}</div>
+        <div id="err" className={tone} role={tone === "error" ? "alert" : "status"}>{inputError || (!busy && reason)}</div>
         <div className="rule" />
         <div className="params">
           <VideoModelPicker models={available} value={draft.modelId} portal={portal} onSettings={onSettings}

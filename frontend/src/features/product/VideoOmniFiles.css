@@ -7,7 +7,7 @@
 
 .omni-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   margin-block: 6px;
   max-height: 132px;
@@ -49,3 +49,8 @@
 .omni-item .ui-button { flex: none; width: 44px; min-height: 44px; padding: 0; }
 .omni-dialog { width: min(640px, 92vw); overflow-wrap: anywhere; }
 .omni-dialog > :is(img, video, audio) { display: block; width: 100%; max-height: 65dvh; object-fit: contain; margin-top: 12px; }
+
+.omni-counts { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+.video15 .omni-item .ui-button { width: 44px; min-height: 44px; padding: 0; }
+.video15 .omni-item .omni-preview { min-width: 0; justify-content: flex-start; }
+.video15 .omni-item .omni-preview span { overflow-wrap: anywhere; }

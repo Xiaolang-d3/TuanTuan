@@ -93,3 +93,16 @@ it("模型按钮和列表显示展示名，列表说明保留接口型号和服�
   expect(await screen.findByRole("option", { name: /^H-Seedance 2\.0 Lite.*hseedance-2\.0-lite-time/ })).toBeVisible();
   expect(screen.getByText("视频服务")).toBeVisible();
 });
+
+it("高级参数按需展开，恢复设置不覆盖描述", async () => {
+  render(<Editor />);
+  fireEvent.click(button("更多设置，已调整"));
+  const advanced = await screen.findByText("高级参数");
+  expect(advanced.closest("details")).not.toHaveAttribute("open");
+  fireEvent.click(advanced);
+  fireEvent.change(screen.getByLabelText("反向提示词"), { target: { value: "噪点" } });
+  fireEvent.click(button("恢复默认设置"));
+  expect(screen.getByLabelText("反向提示词")).toHaveValue("");
+  expect(button("生成数量 1 个版本")).toBeVisible();
+  expect(screen.getByLabelText("画面描述")).toHaveValue(draft.prompt);
+});

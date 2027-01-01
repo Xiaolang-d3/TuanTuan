@@ -1,5 +1,5 @@
 import type { ClipboardEventHandler, DragEventHandler, ReactNode } from "react";
-import { ArrowUpRight, History, Plus } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import ice from "./video-inspiration/ice.jpg";
 import city from "./video-inspiration/city.jpg";
 import road from "./video-inspiration/road.jpg";
@@ -13,41 +13,28 @@ export const inspirations = [
   { image: cloud, title: "云海漂流", type: "幻想", prompt: "金色暮光洒满海面，热气球从粉色云层中升起。镜头缓慢拉远，露出水面倒影。" },
 ];
 
-/** 创作页的导航和示例。nav 放「创作 / 审片」切换，工作区负责草稿、任务和素材事件。 */
+/** 展示创作区和灵感示例，素材和示例操作交给工作区处理。 */
 export function VideoCreate(props: {
   children: ReactNode;
-  nav: ReactNode;
-  onHistory: () => void;
-  onNew: () => void;
   onExample: (prompt: string) => void;
   onPaste: ClipboardEventHandler<HTMLElement>;
   onDrop: DragEventHandler<HTMLElement>;
 }) {
   return (
-    <section className="video15" data-look="1" data-layout="2" aria-label="视频创作工作台">
-      <header id="head">
-        <strong className="video-title">视频创作</strong>
-        {props.nav}
-        <div className="row">
-          <button className="bare" onClick={props.onHistory}><History />生成记录</button>
-          <button onClick={props.onNew}><Plus />新建视频</button>
+    <main onDragOver={event => event.preventDefault()} onDrop={props.onDrop} onPaste={props.onPaste}>
+      <div className="intro"><h1>你想创作怎样的视频？</h1><p>写下画面描述，或用一张图片开启创作</p></div>
+      {props.children}
+      <section className="inspire">
+        <div className="spread"><h2>镜头灵感</h2><small>选择示例填入画面描述</small></div>
+        <div className="cards">
+          {inspirations.map(item => (
+            <button key={item.title} className="tile" aria-label={`${item.title}，使用同款`} onClick={() => props.onExample(item.prompt)}>
+              <img alt="" src={item.image} /><em>{item.type}</em><span>{item.title}<ArrowUpRight /></span>
+            </button>
+          ))}
         </div>
-      </header>
-      <main onDragOver={event => event.preventDefault()} onDrop={props.onDrop} onPaste={props.onPaste}>
-        <div className="intro"><h1>你想创作怎样的视频？</h1><p>写下画面描述，或用一张图片开启创作</p></div>
-        {props.children}
-        <section className="inspire">
-          <div className="spread"><h2>镜头灵感</h2><small>选择示例填入画面描述</small></div>
-          <div className="cards">
-            {inspirations.map(item => (
-              <button key={item.title} className="tile" aria-label={`${item.title}，使用同款`} onClick={() => props.onExample(item.prompt)}>
-                <img alt="" src={item.image} /><em>{item.type}</em><span>{item.title}<ArrowUpRight /></span>
-              </button>
-            ))}
-          </div>
-        </section>
-        <div className="footer"><span className="shortcut"><kbd>Ctrl</kbd> + <kbd>Enter</kbd> 生成视频</span></div>
-      </main>
-    </section>
+      </section>
+      <div className="footer"><span className="shortcut"><kbd>Ctrl</kbd> + <kbd>Enter</kbd> 生成视频</span></div>
+    </main>
   );
 }

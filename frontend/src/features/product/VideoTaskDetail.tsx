@@ -225,7 +225,7 @@ export function VideoTaskDetail({
             <div className="studio-generation-animation video-detail-running">
               <span className="studio-dot-matrix" />
               <div className="video-detail-running-copy">
-                <StatusBadge tone="info">{videoTaskStatus(task)} · {task.progress}%</StatusBadge>
+                <StatusBadge tone="info">{videoTaskStatus(task)}{task.progress ? ` · ${task.progress}%` : ""}</StatusBadge>
                 <p>已耗时 {formatTimecode(task.elapsedSec)}，完成后自动展示播放舞台</p>
                 <div className="video-progress-track" aria-hidden="true">
                   <span style={{ width: `${task.progress}%` }} />

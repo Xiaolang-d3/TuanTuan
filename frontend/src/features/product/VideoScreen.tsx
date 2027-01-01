@@ -102,7 +102,7 @@ export function VideoScreen({
   const visible = cinema ? sequence : favorites ? tasks.filter(item => item.starred) : tasks;
   const total = sequence.reduce((sum, item) => sum + item.durationSec, 0);
   const position = tasks.indexOf(selected);
-  const title = !ready ? `第 ${position + 1} 条` : selected.prompt.split(/[，。\n,]/)[0].slice(0, 8);
+  const title = selected.title || selected.prompt.split(/[，。\n,]/)[0] || `第 ${position + 1} 条`;
   const video = transport.current?.video();
   const source = ready && loaded === selected.id ? video?.currentSrc : undefined;
 
@@ -113,7 +113,13 @@ export function VideoScreen({
     setPanel(null);
     setError("");
     setZoom(1);
-    strip.current?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    // 仅移动缩略图行，避免浏览器把整个工作区滚到下方。
+    const row = strip.current;
+    const current = row?.querySelector<HTMLElement>('[aria-current="true"]');
+    if (row && current) {
+      const delta = current.getBoundingClientRect().left - row.getBoundingClientRect().left;
+      row.scrollLeft += Math.min(0, delta) + Math.max(0, delta + current.offsetWidth - row.clientWidth);
+    }
   }, [selected.id]);
 
   useEffect(() => {
@@ -165,59 +171,61 @@ export function VideoScreen({
     { label: "画布背景", value: background, set: setBackground, options: [["环境光", "环境光"], ["纯黑", "纯黑"], ["中灰", "中灰"]] },
   ];
   return (
-    <div className={"vu-screen" + (focus ? " vu-focus" : "")}>
-      <div className="vu-top">
-        <h2>{title}</h2><small>第 {position + 1} / {tasks.length} 条</small>
-        <Popover.Root>
-          <Popover.Trigger render={<button type="button" className="vu-options" />}>
-            <SlidersHorizontal size={15} aria-hidden="true" />画布
-          </Popover.Trigger>
-          <PopoverContent className="video-popover video-filter-popover" aria-label="画布设置" side="bottom" align="end" sideOffset={8}>
-            {canvasOptions.map(item => <div key={item.label} className="video-popover-section">
-              <span className="video-popover-label">{item.label}</span>
-              <div className="video-filter-pills" role="group" aria-label={item.label}>
-                {item.options.map(([value, text]) => <button key={value} type="button" aria-pressed={item.value === value}
-                  onClick={() => item.set(value)}>{text}</button>)}
-              </div>
-            </div>)}
-          </PopoverContent>
-        </Popover.Root>
-        <button disabled={!ready} onClick={() => setPanel("compare")}><Columns2 size={15} />对比</button>
-        {sequence.length > 1 && <button aria-label="镜头序列" title="查看续拍序列" onClick={() => setPanel("history")}>
-          <History size={15} />镜头 {shot + 1}/{sequence.length}
-        </button>}
-        <button aria-label={selected.starred ? "取消收藏" : "收藏"} title={ready ? undefined : "生成完成后才能收藏"}
-          aria-pressed={Boolean(selected.starred)} disabled={!ready} onClick={() => onStar(selected)}><Star size={15} /></button>
+    <main className={"vu-screen" + (focus ? " vu-focus" : "")}>
+      {!cinema && !focus && <h1 className="reviewTitle" title={title}>{title}</h1>}
+      <div className="reviewCard">
+        <div className="vu-top">
+          {(cinema || focus) && <h2>{title}</h2>}<small>第 {position + 1} / {tasks.length} 条</small>
+          <Popover.Root>
+            <Popover.Trigger render={<button type="button" className="vu-options" />}>
+              <SlidersHorizontal size={15} aria-hidden="true" />画布
+            </Popover.Trigger>
+            <PopoverContent className="video-popover video-filter-popover" aria-label="画布设置" side="bottom" align="end" sideOffset={8}>
+              {canvasOptions.map(item => <div key={item.label} className="video-popover-section">
+                <span className="video-popover-label">{item.label}</span>
+                <div className="video-filter-pills" role="group" aria-label={item.label}>
+                  {item.options.map(([value, text]) => <button key={value} type="button" aria-pressed={item.value === value}
+                    onClick={() => item.set(value)}>{text}</button>)}
+                </div>
+              </div>)}
+            </PopoverContent>
+          </Popover.Root>
+          <button disabled={!ready} onClick={() => setPanel("compare")}><Columns2 size={15} />对比</button>
+          {sequence.length > 1 && <button aria-label="镜头序列" title="查看续拍序列" onClick={() => setPanel("history")}>
+            <History size={15} />镜头 {shot + 1}/{sequence.length}
+          </button>}
+          <button aria-label={selected.starred ? "取消收藏" : "收藏"} title={ready ? undefined : "生成完成后才能收藏"}
+            aria-pressed={Boolean(selected.starred)} disabled={!ready} onClick={() => onStar(selected)}><Star size={15} /></button>
+        </div>
+        <div className="vu-canvas" data-bg={background} style={{ "--zoom": zoom } as React.CSSProperties}>
+          {ready ? <VideoStagePlayer
+            key={selected.id} task={selected} loadVideo={api.videoFile} loadThumbnail={api.thumbnail}
+            hasAudio={audio} onAudioChange={setAudio} transport={transport}
+            suspended={suspended || !!panel} autoPlay={autoId === selected.id}
+            onProgress={(sec, length) => { setLoaded(selected.id); setTime(sec); setDuration(length); }}
+            onAdvance={cinema && continuous && next ? () => choose(next.id, true) : undefined}
+            overlay={<>
+              {background === "环境光" && <div className="vu-ambient"><ClipCover task={selected} api={api} /></div>}
+              <div className="vu-guide" data-guide={guide} />
+            </>}
+          /> : <div className="vu-wait">
+            <Clapperboard size={32} />
+            <b>{VIDEO_STATUS_TEXT[selected.status]}</b>
+            {selected.status === "running" && <progress max={100} value={selected.progress || undefined} />}
+            <button onClick={() => onDetail(selected)}>查看任务</button>
+          </div>}
+        </div>
+        <div className="vu-bar">
+          <small>{selected.resolution.toUpperCase()}　·　{selected.aspectRatio}　·　{taskModelLabel(selected)}</small>
+          {ready && <div className="vu-dock" role="group" aria-label="视频操作">{actions}</div>}
+          <button onClick={() => onDetail(selected)}>视频详情</button>
+          <button disabled={!source} aria-label="下载原片" onClick={async () => {
+            if (source) downloadBlob(await (await fetch(source)).blob(), selected.id + ".mp4");
+          }}><Download size={15} /></button>
+          <button aria-label={focus ? "退出专注" : "专注画布"} onClick={() => setFocus(!focus)}>{focus ? <X size={15} /> : <Expand size={15} />}</button>
+        </div>
+        {error && <button className="vu-error" onClick={() => setError("")}>{error} <X size={14} /></button>}
       </div>
-      <div className="vu-canvas" data-bg={background} style={{ "--zoom": zoom } as React.CSSProperties}>
-        {ready ? <VideoStagePlayer
-          key={selected.id} task={selected} loadVideo={api.videoFile} loadThumbnail={api.thumbnail}
-          hasAudio={audio} onAudioChange={setAudio} transport={transport}
-          suspended={suspended || !!panel} autoPlay={autoId === selected.id}
-          onProgress={(sec, length) => { setLoaded(selected.id); setTime(sec); setDuration(length); }}
-          onAdvance={cinema && continuous && next ? () => choose(next.id, true) : undefined}
-          overlay={<>
-            {background === "环境光" && <div className="vu-ambient"><ClipCover task={selected} api={api} /></div>}
-            <div className="vu-guide" data-guide={guide} />
-            <div className="vu-dock">{actions}</div>
-          </>}
-        /> : <div className="vu-wait">
-          <Clapperboard size={32} />
-          <b>{VIDEO_STATUS_TEXT[selected.status]}</b>
-          {selected.status === "running" && <progress max={100} value={selected.progress} />}
-          <button onClick={() => onDetail(selected)}>查看任务</button>
-        </div>}
-      </div>
-      <div className="vu-bar">
-        <small>{selected.resolution.toUpperCase()}　·　{selected.aspectRatio}　·　{taskModelLabel(selected)}</small>
-        <span className="vu-spacer" />
-        <button onClick={() => onDetail(selected)}>视频详情</button>
-        <button disabled={!source} aria-label="下载原片" onClick={async () => {
-          if (source) downloadBlob(await (await fetch(source)).blob(), selected.id + ".mp4");
-        }}><Download size={15} /></button>
-        <button aria-label={focus ? "退出专注" : "专注画布"} onClick={() => setFocus(!focus)}>{focus ? <X size={15} /> : <Expand size={15} />}</button>
-      </div>
-      {error && <button className="vu-error" onClick={() => setError("")}>{error} <X size={14} /></button>}
       <section className="vu-reel">
         <div className="vu-reel-head">
           <b>{cinema ? "镜头序列" : "生成记录"}</b><small>{cinema ? formatTimecode(total) : String(visible.length).padStart(2, "0")}</small>
@@ -238,7 +246,7 @@ export function VideoScreen({
         <div className="vu-strip" ref={strip}>
           {!visible.length && <small>{cinema ? "当前视频尚未生成完成" : "点击画布上方的星标收藏视频"}</small>}
           {visible.map((clip, i) => <button key={clip.id} aria-current={selected === clip}
-            aria-label={cinema ? `切换到镜头 ${i + 1}` : `切换到第 ${i + 1} 条`} title={clip.prompt} onClick={event => {
+            aria-label={cinema ? `切换到镜头 ${i + 1}` : `切换到第 ${i + 1} 条`} title={clip.title || clip.prompt} onClick={event => {
               if (cinema && clip === selected && event.detail) {
                 const bounds = event.currentTarget.getBoundingClientRect();
                 transport.current?.seek(duration * (event.clientX - bounds.left) / bounds.width);
@@ -252,7 +260,7 @@ export function VideoScreen({
               <span>{clip.status === "done" ? formatTimecode(clip.durationSec) : VIDEO_STATUS_TEXT[clip.status]}</span>
               {cinema && selected === clip && <i style={{ left: time / duration * 100 + "%" }} />}
             </div>
-            <small>{String(i + 1).padStart(2, "0")}　{clip.prompt.split(/[，。\n,]/)[0].slice(0, 8)}</small>
+            <small>{String(i + 1).padStart(2, "0")}　{clip.title || clip.prompt.split(/[，。\n,]/)[0]}</small>
           </button>)}
         </div>
       </section>
@@ -262,6 +270,6 @@ export function VideoScreen({
         sequence={sequence} history={panel === "history"} onClose={() => setPanel(null)}
         onReuse={clip => { setPanel(null); onReuse(clip); }}
         onSelect={clip => { setPanel(null); choose(clip.id); }} />}
-    </div>
+    </main>
   );
 }

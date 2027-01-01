@@ -3,7 +3,7 @@ import { ArrowUpRight, Copy, EyeOff, Film, Layers, Maximize2, Play, RotateCcw, S
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "../../components/ui/Dialog";
 import { downloadBlob } from "../chat/result-files";
 import { StudioThumb, useStudioBlob } from "./StudioMedia";
-import { VIDEO_MODE_TEXT, VIDEO_MOTION_TEXT, taskModelLabel, videoFailureMessage, videoTaskStatus, failureHint, formatCreatedAt, omniSummary, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
+import { VIDEO_MODE_TEXT, VIDEO_MOTION_TEXT, taskModelLabel, videoFailureMessage, videoTaskStatus, failureHint, formatCreatedAt, formatTimecode, omniSummary, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
 import "./VideoResults15.css";
 
 type Props = {
@@ -357,12 +357,12 @@ function Results(props: Props) {
       <div>
         <strong>{label} · {task.prompt.split("\n", 1)[0]}</strong>
         <small>{summary(task)} · <time dateTime={task.createdAt}>{formatCreatedAt(task.createdAt)}</time></small>
-        <small role="status">{videoTaskStatus(task)} {busy ? `${task.progress}%` : task.status !== "cancelled" && task.error} {task.status === "failed" && failureHint(task.error)}</small>
+        <small role="status">{videoTaskStatus(task)} {busy ? `${task.progress ? `· ${task.progress}% ` : ""}· 已耗时 ${formatTimecode(task.elapsedSec)}` : task.status !== "cancelled" && task.error} {task.status === "failed" && failureHint(task.error)}</small>
         {busy && <small>停止跟踪后，服务商可能继续生成并计费</small>}
         {((task.status === "cancelled" && !task.providerCancelled) || (task.status === "uncertain" && task.canQuery === false)) &&
           <small>请核对服务商记录，避免重复计费 · {task.serviceName} · {task.id}</small>}
       </div>
-      {busy && <><progress value={task.progress} max={100} aria-label="生成进度" />
+      {busy && <><progress value={task.progress || undefined} max={100} aria-label="生成进度" />
         <button className="bare" onClick={() => props.onCancel(task)}><X />停止跟踪</button></>}
       {task.status === "uncertain" && task.canQuery !== false && <button onClick={() => props.onRetry(task)}>查询任务状态</button>}
       {task.status === "failed" && <button onClick={() => props.onReuse(task, finishAction)}><Copy />复用参数</button>}
@@ -381,7 +381,7 @@ function Results(props: Props) {
     {alert && !historyOpen && !popup && <small role="alert">{alert}</small>}
     {!!current.length && <div id="output" className={`result arrived${versions.length > 1 ? " multi" : ""}${versions.length ? "" : " loading"}`}>
       <div className="spread">
-        <h2>本次创作 {!!versions.length && <small role="status">{versions.length} 版</small>}</h2>
+        <h2>本次创作 {!!versions.length && <small role="status">已完成 {versions.length} 版</small>}</h2>
         {versions.length > 1 && <div className="row switches">
           {compare && <button className="bare" onClick={() => setPopup({ kind: "diff", pair: picks })}>查看差异</button>}
           <button className={compare ? "selected" : ""} onClick={toggleCompare}><Layers />{compare ? "单版查看" : "并排对比"}</button>
@@ -390,7 +390,7 @@ function Results(props: Props) {
       {compare && <button className="reviewEntry15" onClick={() => setPopup({ kind: "review", pair: picks })}>同步审片</button>}
       {current.filter(task => task.status !== "done").map(status)}
       {!versions.length && !!pending.length && <div className={`pair${pending.length === 1 ? " one" : ""}`}>
-        {pending.map(task => <section key={task.id}><div className="still waiting"><div className="ghost" style={{ aspectRatio: task.aspectRatio.replace(":", "/") }}><Film /></div></div><div className="waitLine" /></section>)}
+        {pending.map(task => <section key={task.id}><div className="still waiting"><div className="ghost" style={{ aspectRatio: task.aspectRatio.replace(":", "/") }}>{task.firstFrame ? <img src={task.firstFrame.url} alt="" /> : <Film />}</div></div><div className="waitLine" /></section>)}
       </div>}
       {versions.length > 1 && <div className="row versions">{versions.map(task => {
         const selected = task.id === active;

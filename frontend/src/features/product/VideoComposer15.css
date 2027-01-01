@@ -95,7 +95,7 @@
   min-width: 0;
 }
 .video15 .composerPortal15 .extra .pick svg { width: 14px; height: 14px; }
-.video15 .composerPortal15 .extra label { grid-template-columns: 1fr; font-size: 11px; color: var(--mut); }
+.video15 .composerPortal15 .extra label { grid-template-columns: 1fr; font-size: 12px; color: var(--mut); }
 .video15 .composerPortal15 .extra input {
   font-size: 13px;
   border: none;
@@ -105,7 +105,7 @@
   padding: 0;
   color: var(--ink);
 }
-.video15 .composerPortal15 .extra label:last-of-type, .video15 .composerPortal15 .extra > small { grid-column: 1 / -1; }
+.video15 .composerPortal15 .extra > small { grid-column: 1 / -1; }
 .video15 .composerPortal15 .extra > small { text-align: right; }
 .video15 .composerPortal15 .extra .pick:enabled:hover { background: var(--soft); }
 .video15 .composerPortal15 :is(button, input):focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
@@ -116,3 +116,15 @@
   .video15 .composerPortal15 .extra label { min-height: 64px; }
   .video15 .composerPortal15 .motionGrid b { font-size: 12px; }
 }
+
+.video15 .extra > strong, .video15 .advanced15, .video15 .extra .reset15 { grid-column: 1 / -1; }
+.video15 .extra > strong { font-size: 13px; color: var(--ink); }
+.video15 .extra > strong:not(:first-child) { margin-top: 6px; }
+.video15 .advanced15 { border-block: 1px solid var(--edge); }
+.video15 .advanced15 summary { padding: 12px 0; cursor: pointer; font-weight: 600; font-size: 13px; }
+.video15 .advanced15 label { margin: 0 0 8px; }
+.video15 .composerPortal15 .extra .reset15 { color: var(--ink); font-size: 13px; }
+.video15 .composerPortal15 #settingsSheet .extra .reset15 { display: flex; min-height: 44px; }
+.video15 .editor[data-filled=true]:focus-within ~ .inspire .tile img { filter: saturate(.65); }
+.video15 .editor[data-filled=true]:focus-within ~ .inspire .tile:is(:hover,:focus-visible) img { filter: none; }
+.video15 .editor .prompt textarea { scrollbar-gutter: stable; }

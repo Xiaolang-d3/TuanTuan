@@ -235,3 +235,13 @@ it("详情下载复用播放文件，归档成功后进入我的作品", async (
   expect(props.onArchive).toHaveBeenCalledWith("t2");
   expect(props.onOpenWorks).toHaveBeenCalledOnce();
 });
+
+it("进度未知时显示耗时，收到进度后更新进度条", () => {
+  const props = setup();
+  const task = { ...tasks[0], status: "running" as const, progress: 0 };
+  const view = render(<VideoResults15 {...props} tasks={[task]} />);
+  expect(screen.getByRole("progressbar")).not.toHaveAttribute("value");
+  expect(screen.getByText(/已耗时 00:20/)).toBeVisible();
+  view.rerender(<VideoResults15 {...props} tasks={[{ ...task, progress: 32 }]} />);
+  expect(screen.getByRole("progressbar")).toHaveAttribute("value", "32");
+});

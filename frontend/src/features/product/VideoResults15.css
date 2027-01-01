@@ -78,7 +78,7 @@
   background: #15151abf;
   padding: 1px 4px;
   color: white;
-  font-size: 11px;
+  font-size: 12px;
 }
 .video15 :is(#output, #modal) .row.task15 {
   flex-wrap: wrap;
@@ -110,3 +110,6 @@
 .video15 #modal .detail15 .row { margin-top: 16px; flex-wrap: wrap; }
 .video15 #modal :is(input, button):focus-visible,
 .video15 #output :is(select, button):focus-visible { outline: 2px solid var(--ink15); outline-offset: 2px; }
+
+.video15 #output .waiting .ghost img { object-fit: contain; opacity: .55; }
+.video15 #output .task15 progress { accent-color: var(--act); max-width: 100%; }

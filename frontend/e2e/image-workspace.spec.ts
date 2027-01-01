@@ -32,14 +32,23 @@ test.describe("touch video workspace", () => {
       if (path === "/agent/model-selection/preview") return route.fulfill({ json: { eligible: true, profile_id: "v" } });
       return route.fulfill({ status: 404, json: { detail: "Fixture route not needed" } });
     });
-    await page.setViewportSize({ width: 360, height: 640 });
+    await page.addInitScript(() => localStorage.setItem("tuantuan-theme", "dark"));
+    await page.setViewportSize({ width: 320, height: 640 });
     await page.goto(`${origin}/#/video`);
     const editor = page.getByRole("region", { name: "视频编辑器" });
     await expect(editor.getByRole("button", { name: "视频模型 视频模型" })).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect(editor).toHaveCSS("background-color", "rgb(25, 25, 25)");
     await editor.getByRole("button", { name: "图生视频" }).tap();
+    await expect(editor.getByText("请添加首帧")).toHaveAttribute("role", "status");
+    expect(await editor.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+    expect(await editor.getByRole("button", { name: /^生成视频/ }).evaluate(el => el.offsetHeight)).toBeGreaterThanOrEqual(44);
     const prompt = editor.getByRole("textbox", { name: "画面描述" });
     await expect(prompt).not.toHaveAttribute("placeholder", /Ctrl/);
     await prompt.fill("雨后街景");
+    await expect(prompt).toBeFocused();
+    await expect(prompt).toHaveCSS("box-shadow", "none");
+    await expect(editor).not.toHaveCSS("box-shadow", "none");
     for (const width of [360, 1024]) {
       await page.setViewportSize({ width, height: 640 });
       const duration = editor.getByRole("button", { name: /^时长/ });
@@ -50,6 +59,7 @@ test.describe("touch video workspace", () => {
       await expect(duration).toHaveAccessibleName("时长 8 秒");
       await editor.getByRole("button", { name: /^更多设置/ }).tap();
       const settings = page.getByLabel("生成设置", { exact: true });
+      await settings.getByText(/^高级参数/).tap();
       await settings.getByLabel("随机种子").fill("42");
       // 手机上是带「完成」的底部面板，平板上是弹层，用 Esc 关闭。
       if (width === 360) {
@@ -62,6 +72,14 @@ test.describe("touch video workspace", () => {
       const submit = editor.getByRole("button", { name: /^生成视频/ });
       await submit.scrollIntoViewIfNeeded();
       await expect(submit).toBeInViewport({ ratio: 1 });
+      const tabs = page.getByRole("group", { name: "视频工作区" });
+      await page.locator("#head").scrollIntoViewIfNeeded();
+      const before = await tabs.boundingBox();
+      await tabs.getByRole("button", { name: "审片" }).tap();
+      await expect(tabs.getByRole("button", { name: "审片" })).toHaveAttribute("aria-pressed", "true");
+      expect(await tabs.boundingBox()).toEqual(before);
+      await tabs.getByRole("button", { name: "创作" }).tap();
+      await expect(prompt).toHaveValue("雨后街景");
     }
   });
 });
