@@ -816,3 +816,123 @@ def test_admin_storage_stats_safe_cleanup_and_audit_export(clients):
     assert audit_csv.status_code == 200
     assert "text/csv" in audit_csv.headers["content-type"]
     assert "storage.cleanup" in audit_csv.text
+
+def _publish_media(admin, model_name, base_url, protocol="auto"):
+    created = admin.post("/admin/model/connections", json={
+        "name": model_name, "model_base_url": base_url, "model_protocol": protocol,
+        "api_key": "synthetic-key", "model_name": model_name})
+    assert created.status_code == 200, created.text
+    return next(p for p in created.json()["profiles"] if p["model_name"] == model_name)
+
+
+def _exhaust_user_quota(admin):
+    from app import platform_ops
+
+    assert admin.put("/admin/policy", json={"user_daily_call_limit": 1}).status_code == 200
+    platform_ops.record_platform_usage_event(
+        user_id=2, profile_id="platform:used", model_name="used",
+        status="success", latency_ms=1, input_tokens=1, output_tokens=1, cost_usd=None,
+    )
+
+
+def test_exhausted_quota_still_queries_and_cancels_submitted_videos(clients, monkeypatch):
+    import time
+    from uuid import uuid4
+
+    import httpx
+
+    from app.video_studio import service as video_service
+
+    profile = _publish_media(clients["admin"], "sora-2", "https://video.example.test/v1")
+    upstream = {"created": 0, "complete": False, "deleted": []}
+
+    def handler(request):
+        if request.method == "POST":
+            upstream["created"] += 1
+            return httpx.Response(200, json={"id": f"up-{upstream['created']}", "status": "in_progress"})
+        if request.method == "DELETE":
+            upstream["deleted"].append(request.url.path.rsplit("/", 1)[-1])
+            return httpx.Response(200)
+        if not upstream["complete"]:
+            return httpx.Response(502, json={"error": {"message": "bad gateway"}})
+        return httpx.Response(200, json={"id": "up-1", "status": "failed", "error": {"message": "上游生成失败"}})
+
+    build = video_service.build_video_provider
+    monkeypatch.setattr(video_service, "build_video_provider", lambda c: build(c, transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(video_service, "POLL_INTERVAL_SECONDS", 0.02)
+
+    with clients["user"] as user:
+        tasks = []
+        for prompt in ("查询", "取消"):
+            task = str(uuid4())
+            assert user.post("/video-studio/generate", json={
+                "request_id": task, "mode": "text_to_video", "prompt": prompt,
+                "profile_id": f"platform:{profile['id']}"}).status_code == 202
+            deadline = time.monotonic() + 3
+            while user.get(f"/video-studio/tasks/{task}").json()["status"] != "uncertain":
+                assert time.monotonic() < deadline
+                time.sleep(0.03)
+            tasks.append(task)
+
+        _exhaust_user_quota(clients["admin"])
+        upstream["complete"] = True
+        assert user.get(f"/video-studio/tasks/{tasks[0]}").json()["status"] == "failed"
+        assert user.post(f"/video-studio/tasks/{tasks[1]}/cancel").json()["status"] == "cancelled"
+        assert upstream["deleted"] == ["up-2"]
+
+
+def test_exhausted_quota_is_written_back_to_chat_image_reply(clients, monkeypatch):
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+
+    import app.chat.execution as execution
+    from app.chat.studio_generate import resume_chat_proposal
+    from app.db import connect
+    from app.domain import AgentRunResult, AgentStreamEvent
+    from app.workspace import use_workspace, workspace_root_for
+
+    _publish_media(clients["admin"], "gpt-image-2", "https://images.example.test/v1", "images")
+
+    class TextRuntime:
+        async def run_stream(self, text, **kwargs):
+            yield AgentStreamEvent(type="completed", result=AgentRunResult(
+                content="保留这句文案", provider="test", platform="test", rounds=1))
+
+    monkeypatch.setattr(execution, "get_agent_runtime", lambda *a, **k: TextRuntime())
+    user = clients["user"]
+    cid = user.post("/conversations", json={"title": "超额生图"}).json()["id"]
+
+    def send(run_id):
+        response = user.post("/ag-ui", json={
+            "threadId": str(cid), "runId": run_id, "state": {}, "tools": [], "context": [], "forwardedProps": {},
+            "messages": [{"id": f"in-{run_id}", "role": "user", "content": "写一句文案，再生成一张猫咪海报"}]})
+        assert response.status_code == 200
+        assert "RUN_FINISHED" in response.text and "RUN_ERROR" not in response.text
+
+    def latest():
+        with use_workspace(2, workspace_root_for(2)), connect() as conn:
+            return conn.execute(
+                "SELECT p.assistant_message_id,p.request_id,m.content,m.payload_json,t.status,t.error "
+                "FROM chat_image_proposals p JOIN chat_messages m ON m.id=p.assistant_message_id "
+                "JOIN image_studio_tasks t ON t.id=p.request_id ORDER BY p.user_message_id DESC LIMIT 1").fetchone()
+
+    def assert_written_back(row):
+        assert row["status"] == "failed" and "上限" in row["error"]
+        assert "图片未生成：" in row["content"] and "上限" in row["content"]
+        assert "image_proposal" not in json.loads(row["payload_json"])
+
+    # 回复落库时尚未提交，额度随后用完：重放同一运行会走恢复路径。
+    with monkeypatch.context() as patch:
+        patch.setattr(execution, "submit_chat_proposal", AsyncMock())
+        send("queued-run")
+    queued = latest()
+    assert queued["status"] == "running"
+    _exhaust_user_quota(clients["admin"])
+    with use_workspace(2, workspace_root_for(2)):
+        assert asyncio.run(resume_chat_proposal(queued["assistant_message_id"], queued["request_id"]))
+    row = latest()
+    assert row["status"] == "failed" and "上限" in row["error"] and "图片未生成：" in row["content"]
+
+    send("over-quota-run")
+    assert_written_back(latest())

@@ -34,6 +34,7 @@ from ..agent.kernels.builtin import BuiltinKernelRuntime
 from ..models import ModelProviderError
 from ..observability.first_token import current_timing, measure_stage
 from ..observability.model_context import public_model_selection
+from ..platform_ops import PlatformQuotaExceeded
 from ..secret_store import SecretStoreUnavailable
 from ..search_options import WebSearchOptions, legacy_web_search_mode, normalize_web_search_options
 from ..research.search import validate_search_options
@@ -781,8 +782,8 @@ async def _publish_completed(
     if proposal is not None and assistant["payload"]["agent"]["status"] == "done":
         try:
             await submit_chat_proposal(assistant["id"], proposal["request_id"])
-        except (ValueError, SecretStoreUnavailable) as exc:
-            # 未配置图片模型、工作台正忙等情况下把原因写回回复，用户修正后可重新生成。
+        except (ValueError, SecretStoreUnavailable, PlatformQuotaExceeded) as exc:
+            # 未配置图片模型、额度用完、工作台正忙等情况下把原因写回回复，用户修正后可重新生成。
             reason = submission_error_message(exc)
             if record_chat_submission_failure(assistant["id"], proposal["request_id"], reason):
                 completed = {**completed, "assistant_message": fail_image_proposal(assistant, reason)}

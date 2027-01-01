@@ -813,7 +813,7 @@ async def _refresh_task(task_id: str, db_path: Path, *, query_upstream: bool) ->
         return _task_to_dict(row, is_live=is_live)
 
     try:
-        connection = get_profile_connection(row["profile_id"])
+        connection = get_profile_connection(row["profile_id"], check_quota=False)
     except Exception:
         return _task_to_dict(row)
 
@@ -922,7 +922,7 @@ async def cancel_task(task_id: str) -> dict[str, Any]:
 
     if upstream_job_id and row['upstream_protocol'] != 'fastaitoken_shared':
         try:
-            connection = get_profile_connection(profile_id)
+            connection = get_profile_connection(profile_id, check_quota=False)
             async with build_video_provider(connection) as provider:
                 await provider.cancel_video(upstream_job_id)
         except Exception:
