@@ -4,6 +4,7 @@ import asyncio
 import json
 import pytest
 from app.agent.citations import apply_citation_patches, evaluate_citation_patches, evidence_cards, repair_messages
+from app.agent.model_calls import MODEL_CALL_TIMEOUTS
 from app.agent.runtime import validate_web_citations
 from app.domain import AgentMessage, AgentPlan, AgentPlanStep, AgentRunSnapshot, ModelResponse, ModelStreamEvent, ToolCall, ToolResult
 from app.models import ModelProviderError
@@ -228,8 +229,7 @@ def test_retryable_repair_timeout_is_not_retried():
 
 
 def test_repair_deadline_cancels_provider_and_withholds_unverified_draft(monkeypatch):
-    from app.agent import runtime as runtime_module
-    monkeypatch.setattr(runtime_module, "CITATION_REPAIR_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setitem(MODEL_CALL_TIMEOUTS, "citation_repair", (0.01,))
     class HangingRepair(ScriptedModel):
         cancelled = False
         async def generate(self, request):

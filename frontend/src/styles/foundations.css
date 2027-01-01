@@ -3,6 +3,8 @@
   background: var(--color-bg);
   --font-sans: "Manrope", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
   --font-display: "Instrument Serif", "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+  /* Windows 没有 ui-monospace 和 Menlo，需列出 Cascadia Mono 与 Consolas，否则回落到宋体类等宽字体。 */
+  --font-mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, Menlo, monospace;
   font-family: var(--font-sans);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
