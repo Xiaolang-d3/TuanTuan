@@ -91,7 +91,7 @@ export function ChatWorkbench({ onCommands, item, items, onDismiss, scope, visib
     requestAnimationFrame(() => insert(text));
   }
 
-  return <aside ref={panel} tabIndex={-1} aria-label="对话工作台" className="desk" hidden={!visible}
+  return <aside ref={panel} tabIndex={-1} aria-label="分屏编辑" className="desk" hidden={!visible}
     data-overlay={overlay} style={{ flexBasis: overlay ? "100%" : clamp(width) + "%" }}
     onKeyDown={e => {
       if (e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing) return;
