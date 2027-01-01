@@ -65,9 +65,9 @@ def _image_response():
 
 async def _generate_text(request):
     assert not request.image_generation, "The text provider must not receive an image request either"
+    if current_model_call()["stage"] == "verify":
+        return ModelResponse(content='{"complete":true}')
     if current_model_call()["stage"] == "classify":
-        if request.messages[0].role == "system":
-            return ModelResponse(content='{"complete":true}')
         return ModelResponse(content='{"kind":"content_creation","sources":[],"needs_planning":false,"expects_draft":true}')
     return ModelResponse(content=TEXT_RESULT)
 
