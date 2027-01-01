@@ -132,3 +132,34 @@ test("编辑模型支持清空上下文上限与重置思考力度为默认", as
   await waitFor(() => expect(patchedBody).not.toBeNull());
   expect(patchedBody).toMatchObject({ context_limit: null, reasoning_effort: null });
 });
+
+test("已发布但未定价的媒体模型会标出，保存单价后消除", async () => {
+  const catalog = {
+    connections: [{ id: "c1", name: "视频服务", model_base_url: "https://video.example.test/v1", model_protocol: "openai", enabled: true, revision: 1, api_key_configured: true }],
+    profiles: [{ id: "v1", connection_id: "c1", model_name: "sora-2", name: "sora-2", enabled: true, revision: 1, supported_purposes: ["video"], output_types: ["video"] }],
+    default_profile_id: null, purpose_defaults: {}, purpose_version: 1,
+  };
+  let saved: unknown;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/admin/model/media-prices/v1")) {
+      saved = JSON.parse(String(init?.body));
+      return Response.json([{ profile_id: "v1", kind: "video", unit_price_usd: 0.1 }]);
+    }
+    if (url.endsWith("/admin/model/media-prices")) return Response.json([]);
+    if (url.includes("/admin/model/health")) return Response.json({});
+    return Response.json(catalog);
+  }));
+  render(<ModelsPage />);
+  await screen.findByText("未定价，不计费用");
+
+  fireEvent.click(within(screen.getByRole("table")).getByRole("button", { name: "编辑" }));
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.change(within(dialog).getByLabelText(/视频单价/), { target: { value: "0.1" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+
+  await screen.findByText("模型参数已保存");
+  expect(saved).toEqual({ kind: "video", unit_price_usd: 0.1 });
+  expect(screen.queryByText("未定价，不计费用")).toBeNull();
+  screen.getByText(/\$0\.1 \/ 秒/);
+});

@@ -130,6 +130,8 @@ export type Profile = {
   price_per_million_output?: number | null;
   capabilities?: Record<string, string>;
 };
+/** 平台媒体模型单价：图片按张，视频按秒。 */
+export type MediaPrice = { profile_id: string; kind: "image" | "video"; unit_price_usd: number };
 export type Catalog = { connections: Connection[]; profiles: Profile[]; default_profile_id: string | null; purpose_defaults: Record<string, string | null>; purpose_version: number };
 export type ModelHealth = {
   calls: number;
@@ -160,7 +162,10 @@ export type AdminUserDetail = AdminUser & {
   usage: {
     start_date: string;
     end_date: string;
-    today: { calls: number; tokens: number; call_limit: number | null; token_limit: number | null };
+    today: {
+      calls: number; tokens: number; images: number; videos: number;
+      call_limit: number | null; token_limit: number | null; image_limit: number | null; video_limit: number | null;
+    };
     rows: { model_name: string; calls: number; errors: number; input_tokens: number; output_tokens: number; cost_usd: number | null }[];
   };
   storage: WorkspaceStorage | null;
@@ -194,6 +199,10 @@ export type PlatformPolicy = {
   global_daily_cost_limit_usd: number | null;
   user_daily_call_limit: number | null;
   user_daily_token_limit: number | null;
+  global_daily_image_limit: number | null;
+  global_daily_video_limit: number | null;
+  user_daily_image_limit: number | null;
+  user_daily_video_limit: number | null;
   announcement_enabled: boolean;
   announcement_title: string;
   announcement_body: string;

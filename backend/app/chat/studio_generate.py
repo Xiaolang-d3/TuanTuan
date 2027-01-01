@@ -28,7 +28,7 @@ from ..models.image_adapters import ImageAdapter, ImageSize, connection_image_ad
 from ..models.image_errors import ImageRequestError, image_request_error
 from ..models.selection import select_model_for_purpose
 from ..observability.model_context import model_call_scope
-from ..platform_ops import PlatformQuotaExceeded
+from ..platform_ops import PlatformQuotaExceeded, media_charge
 from ..secret_store import SecretStoreUnavailable
 from ..workspace import resolve_db_path
 from .image_assets import _operation_selection, begin_generation, persist_images
@@ -370,7 +370,8 @@ async def _execute_chat(task: Row, connection: dict, render: Callable[[], Awaita
         return
     task_id, message_id = task['id'], task['assistant_message_id']
     try:
-        with model_call_scope(connection, task_id, selection_reason=connection.get('selection_reason', '')):
+        with model_call_scope(connection, task_id, selection_reason=connection.get('selection_reason', '')), \
+                media_charge(connection, task_id, 'image', 1):
             response = await render()
         result = persist_images(task_id, response, connection['model_name'], prompt=task['prompt'],
                                 run_started_at=task['run_started_at'])
@@ -378,6 +379,8 @@ async def _execute_chat(task: Row, connection: dict, render: Callable[[], Awaita
     except asyncio.CancelledError:
         _set_error(task_id, 'uncertain', _UNCERTAIN, message_id)
         raise
+    except PlatformQuotaExceeded as exc:
+        _set_error(task_id, 'failed', str(exc), message_id)
     except Exception as exc:
         upstream = exc.__cause__ if isinstance(exc, ModelProviderError) else exc
         error = image_request_error(upstream) if isinstance(upstream, APIError) else exc
@@ -626,7 +629,8 @@ async def _execute(task_id: str, cid: int, connection: dict,
         async with renderer as (render, provider_name, prompt):
             cached = begin_generation(task_id, cid, connection, agent_run_id=agent_run_id)
             if cached is None:
-                with model_call_scope(connection, task_id, selection_reason=connection.get("selection_reason", "")):
+                with model_call_scope(connection, task_id, selection_reason=connection.get("selection_reason", "")), \
+                        media_charge(connection, task_id, "image", 1):
                     sent = True
                     try:
                         response = await render()
@@ -643,6 +647,9 @@ async def _execute(task_id: str, cid: int, connection: dict,
             record_error("uncertain" if sent else "failed", _UNCERTAIN if sent else "任务已在调用前停止。")
         raise
     except Exception as exc:
+        if isinstance(exc, PlatformQuotaExceeded):
+            record_error("failed", str(exc))
+            return
         # 下游保存或解码失败，以及网络中断和 5xx，都不能证明服务没有执行。
         if isinstance(exc, ImageRequestError):
             record_error("failed" if exc.definitely_rejected else "uncertain", str(exc))

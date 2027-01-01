@@ -10,6 +10,7 @@ const ACTION_OPTIONS = [
   ["profile.create", "添加模型"],
   ["profile.batch_create", "批量添加模型"],
   ["profile.update", "更新模型"],
+  ["media_price.update", "更新媒体单价"],
   ["profile.delete", "删除模型"],
   ["profile.test", "测试模型"],
   ["purpose_default.set", "设置用途默认"],

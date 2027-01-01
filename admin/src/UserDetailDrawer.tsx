@@ -69,6 +69,8 @@ export function UserDetailDrawer({ userId, onClose, onChanged }: { userId: numbe
             <h3>今日平台模型配额</h3>
             <QuotaRow label="调用次数" used={detail.usage.today.calls} limit={detail.usage.today.call_limit} />
             <QuotaRow label="Token" used={detail.usage.today.tokens} limit={detail.usage.today.token_limit} />
+            <QuotaRow label="生图张数" used={detail.usage.today.images} limit={detail.usage.today.image_limit} />
+            <QuotaRow label="视频个数" used={detail.usage.today.videos} limit={detail.usage.today.video_limit} />
           </section>
 
           <section className="stack-column">
