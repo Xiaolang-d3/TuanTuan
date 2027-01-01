@@ -152,8 +152,10 @@ it("重命名写入服务端，名称不能为空；隐藏只在本机生效且�
 it("分页加载且用服务端搜索历史描述，确认续拍后再关闭", async () => {
   const props = setup();
   render(<VideoResults15 {...props} historyOpen />);
-  fireEvent.click(await screen.findByRole("button", { name: "加载更多" }));
-  expect(await screen.findByText("镜头30")).toBeVisible();
+  // 每页渲染 24 张卡片，jsdom 中按角色查询一次需数百毫秒，CI 负载下会超过默认 1 秒等待。
+  const slowList = { timeout: 5000 };
+  fireEvent.click(await screen.findByRole("button", { name: "加载更多" }, slowList));
+  expect(await screen.findByText("镜头30", {}, slowList)).toBeVisible();
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "镜头25" } });
   await waitFor(() => expect(props.api.history).toHaveBeenCalledWith(expect.objectContaining({ q: "镜头25" })));
   fireEvent.click(screen.getByText("镜头25"));
