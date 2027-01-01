@@ -9,7 +9,7 @@
 :is(.chat-result-body,.chat-attachment-markdown,.fl-text-page,.document-review-result) .message-markdown a { color: var(--color-brand-strong); }
 .message-markdown .chat-code-block { min-width: 0; margin: 14px 0; border: 1px solid var(--color-border); border-radius: 10px; overflow: hidden; background: var(--color-surface); }
 .message-markdown .chat-code-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 2px 8px; padding: 6px 10px; border-bottom: 1px solid var(--color-border); background: var(--color-surface-subtle); color: var(--color-text-secondary); font-size: 12px; }
-.chat-code-language { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }
+.chat-code-language { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; font-family: var(--font-mono); font-weight: 600; }
 .chat-code-language svg { flex: none; }
 .chat-code-actions { display: flex; flex-wrap: wrap; gap: 2px; }
 @media (hover: hover) and (pointer: fine) {

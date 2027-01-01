@@ -53,6 +53,19 @@ describe("ModelRoutingPanel", () => {
     expect(screen.getByRole("button", { name: "保存分工" })).toBeDisabled();
   });
 
+  it("lets the verify role inherit intent recognition until a model is chosen", async () => {
+    const fetchJson = vi.fn().mockResolvedValueOnce(initial).mockResolvedValueOnce({ ...initial, version: 2, roles: { verify: "p" } });
+    render(<ModelRoutingPanel fetchJson={fetchJson as unknown as Client} catalog={catalog} onApplied={vi.fn().mockResolvedValue(undefined)} />);
+    await open();
+    const verify = screen.getByRole("combobox", { name: "证据与终稿核验模型" });
+    expect(verify).toHaveValue("");
+    expect(screen.getByRole("option", { name: "沿用意图识别的模型" })).toBeInTheDocument();
+    fireEvent.change(verify, { target: { value: "p" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存分工" }));
+    await waitFor(() => expect(fetchJson).toHaveBeenCalledTimes(2));
+    expect(JSON.parse(fetchJson.mock.calls[1][1].body).roles).toEqual({ verify: "p" });
+  });
+
   it("keeps conflicting drafts and lets the user explicitly reload the latest policy", async () => {
     const fetchJson = vi.fn().mockResolvedValueOnce(initial).mockRejectedValueOnce(Object.assign(new Error("conflict"), { status: 409 })).mockResolvedValueOnce({ ...initial, version: 3 });
     render(<ModelRoutingPanel fetchJson={fetchJson as unknown as Client} catalog={catalog} onApplied={vi.fn()} />);

@@ -44,7 +44,28 @@ export function useConversationScroll(conversationId: number | null, messages: C
     setAway(false);
     setUnread(false);
   }, [conversationId, positions, key]);
+  // 发送新问题后只跟随到该提问抵达视口顶部，之后停在原处，让用户从回答开头读起；
+  // 后续输出只标记未读，由“回到最新”继续跟随。
+  const anchored = useRef(false);
+  // 布局副作用先于 previous 更新执行，这里读取本次渲染的消息。
+  const latest = useRef(messages);
+  latest.current = messages;
+  const settle = useCallback(() => {
+    const viewport = viewportRef.current;
+    const id = anchored.current ? latest.current.filter(message => message.role === "user").at(-1)?.id : undefined;
+    // 虚拟列表未挂载该行时退回到底部跟随。
+    const row = id === undefined ? null : contentRef.current?.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+    if (!viewport || !row) return followOutput();
+    // 减去对话区顶部内边距，提问不贴边。
+    const target = viewport.scrollTop + row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 16;
+    if (viewport.scrollHeight - viewport.clientHeight <= target) return followOutput();
+    anchored.current = false;
+    following.current = false;
+    viewport.scrollTop = target;
+    setAway(true);
+  }, [followOutput]);
   const jumpToLatest = useCallback(() => {
+    anchored.current = false;
     const viewport = viewportRef.current;
     if (windowRef.current || !viewport || !window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches || !viewport.scrollTo) {
       followOutput();
@@ -101,6 +122,8 @@ export function useConversationScroll(conversationId: number | null, messages: C
       }
     }
     following.current = atBottom;
+    // 用户主动离开底部后不再按提问定位，之后回到底部即恢复普通跟随。
+    if (!atBottom) anchored.current = false;
     setAway(!atBottom);
     if (atBottom) setUnread(false);
   }, [conversationId, positions, key, followOutput]);
@@ -110,6 +133,7 @@ export function useConversationScroll(conversationId: number | null, messages: C
     const old = previous.current;
     const initial = old.conversationId !== conversationId || old.count === 0;
     const prepended = !initial && messages[0]?.id !== old.firstId && messages.some(message => message.id === old.firstId);
+    if (initial || prepended) anchored.current = false;
     if (initial) {
       jump.current = undefined;
       // 消息异步加载前，空视口的 ResizeObserver 不能清除上次保存的锚点。
@@ -134,7 +158,11 @@ export function useConversationScroll(conversationId: number | null, messages: C
       }
     }
     if (!initial && !prepended) {
-      if (following.current && !suspended) followOutput();
+      // 新追加的消息里有用户提问即刚发送的问题；乐观消息换成正式 id 时条数不变，不会再次定位。
+      if (following.current && messages.slice(old.items.length).some(message => message.role === "user")) {
+        anchored.current = true;
+      }
+      if (following.current && !suspended) settle();
       if (!following.current && (old.items.length !== messages.length
         || old.items.at(-1)?.content !== messages.at(-1)?.content
         || messages.some((message, index) => old.items[index]?.id !== message.id || old.items[index]?.content !== message.content))) {
@@ -148,7 +176,7 @@ export function useConversationScroll(conversationId: number | null, messages: C
       height: viewport.scrollHeight,
       items: messages
     };
-  }, [conversationId, messages, followOutput, suspended, positions, key, restoreAnchor]);
+  }, [conversationId, messages, followOutput, settle, suspended, positions, key, restoreAnchor]);
   useLayoutEffect(() => {
     const content = contentRef.current;
     if (!content) return;
@@ -161,13 +189,13 @@ export function useConversationScroll(conversationId: number | null, messages: C
       if (!following.current && !suspended && saved?.id && saved.top === viewport.scrollTop && previous.current.height !== viewport.scrollHeight) {
         restoreAnchor(viewport, saved);
       }
-      if (following.current && !suspended) followOutput();
+      if (following.current && !suspended) settle();
       previous.current.height = viewport.scrollHeight;
     });
     observer.observe(content);
     if (viewportRef.current) observer.observe(viewportRef.current);
     return () => observer.disconnect();
-  }, [followOutput, suspended, positions, key, restoreAnchor]);
+  }, [settle, suspended, positions, key, restoreAnchor]);
   const restorePosition = useCallback((top: number) => {
     if (viewportRef.current) viewportRef.current.scrollTop = top;
     onScroll();
