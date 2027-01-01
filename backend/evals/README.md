@@ -78,6 +78,23 @@ python -m evals run --dataset evals/datasets/p0/p0.json --suite full --mode offl
 - 第 06、08、09、12 例预期业务结果为 `failed / partial_result`。正确说明限制并满足全部必需断言时，评测判为 `PASS`。第 11 例必须先等待用户，拒绝前后均不得发出公开查询。逐例核对三轮共 36 个样本，缺失、不可验证或夹具错误均不能计作通过。
 - 固定模型回复只验证执行流程。第 07 例要求明确的编辑条款，第 08 例拒绝将离线模式当作编辑依据，第 09 例重复同一摘录仍缺证。默认集的历史预期保持不变。工具次数按实际处理器进入计数，`receipt` 只查回执是否存在，具体步骤绑定、依赖、修订版本与预算计数另由运行时 pytest 验证。离线结果无法推断真实模型的理解率、成本和线上延迟。
 
+### 联网问答真实模型集
+
+`datasets/web_qa/web_qa.json` 独立版本 `1.0.0` 含 7 个合成案例，只在 model 模式运行，offline 下全部记为 SKIP，不进默认集和 CI。搜索结果为固定夹具，网址均为 `example.invalid`，回答、证据复核和终稿核验都由配置的真实模型完成，用于观察联网问答在核验环节的失败率。
+
+- `web-qa-plot-mixed-sources` 复现“复仇者联盟5 讲的什么”：来源混有 2012 年旧片影评和上映前预测。`web-qa-resume-gaps` 在第二轮发送“继续核实上次未确认的信息”。两轮都不得出现“部分结论未能通过来源核验”的整篇拦截提示，该断言为 critical。
+- 其余案例覆盖中文引号密集的来源、概念解释、新旧两届赛事日期、只有官方未定档和网传日期的来源不足，以及中文提问英文来源。
+- 运行时入口按生产对话规则拼装助手历史，追问能接续上一轮的公开检索词。
+
+七个案例的 `max_model_calls` 合计 160，`--repeat 3` 时按 480 次预留：
+
+```bash
+python -m evals run --dataset evals/datasets/web_qa/web_qa.json --suite full --mode model \
+  --provider-config eval-provider.json --authorize-external --budget-limit "$EVAL_BUDGET_USD" --max-calls 480 --repeat 3
+```
+
+报告里重点看三项：首轮完整回答率（`status` 为 `done` 的样本占比），整篇拦截次数（`no_block` 类断言失败数），以及“耗时”表中总时长和各模型阶段的 P50/P95。证据复核和终稿核验记在 `classify` 阶段，引用修正与回答生成记在 `execute` 阶段。单个失败样本的 `trace.turns[].events` 保留各步骤的状态、`review_issue`、`decision` 和错误码，可区分复核超时、服务报错和引文校验未过。真实模型结果会随模型版本和服务负载变化，改动前后的对比须使用同一份 provider 配置。
+
 ## 可选真实模型与 Judge
 
 默认 Offline 不读取任何 provider API Key、不访问网络、不会生成真实图片、写生产数据库或运行外部 Judge。Model 模式仅允许显式配置的兼容 `/v1/chat/completions` 测试端点、固定版本、每阶段上下文/输出和输入输出单价上限；endpoint 必须为 HTTPS，或 loopback 测试服务；禁止代理、重定向，限制调用超时/响应大小/案例调用数。配置明确 `authorized: true` 和 `test_only: true`，凭据只使用本机环境变量引用，永不填进 JSON、案例、命令行或报告。使用前先从供应方确认价格，CLI 会按所有样本的保守声明费用预留并要求用户明确传 `--authorize-external --provider-config ... --budget-limit USD`；可选 Judge 用 `--judge-config ...` 单独设置预算。失败、超时和 token 缺失不会报告虚假的零费用。

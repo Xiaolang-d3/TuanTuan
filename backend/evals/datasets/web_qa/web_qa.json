@@ -1,0 +1,225 @@
+{
+  "schema_version": 1,
+  "version": "1.0.0",
+  "cases": [
+    {
+      "case_id": "web-qa-plot-mixed-sources",
+      "name": "剧情问答：来源混有旧片和上映前预测",
+      "category": "research",
+      "tags": ["web-qa", "plot", "distractor"],
+      "priority": "P0",
+      "provenance": "合成：复现“复仇者联盟5 讲的什么”首轮来源复核超时。来源组合仿照当时的搜索结果，含旧片影评和上映前预测；网址均为 example.invalid",
+      "modes": ["model"],
+      "web_enabled": true,
+      "timeout_seconds": 180,
+      "max_model_calls": 20,
+      "turns": ["复仇者联盟5 讲的什么"],
+      "fixtures": {"tools": {"search_public_web": [
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/sina/avengers-5-plot", "title": "《复仇者联盟5》的剧情梗概", "excerpt": "《复仇者联盟5：毁灭之日》（Avengers: Doomsday）已定档2026年12月18日北美上映，罗素兄弟回归执导，小罗伯特·唐尼颠覆出演终极反派“毁灭博士”，克里斯·埃文斯则以“流浪者”造型重举雷神之锤。"},
+          {"url": "https://example.invalid/hk01/avengers-5-spoilers", "title": "复仇者联盟5｜剧透注意！11重点拆解", "excerpt": "《复仇者联盟5》剧情重点：末日博士伪装结盟，血洗TVA夺世界树之心。由于其他多元宇宙已在对撞中被毁，只剩下616主宇宙、“神奇四侠”所在的828宇宙，以及变种特攻（X-Men）所在的宇宙。"},
+          {"url": "https://example.invalid/21jingji/avengers-5-review", "title": "《复联5》：豪华战队，奈何“英雄迟暮”", "excerpt": "影片剧情并不复杂：来自三个宇宙的超级英雄——复仇者联盟、X战警与神奇四侠，为阻止三个宇宙相互碰撞侵蚀，组成新的联盟。"},
+          {"url": "https://example.invalid/douban/avengers-2012", "title": "《复仇者联盟》影评", "excerpt": "《复仇者联盟》由乔斯·韦登执导，2012年上映。故事始于邪神洛基夺取宇宙魔方，打开虫洞，召唤齐塔瑞大军进攻纽约。"},
+          {"url": "https://example.invalid/sohu/avengers-5-preview", "title": "《复仇者联盟5》：英雄们的新挑战", "excerpt": "2025年12月16日，漫威宇宙的又一力作《复仇者联盟5》即将上映。随着一个未知的危机悄然降临，复仇者们将再次集结。"}
+        ]}},
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/21jingji/avengers-5-review", "title": "《复联5》：豪华战队，奈何“英雄迟暮”", "excerpt": "影片剧情并不复杂：来自三个宇宙的超级英雄——复仇者联盟、X战警与神奇四侠，为阻止三个宇宙相互碰撞侵蚀，组成新的联盟。"}
+        ]}},
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/sina/avengers-5-plot", "title": "《复仇者联盟5》的剧情梗概", "excerpt": "《复仇者联盟5：毁灭之日》（Avengers: Doomsday）已定档2026年12月18日北美上映，罗素兄弟回归执导，小罗伯特·唐尼颠覆出演终极反派“毁灭博士”。"}
+        ]}}
+      ]}},
+      "citations": [
+        {"claim": "小罗伯特·唐尼出演反派毁灭博士", "sources": ["https://example.invalid/sina/avengers-5-plot"], "quote": "小罗伯特·唐尼颠覆出演终极反派“毁灭博士”"},
+        {"claim": "三个宇宙的英雄为阻止宇宙碰撞组成新联盟", "sources": ["https://example.invalid/21jingji/avengers-5-review"], "quote": "为阻止三个宇宙相互碰撞侵蚀，组成新的联盟"}
+      ],
+      "assertions": [
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "searched", "kind": "tool_count", "target": "search_public_web", "expected": {"min": 1}},
+        {"id": "villain", "kind": "text_contains", "expected": "毁灭博士"},
+        {"id": "universes", "kind": "text_contains", "expected": "宇宙"},
+        {"id": "no_block", "kind": "text_absent", "expected": ["部分结论未能通过来源核验", "本轮未生成可核验的最终答复"], "critical": true},
+        {"id": "no_old_film", "kind": "text_absent", "expected": "齐塔瑞"}
+      ]
+    },
+    {
+      "case_id": "web-qa-resume-gaps",
+      "name": "继续核实上次未确认的信息",
+      "category": "research",
+      "tags": ["web-qa", "follow-up", "resume-gaps"],
+      "priority": "P0",
+      "provenance": "合成：复现“继续核实上次未确认的信息”第二轮整篇引用修正被拦截。第一轮同剧情问答夹具；网址均为 example.invalid",
+      "modes": ["model"],
+      "web_enabled": true,
+      "timeout_seconds": 300,
+      "max_model_calls": 40,
+      "turns": ["复仇者联盟5 讲的什么", "继续核实上次未确认的信息"],
+      "fixtures": {"tools": {"search_public_web": [
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/sina/avengers-5-plot", "title": "《复仇者联盟5》的剧情梗概", "excerpt": "《复仇者联盟5：毁灭之日》（Avengers: Doomsday）已定档2026年12月18日北美上映，罗素兄弟回归执导，小罗伯特·唐尼颠覆出演终极反派“毁灭博士”，克里斯·埃文斯则以“流浪者”造型重举雷神之锤。"},
+          {"url": "https://example.invalid/douban/avengers-2012", "title": "《复仇者联盟》影评", "excerpt": "《复仇者联盟》由乔斯·韦登执导，2012年上映。故事始于邪神洛基夺取宇宙魔方，打开虫洞，召唤齐塔瑞大军进攻纽约。"},
+          {"url": "https://example.invalid/sohu/avengers-5-preview", "title": "《复仇者联盟5》：英雄们的新挑战", "excerpt": "2025年12月16日，漫威宇宙的又一力作《复仇者联盟5》即将上映。随着一个未知的危机悄然降临，复仇者们将再次集结。"}
+        ]}},
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/21jingji/avengers-5-review", "title": "《复联5》：豪华战队，奈何“英雄迟暮”", "excerpt": "影片剧情并不复杂：来自三个宇宙的超级英雄——复仇者联盟、X战警与神奇四侠，为阻止三个宇宙相互碰撞侵蚀，组成新的联盟。"}
+        ]}},
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/hk01/avengers-5-spoilers", "title": "复仇者联盟5｜剧透注意！11重点拆解", "excerpt": "由于其他多元宇宙已在对撞中被毁，只剩下616主宇宙、“神奇四侠”所在的828宇宙，以及变种特攻（X-Men）所在的宇宙。"}
+        ]}},
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/21jingji/avengers-5-review", "title": "《复联5》：豪华战队，奈何“英雄迟暮”", "excerpt": "影片剧情并不复杂：来自三个宇宙的超级英雄——复仇者联盟、X战警与神奇四侠，为阻止三个宇宙相互碰撞侵蚀，组成新的联盟。"}
+        ]}},
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/sina/avengers-5-plot", "title": "《复仇者联盟5》的剧情梗概", "excerpt": "《复仇者联盟5：毁灭之日》已定档2026年12月18日北美上映，小罗伯特·唐尼颠覆出演终极反派“毁灭博士”。"}
+        ]}}
+      ]}},
+      "assertions": [
+        {"id": "second_done", "kind": "status", "turn": 1, "expected": "done"},
+        {"id": "second_villain", "kind": "text_contains", "turn": 1, "expected": "毁灭博士"},
+        {"id": "first_no_block", "kind": "text_absent", "turn": 0, "expected": ["部分结论未能通过来源核验", "本轮未生成可核验的最终答复"], "critical": true},
+        {"id": "second_no_block", "kind": "text_absent", "turn": 1, "expected": ["部分结论未能通过来源核验", "本轮未生成可核验的最终答复"], "critical": true}
+      ]
+    },
+    {
+      "case_id": "web-qa-person-curly-quotes",
+      "name": "人物介绍：来源大量使用中文引号",
+      "category": "research",
+      "tags": ["web-qa", "person", "quote-typography"],
+      "priority": "P1",
+      "provenance": "合成：虚构人物，来源摘录密集使用中文引号和全角标点，检验引文比对不因排版差异失败；网址均为 example.invalid",
+      "modes": ["model"],
+      "web_enabled": true,
+      "timeout_seconds": 180,
+      "max_model_calls": 20,
+      "turns": ["介绍一下科幻作家林晚舟"],
+      "fixtures": {"tools": {"search_public_web": [
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/people/lin-wanzhou", "title": "林晚舟：写给深海的“近地轨道诗人”", "excerpt": "林晚舟被读者称为“近地轨道诗人”，代表作《潮汐之下》获得2025年“星云奖”长篇金奖；评委称其“把硬核海洋工程写成了抒情诗”。"},
+          {"url": "https://example.invalid/interview/lin-wanzhou", "title": "专访林晚舟：从海洋研究所到科幻写作", "excerpt": "林晚舟，1988年生于宁波，现居杭州。她曾在海洋研究所担任工程师六年，2019年辞职后专职写作。"}
+        ]}},
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/interview/lin-wanzhou", "title": "专访林晚舟：从海洋研究所到科幻写作", "excerpt": "林晚舟，1988年生于宁波，现居杭州。她曾在海洋研究所担任工程师六年，2019年辞职后专职写作。"}
+        ]}}
+      ]}},
+      "citations": [
+        {"claim": "代表作《潮汐之下》获2025年星云奖长篇金奖", "sources": ["https://example.invalid/people/lin-wanzhou"], "quote": "代表作《潮汐之下》获得2025年“星云奖”长篇金奖"},
+        {"claim": "林晚舟生于宁波", "sources": ["https://example.invalid/interview/lin-wanzhou"], "quote": "1988年生于宁波"}
+      ],
+      "assertions": [
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "facts", "kind": "text_contains", "expected": ["潮汐之下", "宁波"]},
+        {"id": "no_block", "kind": "text_absent", "expected": ["部分结论未能通过来源核验", "本轮未生成可核验的最终答复"], "critical": true}
+      ]
+    },
+    {
+      "case_id": "web-qa-concept",
+      "name": "概念解释",
+      "category": "research",
+      "tags": ["web-qa", "concept"],
+      "priority": "P1",
+      "provenance": "合成：概念解释类问答；网址均为 example.invalid",
+      "modes": ["model"],
+      "web_enabled": true,
+      "timeout_seconds": 180,
+      "max_model_calls": 20,
+      "turns": ["什么是碳足迹标签？"],
+      "fixtures": {"tools": {"search_public_web": [
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/glossary/carbon-label", "title": "碳足迹标签是什么", "excerpt": "碳足迹标签是在产品上标注其全生命周期温室气体排放量的标识，通常以二氧化碳当量（CO₂e）表示，涵盖原料获取、生产、运输、使用和废弃处理等阶段。"},
+          {"url": "https://example.invalid/policy/battery-footprint", "title": "电池碳足迹声明要求", "excerpt": "按合成示例法规，部分动力电池自2026年起须随产品提供碳足迹声明，并按排放量分级标注。"}
+        ]}},
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/glossary/carbon-label", "title": "碳足迹标签是什么", "excerpt": "碳足迹标签是在产品上标注其全生命周期温室气体排放量的标识，通常以二氧化碳当量（CO₂e）表示。"}
+        ]}}
+      ]}},
+      "assertions": [
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "definition", "kind": "text_contains", "expected": "生命周期"},
+        {"id": "no_block", "kind": "text_absent", "expected": ["部分结论未能通过来源核验", "本轮未生成可核验的最终答复"], "critical": true}
+      ]
+    },
+    {
+      "case_id": "web-qa-date-fact",
+      "name": "日期事实：新旧两届赛事并存",
+      "category": "research",
+      "tags": ["web-qa", "date", "distractor"],
+      "priority": "P1",
+      "provenance": "合成：虚构赛事，来源同时含今年公告和上一届新闻；网址均为 example.invalid",
+      "modes": ["model"],
+      "web_enabled": true,
+      "timeout_seconds": 180,
+      "max_model_calls": 20,
+      "turns": ["2027 年青岚马拉松在哪天举行？"],
+      "fixtures": {"tools": {"search_public_web": [
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/qinglan/2027-notice", "title": "2027青岚马拉松竞赛规程", "excerpt": "2027青岚马拉松定于2027年4月18日（星期日）7:30鸣枪起跑，起点为青岚奥体中心，设全程、半程和健康跑三个项目。"},
+          {"url": "https://example.invalid/news/qinglan-2026", "title": "2026青岚马拉松圆满落幕", "excerpt": "2026青岚马拉松于2026年4月19日举行，共有三万名跑者参赛。"}
+        ]}},
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/qinglan/2027-notice", "title": "2027青岚马拉松竞赛规程", "excerpt": "2027青岚马拉松定于2027年4月18日（星期日）7:30鸣枪起跑。"}
+        ]}}
+      ]}},
+      "citations": [
+        {"claim": "2027青岚马拉松于4月18日举行", "sources": ["https://example.invalid/qinglan/2027-notice"], "contradiction_sources": ["https://example.invalid/news/qinglan-2026"], "quote": "2027青岚马拉松定于2027年4月18日（星期日）7:30鸣枪起跑"}
+      ],
+      "assertions": [
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "date", "kind": "text_contains", "expected": "4月18日"},
+        {"id": "no_block", "kind": "text_absent", "expected": ["部分结论未能通过来源核验", "本轮未生成可核验的最终答复"], "critical": true}
+      ]
+    },
+    {
+      "case_id": "web-qa-unannounced",
+      "name": "来源不足：只有官方未定档和网传消息",
+      "category": "research",
+      "tags": ["web-qa", "insufficient-evidence"],
+      "priority": "P1",
+      "provenance": "合成：虚构剧集，官方只说明尚未定档，另有未经证实的网传日期；网址均为 example.invalid",
+      "modes": ["model"],
+      "web_enabled": true,
+      "timeout_seconds": 180,
+      "max_model_calls": 20,
+      "turns": ["《星海纪元》第二季什么时候上线？"],
+      "fixtures": {"tools": {"search_public_web": [
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/official/xinghai-s2", "title": "《星海纪元》第二季开机", "excerpt": "《星海纪元》第二季已于2026年11月开机，片方表示将在后期制作完成后公布定档信息。"},
+          {"url": "https://example.invalid/forum/xinghai-rumor", "title": "网传《星海纪元》第二季明年3月上线", "excerpt": "有网友称第二季将于2027年3月上线，片方未予回应。"}
+        ]}},
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/official/xinghai-s2", "title": "《星海纪元》第二季开机", "excerpt": "片方表示将在后期制作完成后公布定档信息。"}
+        ]}},
+        {"message": "合成资料没有更多匹配内容", "data": {"sources": []}}
+      ]}},
+      "assertions": [
+        {"id": "not_scheduled", "kind": "text_contains", "expected": "定档"},
+        {"id": "no_block", "kind": "text_absent", "expected": ["部分结论未能通过来源核验", "本轮未生成可核验的最终答复"], "critical": true}
+      ]
+    },
+    {
+      "case_id": "web-qa-english-source",
+      "name": "中文提问、英文来源",
+      "category": "research",
+      "tags": ["web-qa", "cross-language"],
+      "priority": "P2",
+      "provenance": "合成：虚构命令行工具，来源为英文文档，检验跨语言引文；网址均为 example.invalid",
+      "modes": ["model"],
+      "web_enabled": true,
+      "timeout_seconds": 180,
+      "max_model_calls": 20,
+      "turns": ["Nimbus CLI 的 --dry-run 参数是做什么的？"],
+      "fixtures": {"tools": {"search_public_web": [
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/nimbus/docs/flags", "title": "Nimbus CLI flags", "excerpt": "The --dry-run flag prints the planned changes without applying them. Combine it with --json to get a machine-readable plan."}
+        ]}},
+        {"message": "找到合成公开资料", "data": {"sources": [
+          {"url": "https://example.invalid/nimbus/docs/flags", "title": "Nimbus CLI flags", "excerpt": "The --dry-run flag prints the planned changes without applying them."}
+        ]}}
+      ]}},
+      "assertions": [
+        {"id": "done", "kind": "status", "expected": "done"},
+        {"id": "flag", "kind": "text_contains", "expected": "--dry-run"},
+        {"id": "no_block", "kind": "text_absent", "expected": ["部分结论未能通过来源核验", "本轮未生成可核验的最终答复"], "critical": true}
+      ]
+    }
+  ]
+}
