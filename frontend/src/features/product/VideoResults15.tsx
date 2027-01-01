@@ -3,6 +3,8 @@ import { ArrowUpRight, Copy, EyeOff, Film, Layers, Maximize2, Play, RotateCcw, S
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "../../components/ui/Dialog";
 import { downloadBlob } from "../chat/result-files";
 import { StudioThumb, useStudioBlob } from "./StudioMedia";
+import { peekCachedStudioBlob } from "./studioBlobCache";
+import { useWorkVideo } from "./useWorkVideo";
 import { VIDEO_MODE_TEXT, VIDEO_MOTION_TEXT, taskModelLabel, videoFailureMessage, videoTaskStatus, failureHint, formatCreatedAt, formatTimecode, omniSummary, type VideoStudioApi, type VideoTask } from "./videoStudioApi";
 import "./VideoResults15.css";
 
@@ -89,16 +91,29 @@ function Poster({ id, api, scope }: Pick<Props, "api"> & { id: string; scope: st
   return <img src={image.file.url} alt="" onError={image.invalid} />;
 }
 
-function Playback({ task, api, autoPlay }: Pick<Props, "api"> & { task: VideoTask; autoPlay?: boolean }) {
-  const media = useStudioBlob(task.id, api.videoFile);
+function Playback({ task, api, scope, autoPlay }: Pick<Props, "api"> & { task: VideoTask; scope: string; autoPlay?: boolean }) {
+  const stream = api.videoStream;
+  // 边下边播：经 Service Worker 转发 Range 请求，不再等整段 MP4 下载完成；不支持时回退为整文件加载。
+  const media = useWorkVideo(stream.path(task.id), stream.load, stream.apiBase, stream.accessToken);
   const [invalid, setInvalid] = useState(false);
+  const [download, setDownload] = useState<"" | "busy" | "failed">("");
   if (media.error) return <div role="alert">视频加载失败 <button onClick={media.retry}>重新加载</button></div>;
-  const file = media.file;
-  if (!file) return <p role="status">正在加载视频…</p>;
+  if (!media.src) return <p role="status">正在加载视频…</p>;
   return <>
     {invalid ? <p role="alert">浏览器无法播放，请下载后查看</p>
-      : <video controls playsInline autoPlay={autoPlay} src={file.url} aria-label={task.prompt} onError={() => setInvalid(true)} />}
-    <button className="primary" onClick={() => downloadBlob(file.blob, `${task.id}.mp4`)}>下载 MP4</button>
+      : <video controls playsInline preload="metadata" autoPlay={autoPlay} src={media.src} poster={peekCachedStudioBlob(scope, task.id)?.url}
+        aria-label={task.prompt} onError={media.onError ?? (() => setInvalid(true))} />}
+    <button className="primary" disabled={download === "busy"} onClick={async () => {
+      setDownload("busy");
+      try {
+        // 流式播放时没有完整文件，下载时才读取。
+        downloadBlob(media.file?.blob ?? await api.videoFile(task.id), `${task.id}.mp4`);
+        setDownload("");
+      } catch {
+        setDownload("failed");
+      }
+    }}>{download === "busy" ? "正在下载…" : "下载 MP4"}</button>
+    {download === "failed" && <small role="alert">下载失败，请重试</small>}
   </>;
 }
 
@@ -106,8 +121,10 @@ function SyncReview({ api, picks, versionLabel }: Pick<Props, "api"> & {
   picks: VideoTask[];
   versionLabel: (task: VideoTask) => string;
 }) {
-  const left = useStudioBlob(picks[0].id, api.videoFile);
-  const right = useStudioBlob(picks[1].id, api.videoFile);
+  const stream = api.videoStream;
+  // 两路都按 Range 边下边播，拖动和逐帧定位只读取需要的片段。
+  const left = useWorkVideo(stream.path(picks[0].id), stream.load, stream.apiBase, stream.accessToken);
+  const right = useWorkVideo(stream.path(picks[1].id), stream.load, stream.apiBase, stream.accessToken);
   const wall = useRef<HTMLDivElement>(null);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
@@ -144,18 +161,24 @@ function SyncReview({ api, picks, versionLabel }: Pick<Props, "api"> & {
     if (left.error) left.retry();
     if (right.error) right.retry();
   }}>重新加载</button></p>;
-  if (!left.file || !right.file) return <p role="status">正在加载对比视频…</p>;
+  if (!left.src || !right.src) return <p role="status">正在加载对比视频…</p>;
   return <div className="sync15" ref={wall}>
-    <div>{[left.file, right.file].map((file, index) => <section key={file.id}>
+    <div>{[left, right].map((media, index) => <section key={picks[index].id}>
       <b>{versionLabel(picks[index])}</b>
-      <video muted playsInline src={file.url} aria-label={versionLabel(picks[index])}
+      <video muted playsInline preload="auto" src={media.src} aria-label={versionLabel(picks[index])}
         onLoadedMetadata={event => {
           const seconds = event.currentTarget.duration;
           if (seconds > 0) setDuration(old => Math.min(old, seconds));
           event.currentTarget.dataset.loaded = "true";
           setReady(videos().every(video => video.dataset.loaded));
         }}
-        onError={() => { seek(0); setReady(false); setError("视频无法解码"); }}
+        onError={() => {
+          seek(0);
+          setReady(false);
+          // 流式地址失效时先回退为整文件加载，整文件也无法解码才提示。
+          if (media.onError) return media.onError();
+          setError("视频无法解码");
+        }}
         onEnded={() => seek(duration)} onTimeUpdate={event => {
           if (index || !playing) return;
           const now = event.currentTarget.currentTime;
@@ -508,7 +531,7 @@ function Results(props: Props) {
         </form>}
         {detail && <div className="detail15">
           {detail.status === "done" ? <div className="row delivery15">
-            <Playback task={detail} api={api} autoPlay={popup?.kind === "detail" && popup.autoPlay} />
+            <Playback task={detail} api={api} scope={scope} autoPlay={popup?.kind === "detail" && popup.autoPlay} />
             {detail.archived || archived.includes(detail.id) ? (onOpenWorks
               ? <button onClick={() => act(onOpenWorks)}>查看作品</button> : <small>已归档到我的作品</small>)
               : <button disabled={!!saving} onClick={async () => {

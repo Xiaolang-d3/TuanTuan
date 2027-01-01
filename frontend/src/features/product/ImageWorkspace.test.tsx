@@ -33,7 +33,7 @@ function setup(items:StudioTask[]=[], models=[model], more=false, canEdit=true, 
   });
   const api={preview,options:vi.fn().mockResolvedValue({models,default_profile_id:models[0]?.id,can_edit:canEdit}),history:vi.fn(async(query:{status?:string;q?:string;offset?:number}={})=>({items:items.filter(x=>(!query.status||x.status===query.status)&&(!query.q||x.prompt.includes(query.q))),has_more:more&&!query.offset})),
     task:vi.fn().mockResolvedValue(task),works:vi.fn().mockResolvedValue({items:[]}),archive:vi.fn().mockResolvedValue({id:"w1",asset:task.assets[0]}),generate:vi.fn().mockResolvedValue({id:"job"}),
-    assetFile:vi.fn().mockResolvedValue(blob),attachmentFile:vi.fn().mockResolvedValue(blob),thumbnail:vi.fn().mockResolvedValue(blob),edit:vi.fn().mockImplementation(async()=>({assets:task.assets,conversation_id:42,message_id:12}))};
+    assetFile:vi.fn().mockResolvedValue(blob),attachmentFile:vi.fn().mockResolvedValue(blob),thumbnail:vi.fn().mockResolvedValue(blob),previewImage:vi.fn().mockResolvedValue(blob),edit:vi.fn().mockImplementation(async()=>({assets:task.assets,conversation_id:42,message_id:12}))};
   const props={api:api as unknown as StudioApi,enabled:true, accountKey:"a",onOpenSettings:vi.fn(),onOpenWorks:vi.fn(),onOpenConversation:vi.fn(),refreshConversations:vi.fn().mockResolvedValue(null),onLibraryChanged:vi.fn().mockResolvedValue(null)};
   const view=render(<ImageWorkspace {...props}/>);return {api,props,view};
 }
@@ -326,6 +326,13 @@ describe("图片工作台",()=>{
   it("模型已删除的历史不静默改用默认模型",async()=>{
     setup([{...task,profile_id:"gone"}]);fireEvent.click(await screen.findByRole("button",{name:"查看 海边画面"}));fireEvent.click(screen.getByRole("button",{name:"复用描述生图"}));
     expect(await screen.findByText(/原模型已不可用/)).toBeInTheDocument();expect(screen.getByRole("button",{name:"生成图片"})).toBeDisabled();expect(screen.getByLabelText("画面描述")).toHaveValue(task.prompt);
+  });
+  it("大图详情先显示受限尺寸预览，下载时才读取原图",async()=>{
+    const big={...task.assets[0],width:4096,height:2304};const {api}=setup([{...task,assets:[big]}]);fireEvent.click(await screen.findByRole("button",{name:"查看 海边画面"}));
+    const dialog=screen.getByRole("dialog");await within(dialog).findByRole("img",{name:"海报.png"});
+    expect(api.previewImage).toHaveBeenCalledWith("image-1",expect.any(AbortSignal));expect(api.assetFile).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button",{name:"下载原图"}));
+    await waitFor(()=>expect(downloadBlob).toHaveBeenCalledWith(blob,"海报.png"));expect(api.assetFile).toHaveBeenCalledWith("image-1");
   });
   it("详情使用受保护原文件，下载与归档仅针对选中的输出",async()=>{
     const a={...task.assets[0],id:"image-2",original_filename:"第二张.png"};const {api,props,view}=setup([{...task,assets:[task.assets[0],a]}]);fireEvent.click(await screen.findByRole("button",{name:"查看 海边画面"}));

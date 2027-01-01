@@ -21,7 +21,14 @@ type Props={api:StudioApi;task:StudioTask;editInitially:boolean;canEdit:boolean;
 export function StudioTaskDetail({api,task,issue,editInitially,canEdit,busy,archived,onEdit,onArchive,onReuse,onWorks,onConversation,onQuery,onClose,onStartEdit}:Props){
   const [index,setIndex]=useState(0),[editing,setEditing]=useState(editInitially),[instruction,setInstruction]=useState("");
   const [saving,setSaving]=useState(false),[error,setError]=useState(""),[compare,setCompare]=useState(false);
-  const asset=task.assets[index]||task.assets[0];const image=useStudioBlob(asset?.id,api.assetFile);
+  const asset=task.assets[index]||task.assets[0];
+  // 长边超过 1600 像素时先看受限尺寸预览，编辑时才读取原图；预览不可用时回退原图。
+  const limited = !editing && Math.max(asset?.width ?? 0, asset?.height ?? 0) > 1600;
+  const shown = useStudioBlob(limited ? asset.id : undefined, api.previewImage);
+  const usePreview = limited && !shown.error;
+  const image = useStudioBlob(usePreview ? undefined : asset?.id, api.assetFile);
+  const displayed = usePreview ? shown : image;
+  const [downloading, setDownloading] = useState(false);
   const sourceId = task.source_attachment_id ?? task.source_asset_id;
   const source = useStudioBlob(compare ? sourceId || undefined : undefined, task.source_attachment_id ? api.attachmentFile : api.assetFile);
   const [editProfile, setEditProfile] = useState<string | null>(null);
@@ -49,12 +56,23 @@ export function StudioTaskDetail({api,task,issue,editInitially,canEdit,busy,arch
   const comparison = <>{sourceId&&<button onClick={()=>setCompare(v=>!v)}>{compare?"返回当前版本":"与原图对比"}</button>}</>;
   const editAction = <button className="studio-primary" disabled={!canEdit} onClick={() => onStartEdit ? onStartEdit(task) : setEditing(true)}><Pencil size={15} />编辑图片</button>;
   const reuseAction = <button onClick={() => onReuse(task)}><RotateCcw size={15} />复用描述生图</button>;
-  const downloadAction = <button title="下载原图" aria-label="下载原图" disabled={!image.file} onClick={() => { if (image.file) downloadBlob(image.file.blob, asset.original_filename); }}><Download size={15} /><span>下载原图</span></button>;
+  const downloadAction = <button title="下载原图" aria-label="下载原图" disabled={downloading || !displayed.file} onClick={async () => {
+    setDownloading(true);
+    setError("");
+    try {
+      // 显示预览时原图尚未读取，点击下载才请求。
+      downloadBlob(image.file?.blob ?? await api.assetFile(asset.id), asset.original_filename);
+    } catch (e) {
+      setError(failureMessage(e));
+    } finally {
+      setDownloading(false);
+    }
+  }}><Download size={15} /><span>{downloading ? "正在下载…" : "下载原图"}</span></button>;
   const archiveAction = asset && <>{archived.has(asset.id) ? <button onClick={onWorks}>已归档 · 查看作品</button> : <button onClick={() => void save()} disabled={saving}><Archive size={15} />{saving ? "正在归档…" : "归档到我的作品"}</button>}</>;
 
   if (!focused && !editing && asset && task.status === "done") {
     return <StudioGallery title="图片详情" label={compare ? "来源原图" : statusText[task.status]}
-      image={<StudioOriginal image={compare ? source : image} name={compare ? "来源原图" : asset.original_filename} />}
+      image={<StudioOriginal image={compare ? source : displayed} name={compare ? "来源原图" : asset.original_filename} />}
       items={task.assets.map(item => ({ id: item.id, load: api.thumbnail }))}
       index={task.assets.indexOf(asset)} onSelect={next => { setIndex(next); setCompare(false); setError(""); }}
       onClose={close}
@@ -92,7 +110,7 @@ export function StudioTaskDetail({api,task,issue,editInitially,canEdit,busy,arch
         <div className="studio-actions"><button type="button" onClick={()=>{if(instruction.trim()&&!window.confirm("放弃尚未提交的修改要求？"))return;setEditing(false);setInstruction("");setEditProfile(null);setConfirmedKey(null);preview.refresh();}}>取消</button><button type="submit" className="studio-primary" disabled={!canSubmit}>{busy?"有任务进行中":"生成新版本"}</button></div></form>
       </div>:<div className="studio-detail-content">
       {focused && task.status === "running" && !issue && <div className="studio-generation-animation" aria-hidden="true"><span className="studio-dot-matrix"/></div>}
-      {asset&&<div><StudioOriginal image={compare?source:image} name={compare?"来源原图":asset.original_filename}/>
+      {asset&&<div><StudioOriginal image={compare?source:displayed} name={compare?"来源原图":asset.original_filename}/>
         {task.assets.length>1&&<div className="studio-actions" aria-label="选择本轮图片">{task.assets.map((a,i)=><button key={a.id} aria-pressed={i===index} onClick={()=>{setIndex(i);setCompare(false);}}>第 {i+1} 张</button>)}</div>}
         {comparison}</div>}
       <div className="studio-detail-info"><span className={`studio-state ${task.status}`}>{statusText[task.status]}</span>

@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { FileImage } from "lucide-react";
-import type { LibrarySource, LibrarySourceDetail } from "../../types";
+import type { LibrarySource } from "../../types";
 
-export function LibraryImageThumbnail({ source, loadOriginal }: {
+/** 接近视口时读取图片来源的受限尺寸缩略图，卸载时取消请求并释放地址。 */
+export function LibraryImageThumbnail({ source, load }: {
   source: LibrarySource;
-  loadOriginal?: (source: LibrarySourceDetail, signal?: AbortSignal) => Promise<Blob>;
+  load?: (source: LibrarySource, signal?: AbortSignal) => Promise<Blob>;
 }) {
   const element = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
   const [url, setUrl] = useState("");
   const [failed, setFailed] = useState(false);
-  const loader = useRef(loadOriginal);
-  loader.current = loadOriginal;
+  const loader = useRef(load);
+  loader.current = load;
   useEffect(() => {
     if (!element.current || typeof IntersectionObserver === "undefined") {
       setVisible(true);
@@ -29,8 +30,8 @@ export function LibraryImageThumbnail({ source, loadOriginal }: {
     if (!visible || !source.file_available || !loader.current) return;
     const controller = new AbortController();
     let objectUrl = "";
-    // Reuse the authenticated file loader; browsing thumbnails must not mark files as opened.
-    void loader.current({ ...source, content: "", redacted_content: "", metadata: {} }, controller.signal)
+    // 网格只读取后端生成的缩略图，不下载原图，也不会把文件标记为已打开。
+    void loader.current(source, controller.signal)
       .then((blob) => {
         if (controller.signal.aborted) return;
         if (!blob.type.startsWith("image/")) throw new Error("图片不可用");
@@ -44,6 +45,6 @@ export function LibraryImageThumbnail({ source, loadOriginal }: {
   }, [source.id, source.updated_at, source.file_available, visible]);
   return <span className="fl-image-thumbnail" ref={element}>
     {url && !failed ? <img src={url} alt={source.title} onError={() => setFailed(true)} />
-      : <span className="fl-image-placeholder"><FileImage size={30} /><span>{failed || !source.file_available || !loadOriginal ? "图片暂不可预览" : "正在加载图片…"}</span></span>}
+      : <span className="fl-image-placeholder"><FileImage size={30} /><span>{failed || !source.file_available || !load ? "图片暂不可预览" : "正在加载图片…"}</span></span>}
   </span>;
 }

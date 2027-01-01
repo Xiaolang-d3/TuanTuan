@@ -3,6 +3,21 @@ import { useStudioBlob } from "./StudioMedia";
 import { sessionHeaders, supportsCookieSession } from "../../api/sessionHeaders";
 
 const script = "/works-video.js";
+const streams = new Map<string, (event: MessageEvent) => void>();
+const listening = new WeakSet<ServiceWorkerContainer>();
+
+// 常驻一个监听器分发请求。播放器关闭后，浏览器仍会为已移除的 video 反复重试 Range 请求，
+// 未登记的地址立即回复失败，否则 Worker 每次都要空等 15 秒超时。
+function listen(service: ServiceWorkerContainer) {
+  if (listening.has(service)) return;
+  listening.add(service);
+  service.addEventListener("message", event => {
+    if (event.source !== service.controller || event.data?.type !== "works-range") return;
+    const handle = streams.get(event.data.path);
+    if (handle) return handle(event);
+    event.ports[0].postMessage(null);
+  });
+}
 
 async function controlVideo(service: ServiceWorkerContainer, signal: AbortSignal) {
   const url = new URL(script, location.origin).href;
@@ -35,6 +50,7 @@ export function useWorkVideo(
     const controller = new AbortController();
     const { signal } = controller;
     const path = `/works-video/${crypto.randomUUID()}`;
+    signal.addEventListener("abort", () => streams.delete(path), { once: true });
     const fail = () => {
       if (signal.aborted) return;
       controller.abort();
@@ -44,9 +60,9 @@ export function useWorkVideo(
     controlVideo(service, signal).then(controlled => {
       if (signal.aborted) return;
       if (!controlled) return fail();
-      // 只接收当前控制器和当前弹窗的请求，文件路径由本页确定。
-      service.addEventListener("message", async event => {
-        if (event.source !== service.controller || event.data?.type !== "works-range" || event.data.path !== path) return;
+      listen(service);
+      // 只接收当前弹窗的请求，文件路径由本页确定。
+      streams.set(path, async event => {
         const port = event.ports[0];
         const headers = sessionHeaders(apiBase, accessToken);
         if (event.data.range) headers.Range = event.data.range;
@@ -64,7 +80,7 @@ export function useWorkVideo(
           port.postMessage(null);
           fail();
         }
-      }, { signal });
+      });
       setStream({ file, src: path, onError: fail });
     }).catch(fail).finally(() => window.clearTimeout(timeout));
     return () => {

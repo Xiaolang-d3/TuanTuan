@@ -2024,7 +2024,7 @@ export function VideoWorkspace({ api, enabled, accountKey, initialTaskId, onOpen
                         <VideoCardPreview
                           task={task}
                           loadThumbnail={api.thumbnail}
-                          loadVideo={api.videoFile}
+                          videoStream={api.videoStream}
                           galleryLayout={galleryLayout}
                         />
                       ) : (

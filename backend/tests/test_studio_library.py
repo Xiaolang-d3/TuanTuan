@@ -429,6 +429,23 @@ def test_thumbnail_cache_reuses_webp_and_invalidates_changed_source(tmp_path, mo
         assert [entry.read_bytes() for entry in tmp_path.rglob('*.webp')] == [updated]
 
 
+def test_library_image_thumbnail_is_bounded_and_owner_only(clients):
+    owner, other = clients
+    buf = BytesIO()
+    Image.new('RGB', (2000, 1000), 'green').save(buf, 'PNG')
+    image = owner.post('/library/sources/import', files={'files': ('photo.png', buf.getvalue(), 'image/png')},
+                       data={'enabled': 'false'}).json()['results'][0]['source']
+    response = owner.get(f"/library/sources/{image['id']}/thumbnail")
+    assert response.status_code == 200 and response.headers['content-type'] == 'image/webp'
+    assert Image.open(BytesIO(response.content)).size == (480, 240)
+    preview = owner.get(f"/library/sources/{image['id']}/thumbnail", params={'size': '1600'})
+    assert Image.open(BytesIO(preview.content)).size == (1600, 800)
+    assert other.get(f"/library/sources/{image['id']}/thumbnail").status_code == 404
+    text = owner.post('/library/sources/import', files={'files': ('notes.txt', '正文'.encode(), 'text/plain')},
+                      data={'enabled': 'false'}).json()['results'][0]['source']
+    assert owner.get(f"/library/sources/{text['id']}/thumbnail").status_code == 404
+
+
 def test_studio_history_edit_archive_and_isolation(clients):
     owner, other = clients
     with use_workspace(1):

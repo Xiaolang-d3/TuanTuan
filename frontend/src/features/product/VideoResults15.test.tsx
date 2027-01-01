@@ -15,8 +15,10 @@ const tasks: VideoTask[] = Array.from({ length: 30 }, (_, i) => ({
 function setup() {
   vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: () => "blob:video", revokeObjectURL: vi.fn() }));
   const server = tasks.map(task => ({ ...task }));
+  const real = createVideoStudioApi("", "", vi.fn());
   const api = {
-    ...createVideoStudioApi("", "", vi.fn()),
+    ...real,
+    videoStream: { ...real.videoStream, load: vi.fn().mockResolvedValue(new Blob()) },
     // 模拟服务端：按描述或作品名称检索，按收藏筛选。
     history: vi.fn<VideoStudioApi["history"]>(async ({ offset = 0, limit = 24, q, starred } = {}) => {
       const results = server.filter(task => (!q || `${task.title ?? ""} ${task.prompt}`.includes(q)) && (!starred || task.starred));
@@ -217,7 +219,7 @@ it("混合参考仅比较数量，双路同步播放与逐帧定位", async () =
 it("单片点击封面直接播放，查看详情不自动播放", async () => {
   const props = setup();
   render(<VideoResults15 {...props} versionIds={["t1"]} />);
-  expect(props.api.videoFile).not.toHaveBeenCalled();
+  expect(props.api.videoStream.load).not.toHaveBeenCalled();
   fireEvent.click(screen.getByLabelText("放大预览 V1"));
   expect(await screen.findByLabelText("镜头1")).toHaveAttribute("autoplay");
   fireEvent.click(screen.getByLabelText("关闭"));
@@ -236,6 +238,33 @@ it("详情下载复用播放文件，归档成功后进入我的作品", async (
   fireEvent.click(await screen.findByText("查看作品"));
   expect(props.onArchive).toHaveBeenCalledWith("t2");
   expect(props.onOpenWorks).toHaveBeenCalledOnce();
+});
+
+it("详情视频按 Range 边下边播，不预先下载整段文件，下载时才读取", async () => {
+  const worker = { scriptURL: `${location.origin}/works-video.js` };
+  const service = Object.assign(new EventTarget(), { controller: worker });
+  vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { serviceWorker: service }));
+  const fetchFile = vi.fn(async () => new Response("abc", { status: 206, headers: { "Content-Range": "bytes 0-2/30" } }));
+  vi.stubGlobal("fetch", fetchFile);
+  const props = setup();
+  const save = vi.spyOn(files, "downloadBlob").mockImplementation(() => {});
+  render(<VideoResults15 {...props} versionIds={["t1"]} />);
+  fireEvent.click(screen.getByLabelText("放大预览 V1"));
+  const player = await screen.findByLabelText("镜头1", { selector: "video" });
+  const path = player.getAttribute("src")!;
+  expect(path).toMatch(/^\/works-video\/[\da-f-]+$/);
+  expect(player).toHaveAttribute("preload", "metadata");
+  const port = { postMessage: vi.fn() };
+  service.dispatchEvent(Object.assign(new Event("message"), {
+    source: worker, ports: [port], data: { type: "works-range", path, range: "bytes=0-2" },
+  }));
+  expect(fetchFile).toHaveBeenCalledWith("/video-studio/tasks/t1/file", expect.objectContaining({ headers: { Range: "bytes=0-2" } }));
+  await waitFor(() => expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ status: 206 }), expect.any(Array)));
+  expect(props.api.videoStream.load).not.toHaveBeenCalled();
+  expect(props.api.videoFile).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("下载 MP4"));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.any(Blob), "t1.mp4"));
+  expect(props.api.videoFile).toHaveBeenCalledWith("t1");
 });
 
 it("进度未知时显示耗时，收到进度后更新进度条", () => {

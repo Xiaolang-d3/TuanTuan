@@ -346,6 +346,8 @@ export function createVideoStudioApi(
     return response.blob();
   }
 
+  const videoPath = (id: string) => `/video-studio/tasks/${encodeURIComponent(id)}/file`;
+
   return {
     preview: (profileId?: string | null, signal?: AbortSignal) =>
       fetchJson<VideoModelPreview>(
@@ -415,7 +417,7 @@ export function createVideoStudioApi(
           width: 1280,
           height: 720,
           source: "library" as const,
-          loadThumb: sig => fetchBlob(`/library/sources/${item.id}/file`, sig),
+          loadThumb: sig => fetchBlob(`/library/sources/${item.id}/thumbnail`, sig),
           loadOriginal: sig => fetchBlob(`/library/sources/${item.id}/file`, sig),
         }));
     },
@@ -465,8 +467,10 @@ export function createVideoStudioApi(
         body: JSON.stringify(patch),
       }),
 
-    videoFile: (id: string, signal?: AbortSignal) =>
-      fetchBlob(`/video-studio/tasks/${encodeURIComponent(id)}/file`, signal),
+    videoFile: (id: string, signal?: AbortSignal) => fetchBlob(videoPath(id), signal),
+
+    /** 供原生播放器按 Range 流式读取：返回视频文件路径、按路径读取的回退加载器和会话信息。 */
+    videoStream: { path: videoPath, load: fetchBlob, apiBase, accessToken },
 
     thumbnail: (id: string, signal?: AbortSignal) =>
       fetchBlob(`/video-studio/tasks/${encodeURIComponent(id)}/thumbnail`, signal),

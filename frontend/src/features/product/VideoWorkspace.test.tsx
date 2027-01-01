@@ -187,6 +187,7 @@ function makeFakeApi(overrides: Partial<VideoStudioApi> = {}): VideoStudioApi {
     remove: vi.fn().mockResolvedValue(undefined),
     updateWork: vi.fn().mockResolvedValue({}),
     videoFile: vi.fn().mockResolvedValue(new Blob(["mp4"], { type: "video/mp4" })),
+    videoStream: { path: (id: string) => `/video-studio/tasks/${id}/file`, load: vi.fn().mockResolvedValue(new Blob(["mp4"], { type: "video/mp4" })), apiBase: "", accessToken: "" },
     thumbnail: vi.fn().mockResolvedValue(samplePngBlob()),
     ...overrides,
   };

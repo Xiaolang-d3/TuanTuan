@@ -17,7 +17,7 @@ it("loads private images only when near the viewport and releases their URLs", a
   const revoke = vi.fn();
   vi.stubGlobal("URL", { createObjectURL: vi.fn().mockReturnValue("blob:private-thumbnail"), revokeObjectURL: revoke });
   const load = vi.fn().mockResolvedValue(new Blob(["image"], { type: "image/png" }));
-  const view = render(<LibraryImageThumbnail source={source} loadOriginal={load} />);
+  const view = render(<LibraryImageThumbnail source={source} load={load} />);
   expect(load).not.toHaveBeenCalled();
   const { act } = await import("@testing-library/react");
   act(() => intersect([{ isIntersecting: true }]));
@@ -32,7 +32,7 @@ it("loads private images only when near the viewport and releases their URLs", a
 it("keeps a readable fallback when loading or decoding fails", async () => {
   vi.stubGlobal("URL", { createObjectURL: vi.fn().mockReturnValue("blob:broken"), revokeObjectURL: vi.fn() });
   const load = vi.fn().mockResolvedValue(new Blob(["image"], { type: "image/png" }));
-  render(<LibraryImageThumbnail source={source} loadOriginal={load} />);
+  render(<LibraryImageThumbnail source={source} load={load} />);
   const image = await screen.findByRole("img", { name: source.title });
   fireEvent.error(image);
   expect(screen.getByText("图片暂不可预览")).toBeInTheDocument();
@@ -43,7 +43,7 @@ it("cancels pending reads and ignores their late responses", async () => {
   const create = vi.fn();
   vi.stubGlobal("URL", { createObjectURL: create, revokeObjectURL: vi.fn() });
   const load = vi.fn().mockImplementation(() => new Promise<Blob>((done) => { resolve = done; }));
-  const view = render(<LibraryImageThumbnail source={source} loadOriginal={load} />);
+  const view = render(<LibraryImageThumbnail source={source} load={load} />);
   view.unmount();
   resolve(new Blob(["image"], { type: "image/png" }));
   await Promise.resolve();

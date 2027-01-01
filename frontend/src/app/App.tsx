@@ -210,7 +210,7 @@ export function App({
   } = workspaceConversations;
   const {
     libraryEditor, librarySources, libraryFolders,
-    organizeLibrarySource, createLibraryFolder, loadLibraryOriginal, searchLibrarySources,
+    organizeLibrarySource, createLibraryFolder, loadLibraryOriginal, loadLibraryThumbnail, searchLibrarySources,
     libraryBusy, sourceImportBusy, enhancedDocumentParse,
     setLibraryEditor, setEnhancedDocumentParse, refreshLibrary,
     saveLibraryMetadata, importLibraryFiles, createPastedSource,
@@ -1083,6 +1083,7 @@ export function App({
               onCreateText={createPastedSource}
               onLoadSource={(sourceId) => fetchJson<LibrarySourceDetail>(`/library/sources/${sourceId}`)}
               onLoadOriginal={loadLibraryOriginal}
+              onLoadThumbnail={loadLibraryThumbnail}
               onLoadAsset={loadLibraryAsset}
               onUpdateSource={updateLibrarySource}
               onOrganizeSource={organizeLibrarySource}

@@ -76,6 +76,8 @@ export function createImageStudioApi(apiBase: string, accessToken: string, fetch
     assetFile: (id: string, signal?: AbortSignal) => blob(`${assetPath(id)}/file`, signal),
     attachmentFile: (id: string, signal?: AbortSignal) => blob(`/attachments/${encodeURIComponent(id)}/file`, signal),
     thumbnail: (id: string, signal?: AbortSignal) => blob(`${assetPath(id)}/thumbnail`, signal),
+    /** 读取长边不超过 1600 像素的 WebP 预览，用于详情大图，避免先下载原图。 */
+    previewImage: (id: string, signal?: AbortSignal) => blob(`${assetPath(id)}/thumbnail?size=1600`, signal),
     workFile: (id: string, signal?: AbortSignal) => blob(`/image-studio/works/${encodeURIComponent(id)}/file`, signal),
     workThumbnail: (id: string, signal?: AbortSignal) => blob(`/image-studio/works/${encodeURIComponent(id)}/thumbnail`, signal),
     edit: (id: string, request: StudioEditRequest) => fetchJson<ImageEditResult>(`${assetPath(id)}/edits`, jsonBody(request), GENERATION_TIMEOUT),

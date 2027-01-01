@@ -395,7 +395,11 @@ describe("file library (MyFilesView)", () => {
     const p = props();
     p.onLoadSource.mockResolvedValue({ ...detail, ...image, content: "", redacted_content: "" });
     const loadOriginal = vi.fn().mockResolvedValue(new Blob(["image"], { type: "image/png" }));
-    render(<LibraryPage {...p} sources={[image]} onLoadOriginal={loadOriginal} />);
+    const loadThumbnail = vi.fn().mockResolvedValue(new Blob(["thumb"], { type: "image/webp" }));
+    render(<LibraryPage {...p} sources={[image]} onLoadOriginal={loadOriginal} onLoadThumbnail={loadThumbnail} />);
+    // 网格缩略图只读取后端缩略图，打开预览前不下载原图。
+    await waitFor(() => expect(loadThumbnail).toHaveBeenCalledWith(expect.objectContaining({ id: image.id }), expect.any(AbortSignal)));
+    expect(loadOriginal).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "预览 小猫" }));
     expect(screen.queryByRole("dialog", { name: "文件快速预览" })).not.toBeInTheDocument();
     const viewer = await screen.findByRole("dialog", { name: "小猫.png 预览" });

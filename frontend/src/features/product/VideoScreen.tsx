@@ -199,7 +199,7 @@ export function VideoScreen({
         </div>
         <div className="vu-canvas" data-bg={background} style={{ "--zoom": zoom } as React.CSSProperties}>
           {ready ? <VideoStagePlayer
-            key={selected.id} task={selected} loadVideo={api.videoFile} loadThumbnail={api.thumbnail}
+            key={selected.id} task={selected} videoStream={api.videoStream} loadThumbnail={api.thumbnail}
             hasAudio={audio} onAudioChange={setAudio} transport={transport}
             suspended={suspended || !!panel} autoPlay={autoId === selected.id}
             onProgress={(sec, length) => { setLoaded(selected.id); setTime(sec); setDuration(length); }}
