@@ -119,20 +119,21 @@ describe("model settings route", () => {
     expect(initialAppRoute(appRouteHash(route))).toEqual(route);
     expect(parseAppHash(`#/settings/models?purpose=${purpose}`)).toEqual(route);
     expect(parseAppHash("#/settings/model?purpose=unknown")).toEqual({ section: "settings", page: "model" });
-    expect(parseAppHash("#/settings/appearance?purpose=image")).toEqual({ section: "settings", page: "appearance" });
+    expect(parseAppHash("#/settings/appearance?purpose=image")).toEqual({ section: "settings", page: "general" });
   });
 });
 
-describe("personalization settings", () => {
-  it("opens and serializes its own settings route", () => {
-    expect(parseAppHash("#/settings/personalization")).toEqual({ section: "settings", page: "personalization" });
-    expect(appRouteHash({ section: "settings", page: "personalization" })).toBe("#/settings/personalization");
+describe("general settings", () => {
+  it("lands on the general section and keeps retired settings links working", () => {
+    for (const hash of ["#/settings", "#/settings/overview", "#/settings/general", "#/settings/appearance", "#/settings/personalization"]) {
+      expect(parseAppHash(hash)).toEqual({ section: "settings", page: "general" });
+    }
+    expect(appRouteHash({ section: "settings", page: "general" })).toBe("#/settings");
   });
-});
 
-describe("global appearance", () => {
-  it("opens and serializes its own settings route", () => {
-    expect(parseAppHash("#/settings/appearance")).toEqual({ section: "settings", page: "appearance" });
-    expect(appRouteHash({ section: "settings", page: "appearance" })).toBe("#/settings/appearance");
+  it("opens agent run records from the new and the retired agent address", () => {
+    expect(parseAppHash("#/settings/runs")).toEqual({ section: "settings", page: "runs" });
+    expect(parseAppHash("#/settings/agent")).toEqual({ section: "settings", page: "runs" });
+    expect(appRouteHash({ section: "settings", page: "runs" })).toBe("#/settings/runs");
   });
 });

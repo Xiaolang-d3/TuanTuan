@@ -255,7 +255,7 @@ describe("App model settings", () => {
       window.history.replaceState(null, "", "#/settings/appearance");
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
-    await screen.findByRole("heading", { name: "外观" });
+    await screen.findByRole("heading", { name: "通用", level: 1 });
     act(() => {
       window.history.replaceState(null, "", "#/settings/model");
       window.dispatchEvent(new HashChangeEvent("hashchange"));
@@ -289,7 +289,7 @@ describe("App model settings", () => {
     await modelField("模型名称");
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31_000);
     navigate("#/settings/appearance");
-    await screen.findByRole("heading", { name: "外观" });
+    await screen.findByRole("heading", { name: "通用", level: 1 });
     navigate("#/settings/model");
     await waitFor(() => expect(reads).toBe(2));
     fireEvent.change(await modelField("模型名称"), { target: { value: "new-model" } });
@@ -612,7 +612,7 @@ describe("App model settings", () => {
     expect(api.fetchJson.mock.calls.some(([path]) => path.includes("c2/discover"))).toBe(false);
   });
 
-  it("hides the retired kernel from a legacy catalog", async () => {
+  it("hides the retired kernel from a legacy catalog and keeps the choice only in general settings", async () => {
     mockApi(Promise.resolve({ ...savedSettings, credential_status: "saved_unverified" }));
     replaceApi((path) => path === "/agent/kernels"
       ? Promise.resolve({
@@ -624,6 +624,9 @@ describe("App model settings", () => {
         })
       : undefined);
     renderApp();
+    await modelField("模型名称");
+    expect(screen.queryByRole("combobox", { name: "新对话默认内核" })).not.toBeInTheDocument();
+    navigate("#/settings");
     const select = await screen.findByRole("combobox", { name: "新对话默认内核" });
     await waitFor(() => expect(select).toHaveValue("tuantuan"));
     expect(within(select).getAllByRole("option")).toHaveLength(1);

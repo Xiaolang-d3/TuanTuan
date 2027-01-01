@@ -1,4 +1,3 @@
-import { Mail } from "lucide-react";
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createApiClient } from "../../api/client";
 import { OtpCodeInput } from "../../components/OtpCodeInput";
@@ -106,14 +105,14 @@ export function EmailOtpSettings({
 
   if (status?.available !== true) return null;
   return (
-    <form className="account-card" aria-labelledby="account-email-otp-title" aria-busy={busy} onSubmit={(event) => void submit(event)}>
-      <header className="library-foundation-heading">
-        <span><Mail size={18} aria-hidden="true" /></span>
+    <form className="settings-group" aria-labelledby="account-email-otp-title" aria-busy={busy} onSubmit={(event) => void submit(event)}>
+      <header className="settings-group-header">
         <div>
-          <h3 id="account-email-otp-title">邮箱验证码登录</h3>
+          <h2 id="account-email-otp-title">邮箱验证码登录</h2>
           <p>开通后，可使用登录邮箱接收验证码并登录。</p>
         </div>
       </header>
+      <div className="settings-group-panel account-panel">
       {step !== "idle" ? <div className="account-fields">
         {confirming ? <p className="account-email-line" role="status">
           <span>验证码已发送至</span>
@@ -162,6 +161,7 @@ export function EmailOtpSettings({
         <span ref={statusRef} tabIndex={-1} role="status">{status.enabled ? "已开通" : "尚未开通"}</span>
         {!status.enabled ? <ActionButton ref={enableButtonRef} variant="secondary" type="button" onClick={() => goTo("password")}>开通邮箱验证码登录</ActionButton> : null}
       </footer>}
+      </div>
     </form>
   );
 }

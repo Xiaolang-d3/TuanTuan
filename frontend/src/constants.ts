@@ -33,24 +33,6 @@ export const pageMeta: Record<ViewKey, { title: string; description: string }> =
   settings: { title: "设置", description: "维护账号、模型连接和偏好" }
 };
 
-const sectionTitles: Record<ViewKey, string> = {
-  dashboard: pageMeta.dashboard.title,
-  history: pageMeta.history.title,
-  projects: pageMeta.projects.title,
-  skills: pageMeta.skills.title,
-  chat: "对话",
-  files: pageMeta.files.title,
-  images: "图片",
-  video: "视频",
-  works: "我的作品",
-  settings: "设置"
-};
-
-export function topbarSectionForPage(section: ViewKey, title: string): string | undefined {
-  if (section === "chat" || section === "settings") return undefined;
-  return sectionTitles[section] === title ? undefined : sectionTitles[section];
-}
-
 export type SidebarHighlight = ViewKey | null;
 
 /** 根据当前视图计算左侧边栏应当高亮的导航项。 */
