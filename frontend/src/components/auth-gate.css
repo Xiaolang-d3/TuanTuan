@@ -1170,8 +1170,7 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
   --ob-field: rgb(255 255 255 / 78%);
   --ob-field-edge: rgb(148 178 224 / 42%);
   --ob-accent: #2558b8;
-  --ob-primary-start: #3b72d1;
-  --ob-primary-end: #2456b5;
+  --ob-primary: #2c62c0;
   --ob-primary-text: #ffffff;
   position: fixed;
   inset: 0;
@@ -1191,8 +1190,7 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
   --ob-field: rgb(15 27 48 / 70%);
   --ob-field-edge: rgb(148 190 250 / 24%);
   --ob-accent: #8ec1ff;
-  --ob-primary-start: #8ec0ff;
-  --ob-primary-end: #669df6;
+  --ob-primary: #83b6fc;
   --ob-primary-text: #081833;
   background: rgba(4, 10, 22, 0.62);
 }
@@ -1314,7 +1312,7 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
 .auth-onboarding-actions .auth-submit {
   padding-inline: 20px;
   border: 1px solid transparent;
-  background: linear-gradient(115deg, var(--ob-primary-start), var(--ob-primary-end));
+  background: var(--ob-primary);
   color: var(--ob-primary-text);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 22%);
 }
@@ -1332,8 +1330,7 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
   --ob-field: rgb(255 255 255 / 82%);
   --ob-field-edge: rgb(148 178 224 / 45%);
   --ob-accent: #2558b8;
-  --ob-primary-start: #3b72d1;
-  --ob-primary-end: #2456b5;
+  --ob-primary: #2c62c0;
   --ob-primary-text: #ffffff;
   position: fixed;
   inset: 0;
@@ -1353,8 +1350,7 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
   --ob-field: rgb(15 27 48 / 74%);
   --ob-field-edge: rgb(148 190 250 / 26%);
   --ob-accent: #8ec1ff;
-  --ob-primary-start: #8ec0ff;
-  --ob-primary-end: #669df6;
+  --ob-primary: #83b6fc;
   --ob-primary-text: #081833;
   background: rgba(4, 10, 22, 0.62);
 }
@@ -1532,7 +1528,7 @@ html:has(.auth-gate) { scrollbar-gutter: auto; }
 .auth-captcha-actions .auth-submit {
   padding-inline: 20px;
   border: 1px solid transparent;
-  background: linear-gradient(115deg, var(--ob-primary-start), var(--ob-primary-end));
+  background: var(--ob-primary);
   color: var(--ob-primary-text);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 22%);
 }
