@@ -8,8 +8,66 @@ function Harness({ id = 1, messages }: { id?: number; messages: ChatMessage[] })
   const scroll = useConversationScroll(id, messages);
   return <><div data-testid="viewport" ref={scroll.viewportRef} onScroll={scroll.onScroll}><div ref={scroll.contentRef}>{messages.map((item) => <p key={item.id}>{item.content}</p>)}</div></div>{scroll.away ? <button onClick={scroll.jumpToLatest}>{scroll.unread ? "有新内容" : "回到最新"}</button> : null}</>;
 }
+const question = (id: number): ChatMessage => ({ id, content: "新问题", role: "user", created_at: "2026-10-08T00:00:00Z" });
+// 行带 data-message-id，提问行相对视口的位置随 scrollTop 变化。
+function RowHarness({ messages }: { messages: ChatMessage[] }) {
+  const scroll = useConversationScroll(1, messages);
+  return <><div data-testid="viewport" ref={scroll.viewportRef} onScroll={scroll.onScroll}><div ref={scroll.contentRef}>{messages.map((item) => <p key={item.id} data-message-id={item.id}>{item.content}</p>)}</div></div>{scroll.away ? <button onClick={scroll.jumpToLatest}>{scroll.unread ? "有新内容" : "回到最新"}</button> : null}</>;
+}
+// 提问行位于内容 questionTop 处，视口顶部为 0。
+function layout(viewport: HTMLElement, questionTop: number) {
+  Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 400 });
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return { top: this.getAttribute("data-message-id") === "3" ? questionTop - viewport.scrollTop : 0 } as DOMRect;
+  });
+}
 beforeEach(() => vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it("发送新问题后只跟随到提问抵达顶部，之后停住并提示新内容", () => {
+  const view = render(<RowHarness messages={[message(1), message(2)]} />);
+  const viewport = screen.getByTestId("viewport");
+  Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 800 });
+  layout(viewport, 700);
+  view.rerender(<RowHarness messages={[message(1), message(2), question(3)]} />);
+  // 回答还短：提问在顶部以下，继续贴底跟随。
+  Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 900 });
+  view.rerender(<RowHarness messages={[message(1), message(2), question(3), message(4, "开头")]} />);
+  expect(viewport.scrollTop).toBe(900);
+  // 回答超过一屏：停在提问顶部（减 16px 内边距），不再贴底。
+  Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 1600 });
+  view.rerender(<RowHarness messages={[message(1), message(2), question(3), message(4, "开头和更多内容")]} />);
+  expect(viewport.scrollTop).toBe(684);
+  fireEvent.scroll(viewport);
+  Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 2000 });
+  view.rerender(<RowHarness messages={[message(1), message(2), question(3), message(4, "继续输出")]} />);
+  expect(viewport.scrollTop).toBe(684);
+  fireEvent.click(screen.getByRole("button", { name: "有新内容" }));
+  expect(viewport.scrollTop).toBe(2000);
+  // 回到最新后恢复普通贴底跟随，不再跳回提问。
+  Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 2300 });
+  view.rerender(<RowHarness messages={[message(1), message(2), question(3), message(4, "最后")]} />);
+  expect(viewport.scrollTop).toBe(2300);
+  // 服务端确认后提问换成正式 id，条数不变，不算新发送。
+  Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 2400 });
+  view.rerender(<RowHarness messages={[message(1), message(2), question(30), message(40, "最后")]} />);
+  expect(viewport.scrollTop).toBe(2400);
+});
+
+it("生成中上滚再回到底部时恢复普通跟随，不跳回提问", () => {
+  const view = render(<RowHarness messages={[message(1), message(2)]} />);
+  const viewport = screen.getByTestId("viewport");
+  Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 800 });
+  layout(viewport, 700);
+  view.rerender(<RowHarness messages={[message(1), message(2), question(3)]} />);
+  viewport.scrollTop = 200;
+  fireEvent.scroll(viewport);
+  viewport.scrollTop = 400;
+  fireEvent.scroll(viewport);
+  Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 1600 });
+  view.rerender(<RowHarness messages={[message(1), message(2), question(3), message(4, "很长的回答")]} />);
+  expect(viewport.scrollTop).toBe(1600);
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 it("离开底部时流式正文不改变消息引用也会显示未读", () => {
   const stream = createAssistantStream(-1, "2026-10-08T00:00:00Z");
   render(<Harness messages={[stream.message]} />);
