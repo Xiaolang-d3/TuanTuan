@@ -363,6 +363,21 @@ class KernelRoutingTest(unittest.TestCase):
             with connect() as conn:
                 self.assertEqual(conn.execute("SELECT count(*) FROM conversations WHERE title='带附件的问题（分支）'").fetchone()[0], 1)
 
+    def test_nested_fork_keeps_one_title_suffix(self) -> None:
+        for title, expected in [
+            ("方案", "方案（分支）"),
+            ("方案（分支）（分支）", "方案（分支）"),
+            ("甲（分支）乙", "甲（分支）乙（分支）"),
+            ("长" * 80, "长" * 76 + "（分支）"),
+        ]:
+            with self.subTest(title=title):
+                source = create_conversation(title)
+                for _ in range(2):
+                    response = self.client.post(f"/conversations/{source['id']}/fork", json={"kernel": "tuantuan"})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    source = response.json()
+                    self.assertEqual(source["title"], expected)
+
     def test_fork_endpoint_leaves_running_source_task_in_place(self) -> None:
         self.enable_dsh()
         source = create_conversation("运行中的方案")

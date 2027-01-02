@@ -266,7 +266,11 @@ def create_conversation(
 
 
 def _fork_title(source_title: str) -> str:
-    return f"{(source_title.strip() or '新对话')[:76]}（分支）"[:80]
+    suffix = "（分支）"
+    title = source_title.strip()
+    while title.endswith(suffix):
+        title = title.removesuffix(suffix).rstrip()
+    return (title or "新对话")[:80 - len(suffix)].rstrip() + suffix
 
 
 def _fork_context_snapshot(source: Any, rows: list[Any]) -> str:
